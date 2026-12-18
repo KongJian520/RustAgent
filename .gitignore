@@ -1,0 +1,10 @@
+# Build artifacts
+/target/
+
+# Local runtime state & caches
+/.harness/
+
+# IDE / OS noise
+/.idea/
+.DS_Store
+

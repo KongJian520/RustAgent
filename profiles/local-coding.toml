@@ -1,0 +1,16 @@
+# Local coding profile layered on top of base.toml.
+
+[plugins."tools.local"]
+enabled = true
+workspace_root = "."
+artifacts_dir = ".harness/artifacts"
+max_inline_output_bytes = 16384
+
+[plugins."policy.default"]
+enabled = true
+rules_file = "policy.toml"
+
+[plugins."runner.react"]
+enabled = true
+slot = "default"
+max_steps_per_turn = 32

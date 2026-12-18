@@ -1,0 +1,5 @@
+# Web console profile layered on top of base.toml / local-coding.toml.
+
+[plugins."web.console"]
+enabled = true
+bind_addr = "127.0.0.1:3000"

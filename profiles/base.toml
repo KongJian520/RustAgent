@@ -1,0 +1,21 @@
+# Base profile: core storage, context, and default OpenAI-compatible model adapter.
+
+[plugins."storage.jsonl"]
+enabled = true
+data_dir = ".harness/sessions"
+
+[plugins."storage.sqlite"]
+enabled = true
+db_path = ".harness/state.db"
+
+[plugins."context.default"]
+enabled = true
+max_context_tokens = 64000
+compaction_threshold_ratio = 0.8
+
+[plugins."model.openai"]
+enabled = true
+slot = "default"
+base_url = "https://api.deepseek.com/v1"
+default_model = "deepseek-reasoner"
+api_key_env = "DEEPSEEK_API_KEY"
