@@ -5,6 +5,8 @@ members = [
     "crates/protocol",
     "crates/storage/jsonl",
     "crates/storage/sqlite",
+    "crates/model/openai",
+    "crates/context",
 ]
 
 [workspace.package]
@@ -18,11 +20,13 @@ harness-kernel = { path = "crates/kernel" }
 harness-protocol = { path = "crates/protocol" }
 
 futures-core = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "fs", "io-util"] }
+tokio-stream = "0.1"
 tokio-util = "0.7"
 toml = "0.8"
 tracing = { version = "0.1" }
