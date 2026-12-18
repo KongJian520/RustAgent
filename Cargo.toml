@@ -8,6 +8,8 @@ members = [
     "crates/model/openai",
     "crates/context",
     "crates/runner/react",
+    "crates/web",
+    "crates/app",
 ]
 
 [workspace.package]
@@ -19,8 +21,18 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 harness-kernel = { path = "crates/kernel" }
 harness-protocol = { path = "crates/protocol" }
+harness-storage-jsonl = { path = "crates/storage/jsonl" }
+harness-storage-sqlite = { path = "crates/storage/sqlite" }
+harness-model-openai = { path = "crates/model/openai" }
+harness-context = { path = "crates/context" }
+harness-runner-react = { path = "crates/runner/react" }
+harness-web = { path = "crates/web" }
 
+anyhow = "1"
+arc-swap = "1"
+axum = "0.8"
 futures-core = "0.3"
+maud = "0.27"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -31,6 +43,7 @@ tokio-stream = "0.1"
 tokio-util = "0.7"
 toml = "0.8"
 tracing = { version = "0.1" }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
 [workspace.lints.rust]

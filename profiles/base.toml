@@ -1,4 +1,4 @@
-# Base profile: core storage, context, and default OpenAI-compatible model adapter.
+# Base profile: core storage, context, OpenAI-compatible model adapter, and default ReAct runner.
 
 [plugins."storage.jsonl"]
 enabled = true
@@ -19,3 +19,8 @@ slot = "default"
 base_url = "https://api.deepseek.com/v1"
 default_model = "deepseek-reasoner"
 api_key_env = "DEEPSEEK_API_KEY"
+
+[plugins."runner.react"]
+enabled = true
+slot = "default"
+max_steps_per_turn = 32

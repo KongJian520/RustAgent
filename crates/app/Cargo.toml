@@ -1,0 +1,30 @@
+[package]
+name = "ai-harness"
+description = "CLI and Web launcher assembling all plugins for ai-harness-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+harness-context = { workspace = true }
+harness-kernel = { workspace = true }
+harness-model-openai = { workspace = true }
+harness-runner-react = { workspace = true }
+harness-storage-jsonl = { workspace = true }
+harness-storage-sqlite = { workspace = true }
+harness-web = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+harness-protocol = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+tokio-stream = { workspace = true }
