@@ -289,6 +289,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-runner-react"
+version = "0.1.0"
+dependencies = [
+ "harness-context",
+ "harness-kernel",
+ "harness-model-openai",
+ "harness-protocol",
+ "harness-storage-jsonl",
+ "harness-storage-sqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "harness-storage-jsonl"
 version = "0.1.0"
 dependencies = [

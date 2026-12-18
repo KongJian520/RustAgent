@@ -1,0 +1,949 @@
+//! Default removable `ReAct` (`Session -> Turn -> Step`) [`AgentRunner`] plugin.
+//!
+//! Resolves capabilities dynamically from the calling agent's [`Scope`] so child scopes can
+//! override models, tools, or workspaces without modifying global state.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use harness_kernel::{
+    BoxFuture, InterceptOutcome, KernelError, Plugin, PluginId, PluginManifest, Scope, SlotName,
+};
+use harness_protocol::{
+    AfterModelHook, AfterToolHook, AgentContext, AgentRunner, BeforeModelHook, BeforeToolHook,
+    ChatMessage, ChatRequest, ContextAssembler, ContextSection, ContextSectionKind, EventEnvelope,
+    EventId, EventLogStore, FinishReason, HarnessEvent, MessageRole, ModelDelta, ModelProvider,
+    ModelResponse, OutputSink, OutputStream, ProtocolError, SessionMeta, StateStore, StepId,
+    TokenUsage, ToolCallId, ToolCallRequest, ToolExecContext, ToolInvocation, ToolMutability,
+    ToolOutput, ToolRegistry, ToolResultContext, ToolStatus, TurnInput, TurnOutcome, TurnSummary,
+    WorkspaceAccess, WorkspaceView, capability, now_unix_ms,
+};
+use serde::Deserialize;
+use tokio_stream::StreamExt;
+
+/// Canonical plugin identifier for the default `ReAct` runner.
+pub const PLUGIN_ID: &str = "runner.react";
+
+const fn default_max_steps_per_turn() -> u32 {
+    32
+}
+
+/// Configuration table deserialized for `runner.react`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReactRunnerConfig {
+    /// Optional named capability slot (`None` or `"default"` registers the default runner).
+    #[serde(default)]
+    pub slot: Option<String>,
+    /// Maximum model/tool loop iterations permitted in a single turn.
+    #[serde(default = "default_max_steps_per_turn")]
+    pub max_steps_per_turn: u32,
+    /// Optional additional system instructions injected as a `StaticSystem` context section.
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+}
+
+impl Default for ReactRunnerConfig {
+    fn default() -> Self {
+        Self {
+            slot: None,
+            max_steps_per_turn: default_max_steps_per_turn(),
+            system_prompt: None,
+        }
+    }
+}
+
+/// Default `ReAct` implementation of [`AgentRunner`].
+#[derive(Debug, Clone)]
+pub struct ReactRunner {
+    config: ReactRunnerConfig,
+}
+
+impl ReactRunner {
+    /// Creates a new `ReAct` runner with the supplied configuration.
+    #[must_use]
+    pub const fn new(config: ReactRunnerConfig) -> Self {
+        Self { config }
+    }
+}
+
+impl AgentRunner for ReactRunner {
+    fn runner_kind(&self) -> &'static str {
+        "react"
+    }
+
+    fn run_turn<'a>(
+        &'a self,
+        agent: &'a AgentContext,
+        input: TurnInput,
+    ) -> BoxFuture<'a, Result<TurnOutcome, ProtocolError>> {
+        Box::pin(async move {
+            let model = agent.scope.require::<dyn ModelProvider>()?;
+            let event_log = agent.scope.resolve::<dyn EventLogStore>();
+            let state_store = agent.scope.resolve::<dyn StateStore>();
+            let mut tracker = EventTracker::load(agent, event_log).await?;
+            let mut history = tracker.take_initial_history();
+
+            ensure_session_indexed(state_store.as_deref(), agent.session_id, &input.prompt).await?;
+
+            tracker
+                .record_durable(HarnessEvent::TurnStarted {
+                    turn_id: input.turn_id,
+                    prompt: input.prompt.clone(),
+                })
+                .await?;
+
+            let user_msg = ChatMessage::user(input.prompt.clone());
+            tracker
+                .record_durable(HarnessEvent::MessageRecorded {
+                    turn_id: input.turn_id,
+                    step_id: None,
+                    message: user_msg.clone(),
+                })
+                .await?;
+            history.push(user_msg);
+
+            let outcome = self
+                .execute_steps(
+                    agent,
+                    model.as_ref(),
+                    input.turn_id,
+                    &mut history,
+                    &mut tracker,
+                )
+                .await?;
+
+            let summary = match &outcome {
+                TurnOutcome::Completed(s)
+                | TurnOutcome::Cancelled { partial: s }
+                | TurnOutcome::MaxStepsReached { partial: s } => s.clone(),
+                _ => TurnSummary {
+                    final_text: String::new(),
+                    steps_executed: 0,
+                    usage: TokenUsage::default(),
+                },
+            };
+
+            tracker
+                .record_durable(HarnessEvent::TurnFinished {
+                    turn_id: input.turn_id,
+                    summary,
+                })
+                .await?;
+
+            update_session_head(
+                state_store.as_deref(),
+                agent.session_id,
+                tracker.last_event_id(),
+            )
+            .await?;
+
+            Ok(outcome)
+        })
+    }
+}
+
+impl ReactRunner {
+    async fn execute_steps(
+        &self,
+        agent: &AgentContext,
+        model: &dyn ModelProvider,
+        turn_id: harness_protocol::TurnId,
+        history: &mut Vec<ChatMessage>,
+        tracker: &mut EventTracker,
+    ) -> Result<TurnOutcome, ProtocolError> {
+        let context_assembler = agent.scope.resolve::<dyn ContextAssembler>();
+        let tool_registry = agent.scope.resolve::<dyn ToolRegistry>();
+        let workspace = agent
+            .scope
+            .resolve::<dyn WorkspaceView>()
+            .unwrap_or_else(|| Arc::new(FallbackWorkspace::current_dir()));
+        let cancel = agent.scope.cancel_token();
+
+        let mut total_usage = TokenUsage::default();
+        let mut steps_executed = 0_u32;
+        let mut final_text = String::new();
+        let mut cancelled = false;
+        let mut completed_naturally = false;
+
+        for _ in 0..self.config.max_steps_per_turn.max(1) {
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+
+            let step_id = StepId::new();
+            steps_executed = steps_executed.saturating_add(1);
+
+            let tools = tool_registry
+                .as_ref()
+                .map_or_else(Vec::new, |reg| reg.specs());
+            let sections = self.build_sections(agent);
+
+            let request = if let Some(assembler) = &context_assembler {
+                let (req, _budget) = assembler
+                    .assemble(agent.session_id, sections, history.clone(), tools)
+                    .await?;
+                req
+            } else {
+                build_fallback_request(sections, history.clone(), tools)
+            };
+
+            let response = run_model_step(agent, model, request, turn_id, step_id, tracker).await?;
+
+            accumulate_usage(&mut total_usage, response.usage);
+            if !response.message.content.is_empty() {
+                final_text.clone_from(&response.message.content);
+            }
+
+            tracker
+                .record_durable(HarnessEvent::MessageRecorded {
+                    turn_id,
+                    step_id: Some(step_id),
+                    message: response.message.clone(),
+                })
+                .await?;
+            history.push(response.message.clone());
+
+            if response.finish_reason == FinishReason::Cancelled || cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+
+            if response.message.tool_calls.is_empty() {
+                completed_naturally = true;
+                break;
+            }
+
+            let tool_messages = execute_tool_calls(
+                agent,
+                &response.message.tool_calls,
+                tool_registry.as_deref(),
+                Arc::clone(&workspace),
+                tracker,
+            )
+            .await?;
+
+            for tool_msg in tool_messages {
+                tracker
+                    .record_durable(HarnessEvent::MessageRecorded {
+                        turn_id,
+                        step_id: Some(step_id),
+                        message: tool_msg.clone(),
+                    })
+                    .await?;
+                history.push(tool_msg);
+            }
+        }
+
+        let summary = TurnSummary {
+            final_text,
+            steps_executed,
+            usage: total_usage,
+        };
+        if cancelled {
+            Ok(TurnOutcome::Cancelled { partial: summary })
+        } else if completed_naturally {
+            Ok(TurnOutcome::Completed(summary))
+        } else {
+            Ok(TurnOutcome::MaxStepsReached { partial: summary })
+        }
+    }
+    fn build_sections(&self, agent: &AgentContext) -> Vec<ContextSection> {
+        let mut sections = Vec::new();
+        if let Some(prompt) = &self.config.system_prompt
+            && !prompt.trim().is_empty()
+        {
+            sections.push(ContextSection {
+                kind: ContextSectionKind::StaticSystem,
+                label: "runner.system".into(),
+                content: prompt.clone(),
+            });
+        }
+        if !agent.role.trim().is_empty() && agent.role != "assistant" {
+            sections.push(ContextSection {
+                kind: ContextSectionKind::DynamicState,
+                label: "agent.role".into(),
+                content: format!("Active agent role: {}", agent.role),
+            });
+        }
+        sections
+    }
+}
+
+async fn run_model_step(
+    agent: &AgentContext,
+    model: &dyn ModelProvider,
+    request: ChatRequest,
+    turn_id: harness_protocol::TurnId,
+    step_id: StepId,
+    tracker: &EventTracker,
+) -> Result<ModelResponse, ProtocolError> {
+    let intercepted = agent
+        .scope
+        .interceptors()
+        .run::<BeforeModelHook>(request)
+        .await?;
+
+    let raw_response = match intercepted {
+        InterceptOutcome::ShortCircuit(short_circuited) => short_circuited,
+        InterceptOutcome::Continue(req) => {
+            stream_from_provider(agent, model, req, turn_id, step_id, tracker).await?
+        }
+    };
+
+    match agent
+        .scope
+        .interceptors()
+        .run::<AfterModelHook>(raw_response)
+        .await?
+    {
+        InterceptOutcome::Continue(final_resp) => Ok(final_resp),
+        InterceptOutcome::ShortCircuit(()) => Err(ProtocolError::Context {
+            message: "AfterModelHook unexpectedly short-circuited".into(),
+        }),
+    }
+}
+
+async fn stream_from_provider(
+    agent: &AgentContext,
+    model: &dyn ModelProvider,
+    request: ChatRequest,
+    turn_id: harness_protocol::TurnId,
+    step_id: StepId,
+    tracker: &EventTracker,
+) -> Result<ModelResponse, ProtocolError> {
+    let cancel = agent.scope.cancel_token();
+    let mut stream = model.stream_chat(request, cancel).await?;
+
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut usage = TokenUsage::default();
+    let mut finish_reason = FinishReason::Stop;
+    let mut partial_calls: BTreeMap<ToolCallId, (String, String)> = BTreeMap::new();
+    let mut call_order: Vec<ToolCallId> = Vec::new();
+
+    while let Some(item) = stream.next().await {
+        let delta = item?;
+        tracker.emit_ephemeral(HarnessEvent::ModelDelta {
+            turn_id,
+            step_id,
+            delta: delta.clone(),
+        });
+
+        match delta {
+            ModelDelta::ReasoningText { text } => reasoning.push_str(&text),
+            ModelDelta::ContentText { text } => content.push_str(&text),
+            ModelDelta::ToolCallStart { id, name } => {
+                partial_calls.entry(id.clone()).or_insert_with(|| {
+                    call_order.push(id);
+                    (name, String::new())
+                });
+            }
+            ModelDelta::ToolCallArgsDelta { id, delta: args } => {
+                let entry = partial_calls.entry(id.clone()).or_insert_with(|| {
+                    call_order.push(id);
+                    (String::new(), String::new())
+                });
+                entry.1.push_str(&args);
+            }
+            ModelDelta::Usage(step_usage) => usage = step_usage,
+            ModelDelta::Finish { reason } => finish_reason = reason,
+            _ => {}
+        }
+    }
+
+    let mut tool_calls = Vec::with_capacity(call_order.len());
+    for call_id in call_order {
+        if let Some((name, raw_args)) = partial_calls.remove(&call_id) {
+            let arguments = if raw_args.trim().is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&raw_args)
+                    .unwrap_or_else(|_| serde_json::json!({ "_raw": raw_args }))
+            };
+            tool_calls.push(ToolCallRequest {
+                id: call_id,
+                name,
+                arguments,
+            });
+        }
+    }
+
+    let message = ChatMessage {
+        role: MessageRole::Assistant,
+        content,
+        reasoning: (!reasoning.is_empty()).then_some(reasoning),
+        tool_calls,
+        tool_call_id: None,
+    };
+
+    Ok(ModelResponse {
+        message,
+        usage,
+        finish_reason,
+    })
+}
+
+async fn execute_tool_calls(
+    agent: &AgentContext,
+    calls: &[ToolCallRequest],
+    registry: Option<&dyn ToolRegistry>,
+    workspace: Arc<dyn WorkspaceView>,
+    tracker: &mut EventTracker,
+) -> Result<Vec<ChatMessage>, ProtocolError> {
+    let mut results = Vec::with_capacity(calls.len());
+
+    for call in calls {
+        let resolved_tool = registry.and_then(|reg| reg.get(&call.name));
+        let mutability = resolved_tool
+            .as_ref()
+            .map_or(ToolMutability::ReadOnly, |tool| tool.spec().mutability);
+
+        let invocation = ToolInvocation {
+            call_id: call.id.clone(),
+            tool: call.name.clone(),
+            arguments: call.arguments.clone(),
+            session_id: agent.session_id,
+            agent_id: agent.agent_id,
+            mutability,
+        };
+
+        let raw_output = match agent
+            .scope
+            .interceptors()
+            .run::<BeforeToolHook>(invocation.clone())
+            .await?
+        {
+            InterceptOutcome::ShortCircuit(output) => output,
+            InterceptOutcome::Continue(inv) => {
+                tracker
+                    .record_durable(HarnessEvent::ToolCallStarted {
+                        call_id: inv.call_id.clone(),
+                        tool: inv.tool.clone(),
+                        arguments: inv.arguments.clone(),
+                    })
+                    .await?;
+
+                let output = if let Some(tool) = resolved_tool {
+                    let sink = Arc::new(BusOutputSink {
+                        agent: agent.clone(),
+                        call_id: inv.call_id.clone(),
+                    });
+                    let exec_ctx = ToolExecContext {
+                        session_id: agent.session_id,
+                        agent_id: agent.agent_id,
+                        workspace: Arc::clone(&workspace),
+                        cancel: agent.scope.cancel_token(),
+                        output_sink: Some(sink),
+                    };
+                    match tool.execute(inv.clone(), exec_ctx).await {
+                        Ok(out) => out,
+                        Err(ProtocolError::Cancelled) => ToolOutput {
+                            status: ToolStatus::Cancelled,
+                            content: "tool execution cancelled".into(),
+                            artifact_path: None,
+                        },
+                        Err(err) => ToolOutput::error(err.to_string()),
+                    }
+                } else {
+                    ToolOutput::error(format!("tool `{}` is not mounted in this scope", inv.tool))
+                };
+
+                tracker
+                    .record_durable(HarnessEvent::ToolCallFinished {
+                        call_id: inv.call_id,
+                        status: output.status,
+                        artifact_path: output
+                            .artifact_path
+                            .as_ref()
+                            .map(|p| p.display().to_string()),
+                    })
+                    .await?;
+
+                output
+            }
+        };
+
+        let final_output = match agent
+            .scope
+            .interceptors()
+            .run::<AfterToolHook>(ToolResultContext {
+                invocation,
+                output: raw_output,
+            })
+            .await?
+        {
+            InterceptOutcome::Continue(ctx) => ctx.output,
+            InterceptOutcome::ShortCircuit(out) => out,
+        };
+
+        results.push(ChatMessage::tool_result(
+            call.id.clone(),
+            final_output.content,
+        ));
+    }
+
+    Ok(results)
+}
+
+struct BusOutputSink {
+    agent: AgentContext,
+    call_id: ToolCallId,
+}
+
+impl OutputSink for BusOutputSink {
+    fn emit(&self, stream: OutputStream, chunk: String) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.agent.scope.bus().publish(EventEnvelope {
+                event_id: EventId::new(),
+                parent_id: None,
+                seq: 0,
+                timestamp_ms: now_unix_ms(),
+                session_id: Some(self.agent.session_id),
+                agent_id: Some(self.agent.agent_id),
+                scope_id: self.agent.scope.id(),
+                payload: HarnessEvent::ToolOutputChunk {
+                    call_id: self.call_id.clone(),
+                    stream,
+                    chunk,
+                },
+            });
+        })
+    }
+}
+
+struct EventTracker {
+    agent: AgentContext,
+    event_log: Option<Arc<dyn EventLogStore>>,
+    last_event_id: Option<EventId>,
+    next_seq: u64,
+    initial_history: Vec<ChatMessage>,
+}
+
+impl EventTracker {
+    async fn load(
+        agent: &AgentContext,
+        event_log: Option<Arc<dyn EventLogStore>>,
+    ) -> Result<Self, ProtocolError> {
+        let mut last_event_id = None;
+        let mut next_seq = 1_u64;
+        let mut initial_history = Vec::new();
+
+        if let Some(store) = &event_log {
+            let existing = store.read_session(agent.session_id).await?;
+            for record in existing {
+                last_event_id = Some(record.event_id);
+                next_seq = next_seq.max(record.seq.saturating_add(1));
+                if let HarnessEvent::MessageRecorded { message, .. } = record.payload {
+                    initial_history.push(message);
+                }
+            }
+        }
+
+        Ok(Self {
+            agent: agent.clone(),
+            event_log,
+            last_event_id,
+            next_seq,
+            initial_history,
+        })
+    }
+
+    fn take_initial_history(&mut self) -> Vec<ChatMessage> {
+        std::mem::take(&mut self.initial_history)
+    }
+
+    fn last_event_id(&self) -> Option<EventId> {
+        self.last_event_id
+    }
+
+    async fn record_durable(&mut self, payload: HarnessEvent) -> Result<EventId, ProtocolError> {
+        let event_id = EventId::new();
+        let envelope = EventEnvelope {
+            event_id,
+            parent_id: self.last_event_id,
+            seq: self.next_seq,
+            timestamp_ms: now_unix_ms(),
+            session_id: Some(self.agent.session_id),
+            agent_id: Some(self.agent.agent_id),
+            scope_id: self.agent.scope.id(),
+            payload,
+        };
+        if let Some(store) = &self.event_log {
+            store.append(&envelope).await?;
+        }
+        self.agent.scope.bus().publish(envelope);
+        self.last_event_id = Some(event_id);
+        self.next_seq = self.next_seq.saturating_add(1);
+        Ok(event_id)
+    }
+
+    fn emit_ephemeral(&self, payload: HarnessEvent) {
+        self.agent.scope.bus().publish(EventEnvelope {
+            event_id: EventId::new(),
+            parent_id: self.last_event_id,
+            seq: 0,
+            timestamp_ms: now_unix_ms(),
+            session_id: Some(self.agent.session_id),
+            agent_id: Some(self.agent.agent_id),
+            scope_id: self.agent.scope.id(),
+            payload,
+        });
+    }
+}
+
+async fn ensure_session_indexed(
+    state_store: Option<&dyn StateStore>,
+    session_id: harness_protocol::SessionId,
+    prompt: &str,
+) -> Result<(), ProtocolError> {
+    let Some(store) = state_store else {
+        return Ok(());
+    };
+    let now = now_unix_ms();
+    match store.get_session(session_id).await? {
+        Some(mut existing) => {
+            if existing.title == "New Session" || existing.title.trim().is_empty() {
+                existing.title = derive_session_title(prompt);
+            }
+            existing.updated_at_ms = now;
+            store.upsert_session(&existing).await?;
+        }
+        None => {
+            store
+                .upsert_session(&SessionMeta {
+                    session_id,
+                    title: derive_session_title(prompt),
+                    head_event_id: None,
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                })
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn update_session_head(
+    state_store: Option<&dyn StateStore>,
+    session_id: harness_protocol::SessionId,
+    head_event_id: Option<EventId>,
+) -> Result<(), ProtocolError> {
+    let Some(store) = state_store else {
+        return Ok(());
+    };
+    if let Some(mut meta) = store.get_session(session_id).await? {
+        meta.head_event_id = head_event_id;
+        meta.updated_at_ms = now_unix_ms();
+        store.upsert_session(&meta).await?;
+    }
+    Ok(())
+}
+
+fn derive_session_title(prompt: &str) -> String {
+    let first_line = prompt.lines().next().unwrap_or("").trim();
+    if first_line.is_empty() {
+        return "New Session".into();
+    }
+    let truncated: String = first_line.chars().take(48).collect();
+    if first_line.chars().count() > 48 {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
+}
+
+fn accumulate_usage(total: &mut TokenUsage, step: TokenUsage) {
+    total.prompt_tokens = total.prompt_tokens.saturating_add(step.prompt_tokens);
+    total.cached_prompt_tokens = total
+        .cached_prompt_tokens
+        .saturating_add(step.cached_prompt_tokens);
+    total.completion_tokens = total
+        .completion_tokens
+        .saturating_add(step.completion_tokens);
+    total.reasoning_tokens = total.reasoning_tokens.saturating_add(step.reasoning_tokens);
+}
+
+fn build_fallback_request(
+    sections: Vec<ContextSection>,
+    history: Vec<ChatMessage>,
+    tools: Vec<harness_protocol::ToolSpec>,
+) -> ChatRequest {
+    let mut messages = Vec::with_capacity(history.len() + 1);
+    if !sections.is_empty() {
+        let sys = sections
+            .into_iter()
+            .map(|s| s.content)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        messages.push(ChatMessage::system(sys));
+    }
+    messages.extend(history);
+    ChatRequest {
+        model: None,
+        messages,
+        tools,
+        max_tokens: None,
+        temperature: None,
+    }
+}
+
+struct FallbackWorkspace {
+    root: PathBuf,
+}
+
+impl FallbackWorkspace {
+    fn current_dir() -> Self {
+        let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        Self { root }
+    }
+}
+
+impl WorkspaceView for FallbackWorkspace {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn access(&self) -> WorkspaceAccess {
+        WorkspaceAccess::ReadOnly
+    }
+
+    fn resolve_path(&self, candidate: &Path) -> Result<PathBuf, ProtocolError> {
+        let joined = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            self.root.join(candidate)
+        };
+        if !joined.starts_with(&self.root) {
+            return Err(ProtocolError::WorkspaceBoundary {
+                path: candidate.display().to_string(),
+            });
+        }
+        Ok(joined)
+    }
+}
+
+fn parse_optional_slot(raw: Option<&str>) -> Result<Option<SlotName>, KernelError> {
+    match raw {
+        None | Some("" | "default") => Ok(None),
+        Some(custom) => Ok(Some(SlotName::try_new(custom)?)),
+    }
+}
+
+/// Kernel plugin mounting [`ReactRunner`] under [`capability::AGENT_RUNNER`].
+#[derive(Debug, Default)]
+pub struct ReactRunnerPlugin;
+
+impl ReactRunnerPlugin {
+    /// Returns the validated [`PluginId`] for this plugin.
+    #[must_use]
+    pub fn plugin_id() -> PluginId {
+        PluginId::from_static(PLUGIN_ID)
+    }
+}
+
+impl Plugin for ReactRunnerPlugin {
+    fn manifest(&self, config: &toml::Table) -> Result<PluginManifest, KernelError> {
+        let id = Self::plugin_id();
+        let cfg: ReactRunnerConfig =
+            toml::Value::Table(config.clone())
+                .try_into()
+                .map_err(|source| KernelError::InvalidPluginConfig {
+                    plugin_id: id.clone(),
+                    source,
+                })?;
+        let slot = parse_optional_slot(cfg.slot.as_deref())?;
+        let cap = match slot {
+            Some(name) => capability::named(capability::AGENT_RUNNER, name),
+            None => capability::key(capability::AGENT_RUNNER),
+        };
+        Ok(PluginManifest::new(id)
+            .provides(cap)
+            .requires(capability::key(capability::MODEL_PROVIDER))
+            .optional(capability::key(capability::EVENT_LOG_STORE))
+            .optional(capability::key(capability::STATE_STORE))
+            .optional(capability::key(capability::CONTEXT_ASSEMBLER))
+            .optional(capability::key(capability::TOOL_REGISTRY)))
+    }
+
+    fn mount<'a>(
+        &'a self,
+        scope: &'a Scope,
+        config: &'a toml::Table,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let id = Self::plugin_id();
+            let cfg: ReactRunnerConfig =
+                toml::Value::Table(config.clone())
+                    .try_into()
+                    .map_err(|source| KernelError::InvalidPluginConfig {
+                        plugin_id: id,
+                        source,
+                    })?;
+            let slot = parse_optional_slot(cfg.slot.as_deref())?;
+            tracing::info!(
+                max_steps_per_turn = cfg.max_steps_per_turn,
+                slot = ?slot,
+                "mounted runner.react"
+            );
+            let runner = Arc::new(ReactRunner::new(cfg));
+            match slot {
+                Some(name) => scope.provide_named::<dyn AgentRunner>(name, runner)?,
+                None => scope.provide::<dyn AgentRunner>(runner)?,
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use harness_context::ContextPlugin;
+    use harness_kernel::{Kernel, PluginCatalog, ProfileDocument, ReloadMode};
+    use harness_model_openai::DemoModelPlugin;
+    use harness_protocol::{AgentId, SessionId, TurnId};
+    use harness_storage_jsonl::JsonlStoragePlugin;
+    use harness_storage_sqlite::SqliteStoragePlugin;
+
+    use super::*;
+
+    async fn boot_test_kernel(tmp: &Path) -> Kernel {
+        let mut catalog = PluginCatalog::new();
+        catalog
+            .register_fn(JsonlStoragePlugin::plugin_id(), || {
+                Box::new(JsonlStoragePlugin)
+            })
+            .expect("reg jsonl");
+        catalog
+            .register_fn(SqliteStoragePlugin::plugin_id(), || {
+                Box::new(SqliteStoragePlugin)
+            })
+            .expect("reg sqlite");
+        catalog
+            .register_fn(ContextPlugin::plugin_id(), || Box::new(ContextPlugin))
+            .expect("reg context");
+        catalog
+            .register_fn(DemoModelPlugin::plugin_id(), || Box::new(DemoModelPlugin))
+            .expect("reg demo");
+        catalog
+            .register_fn(ReactRunnerPlugin::plugin_id(), || {
+                Box::new(ReactRunnerPlugin)
+            })
+            .expect("reg react");
+
+        let kernel = Kernel::new(catalog);
+        let profile = ProfileDocument::from_toml_str(&format!(
+            r#"
+[plugins."storage.jsonl"]
+enabled = true
+data_dir = "{}"
+
+[plugins."storage.sqlite"]
+enabled = true
+db_path = "{}"
+
+[plugins."context.default"]
+enabled = true
+
+[plugins."model.demo"]
+enabled = true
+chunk_delay_ms = 0
+
+[plugins."runner.react"]
+enabled = true
+max_steps_per_turn = 8
+"#,
+            tmp.join("sessions").display(),
+            tmp.join("state.db").display()
+        ))
+        .expect("parse profile");
+
+        kernel
+            .reconcile(profile, ReloadMode::Immediate)
+            .await
+            .expect("boot kernel");
+        kernel
+    }
+
+    #[tokio::test]
+    async fn multi_turn_conversation_persists_to_jsonl_and_sqlite_and_streams_events() {
+        let tmp = std::env::temp_dir().join(format!("harness-react-{}", SessionId::new()));
+        let kernel = boot_test_kernel(&tmp).await;
+
+        let root = kernel.root_scope();
+        let runner = root.require::<dyn AgentRunner>().expect("resolve runner");
+        let session_id = SessionId::new();
+        let agent_id = AgentId::new();
+        let mut bus_sub = kernel.bus().subscribe::<EventEnvelope>();
+
+        for (turn_idx, prompt) in [(1, "你好，测试第一轮"), (2, "继续第二轮对话")] {
+            let turn_scope = root.fork(format!("turn:{turn_idx}")).expect("fork");
+            let ctx = AgentContext {
+                session_id,
+                agent_id,
+                role: "assistant".into(),
+                scope: turn_scope.clone(),
+            };
+            let out = runner
+                .run_turn(
+                    &ctx,
+                    TurnInput {
+                        turn_id: TurnId::new(),
+                        prompt: prompt.into(),
+                        metadata: BTreeMap::new(),
+                    },
+                )
+                .await
+                .expect("run turn");
+            turn_scope.dispose().await;
+
+            match out {
+                TurnOutcome::Completed(summary) => {
+                    assert!(
+                        summary
+                            .final_text
+                            .contains(&format!("第 {turn_idx} 轮对话"))
+                    );
+                    assert_eq!(summary.steps_executed, 1);
+                }
+                other => panic!("unexpected turn outcome: {other:?}"),
+            }
+        }
+
+        let event_log = root.require::<dyn EventLogStore>().expect("event log");
+        let persisted = event_log
+            .read_session(session_id)
+            .await
+            .expect("read jsonl");
+        assert_eq!(persisted.len(), 8);
+        for window in persisted.windows(2) {
+            assert_eq!(window[1].parent_id, Some(window[0].event_id));
+        }
+
+        let state_store = root.require::<dyn StateStore>().expect("state store");
+        let meta = state_store
+            .get_session(session_id)
+            .await
+            .expect("get session")
+            .expect("session indexed");
+        assert_eq!(meta.title, "你好，测试第一轮");
+        assert_eq!(meta.head_event_id, Some(persisted[7].event_id));
+
+        let mut saw_reasoning = false;
+        let mut saw_content = false;
+        while let Ok(Some(env)) = bus_sub.try_recv() {
+            if let HarnessEvent::ModelDelta { delta, .. } = &env.payload {
+                match delta {
+                    ModelDelta::ReasoningText { .. } => saw_reasoning = true,
+                    ModelDelta::ContentText { .. } => saw_content = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_reasoning && saw_content);
+
+        kernel.shutdown(ReloadMode::Immediate).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

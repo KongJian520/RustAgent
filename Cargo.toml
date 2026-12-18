@@ -7,6 +7,7 @@ members = [
     "crates/storage/sqlite",
     "crates/model/openai",
     "crates/context",
+    "crates/runner/react",
 ]
 
 [workspace.package]
