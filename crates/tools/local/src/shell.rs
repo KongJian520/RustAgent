@@ -41,7 +41,7 @@ struct ShellArgs {
 }
 
 #[cfg(unix)]
-fn kill_process_group(pid: Option<u32>) {
+pub(crate) fn kill_process_group(pid: Option<u32>) {
     use std::process::Command;
     if let Some(pid) = pid {
         let _ = Command::new("kill")

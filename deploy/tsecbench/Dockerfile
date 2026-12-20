@@ -52,6 +52,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         strace \
         binutils \
         nmap \
+        sqlmap \
+        ffuf \
+        gobuster \
+        dirb \
+        whatweb \
+        hydra \
+        smbclient \
         tcpdump \
         libpcap0.8 \
         nodejs \
