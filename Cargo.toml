@@ -7,6 +7,8 @@ members = [
     "crates/storage/sqlite",
     "crates/model/openai",
     "crates/context",
+    "crates/tools/local",
+    "crates/policy",
     "crates/runner/react",
     "crates/web",
     "crates/app",
@@ -25,6 +27,8 @@ harness-storage-jsonl = { path = "crates/storage/jsonl" }
 harness-storage-sqlite = { path = "crates/storage/sqlite" }
 harness-model-openai = { path = "crates/model/openai" }
 harness-context = { path = "crates/context" }
+harness-tools-local = { path = "crates/tools/local" }
+harness-policy = { path = "crates/policy" }
 harness-runner-react = { path = "crates/runner/react" }
 harness-web = { path = "crates/web" }
 
@@ -34,6 +38,7 @@ axum = "0.8"
 futures-core = "0.3"
 maud = "0.27"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+regex = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

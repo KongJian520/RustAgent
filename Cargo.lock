@@ -32,15 +32,18 @@ dependencies = [
  "harness-context",
  "harness-kernel",
  "harness-model-openai",
+ "harness-policy",
  "harness-protocol",
  "harness-runner-react",
  "harness-storage-jsonl",
  "harness-storage-sqlite",
+ "harness-tools-local",
  "harness-web",
  "reqwest",
  "serde_json",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -373,6 +376,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-policy"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "harness-protocol"
 version = "0.1.0"
 dependencies = [
@@ -427,6 +444,21 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "harness-tools-local"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
  "toml",
  "tracing",
 ]
@@ -972,6 +1004,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
  "rand_core",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]

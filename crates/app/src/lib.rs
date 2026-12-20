@@ -7,9 +7,11 @@ use std::time::Duration;
 use harness_context::ContextPlugin;
 use harness_kernel::{Kernel, KernelError, PluginCatalog, ProfileDocument, ReloadMode};
 use harness_model_openai::{DemoModelPlugin, OpenAiModelPlugin};
+use harness_policy::PolicyPlugin;
 use harness_runner_react::ReactRunnerPlugin;
 use harness_storage_jsonl::JsonlStoragePlugin;
 use harness_storage_sqlite::SqliteStoragePlugin;
+use harness_tools_local::LocalToolsPlugin;
 use harness_web::WebConsolePlugin;
 
 /// Registers all built-in Phase 1 plugins into a fresh [`PluginCatalog`].
@@ -26,6 +28,8 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
         Box::new(SqliteStoragePlugin)
     })?;
     catalog.register_fn(ContextPlugin::plugin_id(), || Box::new(ContextPlugin))?;
+    catalog.register_fn(LocalToolsPlugin::plugin_id(), || Box::new(LocalToolsPlugin))?;
+    catalog.register_fn(PolicyPlugin::plugin_id(), || Box::new(PolicyPlugin))?;
     catalog.register_fn(OpenAiModelPlugin::plugin_id(), || {
         Box::new(OpenAiModelPlugin)
     })?;
