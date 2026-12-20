@@ -5,6 +5,7 @@
 //! rather than direct crate-to-crate dependencies.
 
 mod agent;
+mod board;
 mod context;
 mod error;
 mod event;
@@ -65,6 +66,7 @@ pub use agent::{
     AgentRunner, AgentSpawner, Mailbox, MessageTarget, SpawnAgentRequest, TaskBoard, TaskItem,
     TaskStatus, TurnInput, TurnOutcome, TurnSummary, WorkspaceMode,
 };
+pub use board::{Board, Completion, Fact, Hint, Intent, IntentStatus, TaskKind};
 pub use context::{
     CompactionOutcome, CompactionRequest, ContextAssembler, ContextBudget, ContextSection,
     ContextSectionKind,

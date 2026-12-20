@@ -14,6 +14,7 @@ anyhow = { workspace = true }
 harness-context = { workspace = true }
 harness-kernel = { workspace = true }
 harness-model-openai = { workspace = true }
+harness-orch-blackboard = { workspace = true }
 harness-policy = { workspace = true }
 harness-runner-react = { workspace = true }
 harness-storage-jsonl = { workspace = true }

@@ -1,0 +1,392 @@
+//! State-driven sequential dispatcher for blackboard projects.
+//!
+//! The dispatcher is the only writer to the [`Board`]. Workers receive a rendered prompt and
+//! return structured JSON; the dispatcher validates and applies it. Scheduling is derived
+//! entirely from graph state: bootstrap while the graph is untouched, reason whenever the
+//! graph changed since the last reasoning pass, otherwise claim and explore an open intent.
+
+use std::time::Instant;
+
+use harness_kernel::BoxFuture;
+use harness_protocol::{Board, ProtocolError, TaskKind, now_unix_ms};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::parse::{
+    BootstrapOutcome, ExploreOutcome, ReasonOutcome, parse_bootstrap, parse_explore, parse_reason,
+};
+use crate::prompts;
+
+/// Errors that abort a dispatcher run.
+#[derive(Debug, Error)]
+pub enum OrchestrationError {
+    /// The worker output violated a board invariant (e.g. cited a nonexistent fact).
+    #[error("board invariant: {0}")]
+    Board(String),
+    /// A protocol-level failure escaped from a plugin boundary.
+    #[error(transparent)]
+    Protocol(#[from] ProtocolError),
+}
+
+/// A request sent to a [`TaskExecutor`].
+#[derive(Debug, Clone)]
+pub struct TaskRequest {
+    /// Project identifier the task belongs to.
+    pub project_id: String,
+    /// Kind of task to perform.
+    pub kind: TaskKind,
+    /// Fully rendered task prompt including the board snapshot.
+    pub prompt: String,
+}
+
+/// Executes one worker task and returns its final textual answer (expected to be JSON).
+pub trait TaskExecutor: Send + Sync + 'static {
+    /// Runs `request` to completion and returns the worker's final message.
+    fn execute(&self, request: TaskRequest) -> BoxFuture<'_, Result<String, ProtocolError>>;
+}
+
+/// Tunables for [`run`].
+#[derive(Debug, Clone)]
+pub struct DispatcherConfig {
+    /// Whether to try an initial direct solve before the first reason pass.
+    pub bootstrap_enabled: bool,
+    /// Hard cap on dispatched tasks per run.
+    pub max_iterations: usize,
+    /// Maximum number of intents accepted from one reason task.
+    pub max_intents_per_reason: usize,
+    /// Optional wall-clock budget for the whole run.
+    pub time_budget_secs: Option<u64>,
+    /// Lease duration for a claimed intent.
+    pub intent_lease_ms: u64,
+    /// Worker label recorded on claims, facts and completions.
+    pub worker_name: String,
+}
+
+impl Default for DispatcherConfig {
+    fn default() -> Self {
+        Self {
+            bootstrap_enabled: true,
+            max_iterations: 64,
+            max_intents_per_reason: 3,
+            time_budget_secs: None,
+            intent_lease_ms: 5 * 60 * 1000,
+            worker_name: "blackboard-worker".into(),
+        }
+    }
+}
+
+/// Why a dispatcher run stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// The board recorded completion.
+    Completed,
+    /// No open intents remained and reasoning had nothing new to add.
+    NoProgress,
+    /// `max_iterations` was reached.
+    MaxIterations,
+    /// The configured time budget elapsed.
+    TimeBudget,
+}
+
+/// Audit record for one dispatched task.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskRecord {
+    /// Task kind.
+    pub kind: TaskKind,
+    /// Intent claimed for an explore task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent_id: Option<String>,
+    /// Whether the task produced a well-formed, applicable result.
+    pub ok: bool,
+    /// Error or rejection detail, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Raw final worker message, kept for debugging and later iteration analysis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_output: Option<String>,
+    /// Wall-clock duration in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// Result of a complete dispatcher run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunReport {
+    /// Final board state.
+    pub board: Board,
+    /// Tasks dispatched in order.
+    pub tasks: Vec<TaskRecord>,
+    /// Why the loop stopped.
+    pub stop_reason: StopReason,
+    /// Total elapsed wall-clock milliseconds.
+    pub elapsed_ms: u64,
+}
+
+enum Choice {
+    Bootstrap,
+    Reason,
+    Explore(String),
+}
+
+async fn call_executor<E: TaskExecutor + ?Sized>(
+    executor: &E,
+    project_id: &str,
+    kind: TaskKind,
+    prompt: String,
+) -> (Result<String, ProtocolError>, u64) {
+    let started = Instant::now();
+    let result = executor
+        .execute(TaskRequest {
+            project_id: project_id.to_owned(),
+            kind,
+            prompt,
+        })
+        .await;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "durations in tests and single turns are far below u64::MAX milliseconds"
+    )]
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    (result, elapsed_ms)
+}
+
+fn empty_record(kind: TaskKind, intent_id: Option<String>, elapsed_ms: u64) -> TaskRecord {
+    TaskRecord {
+        kind,
+        intent_id,
+        ok: false,
+        error: None,
+        raw_output: None,
+        elapsed_ms,
+    }
+}
+
+/// Runs the blackboard loop against `executor` until completion, stall, or a limit is hit.
+///
+/// # Errors
+///
+/// Returns [`OrchestrationError::Board`] if a worker reports an applicability error such as
+/// citing a fact id that does not exist on the board.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the three task branches form one explicit state machine for auditability"
+)]
+pub async fn run<E: TaskExecutor + ?Sized>(
+    executor: &E,
+    config: &DispatcherConfig,
+    board: &mut Board,
+) -> Result<RunReport, OrchestrationError> {
+    let run_started = Instant::now();
+    let mut tasks: Vec<TaskRecord> = Vec::new();
+    let mut last_reason_revision: Option<u64> = None;
+    let mut bootstrap_attempted = !config.bootstrap_enabled;
+    let mut iterations = 0usize;
+    let stop_reason;
+
+    loop {
+        if board.completion.is_some() {
+            stop_reason = StopReason::Completed;
+            break;
+        }
+        if let Some(budget) = config.time_budget_secs {
+            if run_started.elapsed().as_secs() >= budget {
+                stop_reason = StopReason::TimeBudget;
+                break;
+            }
+        }
+        if iterations >= config.max_iterations {
+            stop_reason = StopReason::MaxIterations;
+            break;
+        }
+
+        let released = board.reclaim_expired(now_unix_ms());
+        if !released.is_empty() {
+            tracing::warn!(?released, "reclaimed expired intent leases");
+        }
+
+        let any_claimed = board
+            .intents
+            .iter()
+            .any(|intent| intent.status == harness_protocol::IntentStatus::Claimed);
+        let choice = if !bootstrap_attempted && board.intents.is_empty() {
+            Choice::Bootstrap
+        } else if last_reason_revision != Some(board.revision) && !any_claimed {
+            Choice::Reason
+        } else if let Some(intent) = board.next_open_intent() {
+            Choice::Explore(intent.id.clone())
+        } else {
+            stop_reason = StopReason::NoProgress;
+            break;
+        };
+        iterations += 1;
+
+        match choice {
+            Choice::Bootstrap => {
+                bootstrap_attempted = true;
+                let kind = TaskKind::Bootstrap;
+                let prompt = prompts::bootstrap_prompt(board);
+                let (result, elapsed_ms) =
+                    call_executor(executor, &board.project_id, kind, prompt).await;
+                let mut record = empty_record(kind, None, elapsed_ms);
+                match result {
+                    Err(err) => record.error = Some(err.to_string()),
+                    Ok(raw) => {
+                        record.raw_output = Some(raw.clone());
+                        match parse_bootstrap(&raw) {
+                            Ok(BootstrapOutcome::Complete(completion)) => {
+                                board
+                                    .complete(
+                                        completion.from,
+                                        completion.description,
+                                        &config.worker_name,
+                                    )
+                                    .map_err(OrchestrationError::Board)?;
+                                record.ok = true;
+                            }
+                            Ok(BootstrapOutcome::Fact(fact)) => {
+                                board
+                                    .add_fact(
+                                        fact.description,
+                                        fact.evidence,
+                                        vec!["f1".into()],
+                                        &config.worker_name,
+                                    )
+                                    .map_err(OrchestrationError::Board)?;
+                                record.ok = true;
+                            }
+                            Ok(BootstrapOutcome::Noop) => record.ok = true,
+                            Err(err) => record.error = Some(format!("parse error: {err}")),
+                        }
+                    }
+                }
+                tasks.push(record);
+            }
+            Choice::Reason => {
+                let kind = TaskKind::Reason;
+                let prompt = prompts::reason_prompt(board, config.max_intents_per_reason);
+                let (result, elapsed_ms) =
+                    call_executor(executor, &board.project_id, kind, prompt).await;
+                let mut record = empty_record(kind, None, elapsed_ms);
+                match result {
+                    Err(err) => record.error = Some(err.to_string()),
+                    Ok(raw) => {
+                        record.raw_output = Some(raw.clone());
+                        match parse_reason(&raw) {
+                            Ok(ReasonOutcome::Complete(completion)) => {
+                                board
+                                    .complete(
+                                        completion.from,
+                                        completion.description,
+                                        &config.worker_name,
+                                    )
+                                    .map_err(OrchestrationError::Board)?;
+                                record.ok = true;
+                            }
+                            Ok(ReasonOutcome::Intents(drafts)) => {
+                                let mut added = 0usize;
+                                let mut rejected = Vec::new();
+                                for draft in drafts {
+                                    if added >= config.max_intents_per_reason {
+                                        break;
+                                    }
+                                    match board.add_intent(
+                                        draft.from,
+                                        draft.description,
+                                        &config.worker_name,
+                                    ) {
+                                        Ok(_) => added += 1,
+                                        Err(err) if err.contains("duplicate") => {}
+                                        Err(err) => rejected.push(err),
+                                    }
+                                }
+                                if !rejected.is_empty() {
+                                    record.error =
+                                        Some(format!("rejected intents: {}", rejected.join("; ")));
+                                }
+                                record.ok = true;
+                            }
+                            Ok(ReasonOutcome::Noop) => record.ok = true,
+                            Err(err) => record.error = Some(format!("parse error: {err}")),
+                        }
+                    }
+                }
+                tasks.push(record);
+                // Mark the post-mutation revision as reasoned so newly added intents are
+                // explored before reasoning runs again.
+                last_reason_revision = Some(board.revision);
+            }
+            Choice::Explore(intent_id) => {
+                let kind = TaskKind::Explore;
+                let claimed = board
+                    .claim_intent(
+                        &intent_id,
+                        &config.worker_name,
+                        now_unix_ms(),
+                        config.intent_lease_ms,
+                    )
+                    .map_err(OrchestrationError::Board)?;
+                let prompt = prompts::explore_prompt(
+                    board,
+                    &claimed.id,
+                    &claimed.from,
+                    &claimed.description,
+                );
+                let (result, elapsed_ms) =
+                    call_executor(executor, &board.project_id, kind, prompt).await;
+                let mut record = empty_record(kind, Some(intent_id.clone()), elapsed_ms);
+                match result {
+                    Err(err) => {
+                        record.error = Some(err.to_string());
+                        board
+                            .abandon_intent(
+                                &intent_id,
+                                &config.worker_name,
+                                &format!("worker error: {err}"),
+                            )
+                            .map_err(OrchestrationError::Board)?;
+                    }
+                    Ok(raw) => {
+                        record.raw_output = Some(raw.clone());
+                        match parse_explore(&raw) {
+                            Ok(ExploreOutcome::Fact(fact)) => {
+                                board
+                                    .conclude_intent(
+                                        &intent_id,
+                                        &config.worker_name,
+                                        fact.description,
+                                        fact.evidence,
+                                    )
+                                    .map_err(OrchestrationError::Board)?;
+                                record.ok = true;
+                            }
+                            Ok(ExploreOutcome::Abandon { reason }) => {
+                                board
+                                    .abandon_intent(&intent_id, &config.worker_name, &reason)
+                                    .map_err(OrchestrationError::Board)?;
+                                record.ok = true;
+                            }
+                            Err(err) => {
+                                record.error = Some(format!("parse error: {err}"));
+                                board
+                                    .abandon_intent(
+                                        &intent_id,
+                                        &config.worker_name,
+                                        &format!("unparseable worker output: {err}"),
+                                    )
+                                    .map_err(OrchestrationError::Board)?;
+                            }
+                        }
+                    }
+                }
+                tasks.push(record);
+            }
+        }
+    }
+
+    Ok(RunReport {
+        board: board.clone(),
+        tasks,
+        stop_reason,
+        elapsed_ms: u64::try_from(run_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    })
+}

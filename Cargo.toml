@@ -9,6 +9,7 @@ members = [
     "crates/context",
     "crates/tools/local",
     "crates/policy",
+    "crates/orch/blackboard",
     "crates/runner/react",
     "crates/web",
     "crates/app",
@@ -29,6 +30,7 @@ harness-model-openai = { path = "crates/model/openai" }
 harness-context = { path = "crates/context" }
 harness-tools-local = { path = "crates/tools/local" }
 harness-policy = { path = "crates/policy" }
+harness-orch-blackboard = { path = "crates/orch/blackboard" }
 harness-runner-react = { path = "crates/runner/react" }
 harness-web = { path = "crates/web" }
 

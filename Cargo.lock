@@ -32,6 +32,7 @@ dependencies = [
  "harness-context",
  "harness-kernel",
  "harness-model-openai",
+ "harness-orch-blackboard",
  "harness-policy",
  "harness-protocol",
  "harness-runner-react",
@@ -372,6 +373,20 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "toml",
+ "tracing",
+]
+
+[[package]]
+name = "harness-orch-blackboard"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
  "tracing",
 ]
 
