@@ -43,18 +43,33 @@ overlay="/tmp/ai-harness-overlay.toml"
   echo
   echo '[plugins."tools.local"]'
   echo 'workspace_root = "/workspace"'
-  echo 'artifacts_dir = ".harness/artifacts"'
+  echo 'artifacts_dir = "/var/lib/ai-harness/artifacts"'
   echo
   echo '[plugins."policy.default"]'
   echo 'rules_file = "/app/policy.tsecbench.toml"'
+  echo
+  echo '[plugins."storage.jsonl"]'
+  echo 'data_dir = "/var/lib/ai-harness/sessions"'
+  echo
+  echo '[plugins."storage.sqlite"]'
+  echo 'db_path = "/var/lib/ai-harness/state.db"'
   echo
   echo '[plugins."web.console"]'
   echo 'enabled = false'
 } > "$overlay"
 
+mkdir -p /var/lib/ai-harness
+
 if [ "${AI_HARNESS_ENTRYPOINT_SHELL:-0}" = "1" ]; then
   exec /bin/sh
 fi
+
+# Keep harness state (sessions, board snapshots, tool artifacts) outside the agent's
+# /workspace so the model never sees harness logs or its own transcript files.
+case " $* " in
+  *" --state-dir "*) ;;
+  *) set -- "$@" --state-dir /var/lib/ai-harness/tsecbench ;;
+esac
 
 exec ai-harness tsecbench \
   -p /app/profiles/base.toml \

@@ -50,6 +50,7 @@ fn config() -> DispatcherConfig {
         max_iterations: 16,
         max_intents_per_reason: 3,
         time_budget_secs: None,
+        task_time_budget_secs: None,
         intent_lease_ms: 60_000,
         worker_name: "test-worker".into(),
     }

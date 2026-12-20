@@ -50,6 +50,8 @@ pub struct TsecBenchConfig {
     pub challenge_time_budget_secs: Option<u64>,
     /// Overall wall-clock budget across challenges.
     pub overall_time_budget_secs: Option<u64>,
+    /// Optional cap for one dispatched worker task (e.g. one bootstrap attempt).
+    pub task_time_budget_secs: Option<u64>,
     /// Lease duration for a claimed intent.
     pub intent_lease_ms: u64,
 }
@@ -64,6 +66,7 @@ impl Default for TsecBenchConfig {
             max_intents_per_reason: 3,
             challenge_time_budget_secs: None,
             overall_time_budget_secs: None,
+            task_time_budget_secs: None,
             intent_lease_ms: 5 * 60 * 1000,
         }
     }
@@ -350,6 +353,7 @@ impl TsecBenchDriver {
             max_iterations: self.config.max_iterations,
             max_intents_per_reason: self.config.max_intents_per_reason,
             time_budget_secs: self.config.challenge_time_budget_secs,
+            task_time_budget_secs: self.config.task_time_budget_secs,
             intent_lease_ms: self.config.intent_lease_ms,
             worker_name: self.config.worker_name.clone(),
         };

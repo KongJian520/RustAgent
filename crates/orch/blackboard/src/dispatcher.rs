@@ -5,7 +5,7 @@
 //! entirely from graph state: bootstrap while the graph is untouched, reason whenever the
 //! graph changed since the last reasoning pass, otherwise claim and explore an open intent.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use harness_kernel::BoxFuture;
 use harness_protocol::{Board, ProtocolError, TaskKind, now_unix_ms};
@@ -37,6 +37,8 @@ pub struct TaskRequest {
     pub kind: TaskKind,
     /// Fully rendered task prompt including the board snapshot.
     pub prompt: String,
+    /// Optional wall-clock limit for this task; executors should cancel and clean up.
+    pub timeout: Option<Duration>,
 }
 
 /// Executes one worker task and returns its final textual answer (expected to be JSON).
@@ -56,6 +58,8 @@ pub struct DispatcherConfig {
     pub max_intents_per_reason: usize,
     /// Optional wall-clock budget for the whole run.
     pub time_budget_secs: Option<u64>,
+    /// Optional cap for a single dispatched task (also bounded by the remaining run budget).
+    pub task_time_budget_secs: Option<u64>,
     /// Lease duration for a claimed intent.
     pub intent_lease_ms: u64,
     /// Worker label recorded on claims, facts and completions.
@@ -69,6 +73,7 @@ impl Default for DispatcherConfig {
             max_iterations: 64,
             max_intents_per_reason: 3,
             time_budget_secs: None,
+            task_time_budget_secs: None,
             intent_lease_ms: 5 * 60 * 1000,
             worker_name: "blackboard-worker".into(),
         }
@@ -128,20 +133,54 @@ enum Choice {
     Explore(String),
 }
 
+fn dispatch_timeout(config: &DispatcherConfig, run_started: Instant) -> Option<Duration> {
+    let remaining = config
+        .time_budget_secs
+        .map(|budget| Duration::from_secs(budget).saturating_sub(run_started.elapsed()));
+    match (remaining, config.task_time_budget_secs) {
+        (Some(rem), Some(task)) => Some(rem.min(Duration::from_secs(task))),
+        (Some(rem), None) => Some(rem),
+        (None, Some(task)) => Some(Duration::from_secs(task)),
+        (None, None) => None,
+    }
+}
+
 async fn call_executor<E: TaskExecutor + ?Sized>(
     executor: &E,
     project_id: &str,
     kind: TaskKind,
     prompt: String,
+    timeout: Option<Duration>,
 ) -> (Result<String, ProtocolError>, u64) {
     let started = Instant::now();
-    let result = executor
-        .execute(TaskRequest {
-            project_id: project_id.to_owned(),
-            kind,
-            prompt,
-        })
-        .await;
+    let request = TaskRequest {
+        project_id: project_id.to_owned(),
+        kind,
+        prompt,
+        timeout,
+    };
+    let result = if let Some(limit) = timeout {
+        // Safety net: give the executor a grace period past its own deadline. Executors
+        // that honor `request.timeout` cancel and clean up themselves before this fires.
+        match tokio::time::timeout(
+            limit.saturating_add(Duration::from_secs(5)),
+            executor.execute(request),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(ProtocolError::Tool {
+                tool: "blackboard-dispatcher".into(),
+                call_id: None,
+                message: format!(
+                    "task exceeded its {:.1}s timeout (executor did not return)",
+                    limit.as_secs_f64()
+                ),
+            }),
+        }
+    } else {
+        executor.execute(request).await
+    };
     #[expect(
         clippy::cast_possible_truncation,
         reason = "durations in tests and single turns are far below u64::MAX milliseconds"
@@ -225,8 +264,14 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                 bootstrap_attempted = true;
                 let kind = TaskKind::Bootstrap;
                 let prompt = prompts::bootstrap_prompt(board);
-                let (result, elapsed_ms) =
-                    call_executor(executor, &board.project_id, kind, prompt).await;
+                let (result, elapsed_ms) = call_executor(
+                    executor,
+                    &board.project_id,
+                    kind,
+                    prompt,
+                    dispatch_timeout(config, run_started),
+                )
+                .await;
                 let mut record = empty_record(kind, None, elapsed_ms);
                 match result {
                     Err(err) => record.error = Some(err.to_string()),
@@ -264,8 +309,14 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             Choice::Reason => {
                 let kind = TaskKind::Reason;
                 let prompt = prompts::reason_prompt(board, config.max_intents_per_reason);
-                let (result, elapsed_ms) =
-                    call_executor(executor, &board.project_id, kind, prompt).await;
+                let (result, elapsed_ms) = call_executor(
+                    executor,
+                    &board.project_id,
+                    kind,
+                    prompt,
+                    dispatch_timeout(config, run_started),
+                )
+                .await;
                 let mut record = empty_record(kind, None, elapsed_ms);
                 match result {
                     Err(err) => record.error = Some(err.to_string()),
@@ -331,8 +382,14 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                     &claimed.from,
                     &claimed.description,
                 );
-                let (result, elapsed_ms) =
-                    call_executor(executor, &board.project_id, kind, prompt).await;
+                let (result, elapsed_ms) = call_executor(
+                    executor,
+                    &board.project_id,
+                    kind,
+                    prompt,
+                    dispatch_timeout(config, run_started),
+                )
+                .await;
                 let mut record = empty_record(kind, Some(intent_id.clone()), elapsed_ms);
                 match result {
                     Err(err) => {

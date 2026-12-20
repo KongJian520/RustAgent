@@ -69,6 +69,7 @@ struct TsecCliOptions {
     challenges: Vec<String>,
     limit: Option<usize>,
     challenge_time_budget_secs: Option<u64>,
+    task_time_budget_secs: Option<u64>,
     overall_time_budget_secs: Option<u64>,
     max_iterations: Option<usize>,
     no_bootstrap: bool,
@@ -106,6 +107,13 @@ fn parse_tsec_args(args: impl Iterator<Item = String>) -> Result<TsecCliOptions>
                     next_value(&mut args, &arg)?
                         .parse()
                         .context("--challenge-time-budget expects seconds")?,
+                );
+            }
+            "--task-time-budget" => {
+                opts.task_time_budget_secs = Some(
+                    next_value(&mut args, &arg)?
+                        .parse()
+                        .context("--task-time-budget expects seconds")?,
                 );
             }
             "--overall-time-budget" => {
@@ -254,6 +262,7 @@ async fn run_tsecbench(args: Vec<String>) -> Result<()> {
         bootstrap_enabled: !opts.no_bootstrap,
         max_iterations: opts.max_iterations.unwrap_or(40),
         challenge_time_budget_secs: opts.challenge_time_budget_secs,
+        task_time_budget_secs: opts.task_time_budget_secs,
         overall_time_budget_secs: opts.overall_time_budget_secs,
         ..TsecBenchConfig::default()
     };

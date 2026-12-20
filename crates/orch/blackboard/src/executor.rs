@@ -1,15 +1,43 @@
 //! [`TaskExecutor`] adapter that runs each blackboard task through an [`AgentRunner`] in a
 //! fresh child scope with its own session (so worker transcripts never leak into each other).
+//!
+//! When a task hits its wall-clock limit the worker scope is cancelled, then a short
+//! *conclude phase* runs in the same session with tools blocked, asking the worker to return
+//! the JSON contract from evidence it already gathered. This salvages findings that would
+//! otherwise be lost with the worker's transcript.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-use harness_kernel::{BoxFuture, Scope};
+use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, fn_interceptor};
 use harness_protocol::{
-    AgentContext, AgentId, AgentRunner, ProtocolError, SessionId, TurnId, TurnInput, TurnOutcome,
+    AgentContext, AgentId, AgentRunner, BeforeToolHook, ProtocolError, SessionId, TaskKind,
+    ToolOutput, TurnId, TurnInput, TurnOutcome,
 };
 
 use crate::dispatcher::{TaskExecutor, TaskRequest};
+
+const CONCLUDE_TIMEOUT: Duration = Duration::from_secs(45);
+
+const CONCLUDE_PROMPT: &str = "You have reached the time limit for this task and must stop doing further work.\n\
+Do NOT call any tools; tool use is disabled for this phase.\n\
+Your conversation so far is preserved above. Re-read the task instructions and the output \
+contract of your original task. Based only on evidence you already gathered, return immediately \
+with the single required raw JSON object for that contract (for example a confirmed fact, a \
+completion claim, new intents, or the contract's no-op/abandon form if nothing was confirmed). \
+Do not include commentary or markdown fences.";
+
+fn timed_out(limit: Duration) -> ProtocolError {
+    ProtocolError::Tool {
+        tool: "blackboard-dispatcher".into(),
+        call_id: None,
+        message: format!(
+            "worker task timed out after {:.1}s and was cancelled",
+            limit.as_secs_f64()
+        ),
+    }
+}
 
 /// Executes tasks with the kernel's configured [`AgentRunner`] (typically `runner.react`).
 #[derive(Clone)]
@@ -35,6 +63,66 @@ impl RunnerTaskExecutor {
     pub fn with_role(mut self, role: impl Into<String>) -> Self {
         self.role = role.into();
         self
+    }
+
+    /// Runs a short same-session turn with tools blocked to force a JSON conclusion.
+    async fn conclude_after_timeout(
+        &self,
+        session_id: SessionId,
+        agent_id: AgentId,
+        kind: TaskKind,
+        limit: Duration,
+    ) -> Result<String, ProtocolError> {
+        let scope = self
+            .scope
+            .fork(format!("blackboard:conclude:{kind}"))
+            .map_err(ProtocolError::from)?;
+        let deny_tools = fn_interceptor::<BeforeToolHook, _>(|_invocation| {
+            Box::pin(async {
+                Ok(InterceptOutcome::ShortCircuit(ToolOutput::denied(
+                    "Tool use is disabled during the conclude phase. Return the required JSON \
+                     object now based on evidence already gathered.",
+                )))
+            })
+        });
+        if let Err(err) = scope.intercept::<BeforeToolHook>(Priority::HIGH, Arc::new(deny_tools)) {
+            scope.dispose().await;
+            return Err(ProtocolError::from(err));
+        }
+
+        let context = AgentContext {
+            session_id,
+            agent_id,
+            role: self.role.clone(),
+            scope: scope.clone(),
+        };
+        let input = TurnInput {
+            turn_id: TurnId::new(),
+            prompt: CONCLUDE_PROMPT.to_owned(),
+            metadata: BTreeMap::new(),
+        };
+        let result =
+            tokio::time::timeout(CONCLUDE_TIMEOUT, self.runner.run_turn(&context, input)).await;
+        scope.cancel_token().cancel();
+        scope.dispose().await;
+
+        match result {
+            Ok(Ok(TurnOutcome::Completed(summary)))
+            | Ok(Ok(TurnOutcome::MaxStepsReached { partial: summary })) => {
+                if summary.final_text.trim().is_empty() {
+                    Err(timed_out(limit))
+                } else {
+                    Ok(summary.final_text)
+                }
+            }
+            Ok(Ok(TurnOutcome::Cancelled { .. })) | Err(_) => Err(timed_out(limit)),
+            Ok(Err(err)) => Err(err),
+            Ok(Ok(other)) => Err(ProtocolError::Tool {
+                tool: "blackboard-dispatcher".into(),
+                call_id: None,
+                message: format!("unexpected conclude outcome: {other:?}"),
+            }),
+        }
     }
 }
 
@@ -65,7 +153,50 @@ impl TaskExecutor for RunnerTaskExecutor {
                 prompt: request.prompt,
                 metadata,
             };
-            let outcome = self.runner.run_turn(&context, turn).await;
+            let outcome = if let Some(limit) = request.timeout {
+                match tokio::time::timeout(limit, self.runner.run_turn(&context, turn)).await {
+                    Ok(outcome) => outcome,
+                    Err(_) => {
+                        // Stop model/tool work started inside this worker scope and clean it up.
+                        worker_scope.cancel_token().cancel();
+                        worker_scope.dispose().await;
+                        tracing::warn!(
+                            task_kind = %request.kind,
+                            "worker task hit its time limit; attempting same-session conclude phase"
+                        );
+                        // Same session_id => the runner reloads the full prior transcript from
+                        // the JSONL event log, while this fresh scope blocks all tool calls.
+                        return match self
+                            .conclude_after_timeout(
+                                context.session_id,
+                                context.agent_id,
+                                request.kind,
+                                limit,
+                            )
+                            .await
+                        {
+                            Ok(summary) => {
+                                tracing::info!(
+                                    task_kind = %request.kind,
+                                    chars = summary.len(),
+                                    "conclude phase returned a result"
+                                );
+                                Ok(summary)
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    task_kind = %request.kind,
+                                    error = %err,
+                                    "conclude phase failed"
+                                );
+                                Err(err)
+                            }
+                        };
+                    }
+                }
+            } else {
+                self.runner.run_turn(&context, turn).await
+            };
             worker_scope.dispose().await;
             match outcome? {
                 TurnOutcome::Completed(summary)

@@ -8,7 +8,13 @@ WORKDIR /src
 # and correct: copy the workspace and build the single binary in release mode.
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --locked -p ai-harness --bin ai-harness
+# BuildKit caches keep repeated rebuilds fast (target dir lives in the cache mount and the
+# final binary is copied out into this layer so it survives into the runtime stage).
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p ai-harness --bin ai-harness \
+    && cp /src/target/release/ai-harness /usr/local/bin/ai-harness
 
 # ---------- runtime stage ----------
 FROM debian:bookworm-slim
@@ -60,7 +66,7 @@ RUN pip3 install --no-cache-dir --break-system-packages \
         pwntools
 
 WORKDIR /app
-COPY --from=build /src/target/release/ai-harness /usr/local/bin/ai-harness
+COPY --from=build /usr/local/bin/ai-harness /usr/local/bin/ai-harness
 COPY profiles /app/profiles
 COPY policy.toml policy.tsecbench.toml /app/
 COPY deploy/tsecbench/entrypoint.sh /usr/local/bin/entrypoint.sh

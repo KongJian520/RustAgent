@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use harness_kernel::{
     BoxFuture, Kernel, KernelError, Plugin, PluginCatalog, PluginId, PluginManifest, ReloadMode,
@@ -27,12 +27,14 @@ struct BoardModelState {
 
 struct BoardModel {
     state: Mutex<BoardModelState>,
+    hang_bootstrap: AtomicBool,
 }
 
 impl BoardModel {
     fn new() -> Self {
         Self {
             state: Mutex::new(BoardModelState::default()),
+            hang_bootstrap: AtomicBool::new(false),
         }
     }
 }
@@ -112,6 +114,31 @@ impl ModelProvider for BoardModel {
                 .messages
                 .last()
                 .is_some_and(|message| message.role == MessageRole::Tool);
+            let is_conclude_phase = request
+                .messages
+                .iter()
+                .rev()
+                .find(|message| message.role == MessageRole::User)
+                .is_some_and(|message| {
+                    message
+                        .content
+                        .contains("You have reached the time limit for this task")
+                });
+            if matches!(kind, Some(TaskKind::Bootstrap))
+                && !last_is_tool
+                && !is_conclude_phase
+                && self.hang_bootstrap.load(Ordering::SeqCst)
+            {
+                // Simulate a model stream that never completes so the task timeout can fire.
+                let (tx, rx) = tokio::sync::mpsc::channel::<Result<ModelDelta, ProtocolError>>(1);
+                tokio::spawn(async move {
+                    let _tx = tx;
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                });
+                let stream: ModelEventStream =
+                    Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx));
+                return Ok(stream);
+            }
 
             let stream = match (kind, last_is_tool) {
                 (Some(TaskKind::Bootstrap), false) => tool_call_stream(
@@ -312,6 +339,7 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         max_iterations: 12,
         max_intents_per_reason: 3,
         time_budget_secs: Some(60),
+        task_time_budget_secs: None,
         intent_lease_ms: 30_000,
         worker_name: "e2e-worker".into(),
     };
@@ -384,4 +412,58 @@ async fn board_hints_are_rendered_into_reason_prompts() {
     assert!(prompt.contains("[h1]"));
     assert!(prompt.contains("up to 3 high-value"));
     let _ = ChatMessage::assistant("noop");
+}
+
+#[tokio::test]
+async fn runner_task_executor_cancels_and_cleans_up_a_hung_worker() {
+    use harness_orch_blackboard::{TaskExecutor, TaskRequest};
+
+    let env = TempEnv::new();
+    let model = std::sync::Arc::new(BoardModel::new());
+    model.hang_bootstrap.store(true, Ordering::SeqCst);
+    let kernel = boot_board_kernel(&env, model).await;
+    let root = kernel.root_scope();
+    let runner = root.require::<dyn AgentRunner>().expect("runner");
+    let executor = RunnerTaskExecutor::new(root.clone(), runner);
+
+    let started = std::time::Instant::now();
+    let result = executor
+        .execute(TaskRequest {
+            project_id: "timeout-project".into(),
+            kind: TaskKind::Bootstrap,
+            prompt: "# Task: BOOTSTRAP\nplease hang".into(),
+            timeout: Some(std::time::Duration::from_millis(400)),
+        })
+        .await;
+    let elapsed = started.elapsed();
+
+    // The hung turn is cancelled, then a same-session conclude turn (tools blocked) runs
+    // and returns its JSON result. With this scripted model an unknown prompt yields "{}".
+    let salvaged = result.expect("conclude phase should salvage a JSON result");
+    assert!(
+        salvaged.contains("\"fact\"") && salvaged.contains("\"description\""),
+        "unexpected salvaged result: {salvaged}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "timeout took too long: {elapsed:?}"
+    );
+
+    // The same session transcript must contain the conclude prompt appended after the
+    // original (hung) task prompt, proving history was preserved across scopes.
+    let mut saw_conclude_prompt = false;
+    for entry in std::fs::read_dir(env.root.join("sessions")).expect("sessions dir") {
+        let path = entry.expect("entry").path();
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if text.contains("You have reached the time limit for this task") {
+                saw_conclude_prompt = true;
+            }
+        }
+    }
+    assert!(
+        saw_conclude_prompt,
+        "conclude prompt was not recorded in the session"
+    );
+
+    kernel.shutdown(ReloadMode::Immediate).await;
 }
