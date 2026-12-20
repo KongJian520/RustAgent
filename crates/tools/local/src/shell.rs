@@ -1,6 +1,7 @@
 //! `shell_exec`: run a shell command inside the workspace with timeout, cancellation,
 //! output capture, and artifact spilling.
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -8,8 +9,8 @@ use std::time::Duration;
 
 use harness_kernel::BoxFuture;
 use harness_protocol::{
-    ConcurrencyClass, ProtocolError, Tool, ToolExecContext, ToolInvocation, ToolMutability,
-    ToolOutput, ToolSpec, ToolStatus,
+    ConcurrencyClass, ProtocolError, Tool, ToolCallId, ToolExecContext, ToolInvocation,
+    ToolMutability, ToolOutput, ToolSpec, ToolStatus,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -27,6 +28,103 @@ impl ShellExecTool {
     #[must_use]
     pub fn new(settings: Arc<ToolSettings>) -> Self {
         Self { settings }
+    }
+
+    async fn run_command(
+        &self,
+        args: &ShellArgs,
+        cwd: &Path,
+        call_id: &ToolCallId,
+        ctx: &ToolExecContext,
+    ) -> Result<ToolOutput, ProtocolError> {
+        let requested = Duration::from_secs(
+            args.timeout_secs
+                .unwrap_or_else(|| self.settings.default_timeout.as_secs().max(1)),
+        );
+        let timeout = requested
+            .min(self.settings.max_timeout)
+            .max(Duration::from_secs(1));
+
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg(&args.command)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        {
+            command.process_group(0);
+        }
+
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                return Ok(ToolOutput::error(format!("failed to spawn shell: {err}")));
+            }
+        };
+        let pid = child.id();
+        let wait = child.wait_with_output();
+        tokio::pin!(wait);
+
+        let outcome = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => {
+                kill_process_group(pid);
+                return Err(ProtocolError::Cancelled);
+            }
+            res = tokio::time::timeout(timeout, wait.as_mut()) => res,
+        };
+
+        match outcome {
+            Err(_elapsed) => {
+                kill_process_group(pid);
+                Ok(ToolOutput::error(format!(
+                    "command timed out after {}s and was killed\ncommand: {}",
+                    timeout.as_secs(),
+                    args.command
+                )))
+            }
+            Ok(Err(err)) => Ok(ToolOutput::error(format!(
+                "failed to execute command: {err}"
+            ))),
+            Ok(Ok(output)) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let exit = output
+                    .status
+                    .code()
+                    .map_or_else(|| "signal".to_owned(), |code| code.to_string());
+                let mut text = format!("exit_code: {exit}\nstdout:\n{stdout}");
+                if !stdout.is_empty() && !stdout.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str("stderr:\n");
+                text.push_str(&stderr);
+                if !stderr.is_empty() && !stderr.ends_with('\n') {
+                    text.push('\n');
+                }
+                let status = if output.status.success() {
+                    ToolStatus::Success
+                } else {
+                    ToolStatus::Error
+                };
+                let mut final_output = self
+                    .settings
+                    .finalize("shell_exec", call_id, text, status)
+                    .await;
+                if let Some(artifact) = &final_output.artifact_path {
+                    let _ = writeln!(
+                        final_output.content,
+                        "\n[full output saved to {}]",
+                        artifact.display()
+                    );
+                }
+                Ok(final_output)
+            }
+        }
     }
 }
 
@@ -111,93 +209,7 @@ impl Tool for ShellExecTool {
                 )));
             }
 
-            let requested = Duration::from_secs(
-                args.timeout_secs
-                    .unwrap_or_else(|| self.settings.default_timeout.as_secs().max(1)),
-            );
-            let timeout = requested
-                .min(self.settings.max_timeout)
-                .max(Duration::from_secs(1));
-
-            let mut command = tokio::process::Command::new("sh");
-            command
-                .arg("-c")
-                .arg(&args.command)
-                .current_dir(&cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            #[cfg(unix)]
-            {
-                command.process_group(0);
-            }
-
-            let child = match command.spawn() {
-                Ok(child) => child,
-                Err(err) => {
-                    return Ok(ToolOutput::error(format!("failed to spawn shell: {err}")));
-                }
-            };
-            let pid = child.id();
-            let wait = child.wait_with_output();
-            tokio::pin!(wait);
-
-            let outcome = tokio::select! {
-                biased;
-                () = ctx.cancel.cancelled() => {
-                    kill_process_group(pid);
-                    return Err(ProtocolError::Cancelled);
-                }
-                res = tokio::time::timeout(timeout, wait.as_mut()) => res,
-            };
-
-            match outcome {
-                Err(_elapsed) => {
-                    kill_process_group(pid);
-                    Ok(ToolOutput::error(format!(
-                        "command timed out after {}s and was killed\ncommand: {}",
-                        timeout.as_secs(),
-                        args.command
-                    )))
-                }
-                Ok(Err(err)) => Ok(ToolOutput::error(format!(
-                    "failed to execute command: {err}"
-                ))),
-                Ok(Ok(output)) => {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let exit = output
-                        .status
-                        .code()
-                        .map_or_else(|| "signal".to_owned(), |code| code.to_string());
-                    let mut text = format!("exit_code: {exit}\nstdout:\n{stdout}");
-                    if !stdout.is_empty() && !stdout.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str("stderr:\n");
-                    text.push_str(&stderr);
-                    if !stderr.is_empty() && !stderr.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    let status = if output.status.success() {
-                        ToolStatus::Success
-                    } else {
-                        ToolStatus::Error
-                    };
-                    let mut final_output = self
-                        .settings
-                        .finalize("shell_exec", &call.call_id, text, status)
-                        .await;
-                    if let Some(artifact) = &final_output.artifact_path {
-                        final_output.content.push_str(&format!(
-                            "\n[full output saved to {}]\n",
-                            artifact.display()
-                        ));
-                    }
-                    Ok(final_output)
-                }
-            }
+            self.run_command(&args, &cwd, &call.call_id, &ctx).await
         })
     }
 }

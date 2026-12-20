@@ -1,6 +1,7 @@
 //! Meta-tools providing lazy discovery of the preinstalled security tool catalog:
 //! `tool_search` (browse), `tool_load` (activate a tool's schema) and `tool_unload`.
 
+use std::fmt::Write as _;
 use std::sync::Weak;
 
 use harness_kernel::BoxFuture;
@@ -111,13 +112,14 @@ impl Tool for ToolSearchTool {
                 args.query
             );
             for (spec, loaded) in &hits {
-                out.push_str(&format!(
-                    "- [{}] {} — {} (call `tool_load` with {{\"name\":\"{}\"}} to activate)\n",
+                let _ = writeln!(
+                    out,
+                    "- [{}] {} — {} (call `tool_load` with {{\"name\":\"{}\"}} to activate)",
                     if *loaded { "loaded" } else { "lazy" },
                     spec.name,
                     summarize(&spec.description, 220),
                     spec.name
-                ));
+                );
             }
             out.push_str("Loaded tools appear in your tool list on the next model step.");
             Ok(ToolOutput::ok(out))

@@ -78,14 +78,14 @@ struct TsecCliOptions {
     help: bool,
 }
 
+fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
+    args.next()
+        .with_context(|| format!("{flag} requires a value argument"))
+}
+
 fn parse_tsec_args(args: impl Iterator<Item = String>) -> Result<TsecCliOptions> {
     let mut opts = TsecCliOptions::default();
     let mut args = args.into_iter();
-
-    fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
-        args.next()
-            .with_context(|| format!("{flag} requires a value argument"))
-    }
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -294,8 +294,9 @@ async fn run_tsecbench(args: Vec<String>) -> Result<()> {
     let summary_path = save_summary(&state_dir, &summary).context("failed to save summary")?;
 
     println!(
-        "\nTSecBench run finished in {:.1}s — {} challenge(s) attempted",
-        summary.total_elapsed_ms as f64 / 1000.0,
+        "\nTSecBench run finished in {}.{:03}s — {} challenge(s) attempted",
+        summary.total_elapsed_ms / 1000,
+        summary.total_elapsed_ms % 1000,
         summary.outcomes.len()
     );
     for outcome in &summary.outcomes {

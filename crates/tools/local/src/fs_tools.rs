@@ -1,5 +1,6 @@
 //! Filesystem tools: read, write, edit, list, and regex search inside the workspace.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -158,17 +159,19 @@ impl Tool for FsReadTool {
             let mut out = format!("{} ({total} lines total)\n", args.path);
             for (offset, line) in lines[start_idx..end_idx].iter().enumerate() {
                 let number = start_idx + offset + 1;
-                out.push_str(&format!(
-                    "{number:>6}│{}\n",
+                let _ = writeln!(
+                    out,
+                    "{number:>6}│{}",
                     clip_chars(line, self.settings.max_line_chars)
-                ));
+                );
             }
             if end_idx < total {
-                out.push_str(&format!(
-                    "... ({} more lines; call fs_read with start_line={} to continue)\n",
+                let _ = writeln!(
+                    out,
+                    "... ({} more lines; call fs_read with start_line={} to continue)",
                     total - end_idx,
                     end_idx + 1
-                ));
+                );
             }
             Ok(self
                 .settings
@@ -490,13 +493,13 @@ impl Tool for FsListTool {
                     "f"
                 };
                 if *is_dir {
-                    out.push_str(&format!("{kind} {name}/\n"));
+                    let _ = writeln!(out, "{kind} {name}/");
                 } else {
-                    out.push_str(&format!("{kind} {name} ({size} bytes)\n"));
+                    let _ = writeln!(out, "{kind} {name} ({size} bytes)");
                 }
             }
             if total > limit {
-                out.push_str(&format!("... ({} more entries omitted)\n", total - limit));
+                let _ = writeln!(out, "... ({} more entries omitted)", total - limit);
             }
             Ok(self
                 .settings
@@ -542,7 +545,7 @@ struct SearchOutcome {
 }
 
 fn search_directory(
-    root: PathBuf,
+    root: &Path,
     start: PathBuf,
     regex: &regex::Regex,
     max_results: usize,
@@ -557,9 +560,8 @@ fn search_directory(
             hit_limit = true;
             break;
         }
-        let metadata = match std::fs::symlink_metadata(&current) {
-            Ok(meta) => meta,
-            Err(_) => continue,
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+            continue;
         };
         if metadata.is_dir() {
             let mut children: Vec<PathBuf> = match std::fs::read_dir(&current) {
@@ -581,16 +583,15 @@ fn search_directory(
         if !metadata.is_file() || metadata.len() > max_file_bytes {
             continue;
         }
-        let bytes = match std::fs::read(&current) {
-            Ok(bytes) => bytes,
-            Err(_) => continue,
+        let Ok(bytes) = std::fs::read(&current) else {
+            continue;
         };
         if bytes.contains(&0) {
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
         let display = current
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .unwrap_or(&current)
             .display()
             .to_string();
@@ -666,7 +667,7 @@ impl Tool for FsSearchTool {
             let root = ctx.workspace.root().to_path_buf();
             let max_file_bytes = self.settings.max_search_file_bytes;
             let outcome = match tokio::task::spawn_blocking(move || {
-                search_directory(root, resolved, &regex, max_results, max_file_bytes)
+                search_directory(&root, resolved, &regex, max_results, max_file_bytes)
             })
             .await
             {

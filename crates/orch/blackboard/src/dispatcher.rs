@@ -213,7 +213,6 @@ struct StatusSnapshot<'a> {
     updated_at_ms: i64,
 }
 
-#[expect(clippy::too_many_arguments, reason = "small internal status writer")]
 fn write_status(
     config: &DispatcherConfig,
     board: &Board,

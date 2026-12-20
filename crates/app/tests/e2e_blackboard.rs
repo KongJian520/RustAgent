@@ -1,5 +1,5 @@
 //! End-to-end test of the whole harness stack driving a blackboard project:
-//! scripted model -> dispatcher -> RunnerTaskExecutor -> ReactRunner -> tools/policy ->
+//! scripted model -> dispatcher -> `RunnerTaskExecutor` -> `ReactRunner` -> tools/policy ->
 //! facts on the board -> completion.
 
 use std::path::PathBuf;
@@ -12,8 +12,9 @@ use harness_kernel::{
 };
 use harness_orch_blackboard::{DispatcherConfig, RunnerTaskExecutor, StopReason, run};
 use harness_protocol::{
-    AgentRunner, Board, ChatMessage, ChatRequest, FinishReason, MessageRole, ModelDelta,
-    ModelEventStream, ModelProvider, ProtocolError, TaskKind, TokenUsage, ToolCallId, capability,
+    AgentRunner, BeforeToolHook, Board, ChatMessage, ChatRequest, FinishReason, MessageRole,
+    ModelDelta, ModelEventStream, ModelProvider, ProtocolError, TaskKind, TokenUsage, ToolCallId,
+    capability,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -55,7 +56,7 @@ fn task_kind_of(request: &ChatRequest) -> Option<TaskKind> {
     }
 }
 
-fn tool_call_stream(name: &str, arguments: serde_json::Value) -> ModelEventStream {
+fn tool_call_stream(name: &str, arguments: &serde_json::Value) -> ModelEventStream {
     let id = ToolCallId::new(format!(
         "call_{}",
         NEXT_CALL.fetch_add(1, Ordering::Relaxed)
@@ -95,11 +96,11 @@ fn text_stream(text: &str) -> ModelEventStream {
 }
 
 impl ModelProvider for BoardModel {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "board-scripted"
     }
 
-    fn default_model(&self) -> &str {
+    fn default_model(&self) -> &'static str {
         "board-scripted-model"
     }
 
@@ -143,7 +144,7 @@ impl ModelProvider for BoardModel {
             let stream = match (kind, last_is_tool) {
                 (Some(TaskKind::Bootstrap), false) => tool_call_stream(
                     "shell_exec",
-                    serde_json::json!({
+                    &serde_json::json!({
                         "command": "echo 'flag{demo-flag-42}' > flag.txt && cat flag.txt"
                     }),
                 ),
@@ -167,7 +168,7 @@ impl ModelProvider for BoardModel {
                     }
                 }
                 (Some(TaskKind::Explore), false) => {
-                    tool_call_stream("fs_read", serde_json::json!({"path": "flag.txt"}))
+                    tool_call_stream("fs_read", &serde_json::json!({"path": "flag.txt"}))
                 }
                 (Some(TaskKind::Explore), true) => {
                     let mut state = self.state.lock().expect("state");
@@ -443,7 +444,6 @@ async fn runner_task_executor_cancels_and_cleans_up_a_hung_worker() {
     // and returns its JSON result. With this scripted model an unknown prompt yields "{}".
     // The temporary tool-blocking interceptor must be unregistered when the conclude scope
     // is disposed; only the policy.default interceptor may remain on the shared chain.
-    use harness_protocol::BeforeToolHook;
     assert_eq!(
         root.interceptors().len::<BeforeToolHook>(),
         1,

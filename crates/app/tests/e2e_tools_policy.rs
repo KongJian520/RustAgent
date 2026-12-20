@@ -43,11 +43,11 @@ impl ScriptedModel {
 }
 
 impl ModelProvider for ScriptedModel {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "scripted"
     }
 
-    fn default_model(&self) -> &str {
+    fn default_model(&self) -> &'static str {
         "scripted-model"
     }
 
@@ -309,31 +309,32 @@ async fn scripted_model_executes_real_shell_tool_and_returns_observation() {
     let proof = std::fs::read_to_string(env.workspace.join("proof.txt")).expect("proof file");
     assert_eq!(proof.trim(), "hello-from-tool");
 
-    let captured = requests.lock().expect("requests lock");
-    assert_eq!(captured.len(), 2);
-    let tool_names: Vec<String> = captured[0].tools.iter().map(|t| t.name.clone()).collect();
-    for expected in [
-        "fs_read",
-        "fs_write",
-        "fs_edit",
-        "fs_list",
-        "fs_search",
-        "shell_exec",
-    ] {
-        assert!(
-            tool_names.iter().any(|name| name == expected),
-            "missing tool `{expected}` in {tool_names:?}"
-        );
+    {
+        let captured = requests.lock().expect("requests lock");
+        assert_eq!(captured.len(), 2);
+        let tool_names: Vec<String> = captured[0].tools.iter().map(|t| t.name.clone()).collect();
+        for expected in [
+            "fs_read",
+            "fs_write",
+            "fs_edit",
+            "fs_list",
+            "fs_search",
+            "shell_exec",
+        ] {
+            assert!(
+                tool_names.iter().any(|name| name == expected),
+                "missing tool `{expected}` in {tool_names:?}"
+            );
+        }
+        let tool_messages: Vec<&ChatMessage> = captured[1]
+            .messages
+            .iter()
+            .filter(|message| message.role == MessageRole::Tool)
+            .collect();
+        assert_eq!(tool_messages.len(), 1);
+        assert!(tool_messages[0].content.contains("hello-from-tool"));
+        assert!(tool_messages[0].content.contains("exit_code: 0"));
     }
-    let tool_messages: Vec<&ChatMessage> = captured[1]
-        .messages
-        .iter()
-        .filter(|message| message.role == MessageRole::Tool)
-        .collect();
-    assert_eq!(tool_messages.len(), 1);
-    assert!(tool_messages[0].content.contains("hello-from-tool"));
-    assert!(tool_messages[0].content.contains("exit_code: 0"));
-    drop(captured);
 
     let event_log = kernel
         .root_scope()
@@ -407,24 +408,25 @@ action = "allow"
     );
     assert!(!env.workspace.join("proof-of-pwn.txt").exists());
 
-    let captured = requests.lock().expect("requests lock");
-    let last_messages = &captured.last().expect("final request").messages;
-    let tool_messages: Vec<&ChatMessage> = last_messages
-        .iter()
-        .filter(|message| message.role == MessageRole::Tool)
-        .collect();
-    assert_eq!(tool_messages.len(), 3);
-    assert!(
-        tool_messages[0].content.contains("deny-destructive-shell")
-            && tool_messages[0].content.contains("denied"),
-        "expected policy denial, got: {}",
-        tool_messages[0].content
-    );
-    assert!(tool_messages[1].content.contains("safe-ok"));
-    assert!(tool_messages[1].content.contains("exit_code: 0"));
-    // Unmatched command hits default_action = ask -> denied because unattended.
-    assert!(tool_messages[2].content.contains("approval required"));
-    drop(captured);
+    {
+        let captured = requests.lock().expect("requests lock");
+        let last_messages = &captured.last().expect("final request").messages;
+        let tool_messages: Vec<&ChatMessage> = last_messages
+            .iter()
+            .filter(|message| message.role == MessageRole::Tool)
+            .collect();
+        assert_eq!(tool_messages.len(), 3);
+        assert!(
+            tool_messages[0].content.contains("deny-destructive-shell")
+                && tool_messages[0].content.contains("denied"),
+            "expected policy denial, got: {}",
+            tool_messages[0].content
+        );
+        assert!(tool_messages[1].content.contains("safe-ok"));
+        assert!(tool_messages[1].content.contains("exit_code: 0"));
+        // Unmatched command hits default_action = ask -> denied because unattended.
+        assert!(tool_messages[2].content.contains("approval required"));
+    }
 
     kernel.shutdown(ReloadMode::Immediate).await;
 }

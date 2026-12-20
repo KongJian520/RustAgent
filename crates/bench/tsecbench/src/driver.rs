@@ -1,4 +1,4 @@
-//! Drives a TSecBench run: list challenges, start containers, run a blackboard project per
+//! Drives a `TSecBench` run: list challenges, start containers, run a blackboard project per
 //! challenge through a [`TaskExecutor`], submit flags via the `submit_flag` tool, close and
 //! reconcile state, and persist board/report snapshots for later iteration analysis.
 
@@ -17,7 +17,7 @@ use thiserror::Error;
 use crate::client::{Challenge, StartResult, TSecBenchClient, TSecError};
 use crate::tool::{SUBMIT_FLAG_TOOL, SubmitFlagTool};
 
-/// Errors from the TSecBench driver.
+/// Errors from the `TSecBench` driver.
 #[derive(Debug, Error)]
 pub enum DriverError {
     /// Platform API failure.
@@ -123,7 +123,7 @@ struct SolveOk {
     board_path: PathBuf,
 }
 
-/// Sequential TSecBench local-mode driver over a blackboard executor.
+/// Sequential `TSecBench` local-mode driver over a blackboard executor.
 pub struct TsecBenchDriver {
     client: TSecBenchClient,
     executor: Arc<dyn TaskExecutor>,

@@ -1,4 +1,4 @@
-//! Mock TSecBench HTTP server plus client, tool and driver tests.
+//! Mock `TSecBench` HTTP server plus client, tool and driver tests.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -111,7 +111,7 @@ async fn start_challenge(
         ));
     }
     let addr = vec!["127.0.0.1:8080".to_owned()];
-    *state.container_addr.lock().expect("addr") = addr.clone();
+    state.container_addr.lock().expect("addr").clone_from(&addr);
     *state.container_status.lock().expect("status") = "available".into();
     Ok(Json(json!({"unique_code": CODE, "container_addr": addr})))
 }
@@ -439,7 +439,7 @@ async fn driver_lists_starts_solves_persists_closes_and_retries_transient_errors
     let saved: Value =
         serde_json::from_str(&std::fs::read_to_string(&board_path).expect("read saved board"))
             .expect("parse board json");
-    assert_eq!(saved["goal"].as_str().expect("goal").contains("flag"), true);
+    assert!(saved["goal"].as_str().expect("goal").contains("flag"));
     assert_eq!(saved["facts"].as_array().expect("facts").len(), 3);
     assert_eq!(saved["completion"]["from"], json!(["f2", "f3"]));
     assert!(state_dir.join("demo-01.report.json").exists());

@@ -1,4 +1,4 @@
-//! `submit_flag` tool: lets a worker submit a candidate flag to TSecBench and see the verdict.
+//! `submit_flag` tool: lets a worker submit a candidate flag to `TSecBench` and see the verdict.
 
 use harness_kernel::BoxFuture;
 use harness_protocol::{

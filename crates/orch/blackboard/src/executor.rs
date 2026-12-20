@@ -107,8 +107,9 @@ impl RunnerTaskExecutor {
         scope.dispose().await;
 
         match result {
-            Ok(Ok(TurnOutcome::Completed(summary)))
-            | Ok(Ok(TurnOutcome::MaxStepsReached { partial: summary })) => {
+            Ok(Ok(
+                TurnOutcome::Completed(summary) | TurnOutcome::MaxStepsReached { partial: summary },
+            )) => {
                 if summary.final_text.trim().is_empty() {
                     Err(timed_out(limit))
                 } else {
@@ -154,45 +155,46 @@ impl TaskExecutor for RunnerTaskExecutor {
                 metadata,
             };
             let outcome = if let Some(limit) = request.timeout {
-                match tokio::time::timeout(limit, self.runner.run_turn(&context, turn)).await {
-                    Ok(outcome) => outcome,
-                    Err(_) => {
-                        // Stop model/tool work started inside this worker scope and clean it up.
-                        worker_scope.cancel_token().cancel();
-                        worker_scope.dispose().await;
-                        tracing::warn!(
-                            task_kind = %request.kind,
-                            "worker task hit its time limit; attempting same-session conclude phase"
-                        );
-                        // Same session_id => the runner reloads the full prior transcript from
-                        // the JSONL event log, while this fresh scope blocks all tool calls.
-                        return match self
-                            .conclude_after_timeout(
-                                context.session_id,
-                                context.agent_id,
-                                request.kind,
-                                limit,
-                            )
-                            .await
-                        {
-                            Ok(summary) => {
-                                tracing::info!(
-                                    task_kind = %request.kind,
-                                    chars = summary.len(),
-                                    "conclude phase returned a result"
-                                );
-                                Ok(summary)
-                            }
-                            Err(err) => {
-                                tracing::warn!(
-                                    task_kind = %request.kind,
-                                    error = %err,
-                                    "conclude phase failed"
-                                );
-                                Err(err)
-                            }
-                        };
-                    }
+                if let Ok(outcome) =
+                    tokio::time::timeout(limit, self.runner.run_turn(&context, turn)).await
+                {
+                    outcome
+                } else {
+                    // Stop model/tool work started inside this worker scope and clean it up.
+                    worker_scope.cancel_token().cancel();
+                    worker_scope.dispose().await;
+                    tracing::warn!(
+                        task_kind = %request.kind,
+                        "worker task hit its time limit; attempting same-session conclude phase"
+                    );
+                    // Same session_id => the runner reloads the full prior transcript from
+                    // the JSONL event log, while this fresh scope blocks all tool calls.
+                    return match self
+                        .conclude_after_timeout(
+                            context.session_id,
+                            context.agent_id,
+                            request.kind,
+                            limit,
+                        )
+                        .await
+                    {
+                        Ok(summary) => {
+                            tracing::info!(
+                                task_kind = %request.kind,
+                                chars = summary.len(),
+                                "conclude phase returned a result"
+                            );
+                            Ok(summary)
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                task_kind = %request.kind,
+                                error = %err,
+                                "conclude phase failed"
+                            );
+                            Err(err)
+                        }
+                    };
                 }
             } else {
                 self.runner.run_turn(&context, turn).await

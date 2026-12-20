@@ -1,4 +1,4 @@
-//! TSecBench integration for the ai-harness blackboard harness:
+//! `TSecBench` integration for the ai-harness blackboard harness:
 //! an async challenge API client, a `submit_flag` tool, and a local-mode driver that runs
 //! one blackboard project per challenge and persists snapshots for iteration analysis.
 

@@ -1,4 +1,4 @@
-//! TSecBench challenge API client (`/openapi/v1/challenges/*`).
+//! `TSecBench` challenge API client (`/openapi/v1/challenges/*`).
 //!
 //! Authentication uses the `BENCHMARK_TOKEN` HTTP header; all endpoints are reached through
 //! `BENCHMARK_BASE_URL` (for local evaluation the target containers additionally require the
@@ -7,7 +7,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// Error returned by the TSecBench client.
+/// Error returned by the `TSecBench` client.
 #[derive(Debug, thiserror::Error)]
 pub enum TSecError {
     /// Transport-level request failure.
@@ -139,7 +139,7 @@ pub struct CloseResult {
     pub closed: bool,
 }
 
-/// Async client for the TSecBench challenge API.
+/// Async client for the `TSecBench` challenge API.
 #[derive(Clone)]
 pub struct TSecBenchClient {
     http: reqwest::Client,
@@ -165,7 +165,7 @@ struct ApiErrorBody {
 fn preview(text: &str) -> String {
     let mut clipped: String = text.chars().take(300).collect();
     if text.chars().count() > 300 {
-        clipped.push_str("…");
+        clipped.push('…');
     }
     clipped
 }

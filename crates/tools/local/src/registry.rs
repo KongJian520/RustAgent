@@ -268,17 +268,17 @@ impl ToolRegistry for FilteredRegistry {
     fn filtered(&self, filter: ToolFilter) -> Arc<dyn ToolRegistry> {
         let mut merged = self.filter.clone();
         merged.deny_names.extend(filter.deny_names);
-        if filter.allow_names.is_empty() {
-            merged.allow_names = self.filter.allow_names.clone();
-        } else if self.filter.allow_names.is_empty() {
-            merged.allow_names = filter.allow_names;
-        } else {
-            merged.allow_names = self
-                .filter
-                .allow_names
-                .intersection(&filter.allow_names)
-                .cloned()
-                .collect::<BTreeSet<_>>();
+        if !filter.allow_names.is_empty() {
+            if self.filter.allow_names.is_empty() {
+                merged.allow_names = filter.allow_names;
+            } else {
+                merged.allow_names = self
+                    .filter
+                    .allow_names
+                    .intersection(&filter.allow_names)
+                    .cloned()
+                    .collect::<BTreeSet<_>>();
+            }
         }
         if !filter.allow_mutability.is_empty() {
             if merged.allow_mutability.is_empty() {
@@ -367,7 +367,7 @@ mod tests {
         let hits = registry.search_catalog("sql injection", 5);
         assert_eq!(hits[0].0.name, "sqlmap_scan");
         assert!(!hits[0].1, "not loaded yet");
-        assert!(registry.search_catalog("*", 10).len() == 2);
+        assert_eq!(registry.search_catalog("*", 10).len(), 2);
 
         let spec = registry.load("sqlmap_scan").expect("load");
         assert_eq!(spec.name, "sqlmap_scan");
