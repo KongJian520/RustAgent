@@ -7,6 +7,7 @@ use std::time::Duration;
 use harness_context::ContextPlugin;
 use harness_kernel::{Kernel, KernelError, PluginCatalog, ProfileDocument, ReloadMode};
 use harness_model_openai::{DemoModelPlugin, OpenAiModelPlugin};
+use harness_orch_blackboard::BlackboardPlugin;
 use harness_policy::PolicyPlugin;
 use harness_runner_react::ReactRunnerPlugin;
 use harness_storage_jsonl::JsonlStoragePlugin;
@@ -30,6 +31,7 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
     catalog.register_fn(ContextPlugin::plugin_id(), || Box::new(ContextPlugin))?;
     catalog.register_fn(LocalToolsPlugin::plugin_id(), || Box::new(LocalToolsPlugin))?;
     catalog.register_fn(PolicyPlugin::plugin_id(), || Box::new(PolicyPlugin))?;
+    catalog.register_fn(BlackboardPlugin::plugin_id(), || Box::new(BlackboardPlugin))?;
     catalog.register_fn(OpenAiModelPlugin::plugin_id(), || {
         Box::new(OpenAiModelPlugin)
     })?;

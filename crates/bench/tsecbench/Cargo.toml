@@ -11,7 +11,6 @@ workspace = true
 
 [dependencies]
 harness-kernel = { workspace = true }
-harness-orch-blackboard = { workspace = true }
 harness-protocol = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
@@ -21,6 +20,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+harness-orch-blackboard = { workspace = true }
 axum = { workspace = true }
 harness-tools-local = { workspace = true }
 tokio-util = { workspace = true }

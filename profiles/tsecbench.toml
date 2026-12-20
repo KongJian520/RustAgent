@@ -10,6 +10,9 @@ max_inline_output_bytes = 16384
 default_timeout_secs = 120
 max_timeout_secs = 1800
 
+[plugins."orch.blackboard"]
+enabled = true
+
 [plugins."policy.default"]
 enabled = true
 rules_file = "policy.tsecbench.toml"

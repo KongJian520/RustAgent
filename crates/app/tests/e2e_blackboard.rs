@@ -216,11 +216,10 @@ struct TempEnv {
 
 impl TempEnv {
     fn new() -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("harness-board-e2e-{nanos}"));
+        static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("harness-board-e2e-{}-{seq}", std::process::id()));
         let workspace = root.join("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
         Self { root, workspace }

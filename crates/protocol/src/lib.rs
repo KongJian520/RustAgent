@@ -12,6 +12,7 @@ mod event;
 mod hooks;
 mod id;
 mod model;
+mod orchestration;
 mod policy;
 mod storage;
 mod tool;
@@ -47,6 +48,8 @@ pub mod capability {
     pub const TASK_BOARD: &str = "harness.agent.task_board";
     /// Interface key for [`crate::UiRegistry`].
     pub const UI_REGISTRY: &str = "harness.web.ui_registry";
+    /// Interface key for [`crate::Orchestrator`].
+    pub const ORCHESTRATOR: &str = "harness.orch.orchestrator";
 
     /// Helper building a default-slot [`CapabilityKey`] for a well-known interface constant.
     #[must_use]
@@ -81,6 +84,10 @@ pub use id::{AgentId, ApprovalId, EventId, SessionId, StepId, TaskId, ToolCallId
 pub use model::{
     ChatMessage, ChatRequest, FinishReason, MessageRole, ModelDelta, ModelEventStream,
     ModelProvider, ModelResponse, TokenUsage, ToolCallRequest,
+};
+pub use orchestration::{
+    DispatcherConfig, OrchestrationError, Orchestrator, RunReport, StopReason, TaskExecutor,
+    TaskRecord, TaskRequest, load_board, save_board,
 };
 pub use policy::{
     ApprovalDecision, ApprovalMemoryEntry, ApprovalRequest, ApprovalScope, PolicyContext,

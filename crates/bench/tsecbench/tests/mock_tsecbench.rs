@@ -13,10 +13,9 @@ use harness_bench_tsecbench::{
     save_summary,
 };
 use harness_kernel::BoxFuture;
-use harness_orch_blackboard::TaskExecutor;
-use harness_orch_blackboard::TaskRequest;
 use harness_protocol::{
-    AgentId, ConcurrencyClass, ProtocolError, SessionId, TaskKind, Tool, ToolCallId,
+    AgentId, Board, ConcurrencyClass, DispatcherConfig, OrchestrationError, Orchestrator,
+    ProtocolError, RunReport, SessionId, TaskExecutor, TaskKind, TaskRequest, Tool, ToolCallId,
     ToolExecContext, ToolInvocation, ToolMutability, ToolStatus, WorkspaceAccess,
 };
 use harness_tools_local::LocalWorkspace;
@@ -385,6 +384,26 @@ impl TaskExecutor for ScriptedExecutor {
     }
 }
 
+struct ScriptedOrchestrator {
+    executor: Arc<ScriptedExecutor>,
+}
+
+impl Orchestrator for ScriptedOrchestrator {
+    fn run<'a>(
+        &'a self,
+        board: &'a mut Board,
+        config: &'a DispatcherConfig,
+    ) -> BoxFuture<'a, Result<RunReport, OrchestrationError>> {
+        Box::pin(async move {
+            harness_orch_blackboard::run(self.executor.as_ref(), config, board).await
+        })
+    }
+}
+
+fn as_orchestrator(executor: Arc<ScriptedExecutor>) -> Arc<dyn Orchestrator> {
+    Arc::new(ScriptedOrchestrator { executor })
+}
+
 #[tokio::test]
 async fn driver_lists_starts_solves_persists_closes_and_retries_transient_errors() {
     let server = MockServer::start().await;
@@ -413,7 +432,7 @@ async fn driver_lists_starts_solves_persists_closes_and_retries_transient_errors
         max_iterations: 10,
         ..TsecBenchConfig::default()
     };
-    let driver = TsecBenchDriver::new(server.client(), executor, None, config);
+    let driver = TsecBenchDriver::new(server.client(), as_orchestrator(executor), None, config);
 
     let summary = driver.run(None, None).await.expect("driver run");
     assert_eq!(summary.outcomes.len(), 1);
@@ -423,7 +442,7 @@ async fn driver_lists_starts_solves_persists_closes_and_retries_transient_errors
     assert_eq!(outcome.tasks_run, 4);
     assert_eq!(
         outcome.stop_reason,
-        Some(harness_orch_blackboard::StopReason::Completed)
+        Some(harness_protocol::StopReason::Completed)
     );
     assert!(!outcome.solved, "scripted executor never submitted a flag");
     assert_eq!(outcome.correct_flag_count, 0);
@@ -473,11 +492,16 @@ async fn second_driver_run_resumes_saved_board_and_continues_open_intent() {
         max_iterations: 2,
         ..TsecBenchConfig::default()
     };
-    let first = TsecBenchDriver::new(server.client(), first_exec, None, first_cfg);
+    let first = TsecBenchDriver::new(
+        server.client(),
+        as_orchestrator(first_exec),
+        None,
+        first_cfg,
+    );
     let first_summary = first.run(None, None).await.expect("first run");
     assert_eq!(
         first_summary.outcomes[0].stop_reason,
-        Some(harness_orch_blackboard::StopReason::MaxIterations)
+        Some(harness_protocol::StopReason::MaxIterations)
     );
     let saved: Value = serde_json::from_str(
         &std::fs::read_to_string(state_dir.join("demo-01.board.json")).expect("first board"),
@@ -501,12 +525,17 @@ async fn second_driver_run_resumes_saved_board_and_continues_open_intent() {
         max_iterations: 5,
         ..TsecBenchConfig::default()
     };
-    let second = TsecBenchDriver::new(server.client(), second_exec, None, second_cfg);
+    let second = TsecBenchDriver::new(
+        server.client(),
+        as_orchestrator(second_exec),
+        None,
+        second_cfg,
+    );
     let second_summary = second.run(None, None).await.expect("second run");
     let outcome = &second_summary.outcomes[0];
     assert_eq!(
         outcome.stop_reason,
-        Some(harness_orch_blackboard::StopReason::Completed)
+        Some(harness_protocol::StopReason::Completed)
     );
     assert_eq!(
         outcome.tasks_run, 2,

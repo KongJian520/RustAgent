@@ -6,11 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use harness_orch_blackboard::{
-    DispatcherConfig, OrchestrationError, RunReport, StopReason, TaskExecutor, load_board, run,
-    save_board,
+use harness_protocol::{
+    Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport, StopReason, ToolRegistry,
+    load_board, now_unix_ms, save_board,
 };
-use harness_protocol::{Board, ToolRegistry, now_unix_ms};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -126,7 +125,7 @@ struct SolveOk {
 /// Sequential `TSecBench` local-mode driver over a blackboard executor.
 pub struct TsecBenchDriver {
     client: TSecBenchClient,
-    executor: Arc<dyn TaskExecutor>,
+    orchestrator: Arc<dyn Orchestrator>,
     registry: Option<Arc<dyn ToolRegistry>>,
     config: TsecBenchConfig,
 }
@@ -163,13 +162,13 @@ impl TsecBenchDriver {
     #[must_use]
     pub fn new(
         client: TSecBenchClient,
-        executor: Arc<dyn TaskExecutor>,
+        orchestrator: Arc<dyn Orchestrator>,
         registry: Option<Arc<dyn ToolRegistry>>,
         config: TsecBenchConfig,
     ) -> Self {
         Self {
             client,
-            executor,
+            orchestrator,
             registry,
             config,
         }
@@ -396,7 +395,10 @@ impl TsecBenchDriver {
             worker_name: self.config.worker_name.clone(),
             status_file: Some(self.config.state_dir.join("status.json")),
         };
-        let report = run(self.executor.as_ref(), &dispatcher_config, &mut board).await?;
+        let report = self
+            .orchestrator
+            .run(&mut board, &dispatcher_config)
+            .await?;
 
         std::fs::create_dir_all(&self.config.state_dir)?;
         save_board(&board_path, &report.board)?;

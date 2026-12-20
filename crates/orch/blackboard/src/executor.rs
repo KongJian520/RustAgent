@@ -16,7 +16,7 @@ use harness_protocol::{
     ToolOutput, TurnId, TurnInput, TurnOutcome,
 };
 
-use crate::dispatcher::{TaskExecutor, TaskRequest};
+use harness_protocol::{TaskExecutor, TaskRequest};
 
 const CONCLUDE_TIMEOUT: Duration = Duration::from_secs(45);
 

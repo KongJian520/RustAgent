@@ -1,0 +1,163 @@
+//! Orchestration service contracts shared by the blackboard orchestrator plugin and drivers.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use harness_kernel::BoxFuture;
+
+use crate::board::{Board, TaskKind};
+use crate::error::ProtocolError;
+
+/// Errors that abort an orchestration run.
+#[derive(Debug, thiserror::Error)]
+pub enum OrchestrationError {
+    /// Worker output violated a board invariant (e.g. cited a nonexistent fact).
+    #[error("board invariant: {0}")]
+    Board(String),
+    /// A protocol-level failure escaped from a plugin boundary.
+    #[error(transparent)]
+    Protocol(#[from] ProtocolError),
+}
+
+/// A request sent to a [`TaskExecutor`].
+#[derive(Debug, Clone)]
+pub struct TaskRequest {
+    /// Project identifier the task belongs to.
+    pub project_id: String,
+    /// Kind of task to perform.
+    pub kind: TaskKind,
+    /// Fully rendered task prompt including the board snapshot.
+    pub prompt: String,
+    /// Optional wall-clock limit for this task; executors should cancel and clean up.
+    pub timeout: Option<Duration>,
+}
+
+/// Executes one worker task and returns its final textual answer (expected to be JSON).
+pub trait TaskExecutor: Send + Sync + 'static {
+    /// Runs `request` to completion and returns the worker's final message.
+    fn execute(&self, request: TaskRequest) -> BoxFuture<'_, Result<String, ProtocolError>>;
+}
+
+/// Tunables for a blackboard dispatcher run.
+#[derive(Debug, Clone)]
+pub struct DispatcherConfig {
+    /// Whether to try an initial direct solve before the first reason pass.
+    pub bootstrap_enabled: bool,
+    /// Hard cap on dispatched tasks per run.
+    pub max_iterations: usize,
+    /// Maximum number of intents accepted from one reason task.
+    pub max_intents_per_reason: usize,
+    /// Optional wall-clock budget for the whole run.
+    pub time_budget_secs: Option<u64>,
+    /// Optional cap for a single dispatched task (bounded by the remaining run budget).
+    pub task_time_budget_secs: Option<u64>,
+    /// Maximum number of open intents explored concurrently in one batch (default 1).
+    pub max_parallel_explores: usize,
+    /// Lease duration for a claimed intent.
+    pub intent_lease_ms: u64,
+    /// Worker label recorded on claims, facts and completions.
+    pub worker_name: String,
+    /// Optional path where a live JSON status snapshot is rewritten at task boundaries.
+    pub status_file: Option<PathBuf>,
+}
+
+impl Default for DispatcherConfig {
+    fn default() -> Self {
+        Self {
+            bootstrap_enabled: true,
+            max_iterations: 64,
+            max_intents_per_reason: 3,
+            time_budget_secs: None,
+            task_time_budget_secs: None,
+            max_parallel_explores: 1,
+            intent_lease_ms: 5 * 60 * 1000,
+            worker_name: "blackboard-worker".into(),
+            status_file: None,
+        }
+    }
+}
+
+/// Why a dispatcher run stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// The board recorded completion.
+    Completed,
+    /// No open intents remained and reasoning had nothing new to add.
+    NoProgress,
+    /// `max_iterations` was reached.
+    MaxIterations,
+    /// The configured time budget elapsed.
+    TimeBudget,
+}
+
+/// Audit record for one dispatched task.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TaskRecord {
+    /// Task kind.
+    pub kind: TaskKind,
+    /// Intent claimed for an explore task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent_id: Option<String>,
+    /// Whether the task produced a well-formed, applicable result.
+    pub ok: bool,
+    /// Error or rejection detail, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Raw final worker message, kept for debugging and later iteration analysis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_output: Option<String>,
+    /// Wall-clock duration in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// Result of a complete dispatcher run.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RunReport {
+    /// Final board state.
+    pub board: Board,
+    /// Tasks dispatched in order.
+    pub tasks: Vec<TaskRecord>,
+    /// Why the loop stopped.
+    pub stop_reason: StopReason,
+    /// Total elapsed wall-clock milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// Capability interface for a blackboard orchestrator service (provider: orchestrator plugin).
+pub trait Orchestrator: Send + Sync + 'static {
+    /// Runs the dispatcher state machine against `board` and returns its final report.
+    fn run<'a>(
+        &'a self,
+        board: &'a mut Board,
+        config: &'a DispatcherConfig,
+    ) -> BoxFuture<'a, Result<RunReport, OrchestrationError>>;
+}
+
+/// Writes `board` to `path` atomically (temp file + rename), creating parent directories.
+///
+/// # Errors
+///
+/// Returns filesystem or serialization errors.
+pub fn save_board(path: &Path, board: &Board) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(board).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Reads a board snapshot previously written by [`save_board`].
+///
+/// # Errors
+///
+/// Returns filesystem or deserialization errors.
+pub fn load_board(path: &Path) -> std::io::Result<Board> {
+    let data = std::fs::read(path)?;
+    serde_json::from_slice(&data).map_err(std::io::Error::other)
+}

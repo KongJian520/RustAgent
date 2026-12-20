@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+clap = { workspace = true }
 harness-context = { workspace = true }
 harness-bench-tsecbench = { workspace = true }
 harness-kernel = { workspace = true }
