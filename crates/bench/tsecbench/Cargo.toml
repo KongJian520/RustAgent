@@ -1,0 +1,26 @@
+[package]
+name = "harness-bench-tsecbench"
+description = "TSecBench challenge API client, submit_flag tool, and blackboard driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+harness-kernel = { workspace = true }
+harness-orch-blackboard = { workspace = true }
+harness-protocol = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+harness-tools-local = { workspace = true }
+tokio-util = { workspace = true }

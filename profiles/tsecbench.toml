@@ -1,0 +1,25 @@
+# Autonomous TSecBench evaluation overlay. Layer after base.toml + local-coding.toml.
+# WARNING: the policy below allows arbitrary shell commands. Only run inside a disposable
+# container/VM (see deploy/tsecbench/Dockerfile when available), never on your workstation.
+
+[plugins."tools.local"]
+enabled = true
+workspace_root = "."
+artifacts_dir = ".harness/artifacts"
+max_inline_output_bytes = 16384
+default_timeout_secs = 120
+max_timeout_secs = 1800
+
+[plugins."policy.default"]
+enabled = true
+rules_file = "policy.tsecbench.toml"
+unattended_ask_action = "allow"
+
+[plugins."runner.react"]
+enabled = true
+max_steps_per_turn = 80
+
+[plugins."context.default"]
+enabled = true
+max_context_tokens = 128000
+compaction_threshold_ratio = 0.8

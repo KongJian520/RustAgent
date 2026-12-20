@@ -12,10 +12,12 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 harness-context = { workspace = true }
+harness-bench-tsecbench = { workspace = true }
 harness-kernel = { workspace = true }
 harness-model-openai = { workspace = true }
 harness-orch-blackboard = { workspace = true }
 harness-policy = { workspace = true }
+harness-protocol = { workspace = true }
 harness-runner-react = { workspace = true }
 harness-storage-jsonl = { workspace = true }
 harness-storage-sqlite = { workspace = true }
@@ -27,7 +29,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-harness-protocol = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 tokio-stream = { workspace = true }

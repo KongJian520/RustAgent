@@ -1,0 +1,11 @@
+# Policy for autonomous TSecBench runs. Intended for disposable containers only.
+# Everything is allowed except catastrophic host-level commands.
+
+default_action = "allow"
+
+[[rules]]
+id = "deny-catastrophic-disk-operations"
+tool = "shell_exec"
+command_regex = "(rm\\s+-rf\\s+--no-preserve-root|rm\\s+-rf\\s+/(\\s|$)|mkfs\\.|dd\\s+if=.*of=/dev/)"
+action = "deny"
+reason = "catastrophic disk operation blocked by policy"
