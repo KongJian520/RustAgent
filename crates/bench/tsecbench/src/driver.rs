@@ -356,6 +356,7 @@ impl TsecBenchDriver {
             task_time_budget_secs: self.config.task_time_budget_secs,
             intent_lease_ms: self.config.intent_lease_ms,
             worker_name: self.config.worker_name.clone(),
+            status_file: Some(self.config.state_dir.join("status.json")),
         };
         let report = run(self.executor.as_ref(), &dispatcher_config, &mut board).await?;
 

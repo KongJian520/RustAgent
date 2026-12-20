@@ -53,6 +53,7 @@ fn config() -> DispatcherConfig {
         task_time_budget_secs: None,
         intent_lease_ms: 60_000,
         worker_name: "test-worker".into(),
+        status_file: None,
     }
 }
 
@@ -243,4 +244,39 @@ async fn board_snapshot_roundtrips_through_disk() {
     let loaded = load_board(&path).expect("load");
     assert_eq!(loaded, board);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn writes_a_live_status_snapshot_at_task_boundaries() {
+    let mut board = Board::new("proj-status", "origin", "goal");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let status_path = std::env::temp_dir().join(format!("harness-status-{nanos}.json"));
+    let mut cfg = config();
+    cfg.status_file = Some(status_path.clone());
+    let executor = ScriptedExecutor::new(vec![
+        (
+            TaskKind::Bootstrap,
+            r#"{"fact":{"description":"the service is reachable"}}"#,
+        ),
+        (
+            TaskKind::Reason,
+            r#"{"complete":{"from":["f2"],"description":"reachable is enough for this test"}}"#,
+        ),
+    ]);
+
+    let report = run(&executor, &cfg, &mut board).await.expect("run");
+    assert_eq!(report.stop_reason, StopReason::Completed);
+    let text = std::fs::read_to_string(&status_path).expect("status snapshot");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("valid status json");
+    assert_eq!(value["project_id"], "proj-status");
+    assert_eq!(value["state"], "completed");
+    assert_eq!(value["completed"], true);
+    assert_eq!(value["facts"], 2);
+    assert_eq!(value["tasks_done"], 2);
+    assert!(value["elapsed_ms"].is_u64());
+    assert_eq!(value["task_kind"], serde_json::Value::Null);
+    let _ = std::fs::remove_file(&status_path);
 }

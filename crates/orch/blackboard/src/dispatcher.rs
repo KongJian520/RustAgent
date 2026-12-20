@@ -5,6 +5,7 @@
 //! entirely from graph state: bootstrap while the graph is untouched, reason whenever the
 //! graph changed since the last reasoning pass, otherwise claim and explore an open intent.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use harness_kernel::BoxFuture;
@@ -64,6 +65,8 @@ pub struct DispatcherConfig {
     pub intent_lease_ms: u64,
     /// Worker label recorded on claims, facts and completions.
     pub worker_name: String,
+    /// Optional path where a live JSON status snapshot is rewritten at task boundaries.
+    pub status_file: Option<PathBuf>,
 }
 
 impl Default for DispatcherConfig {
@@ -76,6 +79,7 @@ impl Default for DispatcherConfig {
             task_time_budget_secs: None,
             intent_lease_ms: 5 * 60 * 1000,
             worker_name: "blackboard-worker".into(),
+            status_file: None,
         }
     }
 }
@@ -189,6 +193,61 @@ async fn call_executor<E: TaskExecutor + ?Sized>(
     (result, elapsed_ms)
 }
 
+#[derive(Serialize)]
+struct StatusSnapshot<'a> {
+    project_id: &'a str,
+    state: &'a str,
+    task_kind: Option<TaskKind>,
+    intent_id: Option<&'a str>,
+    tasks_done: usize,
+    facts: usize,
+    intents: usize,
+    hints: usize,
+    completed: bool,
+    elapsed_ms: u64,
+    updated_at_ms: i64,
+}
+
+#[expect(clippy::too_many_arguments, reason = "small internal status writer")]
+fn write_status(
+    config: &DispatcherConfig,
+    board: &Board,
+    state: &str,
+    task_kind: Option<TaskKind>,
+    intent_id: Option<&str>,
+    tasks_done: usize,
+    started: Instant,
+) {
+    let Some(path) = &config.status_file else {
+        return;
+    };
+    let snapshot = StatusSnapshot {
+        project_id: &board.project_id,
+        state,
+        task_kind,
+        intent_id,
+        tasks_done,
+        facts: board.facts.len(),
+        intents: board.intents.len(),
+        hints: board.hints.len(),
+        completed: board.completion.is_some(),
+        elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        updated_at_ms: now_unix_ms(),
+    };
+    let Ok(bytes) = serde_json::to_vec_pretty(&snapshot) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
 fn empty_record(kind: TaskKind, intent_id: Option<String>, elapsed_ms: u64) -> TaskRecord {
     TaskRecord {
         kind,
@@ -258,6 +317,33 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             break;
         };
         iterations += 1;
+        let dispatch_kind = match &choice {
+            Choice::Bootstrap => TaskKind::Bootstrap,
+            Choice::Reason => TaskKind::Reason,
+            Choice::Explore(_) => TaskKind::Explore,
+        };
+        let dispatch_intent = match &choice {
+            Choice::Explore(id) => Some(id.clone()),
+            _ => None,
+        };
+        tracing::info!(
+            project = %board.project_id,
+            task = %dispatch_kind,
+            intent = dispatch_intent.as_deref().unwrap_or("-"),
+            tasks_done = tasks.len(),
+            facts = board.facts.len(),
+            intents = board.intents.len(),
+            "dispatching worker task"
+        );
+        write_status(
+            config,
+            board,
+            "running_task",
+            Some(dispatch_kind),
+            dispatch_intent.as_deref(),
+            tasks.len(),
+            run_started,
+        );
 
         match choice {
             Choice::Bootstrap => {
@@ -438,7 +524,51 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                 tasks.push(record);
             }
         }
+
+        if let Some(record) = tasks.last() {
+            tracing::info!(
+                project = %board.project_id,
+                task = %record.kind,
+                ok = record.ok,
+                elapsed_ms = record.elapsed_ms,
+                error = record.error.as_deref().unwrap_or("-"),
+                "worker task finished"
+            );
+        }
+        write_status(
+            config,
+            board,
+            "between_tasks",
+            None,
+            None,
+            tasks.len(),
+            run_started,
+        );
     }
+
+    let final_state = match stop_reason {
+        StopReason::Completed => "completed",
+        StopReason::NoProgress => "no_progress",
+        StopReason::MaxIterations => "max_iterations",
+        StopReason::TimeBudget => "time_budget",
+    };
+    tracing::info!(
+        project = %board.project_id,
+        stop = final_state,
+        tasks = tasks.len(),
+        facts = board.facts.len(),
+        intents = board.intents.len(),
+        "dispatcher stopped"
+    );
+    write_status(
+        config,
+        board,
+        final_state,
+        None,
+        None,
+        tasks.len(),
+        run_started,
+    );
 
     Ok(RunReport {
         board: board.clone(),
