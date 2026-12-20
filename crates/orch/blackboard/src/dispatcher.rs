@@ -164,10 +164,12 @@ async fn call_executor<E: TaskExecutor + ?Sized>(
         timeout,
     };
     let result = if let Some(limit) = timeout {
-        // Safety net: give the executor a grace period past its own deadline. Executors
-        // that honor `request.timeout` cancel and clean up themselves before this fires.
+        // Safety net: give the executor ample grace past its own deadline because a
+        // RunnerTaskExecutor may run an additional same-session conclude turn (up to 45s)
+        // after the task timeout. Cutting that future short would skip scope disposal and
+        // leak its temporary interceptors into the shared registry.
         match tokio::time::timeout(
-            limit.saturating_add(Duration::from_secs(5)),
+            limit.saturating_add(Duration::from_secs(60)),
             executor.execute(request),
         )
         .await

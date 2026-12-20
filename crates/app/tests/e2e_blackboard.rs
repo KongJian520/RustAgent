@@ -440,6 +440,15 @@ async fn runner_task_executor_cancels_and_cleans_up_a_hung_worker() {
 
     // The hung turn is cancelled, then a same-session conclude turn (tools blocked) runs
     // and returns its JSON result. With this scripted model an unknown prompt yields "{}".
+    // The temporary tool-blocking interceptor must be unregistered when the conclude scope
+    // is disposed; only the policy.default interceptor may remain on the shared chain.
+    use harness_protocol::BeforeToolHook;
+    assert_eq!(
+        root.interceptors().len::<BeforeToolHook>(),
+        1,
+        "conclude-phase tool-denying interceptor leaked into the shared registry"
+    );
+
     let salvaged = result.expect("conclude phase should salvage a JSON result");
     assert!(
         salvaged.contains("\"fact\"") && salvaged.contains("\"description\""),

@@ -596,3 +596,35 @@ enabled = false
     assert!(!tools.enabled);
     assert_eq!(tools.settings["workspace_root"].as_str(), Some("."));
 }
+
+#[tokio::test]
+async fn child_scope_interceptor_registration_is_removed_when_scope_disposes() {
+    use harness_kernel::{BoxFuture, HookPoint, InterceptOutcome, Priority, Scope, fn_interceptor};
+
+    struct ProbeHook;
+    impl HookPoint for ProbeHook {
+        type Payload = u32;
+        type ShortCircuit = u32;
+        type Error = std::io::Error;
+    }
+
+    let root = Scope::root("root");
+    let child = root.fork("child").expect("fork");
+    child
+        .intercept::<ProbeHook>(
+            Priority::HIGH,
+            std::sync::Arc::new(fn_interceptor::<ProbeHook, _>(|value| {
+                Box::pin(async move { Ok(InterceptOutcome::ShortCircuit(value + 1)) })
+                    as BoxFuture<'_, _>
+            })),
+        )
+        .expect("intercept");
+    assert_eq!(root.interceptors().len::<ProbeHook>(), 1);
+    child.dispose().await;
+    assert_eq!(
+        root.interceptors().len::<ProbeHook>(),
+        0,
+        "disposing a child scope must unregister its interceptors"
+    );
+    root.dispose().await;
+}
