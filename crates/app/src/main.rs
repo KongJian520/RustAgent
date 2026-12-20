@@ -70,6 +70,7 @@ struct TsecCliOptions {
     limit: Option<usize>,
     challenge_time_budget_secs: Option<u64>,
     task_time_budget_secs: Option<u64>,
+    parallel_explores: Option<usize>,
     overall_time_budget_secs: Option<u64>,
     max_iterations: Option<usize>,
     no_bootstrap: bool,
@@ -117,6 +118,13 @@ fn parse_tsec_args(args: impl Iterator<Item = String>) -> Result<TsecCliOptions>
                         .context("--task-time-budget expects seconds")?,
                 );
             }
+            "--parallel-explores" => {
+                opts.parallel_explores = Some(
+                    next_value(&mut args, &arg)?
+                        .parse()
+                        .context("--parallel-explores expects a positive integer")?,
+                );
+            }
             "--overall-time-budget" => {
                 opts.overall_time_budget_secs = Some(
                     next_value(&mut args, &arg)?
@@ -151,7 +159,8 @@ fn print_tsec_help() {
          \t    --challenge <CODE>            Only run this challenge code (repeatable)\n\
          \t    --limit <N>                   Attempt at most N challenges\n\
          \t    --challenge-time-budget <SEC> Per-challenge dispatcher wall-clock budget\n\
-         \t    --overall-time-budget <SEC>   Overall wall-clock budget across challenges\n\
+         \t    --parallel-explores <N>       Explore up to N open intents concurrently (default 1)\n\
+        \t    --overall-time-budget <SEC>   Overall wall-clock budget across challenges\n\
          \t    --max-iterations <N>          Max worker tasks per challenge (default 40)\n\
          \t    --no-bootstrap                Skip the initial direct-solve task\n\
         \t    --no-resume                   Start from a fresh board instead of resuming a snapshot\n\
@@ -267,6 +276,7 @@ async fn run_tsecbench(args: Vec<String>) -> Result<()> {
         resume: !opts.no_resume,
         challenge_time_budget_secs: opts.challenge_time_budget_secs,
         task_time_budget_secs: opts.task_time_budget_secs,
+        max_parallel_explores: opts.parallel_explores.unwrap_or(1),
         overall_time_budget_secs: opts.overall_time_budget_secs,
         ..TsecBenchConfig::default()
     };

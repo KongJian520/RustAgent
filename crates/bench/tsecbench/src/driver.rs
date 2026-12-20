@@ -53,6 +53,8 @@ pub struct TsecBenchConfig {
     pub overall_time_budget_secs: Option<u64>,
     /// Optional cap for one dispatched worker task (e.g. one bootstrap attempt).
     pub task_time_budget_secs: Option<u64>,
+    /// Maximum number of intents explored concurrently per batch.
+    pub max_parallel_explores: usize,
     /// Load an existing `<challenge>.board.json` snapshot and continue its open intents.
     pub resume: bool,
     /// Lease duration for a claimed intent.
@@ -70,6 +72,7 @@ impl Default for TsecBenchConfig {
             challenge_time_budget_secs: None,
             overall_time_budget_secs: None,
             task_time_budget_secs: None,
+            max_parallel_explores: 1,
             resume: true,
             intent_lease_ms: 5 * 60 * 1000,
         }
@@ -388,6 +391,7 @@ impl TsecBenchDriver {
             max_intents_per_reason: self.config.max_intents_per_reason,
             time_budget_secs: self.config.challenge_time_budget_secs,
             task_time_budget_secs: self.config.task_time_budget_secs,
+            max_parallel_explores: self.config.max_parallel_explores,
             intent_lease_ms: self.config.intent_lease_ms,
             worker_name: self.config.worker_name.clone(),
             status_file: Some(self.config.state_dir.join("status.json")),

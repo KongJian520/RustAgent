@@ -37,3 +37,13 @@
 - 断点续传直接生效：上一轮没解出的 e1-03、e2-02 在旧 facts/intents 上各用 4 / 2 个任务解出。
 - `e3-04` 也用黑板多轮（6 tasks）完成，说明 retry/reason/explore 循环在长题上能收敛。
 - 剩余未做题型主要是 a（Web 18 题）、b（多阶段 3 题 14 flag）、c 余 8、d 6、f1 5、f2 8。
+
+## 后续：并行 explore（后端增强）
+
+- `DispatcherConfig.max_parallel_explores`（默认 1）：open intents 按批并行领取（claim）并
+  通过 `futures_util::future::join_all` 同时在独立 session/Scope 中运行；全部返回后
+  逐个入图（Dispatcher 仍是唯一 writer），之后按 revision 进入 reason。
+- `TsecBenchConfig.max_parallel_explores` + CLI `--parallel-explores <N>`。
+- 新增测试 `explores_multiple_open_intents_in_one_parallel_batch`：两个 open intent
+  同批 explore → 两个 fact → reason complete。
+- 全部 workspace 测试通过。默认仍为 1（安全）；需要时可显式开 2–3。

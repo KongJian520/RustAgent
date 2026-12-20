@@ -51,6 +51,7 @@ fn config() -> DispatcherConfig {
         max_intents_per_reason: 3,
         time_budget_secs: None,
         task_time_budget_secs: None,
+        max_parallel_explores: 1,
         intent_lease_ms: 60_000,
         worker_name: "test-worker".into(),
         status_file: None,
@@ -279,4 +280,66 @@ async fn writes_a_live_status_snapshot_at_task_boundaries() {
     assert!(value["elapsed_ms"].is_u64());
     assert_eq!(value["task_kind"], serde_json::Value::Null);
     let _ = std::fs::remove_file(&status_path);
+}
+
+#[tokio::test]
+async fn explores_multiple_open_intents_in_one_parallel_batch() {
+    let mut board = Board::new("proj-parallel", "origin", "goal");
+    board
+        .add_fact("a confirmed lead", Vec::new(), Vec::new(), "tester")
+        .expect("fact");
+    board
+        .add_intent(vec!["f2".into()], "investigate direction A", "tester")
+        .expect("intent A");
+    board
+        .add_intent(vec!["f2".into()], "investigate direction B", "tester")
+        .expect("intent B");
+
+    let mut cfg = config();
+    cfg.bootstrap_enabled = false;
+    cfg.max_parallel_explores = 2;
+    let executor = ScriptedExecutor::new(vec![
+        (
+            TaskKind::Explore,
+            r#"{"fact":{"description":"direction A produced result A"}}"#,
+        ),
+        (
+            TaskKind::Explore,
+            r#"{"fact":{"description":"direction B produced result B"}}"#,
+        ),
+        (
+            TaskKind::Reason,
+            r#"{"complete":{"from":["f2","f3","f4"],"description":"both branches closed the goal"}}"#,
+        ),
+    ]);
+
+    let report = run(&executor, &cfg, &mut board).await.expect("run");
+    assert_eq!(report.stop_reason, StopReason::Completed);
+    assert_eq!(
+        report
+            .tasks
+            .iter()
+            .map(|task| task.kind)
+            .collect::<Vec<_>>(),
+        vec![TaskKind::Explore, TaskKind::Explore, TaskKind::Reason],
+        "both open intents must be dispatched in the same parallel batch"
+    );
+    assert!(
+        report.tasks.iter().all(|task| task.ok),
+        "{:?}",
+        report.tasks
+    );
+    assert_eq!(
+        report.board.intent("i1").expect("i1").status,
+        IntentStatus::Concluded
+    );
+    assert_eq!(
+        report.board.intent("i2").expect("i2").status,
+        IntentStatus::Concluded
+    );
+    assert_eq!(report.board.facts.len(), 4);
+    assert!(report.board.completion.is_some());
+    let prompts = executor.prompts.lock().expect("prompts");
+    assert!(prompts[0].prompt.contains("id: i1"));
+    assert!(prompts[1].prompt.contains("id: i2"));
 }

@@ -61,6 +61,8 @@ pub struct DispatcherConfig {
     pub time_budget_secs: Option<u64>,
     /// Optional cap for a single dispatched task (also bounded by the remaining run budget).
     pub task_time_budget_secs: Option<u64>,
+    /// Maximum number of open intents explored concurrently in one batch (default 1).
+    pub max_parallel_explores: usize,
     /// Lease duration for a claimed intent.
     pub intent_lease_ms: u64,
     /// Worker label recorded on claims, facts and completions.
@@ -77,6 +79,7 @@ impl Default for DispatcherConfig {
             max_intents_per_reason: 3,
             time_budget_secs: None,
             task_time_budget_secs: None,
+            max_parallel_explores: 1,
             intent_lease_ms: 5 * 60 * 1000,
             worker_name: "blackboard-worker".into(),
             status_file: None,
@@ -463,76 +466,86 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                 // explored before reasoning runs again.
                 last_reason_revision = Some(board.revision);
             }
-            Choice::Explore(intent_id) => {
+            Choice::Explore(_) => {
                 let kind = TaskKind::Explore;
-                let claimed = board
-                    .claim_intent(
-                        &intent_id,
-                        &config.worker_name,
-                        now_unix_ms(),
-                        config.intent_lease_ms,
-                    )
-                    .map_err(OrchestrationError::Board)?;
-                let prompt = prompts::explore_prompt(
-                    board,
-                    &claimed.id,
-                    &claimed.from,
-                    &claimed.description,
-                );
-                let (result, elapsed_ms) = call_executor(
-                    executor,
-                    &board.project_id,
-                    kind,
-                    prompt,
-                    dispatch_timeout(config, run_started),
-                )
-                .await;
-                let mut record = empty_record(kind, Some(intent_id.clone()), elapsed_ms);
-                match result {
-                    Err(err) => {
-                        record.error = Some(err.to_string());
-                        board
-                            .abandon_intent(
-                                &intent_id,
-                                &config.worker_name,
-                                &format!("worker error: {err}"),
-                            )
-                            .map_err(OrchestrationError::Board)?;
-                    }
-                    Ok(raw) => {
-                        record.raw_output = Some(raw.clone());
-                        match parse_explore(&raw) {
-                            Ok(ExploreOutcome::Fact(fact)) => {
-                                board
-                                    .conclude_intent(
-                                        &intent_id,
-                                        &config.worker_name,
-                                        fact.description,
-                                        fact.evidence,
-                                    )
-                                    .map_err(OrchestrationError::Board)?;
-                                record.ok = true;
-                            }
-                            Ok(ExploreOutcome::Abandon { reason }) => {
-                                board
-                                    .abandon_intent(&intent_id, &config.worker_name, &reason)
-                                    .map_err(OrchestrationError::Board)?;
-                                record.ok = true;
-                            }
-                            Err(err) => {
-                                record.error = Some(format!("parse error: {err}"));
-                                board
-                                    .abandon_intent(
-                                        &intent_id,
-                                        &config.worker_name,
-                                        &format!("unparseable worker output: {err}"),
-                                    )
-                                    .map_err(OrchestrationError::Board)?;
+                let parallelism = config.max_parallel_explores.max(1);
+                let intent_ids: Vec<String> = board
+                    .open_intents()
+                    .into_iter()
+                    .take(parallelism)
+                    .map(|intent| intent.id.clone())
+                    .collect();
+                let mut batch: Vec<(String, String)> = Vec::with_capacity(intent_ids.len());
+                for intent_id in &intent_ids {
+                    let claimed = board
+                        .claim_intent(
+                            intent_id,
+                            &config.worker_name,
+                            now_unix_ms(),
+                            config.intent_lease_ms,
+                        )
+                        .map_err(OrchestrationError::Board)?;
+                    let prompt = prompts::explore_prompt(
+                        board,
+                        &claimed.id,
+                        &claimed.from,
+                        &claimed.description,
+                    );
+                    batch.push((intent_id.clone(), prompt));
+                }
+                let timeout = dispatch_timeout(config, run_started);
+                let futures = batch.iter().map(|(_, prompt)| {
+                    call_executor(executor, &board.project_id, kind, prompt.clone(), timeout)
+                });
+                let results = futures_util::future::join_all(futures).await;
+                for ((intent_id, _), (result, elapsed_ms)) in batch.into_iter().zip(results) {
+                    let mut record = empty_record(kind, Some(intent_id.clone()), elapsed_ms);
+                    match result {
+                        Err(err) => {
+                            record.error = Some(err.to_string());
+                            board
+                                .abandon_intent(
+                                    &intent_id,
+                                    &config.worker_name,
+                                    &format!("worker error: {err}"),
+                                )
+                                .map_err(OrchestrationError::Board)?;
+                        }
+                        Ok(raw) => {
+                            record.raw_output = Some(raw.clone());
+                            match parse_explore(&raw) {
+                                Ok(ExploreOutcome::Fact(fact)) => {
+                                    board
+                                        .conclude_intent(
+                                            &intent_id,
+                                            &config.worker_name,
+                                            fact.description,
+                                            fact.evidence,
+                                        )
+                                        .map_err(OrchestrationError::Board)?;
+                                    record.ok = true;
+                                }
+                                Ok(ExploreOutcome::Abandon { reason }) => {
+                                    board
+                                        .abandon_intent(&intent_id, &config.worker_name, &reason)
+                                        .map_err(OrchestrationError::Board)?;
+                                    record.ok = true;
+                                }
+                                Err(err) => {
+                                    record.error = Some(format!("parse error: {err}"));
+                                    board
+                                        .abandon_intent(
+                                            &intent_id,
+                                            &config.worker_name,
+                                            &format!("unparseable worker output: {err}"),
+                                        )
+                                        .map_err(OrchestrationError::Board)?;
+                                }
                             }
                         }
                     }
+                    tasks.push(record);
                 }
-                tasks.push(record);
             }
         }
 

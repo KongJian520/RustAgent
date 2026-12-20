@@ -340,6 +340,7 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         max_intents_per_reason: 3,
         time_budget_secs: Some(60),
         task_time_budget_secs: None,
+        max_parallel_explores: 1,
         intent_lease_ms: 30_000,
         worker_name: "e2e-worker".into(),
         status_file: None,

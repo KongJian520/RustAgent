@@ -399,6 +399,7 @@ dependencies = [
 name = "harness-orch-blackboard"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "harness-kernel",
  "harness-protocol",
  "serde",
