@@ -452,3 +452,87 @@ async fn driver_lists_starts_solves_persists_closes_and_retries_transient_errors
 
     let _ = std::fs::remove_dir_all(state_dir);
 }
+
+#[tokio::test]
+async fn second_driver_run_resumes_saved_board_and_continues_open_intent() {
+    let server = MockServer::start().await;
+    let state_dir = temp_dir("resume-state");
+
+    let first_exec = Arc::new(ScriptedExecutor::new(vec![
+        (
+            TaskKind::Bootstrap,
+            r#"{"fact":{"description":"port discovered","evidence":["nmap"]}}"#,
+        ),
+        (
+            TaskKind::Reason,
+            r#"{"intents":[{"from":["f2"],"description":"follow up the lead"}]}"#,
+        ),
+    ]));
+    let first_cfg = TsecBenchConfig {
+        state_dir: state_dir.clone(),
+        max_iterations: 2,
+        ..TsecBenchConfig::default()
+    };
+    let first = TsecBenchDriver::new(server.client(), first_exec, None, first_cfg);
+    let first_summary = first.run(None, None).await.expect("first run");
+    assert_eq!(
+        first_summary.outcomes[0].stop_reason,
+        Some(harness_orch_blackboard::StopReason::MaxIterations)
+    );
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(state_dir.join("demo-01.board.json")).expect("first board"),
+    )
+    .expect("parse first board");
+    assert_eq!(saved["intents"][0]["status"], "open");
+    assert_eq!(saved["facts"].as_array().expect("facts").len(), 2);
+
+    let second_exec = Arc::new(ScriptedExecutor::new(vec![
+        (
+            TaskKind::Explore,
+            r#"{"fact":{"description":"exploration from resumed intent succeeded","evidence":["curl"]}}"#,
+        ),
+        (
+            TaskKind::Reason,
+            r#"{"complete":{"from":["f2","f3"],"description":"goal satisfied in resume test"}}"#,
+        ),
+    ]));
+    let second_cfg = TsecBenchConfig {
+        state_dir: state_dir.clone(),
+        max_iterations: 5,
+        ..TsecBenchConfig::default()
+    };
+    let second = TsecBenchDriver::new(server.client(), second_exec, None, second_cfg);
+    let second_summary = second.run(None, None).await.expect("second run");
+    let outcome = &second_summary.outcomes[0];
+    assert_eq!(
+        outcome.stop_reason,
+        Some(harness_orch_blackboard::StopReason::Completed)
+    );
+    assert_eq!(
+        outcome.tasks_run, 2,
+        "only explore + final reason should run"
+    );
+
+    let board: Value = serde_json::from_str(
+        &std::fs::read_to_string(state_dir.join("demo-01.board.json")).expect("second board"),
+    )
+    .expect("parse second board");
+    assert_eq!(
+        board["facts"].as_array().expect("facts").len(),
+        3,
+        "prior facts must survive resume"
+    );
+    assert_eq!(board["intents"][0]["status"], "concluded");
+    assert_eq!(board["completion"]["from"], json!(["f2", "f3"]));
+    let report: Value = serde_json::from_str(
+        &std::fs::read_to_string(state_dir.join("demo-01.report.json")).expect("second report"),
+    )
+    .expect("parse second report");
+    assert_eq!(
+        report["tasks"][0]["kind"], "explore",
+        "resume must explore the open intent before reasoning again"
+    );
+    // The resumed run started a fresh challenge container and closed it again.
+    assert_eq!(server.state.closes.load(Ordering::SeqCst), 2);
+    let _ = std::fs::remove_dir_all(state_dir);
+}

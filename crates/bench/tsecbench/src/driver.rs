@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use harness_orch_blackboard::{
-    DispatcherConfig, OrchestrationError, RunReport, StopReason, TaskExecutor, run, save_board,
+    DispatcherConfig, OrchestrationError, RunReport, StopReason, TaskExecutor, load_board, run,
+    save_board,
 };
 use harness_protocol::{Board, ToolRegistry, now_unix_ms};
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,8 @@ pub struct TsecBenchConfig {
     pub overall_time_budget_secs: Option<u64>,
     /// Optional cap for one dispatched worker task (e.g. one bootstrap attempt).
     pub task_time_budget_secs: Option<u64>,
+    /// Load an existing `<challenge>.board.json` snapshot and continue its open intents.
+    pub resume: bool,
     /// Lease duration for a claimed intent.
     pub intent_lease_ms: u64,
 }
@@ -67,6 +70,7 @@ impl Default for TsecBenchConfig {
             challenge_time_budget_secs: None,
             overall_time_budget_secs: None,
             task_time_budget_secs: None,
+            resume: true,
             intent_lease_ms: 5 * 60 * 1000,
         }
     }
@@ -346,7 +350,37 @@ impl TsecBenchDriver {
              a flag counts only after the tool reports correct: true.",
             count = challenge.flag_count
         );
-        let mut board = Board::new(format!("tsecbench:{code}"), origin, goal);
+        let project_id = format!("tsecbench:{code}");
+        let stem = safe_file_stem(code);
+        let board_path = self.config.state_dir.join(format!("{stem}.board.json"));
+        let mut board = if self.config.resume {
+            match load_board(&board_path) {
+                Ok(mut existing)
+                    if existing.project_id == project_id && existing.completion.is_none() =>
+                {
+                    // A crashed/killed previous attempt may have left claimed intents behind;
+                    // release every stale claim so the intent can be explored again.
+                    let released = existing.reclaim_expired(i64::MAX);
+                    if !released.is_empty() {
+                        tracing::warn!(?released, "released stale claims from previous attempt");
+                    }
+                    existing.origin = format!(
+                        "{origin}\n\n(Resumed attempt: the target address above is the currently                          valid one. Facts written in an earlier attempt may mention an older                          container address.)"
+                    );
+                    tracing::info!(
+                        unique_code = code,
+                        facts = existing.facts.len(),
+                        intents = existing.intents.len(),
+                        open_intents = existing.open_intents().len(),
+                        "resuming existing blackboard snapshot"
+                    );
+                    existing
+                }
+                _ => Board::new(project_id, origin, goal),
+            }
+        } else {
+            Board::new(project_id, origin, goal)
+        };
 
         let dispatcher_config = DispatcherConfig {
             bootstrap_enabled: self.config.bootstrap_enabled,
@@ -361,8 +395,6 @@ impl TsecBenchDriver {
         let report = run(self.executor.as_ref(), &dispatcher_config, &mut board).await?;
 
         std::fs::create_dir_all(&self.config.state_dir)?;
-        let stem = safe_file_stem(code);
-        let board_path = self.config.state_dir.join(format!("{stem}.board.json"));
         save_board(&board_path, &report.board)?;
         let report_path = self.config.state_dir.join(format!("{stem}.report.json"));
         std::fs::write(&report_path, serde_json::to_vec_pretty(&report)?)?;

@@ -73,6 +73,7 @@ struct TsecCliOptions {
     overall_time_budget_secs: Option<u64>,
     max_iterations: Option<usize>,
     no_bootstrap: bool,
+    no_resume: bool,
     help: bool,
 }
 
@@ -131,6 +132,7 @@ fn parse_tsec_args(args: impl Iterator<Item = String>) -> Result<TsecCliOptions>
                 );
             }
             "--no-bootstrap" => opts.no_bootstrap = true,
+            "--no-resume" => opts.no_resume = true,
             other => bail!("unknown tsecbench argument `{other}` (use `tsecbench --help`)"),
         }
     }
@@ -152,6 +154,7 @@ fn print_tsec_help() {
          \t    --overall-time-budget <SEC>   Overall wall-clock budget across challenges\n\
          \t    --max-iterations <N>          Max worker tasks per challenge (default 40)\n\
          \t    --no-bootstrap                Skip the initial direct-solve task\n\
+        \t    --no-resume                   Start from a fresh board instead of resuming a snapshot\n\
          \t-h, --help                        Show this help message"
     );
 }
@@ -261,6 +264,7 @@ async fn run_tsecbench(args: Vec<String>) -> Result<()> {
         state_dir: state_dir.clone(),
         bootstrap_enabled: !opts.no_bootstrap,
         max_iterations: opts.max_iterations.unwrap_or(40),
+        resume: !opts.no_resume,
         challenge_time_budget_secs: opts.challenge_time_budget_secs,
         task_time_budget_secs: opts.task_time_budget_secs,
         overall_time_budget_secs: opts.overall_time_budget_secs,

@@ -278,8 +278,17 @@ pub async fn run<E: TaskExecutor + ?Sized>(
 ) -> Result<RunReport, OrchestrationError> {
     let run_started = Instant::now();
     let mut tasks: Vec<TaskRecord> = Vec::new();
-    let mut last_reason_revision: Option<u64> = None;
-    let mut bootstrap_attempted = !config.bootstrap_enabled;
+    // A resumed board (revision > 1) with an open intent should continue exploring it
+    // instead of spending a fresh reason turn; if no open intent exists, reason re-evaluates.
+    let resuming = board.revision > 1;
+    let mut last_reason_revision: Option<u64> = if resuming && board.next_open_intent().is_some() {
+        Some(board.revision)
+    } else {
+        None
+    };
+    let mut bootstrap_attempted = !config.bootstrap_enabled
+        || (resuming
+            && (board.facts.len() > 1 || !board.intents.is_empty() || !board.hints.is_empty()));
     let mut iterations = 0usize;
     let stop_reason;
 
