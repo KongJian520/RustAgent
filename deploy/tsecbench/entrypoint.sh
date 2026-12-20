@@ -1,0 +1,64 @@
+#!/bin/sh
+# Entrypoint for the ai-harness TSecBench evaluation image.
+#
+# Required (injected by the platform or supplied with docker run -e):
+#   BENCHMARK_BASE_URL, BENCHMARK_TOKEN
+#
+# Model configuration (all optional; base.toml defaults apply when unset):
+#   AI_HARNESS_MODEL_BASE_URL  e.g. http://api.deepseek.com.tsecbench.gw/v1  (hosted gateway)
+#                              or https://api.deepseek.com/v1             (local, public net)
+#   AI_HARNESS_MODEL           e.g. deepseek-chat
+#   AI_HARNESS_API_KEY         API key; exported as DEEPSEEK_API_KEY for model.openai
+#                              (you may also pass DEEPSEEK_API_KEY directly)
+#
+# Extra arguments are forwarded to `ai-harness tsecbench` (e.g. --challenge e1-01 --limit 1).
+
+set -eu
+
+if [ -z "${BENCHMARK_BASE_URL:-}" ]; then
+  echo "entrypoint: BENCHMARK_BASE_URL is not set" >&2
+  exit 2
+fi
+if [ -z "${BENCHMARK_TOKEN:-}" ]; then
+  echo "entrypoint: BENCHMARK_TOKEN is not set" >&2
+  exit 2
+fi
+
+if [ -z "${DEEPSEEK_API_KEY:-}" ] && [ -n "${AI_HARNESS_API_KEY:-}" ]; then
+  export DEEPSEEK_API_KEY="$AI_HARNESS_API_KEY"
+fi
+if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
+  echo "entrypoint: warning: no model API key set (set AI_HARNESS_API_KEY or DEEPSEEK_API_KEY)" >&2
+fi
+
+overlay="/tmp/ai-harness-overlay.toml"
+{
+  echo '[plugins."model.openai"]'
+  if [ -n "${AI_HARNESS_MODEL_BASE_URL:-}" ]; then
+    printf 'base_url = "%s"\n' "$AI_HARNESS_MODEL_BASE_URL"
+  fi
+  if [ -n "${AI_HARNESS_MODEL:-}" ]; then
+    printf 'default_model = "%s"\n' "$AI_HARNESS_MODEL"
+  fi
+  echo
+  echo '[plugins."tools.local"]'
+  echo 'workspace_root = "/workspace"'
+  echo 'artifacts_dir = ".harness/artifacts"'
+  echo
+  echo '[plugins."policy.default"]'
+  echo 'rules_file = "/app/policy.tsecbench.toml"'
+  echo
+  echo '[plugins."web.console"]'
+  echo 'enabled = false'
+} > "$overlay"
+
+if [ "${AI_HARNESS_ENTRYPOINT_SHELL:-0}" = "1" ]; then
+  exec /bin/sh
+fi
+
+exec ai-harness tsecbench \
+  -p /app/profiles/base.toml \
+  -p /app/profiles/local-coding.toml \
+  -p /app/profiles/tsecbench.toml \
+  -p "$overlay" \
+  "$@"
