@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 ARG BASE_IMAGE=tsecbench-base:v1
-FROM --platform=$BUILDPLATFORM rust:1-bookworm AS build
+FROM rust:1-bookworm AS build
 ARG TARGETARCH
 
 # rusqlite bundled 需要 C 编译器配合 musl-gcc
