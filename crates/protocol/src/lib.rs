@@ -6,14 +6,12 @@
 
 mod agent;
 pub mod audit;
-mod board;
 mod context;
 mod error;
 mod event;
 mod hooks;
 mod id;
 mod model;
-mod orchestration;
 mod policy;
 mod storage;
 mod tool;
@@ -71,7 +69,6 @@ pub use audit::{
     AuditRecord, AuditSink, audit_sink_installed, install_audit_sink, record_audit,
     record_audit_envelope,
 };
-pub use board::{Board, Completion, Fact, Hint, Intent, IntentStatus, TaskKind};
 pub use context::{
     CompactionOutcome, CompactionRequest, ContextAssembler, ContextBudget, ContextSection,
     ContextSectionKind,
@@ -86,10 +83,6 @@ pub use id::{AgentId, ApprovalId, EventId, SessionId, StepId, TaskId, ToolCallId
 pub use model::{
     ChatMessage, ChatRequest, FinishReason, MessageRole, ModelDelta, ModelEventStream,
     ModelProvider, ModelResponse, TokenUsage, ToolCallRequest,
-};
-pub use orchestration::{
-    DispatcherConfig, OrchestrationError, Orchestrator, RunReport, StopReason, TaskExecutor,
-    TaskRecord, TaskRequest, load_board, save_board,
 };
 pub use policy::{
     ApprovalDecision, ApprovalMemoryEntry, ApprovalRequest, ApprovalScope, PolicyContext,

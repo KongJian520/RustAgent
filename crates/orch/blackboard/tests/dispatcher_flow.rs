@@ -8,9 +8,10 @@ use tokio::sync::Notify;
 
 use harness_kernel::BoxFuture;
 use harness_orch_blackboard::{
-    DispatcherConfig, StopReason, TaskExecutor, TaskRequest, load_board, run, save_board,
+    Board, DispatcherConfig, IntentStatus, StopReason, TaskExecutor, TaskKind, TaskRequest,
+    load_board, run, save_board,
 };
-use harness_protocol::{Board, IntentStatus, ProtocolError, TaskKind};
+use harness_protocol::ProtocolError;
 
 struct ScriptedExecutor {
     steps: Mutex<VecDeque<(TaskKind, String)>>,

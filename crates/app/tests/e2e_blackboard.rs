@@ -10,11 +10,12 @@ use harness_kernel::{
     BoxFuture, Kernel, KernelError, Plugin, PluginCatalog, PluginId, PluginManifest, ReloadMode,
     Scope,
 };
-use harness_orch_blackboard::{DispatcherConfig, RunnerTaskExecutor, StopReason, run};
+use harness_orch_blackboard::{
+    Board, DispatcherConfig, RunnerTaskExecutor, StopReason, TaskKind, run,
+};
 use harness_protocol::{
-    AgentRunner, BeforeToolHook, Board, ChatMessage, ChatRequest, FinishReason, MessageRole,
-    ModelDelta, ModelEventStream, ModelProvider, ProtocolError, TaskKind, TokenUsage, ToolCallId,
-    capability,
+    AgentRunner, BeforeToolHook, ChatMessage, ChatRequest, FinishReason, MessageRole, ModelDelta,
+    ModelEventStream, ModelProvider, ProtocolError, TokenUsage, ToolCallId, capability,
 };
 use tokio_util::sync::CancellationToken;
 

@@ -9,7 +9,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use harness_bench_tsecbench::{TSecBenchClient, TsecBenchConfig, TsecBenchDriver, save_summary};
 use harness_kernel::{ProfileDocument, ReloadMode};
-use harness_protocol::{Orchestrator, ToolRegistry};
+use harness_orch_blackboard::Orchestrator;
+use harness_protocol::ToolRegistry;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 

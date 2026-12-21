@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::now_unix_ms;
+use harness_protocol::now_unix_ms;
 
 /// A confirmed, objective finding written to the board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

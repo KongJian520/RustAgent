@@ -4,10 +4,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
-use harness_protocol::{
-    AgentRunner, Board, DispatcherConfig, OrchestrationError, Orchestrator, ProtocolError,
-    RunReport, WorkspaceAccess, WorkspaceView, capability,
-};
+use harness_protocol::{AgentRunner, ProtocolError, WorkspaceAccess, WorkspaceView, capability};
+
+use crate::{Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport};
 
 use crate::dispatcher::run;
 use crate::executor::RunnerTaskExecutor;

@@ -6,7 +6,7 @@ use std::time::Duration;
 use harness_kernel::BoxFuture;
 
 use crate::board::{Board, TaskKind};
-use crate::error::ProtocolError;
+use harness_protocol::ProtocolError;
 
 /// Errors that abort an orchestration run.
 #[derive(Debug, thiserror::Error)]

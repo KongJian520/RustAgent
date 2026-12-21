@@ -10,9 +10,11 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use harness_protocol::{
-    Board, DispatcherConfig, OrchestrationError, ProtocolError, RunReport, StopReason,
-    TaskExecutor, TaskKind, TaskRecord, TaskRequest, now_unix_ms,
+use harness_protocol::{ProtocolError, now_unix_ms};
+
+use crate::{
+    Board, DispatcherConfig, OrchestrationError, RunReport, StopReason, TaskExecutor, TaskKind,
+    TaskRecord, TaskRequest,
 };
 use serde::Serialize;
 
@@ -684,7 +686,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             let any_claimed = board
                 .intents
                 .iter()
-                .any(|intent| intent.status == harness_protocol::IntentStatus::Claimed);
+                .any(|intent| intent.status == crate::IntentStatus::Claimed);
             if !bootstrap_attempted && board.intents.is_empty() {
                 iterations += 1;
                 bootstrap_attempted = true;
@@ -714,7 +716,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             && board
                 .intents
                 .iter()
-                .any(|intent| intent.status == harness_protocol::IntentStatus::Claimed);
+                .any(|intent| intent.status == crate::IntentStatus::Claimed);
         if !budget_exhausted && !iterations_exhausted && (!fact_since_reason || stale_claims) {
             explores.fill(board, &mut iterations, tasks.len(), run_started)?;
         }

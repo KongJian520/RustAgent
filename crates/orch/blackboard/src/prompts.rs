@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use harness_protocol::{Board, IntentStatus};
+use crate::{Board, IntentStatus};
 
 const BOOTSTRAP_TEMPLATE: &str = include_str!("../prompts/bootstrap.md");
 const REASON_TEMPLATE: &str = include_str!("../prompts/reason.md");

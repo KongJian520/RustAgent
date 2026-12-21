@@ -13,10 +13,10 @@ use std::time::Duration;
 use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, SlotName, fn_interceptor};
 use harness_protocol::{
     AgentContext, AgentId, AgentRunner, BeforeToolHook, ModelProvider, ProtocolError, SessionId,
-    TaskKind, ToolOutput, ToolRegistry, TurnId, TurnInput, TurnOutcome,
+    ToolOutput, ToolRegistry, TurnId, TurnInput, TurnOutcome,
 };
 
-use harness_protocol::{TaskExecutor, TaskRequest};
+use crate::{TaskExecutor, TaskKind, TaskRequest};
 
 const CONCLUDE_PROMPT: &str = "You have reached the time limit for this task and must stop doing further work.\n\
 Do NOT call any tools; tool use is disabled for this phase.\n\

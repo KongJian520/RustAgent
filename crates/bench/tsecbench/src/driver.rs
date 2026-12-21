@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use harness_protocol::{
-    Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport, StopReason, ToolRegistry,
-    load_board, now_unix_ms, save_board,
+use harness_orch_blackboard::{
+    Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport, StopReason, load_board,
+    save_board,
 };
+use harness_protocol::{ToolRegistry, now_unix_ms};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;

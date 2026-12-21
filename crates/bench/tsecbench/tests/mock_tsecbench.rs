@@ -13,10 +13,13 @@ use harness_bench_tsecbench::{
     save_summary,
 };
 use harness_kernel::BoxFuture;
+use harness_orch_blackboard::{
+    Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport, TaskExecutor, TaskKind,
+    TaskRequest,
+};
 use harness_protocol::{
-    AgentId, Board, ConcurrencyClass, DispatcherConfig, OrchestrationError, Orchestrator,
-    ProtocolError, RunReport, SessionId, TaskExecutor, TaskKind, TaskRequest, Tool, ToolCallId,
-    ToolExecContext, ToolInvocation, ToolMutability, ToolStatus, WorkspaceAccess,
+    AgentId, ConcurrencyClass, ProtocolError, SessionId, Tool, ToolCallId, ToolExecContext,
+    ToolInvocation, ToolMutability, ToolStatus, WorkspaceAccess,
 };
 use harness_tools_local::LocalWorkspace;
 use serde_json::{Value, json};
@@ -466,7 +469,7 @@ async fn driver_lists_starts_solves_persists_closes_and_retries_transient_errors
     assert_eq!(outcome.tasks_run, 4);
     assert_eq!(
         outcome.stop_reason,
-        Some(harness_protocol::StopReason::Completed)
+        Some(harness_orch_blackboard::StopReason::Completed)
     );
     assert!(!outcome.solved, "scripted executor never submitted a flag");
     assert_eq!(outcome.correct_flag_count, 0);
@@ -527,7 +530,7 @@ async fn second_driver_run_resumes_saved_board_and_continues_open_intent() {
     let first_summary = first.run(None, None).await.expect("first run");
     assert_eq!(
         first_summary.outcomes[0].stop_reason,
-        Some(harness_protocol::StopReason::MaxIterations)
+        Some(harness_orch_blackboard::StopReason::MaxIterations)
     );
     let saved: Value = serde_json::from_str(
         &std::fs::read_to_string(state_dir.join("demo-01.board.json")).expect("first board"),
@@ -562,7 +565,7 @@ async fn second_driver_run_resumes_saved_board_and_continues_open_intent() {
     let outcome = &second_summary.outcomes[0];
     assert_eq!(
         outcome.stop_reason,
-        Some(harness_protocol::StopReason::Completed)
+        Some(harness_orch_blackboard::StopReason::Completed)
     );
     assert_eq!(
         outcome.tasks_run, 2,
@@ -595,18 +598,21 @@ async fn second_driver_run_resumes_saved_board_and_continues_open_intent() {
 
 struct HangingOrchestrator;
 
-impl harness_protocol::Orchestrator for HangingOrchestrator {
+impl harness_orch_blackboard::Orchestrator for HangingOrchestrator {
     fn run<'a>(
         &'a self,
-        _board: &'a mut harness_protocol::Board,
-        _config: &'a harness_protocol::DispatcherConfig,
+        _board: &'a mut harness_orch_blackboard::Board,
+        _config: &'a harness_orch_blackboard::DispatcherConfig,
     ) -> harness_kernel::BoxFuture<
         'a,
-        Result<harness_protocol::RunReport, harness_protocol::OrchestrationError>,
+        Result<harness_orch_blackboard::RunReport, harness_orch_blackboard::OrchestrationError>,
     > {
         Box::pin(async {
             std::future::pending::<
-                Result<harness_protocol::RunReport, harness_protocol::OrchestrationError>,
+                Result<
+                    harness_orch_blackboard::RunReport,
+                    harness_orch_blackboard::OrchestrationError,
+                >,
             >()
             .await
         })
