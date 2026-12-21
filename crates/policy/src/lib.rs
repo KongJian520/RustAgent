@@ -390,7 +390,7 @@ impl Plugin for PolicyPlugin {
                 engine: Arc::new(engine),
                 unattended: cfg.unattended_ask_action,
             });
-            scope.intercept(Priority::HIGH, interceptor)?;
+            scope.intercept_global::<BeforeToolHook>(Priority::HIGH, interceptor)?;
             tracing::info!(
                 rules_file = %cfg.rules_file,
                 rules = rule_count,

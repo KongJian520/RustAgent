@@ -71,7 +71,12 @@ async fn scope_disposes_effects_in_lifo_order_and_detaches_from_parent() {
             })),
         )
         .expect("register interceptor");
-    assert_eq!(root.interceptors().len::<TextTransformHook>(), 1);
+    assert_eq!(child.interceptors().len::<TextTransformHook>(), 1);
+    assert_eq!(
+        root.interceptors().len::<TextTransformHook>(),
+        0,
+        "child interceptors must not leak to the parent"
+    );
 
     let o1 = Arc::clone(&order);
     child
@@ -122,6 +127,11 @@ async fn scope_disposes_effects_in_lifo_order_and_detaches_from_parent() {
     assert_eq!(task_cancelled.load(Ordering::SeqCst), 1);
     assert!(root.resolve::<dyn GreetingService>().is_none());
     assert_eq!(root.interceptors().len::<TextTransformHook>(), 0);
+    assert_eq!(
+        child.interceptors().len::<TextTransformHook>(),
+        0,
+        "disposed child must drop its own interceptors"
+    );
     assert!(
         root.snapshot().children.is_empty(),
         "disposed child should detach from parent"
@@ -227,7 +237,7 @@ async fn interceptors_run_in_priority_order_and_short_circuit() {
         )
         .expect("normal");
 
-    let passed = root
+    let passed = scope
         .interceptors()
         .run::<TextTransformHook>("start".into())
         .await
@@ -237,7 +247,7 @@ async fn interceptors_run_in_priority_order_and_short_circuit() {
         InterceptOutcome::ShortCircuit(other) => panic!("unexpected short-circuit: {other}"),
     }
 
-    let blocked = root
+    let blocked = scope
         .interceptors()
         .run::<TextTransformHook>("block".into())
         .await
@@ -248,6 +258,7 @@ async fn interceptors_run_in_priority_order_and_short_circuit() {
     }
 
     scope.dispose().await;
+    assert!(scope.interceptors().is_empty::<TextTransformHook>());
     assert!(root.interceptors().is_empty::<TextTransformHook>());
 }
 
@@ -619,12 +630,71 @@ async fn child_scope_interceptor_registration_is_removed_when_scope_disposes() {
             })),
         )
         .expect("intercept");
-    assert_eq!(root.interceptors().len::<ProbeHook>(), 1);
-    child.dispose().await;
+    assert_eq!(child.interceptors().len::<ProbeHook>(), 1);
     assert_eq!(
         root.interceptors().len::<ProbeHook>(),
         0,
-        "disposing a child scope must unregister its interceptors"
+        "child interceptors must not leak to the parent"
     );
+    child.dispose().await;
+    assert_eq!(
+        child.interceptors().len::<ProbeHook>(),
+        0,
+        "disposing a child scope must unregister its own interceptors"
+    );
+    assert_eq!(root.interceptors().len::<ProbeHook>(), 0);
     root.dispose().await;
+}
+
+#[tokio::test]
+async fn child_inherits_parent_interceptors_but_siblings_are_isolated() {
+    let root = Scope::root("inherit-root");
+    root.intercept::<TextTransformHook>(
+        Priority::NORMAL,
+        Arc::new(fn_interceptor::<TextTransformHook, _>(|value| {
+            Box::pin(async move { Ok(InterceptOutcome::Continue(format!("{value}-root"))) })
+        })),
+    )
+    .expect("root hook");
+    let child = root.fork("inherit-child").expect("child");
+    let sibling = root.fork("inherit-sibling").expect("sibling");
+    child
+        .intercept::<TextTransformHook>(
+            Priority::NORMAL,
+            Arc::new(fn_interceptor::<TextTransformHook, _>(|value| {
+                Box::pin(async move { Ok(InterceptOutcome::Continue(format!("{value}-child"))) })
+            })),
+        )
+        .expect("child hook");
+
+    let child_result = child
+        .interceptors()
+        .run::<TextTransformHook>("start".into())
+        .await
+        .expect("child run");
+    let sibling_result = sibling
+        .interceptors()
+        .run::<TextTransformHook>("start".into())
+        .await
+        .expect("sibling run");
+    let root_result = root
+        .interceptors()
+        .run::<TextTransformHook>("start".into())
+        .await
+        .expect("root run");
+
+    assert!(matches!(child_result, InterceptOutcome::Continue(v) if v == "start-root-child"));
+    assert!(matches!(sibling_result, InterceptOutcome::Continue(v) if v == "start-root"));
+    assert!(matches!(root_result, InterceptOutcome::Continue(v) if v == "start-root"));
+    assert_eq!(child.interceptors().len::<TextTransformHook>(), 2);
+    assert_eq!(sibling.interceptors().len::<TextTransformHook>(), 1);
+
+    child.dispose().await;
+    assert_eq!(child.interceptors().len::<TextTransformHook>(), 1);
+    let after_dispose = sibling
+        .interceptors()
+        .run::<TextTransformHook>("start".into())
+        .await
+        .expect("sibling after child dispose");
+    assert!(matches!(after_dispose, InterceptOutcome::Continue(v) if v == "start-root"));
 }

@@ -68,10 +68,16 @@ where
     FnInterceptor(func)
 }
 
-/// Cloneable registry managing type-keyed ordered interceptor chains.
+/// Cloneable, scope-local registry managing type-keyed ordered interceptor chains.
+///
+/// A registry created with [`child`](Self::child) inherits its ancestors' interceptors for
+/// [`run`](Self::run) / [`len`](Self::len) but keeps its own registrations local: hooks added
+/// in one child scope never affect its parent or siblings. Lookup walks the ancestor chain
+/// root-first and orders the merged entries by `(priority, depth, id)`.
 #[derive(Debug, Clone)]
 pub struct InterceptorRegistry {
     inner: Arc<InterceptorRegistryInner>,
+    parent: Option<Arc<InterceptorRegistry>>,
 }
 
 #[derive(Debug)]
@@ -89,6 +95,8 @@ struct RegisteredEntry<H: HookPoint> {
 struct TypedChain<H: HookPoint> {
     entries: Vec<RegisteredEntry<H>>,
 }
+
+type CollectedInterceptor<H> = (Priority, usize, InterceptorId, Arc<dyn Interceptor<H>>);
 
 impl<H: HookPoint> Default for TypedChain<H> {
     fn default() -> Self {
@@ -119,7 +127,35 @@ impl InterceptorRegistry {
                 next_id: AtomicU64::new(1),
                 chains: RwLock::new(HashMap::new()),
             }),
+            parent: None,
         }
+    }
+
+    /// Creates a child registry that inherits this registry's interceptors for reads/runs
+    /// while keeping new registrations local to the returned child.
+    #[must_use]
+    pub fn child(&self) -> Self {
+        Self {
+            inner: Arc::new(InterceptorRegistryInner {
+                next_id: AtomicU64::new(1),
+                chains: RwLock::new(HashMap::new()),
+            }),
+            parent: Some(Arc::new(self.clone())),
+        }
+    }
+
+    fn lineage(&self) -> Vec<&InterceptorRegistry> {
+        let mut lineage = Vec::new();
+        let mut cursor = self;
+        loop {
+            lineage.push(cursor);
+            match &cursor.parent {
+                Some(parent) => cursor = parent.as_ref(),
+                None => break,
+            }
+        }
+        lineage.reverse();
+        lineage
     }
 
     fn read_chains(
@@ -179,14 +215,20 @@ impl InterceptorRegistry {
         chain.entries.len() != before
     }
 
-    /// Returns the number of interceptors currently registered for hook point `H`.
+    /// Returns the effective number of interceptors visible to this scope for `H`
+    /// (inherited ancestors plus local registrations).
     #[must_use]
     pub fn len<H: HookPoint>(&self) -> usize {
-        let chains = self.read_chains();
-        chains
-            .get(&TypeId::of::<H>())
-            .and_then(|entry| entry.downcast_ref::<TypedChain<H>>())
-            .map_or(0, |chain| chain.entries.len())
+        self.lineage()
+            .into_iter()
+            .map(|registry| {
+                let chains = registry.read_chains();
+                chains
+                    .get(&TypeId::of::<H>())
+                    .and_then(|entry| entry.downcast_ref::<TypedChain<H>>())
+                    .map_or(0, |chain| chain.entries.len())
+            })
+            .sum()
     }
 
     /// Returns `true` if no interceptors are registered for hook point `H`.
@@ -203,22 +245,21 @@ impl InterceptorRegistry {
     ///
     /// Propagates the first `H::Error` returned by an interceptor, stopping the chain.
     pub async fn run<H: HookPoint>(&self, mut payload: H::Payload) -> InterceptResult<H> {
-        let snapshot: Vec<Arc<dyn Interceptor<H>>> = {
-            let chains = self.read_chains();
-            chains
+        let mut snapshot: Vec<CollectedInterceptor<H>> = Vec::new();
+        for (depth, registry) in self.lineage().into_iter().enumerate() {
+            let chains = registry.read_chains();
+            if let Some(chain) = chains
                 .get(&TypeId::of::<H>())
                 .and_then(|entry| entry.downcast_ref::<TypedChain<H>>())
-                .map(|chain| {
-                    chain
-                        .entries
-                        .iter()
-                        .map(|e| Arc::clone(&e.handler))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+            {
+                for entry in &chain.entries {
+                    snapshot.push((entry.priority, depth, entry.id, Arc::clone(&entry.handler)));
+                }
+            }
+        }
+        snapshot.sort_by_key(|(priority, depth, id, _)| (*priority, *depth, *id));
 
-        for interceptor in snapshot {
+        for (_, _, _, interceptor) in snapshot {
             match interceptor.intercept(payload).await? {
                 InterceptOutcome::Continue(next) => payload = next,
                 InterceptOutcome::ShortCircuit(value) => {

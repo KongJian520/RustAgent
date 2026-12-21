@@ -73,7 +73,7 @@ async fn removable_runner_and_policy_hook_compose_through_kernel_scope() {
     // Mount policy interceptor blocking `rm -rf`.
     let policy_scope = root.fork("plugin:policy").expect("fork policy");
     policy_scope
-        .intercept::<BeforeToolHook>(
+        .intercept_global::<BeforeToolHook>(
             Priority::HIGH,
             Arc::new(fn_interceptor::<BeforeToolHook, _>(|inv| {
                 Box::pin(async move {

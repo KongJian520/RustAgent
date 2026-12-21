@@ -227,7 +227,8 @@ impl Scope {
         self.inner.bus.clone()
     }
 
-    /// Returns a cloneable handle to the kernel's [`InterceptorRegistry`].
+    /// Returns a cloneable handle to this scope's [`InterceptorRegistry`], which runs
+    /// inherited ancestor interceptors and this scope's own registrations.
     #[must_use]
     pub fn interceptors(&self) -> InterceptorRegistry {
         self.inner.interceptors.clone()
@@ -248,7 +249,7 @@ impl Scope {
                 parent: Some(Arc::downgrade(&self.inner)),
                 shared: Arc::clone(&self.inner.shared),
                 bus: self.inner.bus.clone(),
-                interceptors: self.inner.interceptors.clone(),
+                interceptors: self.inner.interceptors.child(),
                 cancel: self.inner.cancel.child_token(),
                 state: Mutex::new(ScopeState::new()),
             }),
@@ -486,6 +487,54 @@ impl Scope {
         }
 
         Ok(id)
+    }
+
+    /// Registers an interceptor on the **root** scope's registry so it applies to every scope
+    /// in the kernel, while binding its cleanup to this scope's disposal.
+    ///
+    /// Use this for cross-cutting gates such as policy; ordinary [`intercept`](Self::intercept)
+    /// registrations stay local to this scope and its descendants.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KernelError::ScopeDisposed`] if this scope is already disposed.
+    pub fn intercept_global<H: HookPoint>(
+        &self,
+        priority: Priority,
+        handler: Arc<dyn Interceptor<H>>,
+    ) -> Result<InterceptorId, KernelError> {
+        if self.is_disposed() {
+            return Err(KernelError::ScopeDisposed {
+                scope_id: self.inner.id,
+            });
+        }
+        let root = self.root_scope();
+        let registry = root.inner.interceptors.clone();
+        let id = registry.register::<H>(priority, handler);
+        let cleanup_registry = registry.clone();
+        if let Err(err) = self.on_dispose(move || {
+            let _ = cleanup_registry.unregister::<H>(id);
+        }) {
+            // Roll back immediately if this scope raced into disposal.
+            let _ = registry.unregister::<H>(id);
+            return Err(err);
+        }
+        Ok(id)
+    }
+
+    fn root_scope(&self) -> Self {
+        let mut current = self.clone();
+        loop {
+            let parent = current
+                .inner
+                .parent
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade);
+            match parent {
+                Some(parent) => current = Self { inner: parent },
+                None => return current,
+            }
+        }
     }
 
     /// Spawns a background task bound to this scope's lifecycle and cancellation token.
