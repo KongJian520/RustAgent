@@ -75,29 +75,40 @@ pub async fn boot_kernel(profile: ProfileDocument) -> Result<Arc<Kernel>, Kernel
             .root_scope()
             .bus()
             .subscribe::<harness_kernel::KernelEvent>();
-        tokio::spawn(async move {
+        let record = move |event: &harness_kernel::KernelEvent| {
+            if let Ok(value) = serde_json::to_value(event) {
+                let tag = value
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("event");
+                harness_protocol::record_audit(
+                    &format!("kernel.{tag}"),
+                    None,
+                    None,
+                    Some(root_scope_id),
+                    value,
+                );
+            }
+        };
+        kernel.root_scope().spawn_task(move |cancel| async move {
             loop {
-                match kernel_events.recv().await {
-                    Ok(event) => {
-                        if let Ok(value) = serde_json::to_value(&*event) {
-                            let tag = value
-                                .get("type")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or("event");
-                            harness_protocol::record_audit(
-                                &format!("kernel.{tag}"),
-                                None,
-                                None,
-                                Some(root_scope_id),
-                                value,
-                            );
+                tokio::select! {
+                    () = cancel.cancelled() => {
+                        // Drain already-queued events (e.g. final PluginDisposed / reconcile)
+                        // before leaving when the root scope is disposed.
+                        while let Ok(Some(event)) = kernel_events.try_recv() {
+                            record(&event);
                         }
+                        break;
                     }
-                    Err(harness_kernel::BusRecvError::Lagged { .. }) => {}
-                    Err(_) => break,
+                    message = kernel_events.recv() => match message {
+                        Ok(event) => record(&event),
+                        Err(harness_kernel::BusRecvError::Lagged { .. }) => {}
+                        Err(_) => break,
+                    },
                 }
             }
-        });
+        })?;
     }
     kernel
         .reconcile(profile, ReloadMode::Drain(Duration::from_secs(5)))

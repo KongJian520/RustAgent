@@ -67,15 +67,15 @@ impl Tool for ToolSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_SEARCH.into(),
-            description: "Search the optional catalog of preinstalled security tools (nmap, \
-                sqlmap, ffuf, gobuster, hydra, gdb, ...) without loading their schemas. \
+            description:
+                "Search the optional catalog of lazy-loaded tools without loading their schemas. \
                 Use this whenever you need a capability not in your current tool list; \
                 then call tool_load(name) to activate a matching tool. Query '*' lists all."
-                .into(),
+                    .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Keywords, e.g. 'sql injection', 'web fuzz', 'debugger', or '*'."},
+                    "query": {"type": "string", "description": "Keywords describing the capability, or '*' to list all."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 25, "description": "Maximum hits (default 10)."}
                 },
                 "required": ["query"],
@@ -158,7 +158,7 @@ impl Tool for ToolLoadTool {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "Exact catalog tool name, e.g. sqlmap_scan."}
+                    "name": {"type": "string", "description": "Exact catalog tool name from tool_search output."}
                 },
                 "required": ["name"],
                 "additionalProperties": false

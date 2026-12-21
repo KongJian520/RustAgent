@@ -35,7 +35,6 @@ harness-bench-tsecbench = { path = "crates/bench/tsecbench" }
 harness-runner-react = { path = "crates/runner/react" }
 
 anyhow = "1"
-axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 futures-core = "0.3"
 futures-util = "0.3"

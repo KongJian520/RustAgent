@@ -44,11 +44,20 @@ pub fn artifact_namespace(root: &Path) -> String {
             }
         })
         .collect();
-    if cleaned.is_empty() {
+    let cleaned = if cleaned.is_empty() {
         "default".to_owned()
     } else {
         cleaned
+    };
+    // FNV-1a over the full path: stable across processes/compiler versions and avoids
+    // collisions when two different workspaces share the same basename (e.g. /a/work).
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in root.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
+    let hex = format!("{hash:016x}");
+    format!("{cleaned}-{}", &hex[..8])
 }
 
 impl ToolSettings {
