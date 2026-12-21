@@ -15,8 +15,8 @@ use axum::{Form, Json, Router};
 use harness_kernel::{BusRecvError, Kernel, KernelEvent, ProfileDocument, ReloadMode, Scope};
 use harness_protocol::{
     AgentContext, AgentId, AgentRunner, ChatMessage, EventEnvelope, EventLogStore, HarnessEvent,
-    ModelDelta, ModelProvider, SessionId, SessionMeta, StateStore, TurnId, TurnInput, UiRegistry,
-    now_unix_ms,
+    MessageRole, ModelDelta, ModelProvider, SessionId, SessionMeta, StateStore, TurnId, TurnInput,
+    UiRegistry, now_unix_ms,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -177,18 +177,47 @@ async fn session_page(
         .as_deref()
         .and_then(|k| toml::to_string_pretty(&k.active_profile()).ok());
 
+    let (project_id, workspace) = derive_session_context(&messages);
     let model = ConsolePageModel {
         active_session,
         sessions,
         messages,
         active_model,
         active_runner,
+        project_id,
+        workspace,
         kernel_snapshot,
         active_profile_toml,
         slots: state.ui_registry.list_slots(),
     };
 
     Html(render_console_page(&model).into_string()).into_response()
+}
+
+fn derive_session_context(messages: &[ChatMessage]) -> (Option<String>, Option<String>) {
+    let mut project_id = None;
+    let mut workspace = None;
+    for message in messages
+        .iter()
+        .filter(|message| matches!(message.role, MessageRole::User))
+    {
+        for line in message.content.lines() {
+            if project_id.is_none()
+                && let Some(rest) = line.trim().strip_prefix("- project_id: ")
+            {
+                project_id = Some(rest.trim().to_owned());
+            }
+            if workspace.is_none()
+                && let Some(index) = line.find("Your working directory is ")
+            {
+                let rest = &line[index + "Your working directory is ".len()..];
+                if let Some(token) = rest.split_whitespace().next() {
+                    workspace = Some(token.trim_end_matches(['.', ',', ';', ':']).to_owned());
+                }
+            }
+        }
+    }
+    (project_id, workspace)
 }
 
 async fn load_session_messages(state: &WebAppState, session_id: SessionId) -> Vec<ChatMessage> {

@@ -13,6 +13,8 @@ pub(crate) struct ConsolePageModel {
     pub(crate) messages: Vec<ChatMessage>,
     pub(crate) active_model: String,
     pub(crate) active_runner: String,
+    pub(crate) project_id: Option<String>,
+    pub(crate) workspace: Option<String>,
     pub(crate) kernel_snapshot: Option<KernelSnapshot>,
     pub(crate) active_profile_toml: Option<String>,
     pub(crate) slots: Vec<UiSlot>,
@@ -77,9 +79,16 @@ fn render_workspace(model: &ConsolePageModel) -> Markup {
             header class="workspace-header" {
                 div class="workspace-title" { (model.active_session.title) }
                 div class="header-meta" {
+                    @if let Some(project) = &model.project_id {
+                        span class="badge accent" title="Project / challenge" { (project) }
+                    }
+                    @if let Some(workspace) = &model.workspace {
+                        span class="badge" title="AI working directory" { "workspace: " (workspace) }
+                    }
                     span class="badge accent" { "model: " (model.active_model) }
                     span class="badge" { "runner: " (model.active_runner) }
                     span id="sse-status" class="badge" { "SSE connecting" }
+                    button id="toggle-inspector" class="btn sm" type="button" { "隐藏 Inspector" }
                 }
             }
             section id="timeline" class="timeline" {
@@ -101,7 +110,12 @@ fn render_workspace(model: &ConsolePageModel) -> Markup {
                 form id="composer-form" class="composer" {
                     textarea id="prompt-input" name="prompt" placeholder="输入消息... (Enter 发送，Shift+Enter 换行)" autofocus {}
                     div class="composer-actions" {
-                        span class="hint" { "Session: " (model.active_session.session_id.to_string()) }
+                        span class="hint" {
+                            @if let Some(workspace) = &model.workspace {
+                                "Workspace: " (workspace) " · "
+                            }
+                            "Session: " (model.active_session.session_id.to_string())
+                        }
                         div style="display:flex; gap:8px;" {
                             button id="stop-btn" class="btn danger" type="button" disabled { "停止" }
                             button id="send-btn" class="btn primary" type="submit" { "发送" }

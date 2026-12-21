@@ -28,13 +28,16 @@ button, textarea, input { font-family: inherit; font-size: inherit; }
 
 .shell {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 360px;
+  grid-template-columns: 230px minmax(0, 1fr) clamp(280px, 25vw, 380px);
   height: 100vh;
   overflow: hidden;
 }
+.shell.inspector-hidden { grid-template-columns: 230px minmax(0, 1fr); }
+.shell.inspector-hidden .inspector { display: none; }
 @media (max-width: 1100px) {
   .shell { grid-template-columns: 220px minmax(0, 1fr); }
   .inspector { display: none; }
+  #toggle-inspector { display: none; }
 }
 
 .sidebar, .inspector {
@@ -119,7 +122,7 @@ button, textarea, input { font-family: inherit; font-size: inherit; }
 .empty-state p { margin: 0; color: var(--muted); }
 
 .msg {
-  max-width: 820px; width: 100%; margin: 0 auto;
+  max-width: 960px; width: 100%; margin: 0 auto;
   display: flex; flex-direction: column; gap: 6px;
 }
 .msg-role {
@@ -162,7 +165,7 @@ button, textarea, input { font-family: inherit; font-size: inherit; }
   background: var(--panel);
 }
 .composer {
-  max-width: 820px; margin: 0 auto;
+  max-width: 960px; margin: 0 auto;
   display: flex; flex-direction: column; gap: 10px;
 }
 .composer textarea {
@@ -222,6 +225,15 @@ pub const CLIENT_JS: &str = r#"
   const sendBtn = document.getElementById('send-btn');
   const stopBtn = document.getElementById('stop-btn');
   const sseStatus = document.getElementById('sse-status');
+  const toggleInspector = document.getElementById('toggle-inspector');
+  if (toggleInspector) {
+    toggleInspector.addEventListener('click', () => {
+      root.classList.toggle('inspector-hidden');
+      toggleInspector.textContent = root.classList.contains('inspector-hidden')
+        ? '显示 Inspector'
+        : '隐藏 Inspector';
+    });
+  }
 
   let activeTurnId = null;
   let activeNodes = null;
