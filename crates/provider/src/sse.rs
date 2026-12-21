@@ -97,17 +97,25 @@ impl SseDecoder {
                 }
                 if let Some(tool_calls) = delta.tool_calls {
                     for tc in tool_calls {
-                        let call_id = if let Some(id) = tc.id {
-                            let typed = ToolCallId::new(id);
-                            self.tool_call_ids.insert(tc.index, typed.clone());
-                            typed
-                        } else if let Some(existing) = self.tool_call_ids.get(&tc.index) {
-                            existing.clone()
-                        } else {
-                            let generated = ToolCallId::generate();
-                            self.tool_call_ids.insert(tc.index, generated.clone());
-                            generated
-                        };
+                        // Some OpenAI-compatible gateways send `id: ""` (and/or an empty
+                        // function name) on every continuation chunk instead of omitting the
+                        // field. Treat an empty id as a continuation of the existing call for
+                        // this stream index rather than inventing a second blank ToolCallId.
+                        let call_id =
+                            match tc.id.filter(|id| !id.trim().is_empty()) {
+                                Some(id) => {
+                                    let typed = ToolCallId::new(id);
+                                    self.tool_call_ids.insert(tc.index, typed.clone());
+                                    typed
+                                }
+                                None => self.tool_call_ids.get(&tc.index).cloned().unwrap_or_else(
+                                    || {
+                                        let generated = ToolCallId::generate();
+                                        self.tool_call_ids.insert(tc.index, generated.clone());
+                                        generated
+                                    },
+                                ),
+                            };
 
                         if let Some(func) = tc.function {
                             if let Some(name) = func.name
@@ -270,6 +278,37 @@ mod tests {
                     reason: FinishReason::ToolCalls
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn continues_tool_call_arguments_when_continuation_chunks_have_empty_id_and_name() {
+        let mut decoder = SseDecoder::new();
+        let chunk1 = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"shell_exec","arguments":"{\"command\": \"ls"}}]}}]}"#;
+        let chunk2 = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"name":"","arguments":" -la\"}"}}]}}]}"#;
+        let raw = format!("data: {chunk1}\n\ndata: {chunk2}\n\ndata: [DONE]\n\n");
+        let deltas = decoder.push_bytes(raw.as_bytes()).expect("decode sse");
+        assert!(deltas.iter().any(|delta| matches!(
+            delta,
+            ModelDelta::ToolCallStart { id, name }
+                if id == &ToolCallId::new("call_1") && name == "shell_exec"
+        )));
+        let argument_deltas: Vec<&str> = deltas
+            .iter()
+            .filter_map(|delta| match delta {
+                ModelDelta::ToolCallArgsDelta { id, delta } if id == &ToolCallId::new("call_1") => {
+                    Some(delta.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(argument_deltas.concat(), "{\"command\": \"ls -la\"}");
+        assert!(
+            !deltas.iter().any(|delta| matches!(
+                delta,
+                ModelDelta::ToolCallStart { id, .. } if id.as_str().is_empty()
+            )),
+            "empty continuation ids must not start a second blank tool call"
         );
     }
 }
