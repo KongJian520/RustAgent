@@ -580,6 +580,8 @@ struct WireChatRequest {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
@@ -642,6 +644,7 @@ impl WireChatRequest {
                 include_usage: true,
             },
             tools: req.tools.iter().map(WireTool::from_protocol).collect(),
+            tool_choice: req.tool_choice.clone(),
             max_tokens: req.max_tokens,
             temperature: req.temperature,
         }

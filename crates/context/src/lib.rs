@@ -195,6 +195,7 @@ impl ContextAssembler for DefaultContextAssembler {
                 model: None,
                 messages,
                 tools,
+                tool_choice: None,
                 max_tokens: None,
                 temperature: None,
             };

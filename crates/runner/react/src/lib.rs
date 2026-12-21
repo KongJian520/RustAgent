@@ -41,6 +41,11 @@ pub struct ReactRunnerConfig {
     /// Optional additional system instructions injected as a `StaticSystem` context section.
     #[serde(default)]
     pub system_prompt: Option<String>,
+    /// Optional weighted token budget for one turn using actual provider usage:
+    /// `uncached_prompt + cached_prompt/10 + 4*completion`. On reaching it the runner makes
+    /// one forced terminal `submit_final_report` tool call instead of new exploration.
+    #[serde(default)]
+    pub token_budget: Option<u64>,
 }
 
 impl Default for ReactRunnerConfig {
@@ -49,6 +54,7 @@ impl Default for ReactRunnerConfig {
             slot: None,
             max_steps_per_turn: default_max_steps_per_turn(),
             system_prompt: None,
+            token_budget: None,
         }
     }
 }
@@ -175,12 +181,17 @@ impl ReactRunner {
             let step_id = StepId::new();
             steps_executed = steps_executed.saturating_add(1);
 
-            let tools = tool_registry
-                .as_ref()
-                .map_or_else(Vec::new, |reg| reg.specs());
+            let wrap_up = should_wrap_up(self.config.token_budget, &total_usage);
+            let tools = if wrap_up {
+                vec![terminal_report_tool_spec()]
+            } else {
+                tool_registry
+                    .as_ref()
+                    .map_or_else(Vec::new, |reg| reg.specs())
+            };
             let sections = self.build_sections(agent);
 
-            let request = if let Some(assembler) = &context_assembler {
+            let mut request = if let Some(assembler) = &context_assembler {
                 let (req, _budget) = assembler
                     .assemble(agent.session_id, sections, history.clone(), tools)
                     .await?;
@@ -193,6 +204,7 @@ impl ReactRunner {
             } else {
                 build_fallback_request(sections, history.clone(), tools)
             };
+            request.tool_choice = wrap_up.then(forced_terminal_tool_choice);
 
             let response = run_model_step(agent, model, request, turn_id, step_id, tracker).await?;
 
@@ -210,6 +222,13 @@ impl ReactRunner {
                 .await?;
             history.push(response.message.clone());
 
+            if wrap_up {
+                if let Some(report) = final_report_argument(&response.message) {
+                    final_text = report;
+                }
+                completed_naturally = true;
+                break;
+            }
             if response.finish_reason == FinishReason::Cancelled || cancel.is_cancelled() {
                 cancelled = true;
                 break;
@@ -274,6 +293,44 @@ impl ReactRunner {
         }
         sections
     }
+}
+
+fn should_wrap_up(token_budget: Option<u64>, usage: &TokenUsage) -> bool {
+    token_budget.is_some_and(|budget| effective_tokens(usage) >= budget)
+}
+
+fn effective_tokens(usage: &TokenUsage) -> u64 {
+    let cached = usage.cached_prompt_tokens.min(usage.prompt_tokens);
+    let uncached = usage.prompt_tokens.saturating_sub(cached);
+    uncached
+        .saturating_add(cached / 10)
+        .saturating_add(usage.completion_tokens.saturating_mul(4))
+}
+
+fn forced_terminal_tool_choice() -> serde_json::Value {
+    serde_json::json!({
+        "type": "function",
+        "function": { "name": "submit_final_report" }
+    })
+}
+
+fn terminal_report_tool_spec() -> harness_protocol::ToolSpec {
+    harness_protocol::ToolSpec {
+        name: "submit_final_report".into(),
+        description: "Token budget reached. Submit the final structured report for this task             using the same JSON object contract required by the original task (fact /             complete / intents / abandon / noop). No further exploration is allowed."
+            .into(),
+        input_schema: serde_json::json!({"type": "object"}),
+        mutability: harness_protocol::ToolMutability::ReadOnly,
+        concurrency: harness_protocol::ConcurrencyClass::Serial,
+    }
+}
+
+fn final_report_argument(message: &ChatMessage) -> Option<String> {
+    message
+        .tool_calls
+        .iter()
+        .find(|call| call.name == "submit_final_report")
+        .and_then(|call| serde_json::to_string(&call.arguments).ok())
 }
 
 async fn run_model_step(
@@ -748,6 +805,7 @@ fn build_fallback_request(
         model: None,
         messages,
         tools,
+        tool_choice: None,
         max_tokens: None,
         temperature: None,
     }

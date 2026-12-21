@@ -21,6 +21,7 @@ unattended_ask_action = "allow"
 [plugins."runner.react"]
 enabled = true
 max_steps_per_turn = 30
+token_budget = 200000
 
 [plugins."context.default"]
 enabled = true

@@ -117,6 +117,9 @@ pub struct ChatRequest {
     /// Tools available to the model for this step.
     #[serde(default)]
     pub tools: Vec<ToolSpec>,
+    /// Optional provider-native `tool_choice` value (e.g. forced function call during wrap-up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<serde_json::Value>,
     /// Optional maximum output token limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
