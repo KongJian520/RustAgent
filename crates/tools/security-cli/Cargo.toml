@@ -1,0 +1,16 @@
+[package]
+name = "harness-tools-security-cli"
+description = "Lazy catalog of security CLI wrappers (nmap/sqlmap/ffuf/...) built on tools.local"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+harness-kernel = { workspace = true }
+harness-protocol = { workspace = true }
+harness-tools-local = { workspace = true }
+toml = { workspace = true }

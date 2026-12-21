@@ -2,6 +2,9 @@
 # WARNING: the policy below allows arbitrary shell commands. Only run inside a disposable
 # container/VM (see deploy/tsecbench/Dockerfile when available), never on your workstation.
 
+[plugins."tools.security-cli"]
+enabled = true
+
 [plugins."tools.local"]
 enabled = true
 workspace_root = "."

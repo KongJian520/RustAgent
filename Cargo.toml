@@ -8,6 +8,7 @@ members = [
     "crates/provider",
     "crates/context",
     "crates/tools/local",
+    "crates/tools/security-cli",
     "crates/policy",
     "crates/orch/blackboard",
     "crates/bench/tsecbench",
@@ -29,6 +30,7 @@ harness-storage-sqlite = { path = "crates/storage/sqlite" }
 harness-provider = { path = "crates/provider" }
 harness-context = { path = "crates/context" }
 harness-tools-local = { path = "crates/tools/local" }
+harness-tools-security-cli = { path = "crates/tools/security-cli" }
 harness-policy = { path = "crates/policy" }
 harness-orch-blackboard = { path = "crates/orch/blackboard" }
 harness-bench-tsecbench = { path = "crates/bench/tsecbench" }

@@ -23,6 +23,7 @@ harness-runner-react = { workspace = true }
 harness-storage-jsonl = { workspace = true }
 harness-storage-sqlite = { workspace = true }
 harness-tools-local = { workspace = true }
+harness-tools-security-cli = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 toml = { workspace = true }

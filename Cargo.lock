@@ -41,6 +41,7 @@ dependencies = [
  "harness-storage-jsonl",
  "harness-storage-sqlite",
  "harness-tools-local",
+ "harness-tools-security-cli",
  "reqwest",
  "serde_json",
  "tokio",
@@ -654,6 +655,16 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "harness-tools-security-cli"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "harness-tools-local",
+ "toml",
 ]
 
 [[package]]

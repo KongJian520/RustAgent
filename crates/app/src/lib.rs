@@ -13,6 +13,7 @@ use harness_runner_react::ReactRunnerPlugin;
 use harness_storage_jsonl::{JsonlAuditSink, JsonlStoragePlugin};
 use harness_storage_sqlite::SqliteStoragePlugin;
 use harness_tools_local::LocalToolsPlugin;
+use harness_tools_security_cli::SecurityCliToolsPlugin;
 
 /// Installs the always-on built-in audit trail (not a plugin; cannot be disabled by a profile).
 ///
@@ -46,6 +47,9 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
     })?;
     catalog.register_fn(ContextPlugin::plugin_id(), || Box::new(ContextPlugin))?;
     catalog.register_fn(LocalToolsPlugin::plugin_id(), || Box::new(LocalToolsPlugin))?;
+    catalog.register_fn(SecurityCliToolsPlugin::plugin_id(), || {
+        Box::new(SecurityCliToolsPlugin)
+    })?;
     catalog.register_fn(PolicyPlugin::plugin_id(), || Box::new(PolicyPlugin))?;
     catalog.register_fn(BlackboardPlugin::plugin_id(), || Box::new(BlackboardPlugin))?;
     catalog.register_fn(OpenAiModelPlugin::plugin_id(), || {
