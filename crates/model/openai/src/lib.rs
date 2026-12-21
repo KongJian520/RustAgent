@@ -14,7 +14,7 @@ use harness_protocol::{
     ModelProvider, ProtocolError, ToolSpec, capability,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
@@ -43,6 +43,14 @@ const fn default_timeout_secs() -> u64 {
     120
 }
 
+const fn default_max_retries() -> u32 {
+    2
+}
+
+const fn default_retry_base_ms() -> u64 {
+    500
+}
+
 /// Configuration table deserialized for `model.openai`.
 #[derive(Clone, Deserialize)]
 pub struct OpenAiModelConfig {
@@ -64,6 +72,15 @@ pub struct OpenAiModelConfig {
     /// HTTP request timeout in seconds.
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    /// Optional global cap on in-flight streaming calls through this provider instance.
+    #[serde(default)]
+    pub max_concurrency: Option<usize>,
+    /// Retries for retryable send failures / HTTP 429 / 5xx before giving up.
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
+    /// Base exponential-backoff delay in milliseconds for retries.
+    #[serde(default = "default_retry_base_ms")]
+    pub retry_base_ms: u64,
 }
 
 impl fmt::Debug for OpenAiModelConfig {
@@ -75,6 +92,9 @@ impl fmt::Debug for OpenAiModelConfig {
             .field("api_key_env", &self.api_key_env)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("timeout_secs", &self.timeout_secs)
+            .field("max_concurrency", &self.max_concurrency)
+            .field("max_retries", &self.max_retries)
+            .field("retry_base_ms", &self.retry_base_ms)
             .finish()
     }
 }
@@ -88,6 +108,9 @@ impl Default for OpenAiModelConfig {
             api_key_env: default_api_key_env(),
             api_key: None,
             timeout_secs: default_timeout_secs(),
+            max_concurrency: None,
+            max_retries: default_max_retries(),
+            retry_base_ms: default_retry_base_ms(),
         }
     }
 }
@@ -96,6 +119,7 @@ impl Default for OpenAiModelConfig {
 pub struct OpenAiModelProvider {
     config: OpenAiModelConfig,
     client: reqwest::Client,
+    semaphore: Option<Arc<Semaphore>>,
 }
 
 impl fmt::Debug for OpenAiModelProvider {
@@ -120,7 +144,15 @@ impl OpenAiModelProvider {
                 message: format!("failed to build http client: {err}"),
                 retryable: false,
             })?;
-        Ok(Self { config, client })
+        let semaphore = config
+            .max_concurrency
+            .filter(|limit| *limit > 0)
+            .map(|limit| Arc::new(Semaphore::new(limit)));
+        Ok(Self {
+            config,
+            client,
+            semaphore,
+        })
     }
 
     fn resolve_api_key(&self) -> Option<String> {
@@ -141,6 +173,76 @@ impl OpenAiModelProvider {
         } else {
             format!("{trimmed}/chat/completions")
         }
+    }
+}
+
+impl OpenAiModelProvider {
+    async fn send_with_retry(
+        &self,
+        wire_request: &WireChatRequest,
+        url: &str,
+        api_key: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<reqwest::Response, ProtocolError> {
+        let max_attempts = self.config.max_retries.saturating_add(1).max(1);
+        let mut last_error = None;
+        for attempt in 0..max_attempts {
+            let mut http_req = self.client.post(url).json(wire_request);
+            if let Some(key) = api_key {
+                http_req = http_req.bearer_auth(key);
+            }
+            let outcome = tokio::select! {
+                () = cancel.cancelled() => return Err(ProtocolError::Cancelled),
+                result = http_req.send() => result,
+            };
+            match outcome {
+                Ok(resp) if resp.status().is_success() => return Ok(resp),
+                Ok(resp) => {
+                    let status = resp.status();
+                    let retryable = status.as_u16() == 429 || status.is_server_error();
+                    let body = resp.text().await.unwrap_or_default();
+                    let error = ProtocolError::Model {
+                        message: format!("model API returned HTTP {}: {}", status.as_u16(), body),
+                        retryable,
+                    };
+                    if !retryable || attempt + 1 >= max_attempts {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                }
+                Err(err) => {
+                    let retryable = err.is_timeout() || err.is_connect();
+                    let error = ProtocolError::Model {
+                        message: format!("request to {url} failed: {err}"),
+                        retryable,
+                    };
+                    if !retryable || attempt + 1 >= max_attempts {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                }
+            }
+            let delay_ms = self
+                .config
+                .retry_base_ms
+                .saturating_mul(1_u64 << attempt.min(16));
+            if let Some(error) = &last_error {
+                tracing::warn!(
+                    attempt = attempt + 1,
+                    delay_ms,
+                    error = %error,
+                    "model request failed; retrying"
+                );
+            }
+            tokio::select! {
+                () = cancel.cancelled() => return Err(ProtocolError::Cancelled),
+                () = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+            }
+        }
+        Err(last_error.unwrap_or_else(|| ProtocolError::Model {
+            message: "model request failed without an error".into(),
+            retryable: false,
+        }))
     }
 }
 
@@ -169,34 +271,30 @@ impl ModelProvider for OpenAiModelProvider {
             let wire_request = WireChatRequest::from_protocol(&request, model);
             let url = self.completions_url();
 
-            let mut http_req = self.client.post(&url).json(&wire_request);
-            if let Some(key) = api_key {
-                http_req = http_req.bearer_auth(key);
-            }
-
-            let response = tokio::select! {
-                () = cancel.cancelled() => return Err(ProtocolError::Cancelled),
-                resp = http_req.send() => resp.map_err(|err| ProtocolError::Model {
-                    message: format!("request to {url} failed: {err}"),
-                    retryable: err.is_timeout() || err.is_connect(),
-                })?,
+            // Global concurrency gate for this provider instance: the permit is held until
+            // the streaming task finishes (not just until response headers arrive).
+            let permit = if let Some(semaphore) = &self.semaphore {
+                tokio::select! {
+                    () = cancel.cancelled() => return Err(ProtocolError::Cancelled),
+                    acquired = semaphore.clone().acquire_owned() => Some(acquired.map_err(|_| ProtocolError::Model {
+                        message: "model concurrency semaphore is closed".into(),
+                        retryable: false,
+                    })?),
+                }
+            } else {
+                None
             };
 
-            let status = response.status();
-            if !status.is_success() {
-                let retryable = status.as_u16() == 429 || status.is_server_error();
-                let body = response.text().await.unwrap_or_default();
-                return Err(ProtocolError::Model {
-                    message: format!("model API returned HTTP {}: {}", status.as_u16(), body),
-                    retryable,
-                });
-            }
+            let response = self
+                .send_with_retry(&wire_request, &url, api_key.as_deref(), &cancel)
+                .await?;
 
             let (tx, rx) =
                 mpsc::channel::<Result<ModelDelta, ProtocolError>>(STREAM_CHANNEL_CAPACITY);
             let mut byte_stream = response.bytes_stream();
 
             tokio::spawn(async move {
+                let _permit = permit;
                 let mut decoder = SseDecoder::new();
                 let mut saw_finish = false;
 
