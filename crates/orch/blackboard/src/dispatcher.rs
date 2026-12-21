@@ -5,8 +5,11 @@
 //! entirely from graph state: bootstrap while the graph is untouched, reason whenever the
 //! graph changed since the last reasoning pass, otherwise claim and explore an open intent.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use harness_protocol::{
     Board, DispatcherConfig, OrchestrationError, ProtocolError, RunReport, StopReason,
     TaskExecutor, TaskKind, TaskRecord, TaskRequest, now_unix_ms,
@@ -248,96 +251,165 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
     Ok(record)
 }
 
-async fn execute_explore_batch<E: TaskExecutor + ?Sized>(
-    executor: &E,
-    config: &DispatcherConfig,
+type ExploreCompletion = (String, Result<String, ProtocolError>, u64);
+type ExploreFuture<'a> = Pin<Box<dyn Future<Output = ExploreCompletion> + Send + 'a>>;
+
+fn claim_next_explore(
     board: &mut Board,
-    run_started: Instant,
-) -> Result<Vec<TaskRecord>, OrchestrationError> {
-    let mut records = Vec::new();
-    let kind = TaskKind::Explore;
-    let parallelism = config.max_parallel_explores.max(1);
-    let intent_ids: Vec<String> = board
-        .open_intents()
-        .into_iter()
-        .take(parallelism)
-        .map(|intent| intent.id.clone())
-        .collect();
-    let mut batch: Vec<(String, String)> = Vec::with_capacity(intent_ids.len());
-    for intent_id in &intent_ids {
-        let claimed = board
-            .claim_intent(
-                intent_id,
-                &config.worker_name,
-                now_unix_ms(),
-                config.intent_lease_ms,
-            )
-            .map_err(OrchestrationError::Board)?;
-        let prompt =
-            prompts::explore_prompt(board, &claimed.id, &claimed.from, &claimed.description);
-        batch.push((intent_id.clone(), prompt));
-    }
-    let timeout = dispatch_timeout(config, run_started);
-    let futures = batch.iter().map(|(_, prompt)| {
-        call_executor(
-            executor,
-            &board.project_id,
-            kind,
-            prompt.clone(),
-            timeout,
-            config.explore_provider.as_deref(),
+    config: &DispatcherConfig,
+) -> Result<Option<(String, String)>, OrchestrationError> {
+    let Some(intent_id) = board.next_open_intent().map(|intent| intent.id.clone()) else {
+        return Ok(None);
+    };
+    let claimed = board
+        .claim_intent(
+            &intent_id,
+            &config.worker_name,
+            now_unix_ms(),
+            config.intent_lease_ms,
         )
-    });
-    let results = futures_util::future::join_all(futures).await;
-    for ((intent_id, _), (result, elapsed_ms)) in batch.into_iter().zip(results) {
-        let mut record = empty_record(kind, Some(intent_id.clone()), elapsed_ms);
-        match result {
-            Err(err) => {
-                record.error = Some(err.to_string());
-                board
-                    .abandon_intent(
-                        &intent_id,
-                        &config.worker_name,
-                        &format!("worker error: {err}"),
-                    )
-                    .map_err(OrchestrationError::Board)?;
-            }
-            Ok(raw) => {
-                record.raw_output = Some(raw.clone());
-                match parse_explore(&raw) {
-                    Ok(ExploreOutcome::Fact(fact)) => {
-                        board
-                            .conclude_intent(
-                                &intent_id,
-                                &config.worker_name,
-                                fact.description,
-                                fact.evidence,
-                            )
-                            .map_err(OrchestrationError::Board)?;
-                        record.ok = true;
-                    }
-                    Ok(ExploreOutcome::Abandon { reason }) => {
-                        board
-                            .abandon_intent(&intent_id, &config.worker_name, &reason)
-                            .map_err(OrchestrationError::Board)?;
-                        record.ok = true;
-                    }
-                    Err(err) => {
-                        record.error = Some(format!("parse error: {err}"));
-                        board
-                            .abandon_intent(
-                                &intent_id,
-                                &config.worker_name,
-                                &format!("unparseable worker output: {err}"),
-                            )
-                            .map_err(OrchestrationError::Board)?;
-                    }
+        .map_err(OrchestrationError::Board)?;
+    let prompt = prompts::explore_prompt(board, &claimed.id, &claimed.from, &claimed.description);
+    Ok(Some((intent_id, prompt)))
+}
+
+fn dispatch_explore<'a, E: TaskExecutor + ?Sized>(
+    executor: &'a E,
+    config: &'a DispatcherConfig,
+    project_id: &str,
+    intent_id: String,
+    prompt: String,
+    timeout: Option<Duration>,
+) -> ExploreFuture<'a> {
+    let project_id = project_id.to_owned();
+    let provider = config.explore_provider.clone();
+    Box::pin(async move {
+        let (result, elapsed_ms) = call_executor(
+            executor,
+            &project_id,
+            TaskKind::Explore,
+            prompt,
+            timeout,
+            provider.as_deref(),
+        )
+        .await;
+        (intent_id, result, elapsed_ms)
+    })
+}
+
+fn apply_explore_outcome(
+    board: &mut Board,
+    config: &DispatcherConfig,
+    intent_id: &str,
+    result: Result<String, ProtocolError>,
+    elapsed_ms: u64,
+) -> Result<TaskRecord, OrchestrationError> {
+    let mut record = empty_record(TaskKind::Explore, Some(intent_id.to_owned()), elapsed_ms);
+    match result {
+        Err(err) => {
+            record.error = Some(err.to_string());
+            board
+                .abandon_intent(
+                    intent_id,
+                    &config.worker_name,
+                    &format!("worker error: {err}"),
+                )
+                .map_err(OrchestrationError::Board)?;
+        }
+        Ok(raw) => {
+            record.raw_output = Some(raw.clone());
+            match parse_explore(&raw) {
+                Ok(ExploreOutcome::Fact(fact)) => {
+                    board
+                        .conclude_intent(
+                            intent_id,
+                            &config.worker_name,
+                            fact.description,
+                            fact.evidence,
+                        )
+                        .map_err(OrchestrationError::Board)?;
+                    record.ok = true;
+                }
+                Ok(ExploreOutcome::Abandon { reason }) => {
+                    board
+                        .abandon_intent(intent_id, &config.worker_name, &reason)
+                        .map_err(OrchestrationError::Board)?;
+                    record.ok = true;
+                }
+                Err(err) => {
+                    record.error = Some(format!("parse error: {err}"));
+                    board
+                        .abandon_intent(
+                            intent_id,
+                            &config.worker_name,
+                            &format!("unparseable worker output: {err}"),
+                        )
+                        .map_err(OrchestrationError::Board)?;
                 }
             }
         }
-        records.push(record);
     }
-    Ok(records)
+    Ok(record)
+}
+
+struct ExplorePool<'a, E: TaskExecutor + ?Sized> {
+    executor: &'a E,
+    config: &'a DispatcherConfig,
+    in_flight: FuturesUnordered<ExploreFuture<'a>>,
+}
+
+impl<'a, E: TaskExecutor + ?Sized> ExplorePool<'a, E> {
+    fn new(executor: &'a E, config: &'a DispatcherConfig) -> Self {
+        Self {
+            executor,
+            config,
+            in_flight: FuturesUnordered::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.in_flight.is_empty()
+    }
+
+    /// Claims open intents and launches explore workers up to the configured cap without
+    /// waiting for already in-flight workers.
+    fn fill(
+        &mut self,
+        board: &mut Board,
+        iterations: &mut usize,
+        tasks_done: usize,
+        run_started: Instant,
+    ) -> Result<(), OrchestrationError> {
+        let concurrency = self.config.max_parallel_explores.max(1);
+        while self.in_flight.len() < concurrency && *iterations < self.config.max_iterations {
+            let Some((intent_id, prompt)) = claim_next_explore(board, self.config)? else {
+                break;
+            };
+            *iterations += 1;
+            announce_dispatch(
+                self.config,
+                board,
+                &Choice::Explore(intent_id.clone()),
+                tasks_done,
+                run_started,
+            );
+            let timeout = dispatch_timeout(self.config, run_started);
+            let future = dispatch_explore(
+                self.executor,
+                self.config,
+                &board.project_id,
+                intent_id,
+                prompt,
+                timeout,
+            );
+            self.in_flight.push(future);
+        }
+        Ok(())
+    }
+
+    async fn next(&mut self) -> Option<ExploreCompletion> {
+        self.in_flight.next().await
+    }
 }
 
 fn announce_dispatch(
@@ -408,6 +480,32 @@ fn announce_stop(
     );
 }
 
+fn log_task_finished(
+    config: &DispatcherConfig,
+    board: &Board,
+    record: &TaskRecord,
+    tasks_done: usize,
+    run_started: Instant,
+) {
+    tracing::info!(
+        project = %board.project_id,
+        task = %record.kind,
+        ok = record.ok,
+        elapsed_ms = record.elapsed_ms,
+        error = record.error.as_deref().unwrap_or("-"),
+        "worker task finished"
+    );
+    write_status(
+        config,
+        board,
+        "between_tasks",
+        None,
+        None,
+        tasks_done,
+        run_started,
+    );
+}
+
 /// Runs the blackboard loop against `executor` until completion, stall, or a limit is hit.
 ///
 /// # Errors
@@ -433,82 +531,68 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         || (resuming
             && (board.facts.len() > 1 || !board.intents.is_empty() || !board.hints.is_empty()));
     let mut iterations = 0usize;
-    let stop_reason;
+    let mut explores = ExplorePool::new(executor, config);
 
-    loop {
+    let stop_reason = loop {
         if board.completion.is_some() {
-            stop_reason = StopReason::Completed;
-            break;
+            break StopReason::Completed;
         }
-        if let Some(budget) = config.time_budget_secs {
-            if run_started.elapsed().as_secs() >= budget {
-                stop_reason = StopReason::TimeBudget;
-                break;
+        let budget_exhausted = config
+            .time_budget_secs
+            .is_some_and(|budget| run_started.elapsed().as_secs() >= budget);
+        let iterations_exhausted = iterations >= config.max_iterations;
+        if explores.is_empty() {
+            if budget_exhausted {
+                break StopReason::TimeBudget;
             }
-        }
-        if iterations >= config.max_iterations {
-            stop_reason = StopReason::MaxIterations;
-            break;
-        }
-
-        let released = board.reclaim_expired(now_unix_ms());
-        if !released.is_empty() {
-            tracing::warn!(?released, "reclaimed expired intent leases");
-        }
-
-        let any_claimed = board
-            .intents
-            .iter()
-            .any(|intent| intent.status == harness_protocol::IntentStatus::Claimed);
-        let choice = if !bootstrap_attempted && board.intents.is_empty() {
-            Choice::Bootstrap
-        } else if last_reason_revision != Some(board.revision) && !any_claimed {
-            Choice::Reason
-        } else if let Some(intent) = board.next_open_intent() {
-            Choice::Explore(intent.id.clone())
-        } else {
-            stop_reason = StopReason::NoProgress;
-            break;
-        };
-        iterations += 1;
-        announce_dispatch(config, board, &choice, tasks.len(), run_started);
-
-        match choice {
-            Choice::Bootstrap => {
+            if iterations_exhausted {
+                break StopReason::MaxIterations;
+            }
+            let released = board.reclaim_expired(now_unix_ms());
+            if !released.is_empty() {
+                tracing::warn!(?released, "reclaimed expired intent leases");
+            }
+            let any_claimed = board
+                .intents
+                .iter()
+                .any(|intent| intent.status == harness_protocol::IntentStatus::Claimed);
+            if !bootstrap_attempted && board.intents.is_empty() {
+                iterations += 1;
                 bootstrap_attempted = true;
-                tasks.push(execute_bootstrap(executor, config, board, run_started).await?);
+                announce_dispatch(config, board, &Choice::Bootstrap, tasks.len(), run_started);
+                let record = execute_bootstrap(executor, config, board, run_started).await?;
+                log_task_finished(config, board, &record, tasks.len() + 1, run_started);
+                tasks.push(record);
+                continue;
             }
-            Choice::Reason => {
-                tasks.push(execute_reason(executor, config, board, run_started).await?);
+            if last_reason_revision != Some(board.revision) && !any_claimed {
+                iterations += 1;
+                announce_dispatch(config, board, &Choice::Reason, tasks.len(), run_started);
+                let record = execute_reason(executor, config, board, run_started).await?;
                 // Mark the post-mutation revision as reasoned so newly added intents are
                 // explored before reasoning runs again.
                 last_reason_revision = Some(board.revision);
-            }
-            Choice::Explore(_) => {
-                tasks.extend(execute_explore_batch(executor, config, board, run_started).await?);
+                log_task_finished(config, board, &record, tasks.len() + 1, run_started);
+                tasks.push(record);
+                continue;
             }
         }
-
-        if let Some(record) = tasks.last() {
-            tracing::info!(
-                project = %board.project_id,
-                task = %record.kind,
-                ok = record.ok,
-                elapsed_ms = record.elapsed_ms,
-                error = record.error.as_deref().unwrap_or("-"),
-                "worker task finished"
-            );
+        if !budget_exhausted && !iterations_exhausted {
+            explores.fill(board, &mut iterations, tasks.len(), run_started)?;
         }
-        write_status(
-            config,
-            board,
-            "between_tasks",
-            None,
-            None,
-            tasks.len(),
-            run_started,
-        );
-    }
+        let Some((intent_id, result, elapsed_ms)) = explores.next().await else {
+            if budget_exhausted {
+                break StopReason::TimeBudget;
+            }
+            if iterations_exhausted {
+                break StopReason::MaxIterations;
+            }
+            break StopReason::NoProgress;
+        };
+        let record = apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
+        log_task_finished(config, board, &record, tasks.len() + 1, run_started);
+        tasks.push(record);
+    };
 
     announce_stop(config, board, stop_reason, tasks.len(), run_started);
 

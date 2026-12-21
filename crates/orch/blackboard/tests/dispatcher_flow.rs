@@ -1,7 +1,10 @@
 //! Dispatcher state-machine tests driven by a deterministic scripted executor.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::Notify;
 
 use harness_kernel::BoxFuture;
 use harness_orch_blackboard::{
@@ -384,4 +387,125 @@ async fn task_provider_routing_is_passed_to_task_requests() {
         providers,
         vec![Some("flash"), Some("pro"), Some("mid"), Some("pro")]
     );
+}
+
+struct GatedStreamingExecutor {
+    release_i2: Arc<Notify>,
+    started: Mutex<Vec<String>>,
+}
+
+impl TaskExecutor for GatedStreamingExecutor {
+    fn execute(&self, request: TaskRequest) -> BoxFuture<'_, Result<String, ProtocolError>> {
+        Box::pin(async move {
+            if request.kind == TaskKind::Reason {
+                self.started.lock().expect("started").push("reason".into());
+                return Ok(
+                    r#"{"complete":{"from":["f3","f4","f5"],"description":"all branches finished"}}"#
+                        .into(),
+                );
+            }
+            assert_eq!(request.kind, TaskKind::Explore);
+            let intent = ["i1", "i2", "i3"]
+                .into_iter()
+                .find(|id| request.prompt.contains(&format!("id: {id}")))
+                .expect("explore prompt contains intent id")
+                .to_owned();
+            self.started.lock().expect("started").push(intent.clone());
+            match intent.as_str() {
+                "i1" => Ok(r#"{"fact":{"description":"fast branch i1"}}"#.into()),
+                "i2" => {
+                    self.release_i2.notified().await;
+                    Ok(r#"{"fact":{"description":"slow branch i2"}}"#.into())
+                }
+                "i3" => Ok(r#"{"fact":{"description":"refill branch i3"}}"#.into()),
+                other => panic!("unexpected intent {other}"),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn streaming_explore_records_fast_results_and_refills_slots_before_slow_worker_finishes() {
+    let mut board = Board::new("proj-streaming", "origin", "goal");
+    board
+        .add_fact("a confirmed lead", Vec::new(), Vec::new(), "tester")
+        .expect("fact");
+    for (from, description) in [
+        (vec!["f2".into()], "fast branch i1"),
+        (vec!["f2".into()], "gated branch i2"),
+        (vec!["f2".into()], "refill branch i3"),
+    ] {
+        board
+            .add_intent(from, description, "tester")
+            .expect("intent");
+    }
+
+    let release_i2 = Arc::new(Notify::new());
+    let executor = Arc::new(GatedStreamingExecutor {
+        release_i2: Arc::clone(&release_i2),
+        started: Mutex::new(Vec::new()),
+    });
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ai-harness-stream-{stamp}"));
+    std::fs::create_dir_all(&dir).expect("status dir");
+    let status_path = dir.join("status.json");
+    let mut cfg = config();
+    cfg.bootstrap_enabled = false;
+    cfg.max_parallel_explores = 2;
+    cfg.status_file = Some(status_path.clone());
+
+    let task_executor = Arc::clone(&executor);
+    let handle = tokio::spawn(async move { run(task_executor.as_ref(), &cfg, &mut board).await });
+
+    let mut observed = None;
+    for _ in 0..300 {
+        if let Ok(bytes) = std::fs::read(&status_path) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                let started_i3 = executor
+                    .started
+                    .lock()
+                    .expect("started")
+                    .iter()
+                    .any(|id| id == "i3");
+                if started_i3
+                    && value["state"] == "between_tasks"
+                    && value["tasks_done"] == 2
+                    && value["facts"] == 4
+                {
+                    observed = Some(value);
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let Some(observed) = observed else {
+        panic!(
+            "streaming observation missing; started={:?} status={:?}",
+            executor.started.lock().expect("started"),
+            std::fs::read_to_string(&status_path)
+        );
+    };
+    assert_eq!(observed["tasks_done"], 2);
+    assert_eq!(observed["facts"], 4);
+    let started = executor.started.lock().expect("started").clone();
+    assert_eq!(started, vec!["i1", "i2", "i3"]);
+
+    release_i2.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(3), handle)
+        .await
+        .expect("dispatcher finishes after gated worker is released")
+        .expect("join")
+        .expect("run");
+    assert_eq!(result.stop_reason, StopReason::Completed);
+    assert_eq!(result.tasks.len(), 4, "three explores + one reason");
+    assert_eq!(result.board.facts.len(), 5);
+    assert_eq!(
+        result.board.intent("i2").expect("i2").status,
+        IntentStatus::Concluded
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
