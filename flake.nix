@@ -32,7 +32,7 @@
             name = "tsecbench-runtime";
             paths = (with pkgs; [
               ghidra feroxbuster ffuf nmap sqlmap gobuster hydra samba binwalk
-              p7zip gdb strace binutils tcpdump libpcap nodejs patchelf
+              p7zip gdb strace binutils tcpdump libpcap nodejs pnpm patchelf
               qemu-user ltrace checksec netcat-openbsd sqlite file unzip zip xz
               jq git curl wget less vim procps psmisc iproute2 bind openssl bash
               cacert
