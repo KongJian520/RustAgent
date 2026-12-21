@@ -12,12 +12,13 @@ use harness_kernel::{
 };
 use harness_protocol::{
     AfterModelHook, AfterToolHook, AgentContext, AgentRunner, BeforeModelHook, BeforeToolHook,
-    ChatMessage, ChatRequest, ContextAssembler, ContextSection, ContextSectionKind, EventEnvelope,
-    EventId, EventLogStore, FinishReason, HarnessEvent, MessageRole, ModelDelta, ModelProvider,
-    ModelResponse, OutputSink, OutputStream, ProtocolError, SessionMeta, StateStore, StepId,
-    TokenUsage, ToolCallId, ToolCallRequest, ToolExecContext, ToolInvocation, ToolMutability,
-    ToolOutput, ToolRegistry, ToolResultContext, ToolStatus, TurnInput, TurnOutcome, TurnSummary,
-    WorkspaceAccess, WorkspaceView, capability, now_unix_ms,
+    ChatMessage, ChatRequest, ConcurrencyClass, ContextAssembler, ContextSection,
+    ContextSectionKind, EventEnvelope, EventId, EventLogStore, FinishReason, HarnessEvent,
+    MessageRole, ModelDelta, ModelProvider, ModelResponse, OutputSink, OutputStream, ProtocolError,
+    SessionMeta, StateStore, StepId, TokenUsage, Tool, ToolCallId, ToolCallRequest,
+    ToolExecContext, ToolInvocation, ToolMutability, ToolOutput, ToolRegistry, ToolResultContext,
+    ToolStatus, TurnInput, TurnOutcome, TurnSummary, WorkspaceAccess, WorkspaceView, capability,
+    now_unix_ms,
 };
 use serde::Deserialize;
 use tokio_stream::StreamExt;
@@ -600,6 +601,16 @@ async fn execute_tool_calls(
     workspace: Arc<dyn WorkspaceView>,
     tracker: &mut EventTracker,
 ) -> Result<Vec<ChatMessage>, ProtocolError> {
+    let all_parallel = calls.len() > 1
+        && registry.is_some_and(|reg| {
+            calls.iter().all(|call| {
+                reg.get(&call.name)
+                    .is_some_and(|tool| tool.spec().concurrency == ConcurrencyClass::Parallel)
+            })
+        });
+    if all_parallel && let Some(reg) = registry {
+        return execute_parallel_tool_calls(agent, calls, reg, &workspace, tracker).await;
+    }
     let mut results = Vec::with_capacity(calls.len());
 
     for call in calls {
@@ -695,6 +706,137 @@ async fn execute_tool_calls(
         ));
     }
 
+    Ok(results)
+}
+
+async fn execute_parallel_tool_calls(
+    agent: &AgentContext,
+    calls: &[ToolCallRequest],
+    registry: &dyn ToolRegistry,
+    workspace: &Arc<dyn WorkspaceView>,
+    tracker: &mut EventTracker,
+) -> Result<Vec<ChatMessage>, ProtocolError> {
+    let mut prepared: Vec<PreparedToolCall> = Vec::with_capacity(calls.len());
+    for call in calls {
+        let Some(tool) = registry.get(&call.name) else {
+            return Err(ProtocolError::Tool {
+                tool: call.name.clone(),
+                call_id: Some(call.id.clone()),
+                message: "tool is not mounted in this scope".into(),
+            });
+        };
+        let invocation = ToolInvocation {
+            call_id: call.id.clone(),
+            tool: call.name.clone(),
+            arguments: call.arguments.clone(),
+            session_id: agent.session_id,
+            agent_id: agent.agent_id,
+            mutability: tool.spec().mutability,
+        };
+        match agent
+            .scope
+            .interceptors()
+            .run::<BeforeToolHook>(invocation.clone())
+            .await?
+        {
+            InterceptOutcome::ShortCircuit(output) => {
+                audit_tool_blocked(agent, &invocation, &output);
+                prepared.push((invocation, tool, Some(output), false));
+            }
+            InterceptOutcome::Continue(inv) => {
+                tracker
+                    .record_durable(HarnessEvent::ToolCallStarted {
+                        call_id: inv.call_id.clone(),
+                        tool: inv.tool.clone(),
+                        arguments: inv.arguments.clone(),
+                    })
+                    .await?;
+                prepared.push((inv, tool, None, true));
+            }
+        }
+    }
+    let futures: Vec<BoxFuture<'static, ToolOutput>> = prepared
+        .iter()
+        .map(|(invocation, tool, preout, started)| {
+            if !*started {
+                let output = preout
+                    .clone()
+                    .unwrap_or_else(|| ToolOutput::error("blocked"));
+                return Box::pin(async move { output }) as BoxFuture<'static, ToolOutput>;
+            }
+            let invocation = invocation.clone();
+            let tool = Arc::clone(tool);
+            let workspace = Arc::clone(workspace);
+            let sink = Arc::new(BusOutputSink {
+                agent: agent.clone(),
+                call_id: invocation.call_id.clone(),
+            });
+            let cancel = agent.scope.cancel_token();
+            let session_id = agent.session_id;
+            let agent_id = agent.agent_id;
+            Box::pin(async move {
+                let ctx = ToolExecContext {
+                    session_id,
+                    agent_id,
+                    workspace,
+                    cancel,
+                    output_sink: Some(sink),
+                };
+                match tool.execute(invocation, ctx).await {
+                    Ok(out) => out,
+                    Err(ProtocolError::Cancelled) => ToolOutput {
+                        status: ToolStatus::Cancelled,
+                        content: "tool execution cancelled".into(),
+                        artifact_path: None,
+                    },
+                    Err(err) => ToolOutput::error(err.to_string()),
+                }
+            }) as BoxFuture<'static, ToolOutput>
+        })
+        .collect();
+    let outputs = futures_util::future::join_all(futures).await;
+    finish_parallel_tool_calls(agent, prepared, outputs, tracker).await
+}
+
+type PreparedToolCall = (ToolInvocation, Arc<dyn Tool>, Option<ToolOutput>, bool);
+
+async fn finish_parallel_tool_calls(
+    agent: &AgentContext,
+    prepared: Vec<PreparedToolCall>,
+    outputs: Vec<ToolOutput>,
+    tracker: &mut EventTracker,
+) -> Result<Vec<ChatMessage>, ProtocolError> {
+    let mut results = Vec::with_capacity(prepared.len());
+    for ((invocation, _tool, _preout, started), raw_output) in prepared.into_iter().zip(outputs) {
+        if started {
+            tracker
+                .record_durable(HarnessEvent::ToolCallFinished {
+                    call_id: invocation.call_id.clone(),
+                    status: raw_output.status,
+                    artifact_path: raw_output
+                        .artifact_path
+                        .as_ref()
+                        .map(|path| path.display().to_string()),
+                })
+                .await?;
+        }
+        let final_output = match agent
+            .scope
+            .interceptors()
+            .run::<AfterToolHook>(ToolResultContext {
+                invocation: invocation.clone(),
+                output: raw_output,
+            })
+            .await?
+        {
+            InterceptOutcome::Continue(ctx) => ctx.output,
+            InterceptOutcome::ShortCircuit(out) => out,
+        };
+        results.push(ChatMessage::tool_result(
+            invocation.call_id,
+            final_output.content,
+        ));
+    }
     Ok(results)
 }
 

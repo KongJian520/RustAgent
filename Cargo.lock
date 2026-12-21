@@ -598,6 +598,7 @@ dependencies = [
 name = "harness-runner-react"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "harness-context",
  "harness-kernel",
  "harness-protocol",
