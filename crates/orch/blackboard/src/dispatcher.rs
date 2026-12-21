@@ -656,6 +656,10 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             && (board.facts.len() > 1 || !board.intents.is_empty() || !board.hints.is_empty()));
     let mut iterations = 0usize;
     let mut futile_rounds = 0u32;
+    // Set only when an explore actually produces a new Fact (not when an intent is merely
+    // claimed, because claim_intent also bumps board.revision). While true, stop refilling
+    // the explore pool and let in-flight explores drain so Reason can use the fresh fact.
+    let mut fact_since_reason = false;
     let mut explores = ExplorePool::new(executor, config);
 
     let stop_reason = loop {
@@ -697,21 +701,21 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                 // Mark the post-mutation revision as reasoned so newly added intents are
                 // explored before reasoning runs again.
                 last_reason_revision = Some(board.revision);
+                fact_since_reason = false;
                 log_task_finished(config, board, &record, tasks.len() + 1, run_started);
                 tasks.push(record);
                 continue;
             }
         }
-        let needs_replan = last_reason_revision != Some(board.revision);
-        // After a new fact bumps the board revision, stop refilling exploration slots.
-        // Let the current in-flight explores drain naturally, then the empty-pool branch
-        // above runs Reason on the fresh board before exploring new intents.
+        // Only an actual new Fact pauses refilling. Intent claims bump board.revision too,
+        // so board.revision alone would degrade the streaming pool into a barrier on every
+        // abandon/error outcome.
         let stale_claims = explores.is_empty()
             && board
                 .intents
                 .iter()
                 .any(|intent| intent.status == harness_protocol::IntentStatus::Claimed);
-        if !budget_exhausted && !iterations_exhausted && (!needs_replan || stale_claims) {
+        if !budget_exhausted && !iterations_exhausted && (!fact_since_reason || stale_claims) {
             explores.fill(board, &mut iterations, tasks.len(), run_started)?;
         }
         let Some((intent_id, result, elapsed_ms)) = explores.next().await else {
@@ -726,6 +730,9 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         let facts_before = board.facts.len();
         let record = apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
         let produced_fact = board.facts.len() > facts_before;
+        if produced_fact {
+            fact_since_reason = true;
+        }
         explores.adapt(produced_fact, &mut futile_rounds, run_started.elapsed());
         log_task_finished(config, board, &record, tasks.len() + 1, run_started);
         tasks.push(record);

@@ -512,3 +512,107 @@ async fn streaming_explore_pauses_refill_after_new_fact_until_inflight_drains() 
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+struct GatedAbandonExecutor {
+    release_i2: Arc<Notify>,
+    started: Mutex<Vec<String>>,
+}
+
+impl TaskExecutor for GatedAbandonExecutor {
+    fn execute(&self, request: TaskRequest) -> BoxFuture<'_, Result<String, ProtocolError>> {
+        Box::pin(async move {
+            if request.kind == TaskKind::Reason {
+                self.started.lock().expect("started").push("reason".into());
+                return Ok(
+                    r#"{"complete":{"from":["f3","f4"],"description":"all branches finished"}}"#
+                        .into(),
+                );
+            }
+            assert_eq!(request.kind, TaskKind::Explore);
+            let intent = ["i1", "i2", "i3"]
+                .into_iter()
+                .find(|id| request.prompt.contains(&format!("id: {id}")))
+                .expect("explore prompt contains intent id")
+                .to_owned();
+            self.started.lock().expect("started").push(intent.clone());
+            match intent.as_str() {
+                "i1" => Ok(r#"{"abandon":true,"reason":"dead end"}"#.into()),
+                "i2" => {
+                    self.release_i2.notified().await;
+                    Ok(r#"{"fact":{"description":"slow branch i2"}}"#.into())
+                }
+                "i3" => Ok(r#"{"fact":{"description":"refill branch i3"}}"#.into()),
+                other => panic!("unexpected intent {other}"),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn streaming_explore_still_refills_after_abandon_while_other_explore_is_inflight() {
+    let mut board = Board::new("proj-streaming-abandon", "origin", "goal");
+    board
+        .add_fact("a confirmed lead", Vec::new(), Vec::new(), "tester")
+        .expect("fact");
+    for description in ["dead end i1", "gated branch i2", "refill branch i3"] {
+        board
+            .add_intent(vec!["f2".into()], description, "tester")
+            .expect("intent");
+    }
+    let release_i2 = Arc::new(Notify::new());
+    let executor = Arc::new(GatedAbandonExecutor {
+        release_i2: Arc::clone(&release_i2),
+        started: Mutex::new(Vec::new()),
+    });
+    let mut cfg = config();
+    cfg.bootstrap_enabled = false;
+    cfg.max_parallel_explores = 2;
+    cfg.initial_parallel_explores = 2;
+    let mut board_for_task = board.clone();
+    let handle = {
+        let executor = Arc::clone(&executor);
+        let cfg = cfg.clone();
+        tokio::spawn(async move { run(executor.as_ref(), &cfg, &mut board_for_task).await })
+    };
+    let mut saw_i3 = false;
+    for _ in 0..300 {
+        if executor
+            .started
+            .lock()
+            .expect("started")
+            .iter()
+            .any(|id| id == "i3")
+        {
+            saw_i3 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        saw_i3,
+        "abandon (no new fact) must allow refilling i3 while i2 is in flight"
+    );
+    assert!(
+        executor
+            .started
+            .lock()
+            .expect("started")
+            .contains(&"i2".to_owned())
+    );
+    release_i2.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(3), handle)
+        .await
+        .expect("dispatcher finishes")
+        .expect("join")
+        .expect("run");
+    assert_eq!(result.stop_reason, StopReason::Completed);
+    assert_eq!(
+        executor
+            .started
+            .lock()
+            .expect("started")
+            .split_last()
+            .map(|(last, _)| last.clone()),
+        Some("reason".to_owned())
+    );
+}
