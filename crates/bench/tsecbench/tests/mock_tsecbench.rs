@@ -452,6 +452,7 @@ async fn driver_lists_starts_solves_persists_closes_and_retries_transient_errors
     ]));
     let config = TsecBenchConfig {
         state_dir: state_dir.clone(),
+        max_rounds: Some(1),
         max_iterations: 10,
         ..TsecBenchConfig::default()
     };
@@ -513,6 +514,7 @@ async fn second_driver_run_resumes_saved_board_and_continues_open_intent() {
     ]));
     let first_cfg = TsecBenchConfig {
         state_dir: state_dir.clone(),
+        max_rounds: Some(1),
         max_iterations: 2,
         ..TsecBenchConfig::default()
     };
@@ -546,6 +548,7 @@ async fn second_driver_run_resumes_saved_board_and_continues_open_intent() {
     ]));
     let second_cfg = TsecBenchConfig {
         state_dir: state_dir.clone(),
+        max_rounds: Some(1),
         max_iterations: 5,
         ..TsecBenchConfig::default()
     };

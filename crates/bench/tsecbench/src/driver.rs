@@ -83,6 +83,9 @@ pub struct TsecBenchConfig {
     pub explore_provider: Option<String>,
     /// Load an existing `<challenge>.board.json` snapshot and continue its open intents.
     pub resume: bool,
+    /// Maximum quick-pass rounds; failed challenges are re-queued after each round.
+    /// `None` keeps rotating until all selected challenges are solved, cancelled, or budget ends.
+    pub max_rounds: Option<usize>,
     /// Lease duration for a claimed intent.
     pub intent_lease_ms: u64,
 }
@@ -111,6 +114,7 @@ impl Default for TsecBenchConfig {
             reason_provider: None,
             explore_provider: None,
             resume: true,
+            max_rounds: None,
             intent_lease_ms: 5 * 60 * 1000,
         }
     }
@@ -197,6 +201,16 @@ fn append_error(slot: &mut Option<String>, message: String) {
     }
 }
 
+fn sort_challenges(challenges: &mut [Challenge]) {
+    challenges.sort_by_key(|challenge| {
+        (
+            difficulty_rank(challenge.difficulty.as_deref()),
+            challenge.total_score,
+            challenge.unique_code.clone(),
+        )
+    });
+}
+
 fn difficulty_rank(difficulty: Option<&str>) -> u8 {
     match difficulty.unwrap_or("").to_ascii_lowercase().as_str() {
         "easy" => 0,
@@ -239,65 +253,16 @@ impl TsecBenchDriver {
         self.run_cancellable(selection, limit, None).await
     }
 
-    /// Like [`run`](Self::run), but stops gracefully when `cancel` is signalled: the active
-    /// task is dropped, its board snapshot is saved, and the challenge container is closed.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when listing challenges initially fails; per-challenge failures are
-    /// recorded in [`ChallengeOutcome::error`].
-    pub async fn run_cancellable(
+    async fn run_round(
         &self,
-        selection: Option<&[String]>,
-        limit: Option<usize>,
-        cancel: Option<CancellationToken>,
-    ) -> Result<TsecBenchSummary, DriverError> {
-        let started = Instant::now();
-        let started_at_ms = now_unix_ms();
-        let challenges = self.client.list_challenges().await?;
-        let mut selected: Vec<Challenge> = challenges
-            .into_iter()
-            .filter(|challenge| !challenge.is_completed)
-            .filter(|challenge| {
-                selection
-                    .is_none_or(|codes| codes.iter().any(|code| code == &challenge.unique_code))
-            })
-            .collect();
-        if let Some(limit) = limit {
-            selected.truncate(limit);
-        }
-        // Quick pass: easy challenges first, then medium, then hard (score as tie-breaker).
-        selected.sort_by_key(|challenge| {
-            (
-                difficulty_rank(challenge.difficulty.as_deref()),
-                challenge.total_score,
-                challenge.unique_code.clone(),
-            )
-        });
-
-        // One shared submit_flag tool for this run; it requires the caller to pass the
-        // challenge unique_code, so concurrently running challenges never race to
-        // overwrite a per-challenge tool binding in the global ToolRegistry.
-        let submission_tool_registered = if let Some(registry) = &self.registry {
-            registry.unregister(SUBMIT_FLAG_TOOL);
-            registry
-                .register(Arc::new(SubmitFlagTool::for_any_challenge(
-                    self.client.clone(),
-                )))
-                .map_err(|err| DriverError::Orchestration(OrchestrationError::Protocol(err)))?;
-            true
-        } else {
-            false
-        };
-
-        let budget_deadline = self
-            .config
-            .overall_time_budget_secs
-            .map(|budget| started + Duration::from_secs(budget));
+        candidates: Vec<Challenge>,
+        cancel: Option<&CancellationToken>,
+        budget_deadline: Option<Instant>,
+    ) -> Vec<ChallengeOutcome> {
         let max_concurrent = self.config.max_concurrent_challenges.max(1);
-        let cancel_for_tasks = cancel.clone();
+        let cancel_for_tasks = cancel.cloned();
         let mut completed: Vec<(usize, ChallengeOutcome)> =
-            futures_util::stream::iter(selected.into_iter().enumerate())
+            futures_util::stream::iter(candidates.into_iter().enumerate())
                 .map(move |(index, challenge)| {
                     let cancel = cancel_for_tasks.clone();
                     async move {
@@ -329,8 +294,97 @@ impl TsecBenchDriver {
                 .collect()
                 .await;
         completed.sort_by_key(|(index, _)| *index);
-        let outcomes: Vec<ChallengeOutcome> =
-            completed.into_iter().map(|(_, outcome)| outcome).collect();
+        completed.into_iter().map(|(_, outcome)| outcome).collect()
+    }
+
+    /// Like [`run`](Self::run), but stops gracefully when `cancel` is signalled: the active
+    /// task is dropped, its board snapshot is saved, and the challenge container is closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when listing challenges initially fails; per-challenge failures are
+    /// recorded in [`ChallengeOutcome::error`].
+    pub async fn run_cancellable(
+        &self,
+        selection: Option<&[String]>,
+        limit: Option<usize>,
+        cancel: Option<CancellationToken>,
+    ) -> Result<TsecBenchSummary, DriverError> {
+        let started = Instant::now();
+        let started_at_ms = now_unix_ms();
+        let challenges = self.client.list_challenges().await?;
+        let mut selected: Vec<Challenge> = challenges
+            .into_iter()
+            .filter(|challenge| !challenge.is_completed)
+            .filter(|challenge| {
+                selection
+                    .is_none_or(|codes| codes.iter().any(|code| code == &challenge.unique_code))
+            })
+            .collect();
+        if let Some(limit) = limit {
+            selected.truncate(limit);
+        }
+        // Quick pass: easy challenges first, then medium, then hard (score as tie-breaker).
+        sort_challenges(&mut selected);
+
+        // One shared submit_flag tool for this run; it requires the caller to pass the
+        // challenge unique_code, so concurrently running challenges never race to
+        // overwrite a per-challenge tool binding in the global ToolRegistry.
+        let submission_tool_registered = if let Some(registry) = &self.registry {
+            registry.unregister(SUBMIT_FLAG_TOOL);
+            registry
+                .register(Arc::new(SubmitFlagTool::for_any_challenge(
+                    self.client.clone(),
+                )))
+                .map_err(|err| DriverError::Orchestration(OrchestrationError::Protocol(err)))?;
+            true
+        } else {
+            false
+        };
+
+        let budget_deadline = self
+            .config
+            .overall_time_budget_secs
+            .map(|budget| started + Duration::from_secs(budget));
+        let mut pending = selected;
+        let mut outcomes: Vec<ChallengeOutcome> = Vec::new();
+        let mut round = 0usize;
+        while !pending.is_empty() {
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                break;
+            }
+            if budget_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                break;
+            }
+            if self.config.max_rounds.is_some_and(|max| round >= max) {
+                break;
+            }
+            round += 1;
+            tracing::info!(
+                round,
+                challenges = pending.len(),
+                "starting challenge round; failed challenges will be re-queued"
+            );
+            let round_outcomes = self
+                .run_round(pending.clone(), cancel.as_ref(), budget_deadline)
+                .await;
+            let mut next_pending: Vec<Challenge> = Vec::new();
+            for outcome in &round_outcomes {
+                if !outcome.solved
+                    && let Some(challenge) = pending
+                        .iter()
+                        .find(|challenge| challenge.unique_code == outcome.unique_code)
+                {
+                    next_pending.push(challenge.clone());
+                }
+            }
+            outcomes.extend(round_outcomes);
+            if next_pending.is_empty() {
+                break;
+            }
+            sort_challenges(&mut next_pending);
+            pending = next_pending;
+        }
         for outcome in &outcomes {
             harness_protocol::audit::record_audit(
                 "tsecbench.challenge.finished",

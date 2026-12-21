@@ -92,6 +92,9 @@ struct TsecArgs {
     /// Max worker tasks per challenge (default 40)
     #[arg(long, value_name = "N")]
     max_iterations: Option<usize>,
+    /// Max quick-pass rounds; failed challenges re-enter the queue each round (default: unlimited)
+    #[arg(long, value_name = "N")]
+    max_rounds: Option<usize>,
     /// Skip the initial direct-solve task
     #[arg(long)]
     no_bootstrap: bool,
@@ -116,6 +119,7 @@ fn tsec_config_from_args(opts: &TsecArgs, state_dir: PathBuf) -> TsecBenchConfig
         bootstrap_enabled: !opts.no_bootstrap,
         max_iterations: opts.max_iterations.unwrap_or(40),
         resume: !opts.no_resume,
+        max_rounds: opts.max_rounds,
         challenge_time_budget_secs: opts.challenge_time_budget,
         bootstrap_timeout_secs: opts.bootstrap_timeout.or(Some(120)),
         bootstrap_conclude_timeout_secs: opts.bootstrap_conclude_timeout.or(Some(30)),
