@@ -25,6 +25,11 @@ unattended_ask_action = "allow"
 enabled = true
 max_steps_per_turn = 30
 token_budget = 200000
+system_prompt = """Preinstalled offline tooling (reuse, do not download again):
+- SecLists curated wordlists: /usr/share/seclists (Discovery/Web-Content and Passwords/Common-Credentials)
+- Ghidra headless: /opt/ghidra (analyzeHeadless is on PATH; system JDK 21)
+- feroxbuster, ffuf, binwalk, 7z, gdb, pwntools, checksec, ROPgadget, objdump/readelf are installed on PATH
+"""
 
 [plugins."context.default"]
 enabled = true
