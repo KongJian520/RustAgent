@@ -485,6 +485,38 @@ fn audit_tool_blocked(agent: &AgentContext, invocation: &ToolInvocation, output:
     );
 }
 
+fn message_prefix_hash(messages: &[ChatMessage]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(messages)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn assemble_tool_calls(
+    mut partial_calls: BTreeMap<ToolCallId, (String, String)>,
+    call_order: Vec<ToolCallId>,
+) -> Vec<ToolCallRequest> {
+    let mut tool_calls = Vec::with_capacity(call_order.len());
+    for call_id in call_order {
+        if let Some((name, raw_args)) = partial_calls.remove(&call_id) {
+            let arguments = if raw_args.trim().is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&raw_args)
+                    .unwrap_or_else(|_| serde_json::json!({ "_raw": raw_args }))
+            };
+            tool_calls.push(ToolCallRequest {
+                id: call_id,
+                name,
+                arguments,
+            });
+        }
+    }
+    tool_calls
+}
+
 async fn stream_from_provider(
     agent: &AgentContext,
     model: &dyn ModelProvider,
@@ -494,11 +526,14 @@ async fn stream_from_provider(
     tracker: &EventTracker,
 ) -> Result<ModelResponse, ProtocolError> {
     let cancel = agent.scope.cancel_token();
+    let started_at = std::time::Instant::now();
+    let prefix_hash = message_prefix_hash(&request.messages);
     let model_summary = serde_json::json!({
         "provider": model.id(),
         "model": request.model.clone(),
         "messages": request.messages.len(),
         "tool_specs": request.tools.len(),
+        "prefix_hash": prefix_hash,
     });
     audit_model_event(agent, "model.call.started", model_summary.clone());
     let mut stream = match model.stream_chat(request, cancel).await {
@@ -519,9 +554,13 @@ async fn stream_from_provider(
     let mut finish_reason = FinishReason::Stop;
     let mut partial_calls: BTreeMap<ToolCallId, (String, String)> = BTreeMap::new();
     let mut call_order: Vec<ToolCallId> = Vec::new();
+    let mut ttft_ms = None;
 
     while let Some(item) = stream.next().await {
         let delta = item?;
+        if ttft_ms.is_none() {
+            ttft_ms = Some(started_at.elapsed().as_millis());
+        }
         tracker.emit_ephemeral(HarnessEvent::ModelDelta {
             turn_id,
             step_id,
@@ -550,22 +589,7 @@ async fn stream_from_provider(
         }
     }
 
-    let mut tool_calls = Vec::with_capacity(call_order.len());
-    for call_id in call_order {
-        if let Some((name, raw_args)) = partial_calls.remove(&call_id) {
-            let arguments = if raw_args.trim().is_empty() {
-                serde_json::json!({})
-            } else {
-                serde_json::from_str(&raw_args)
-                    .unwrap_or_else(|_| serde_json::json!({ "_raw": raw_args }))
-            };
-            tool_calls.push(ToolCallRequest {
-                id: call_id,
-                name,
-                arguments,
-            });
-        }
-    }
+    let tool_calls = assemble_tool_calls(partial_calls, call_order);
 
     audit_model_event(
         agent,
@@ -577,6 +601,10 @@ async fn stream_from_provider(
             "content_chars": content.len(),
             "reasoning_chars": reasoning.len(),
             "tool_calls": tool_calls.len(),
+            "prefix_hash": prefix_hash,
+            "ttft_ms": ttft_ms,
+            "total_stream_ms": started_at.elapsed().as_millis(),
+            "cached_percent": usage.cached_prompt_tokens.saturating_mul(100) / usage.prompt_tokens.max(1),
         }),
     );
     let message = ChatMessage {

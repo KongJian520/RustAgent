@@ -189,6 +189,7 @@ impl ContextAssembler for DefaultContextAssembler {
                         checkpoint_event_id,
                     },
                 });
+                audit_compaction(self, session_id, folded_count, estimated, history.len());
             }
 
             let mut messages = Vec::with_capacity(history.len() + 1);
@@ -213,6 +214,26 @@ impl ContextAssembler for DefaultContextAssembler {
             Ok((request, budget))
         })
     }
+}
+
+fn audit_compaction(
+    assembler: &DefaultContextAssembler,
+    session_id: SessionId,
+    folded_count: usize,
+    tokens_before: u64,
+    messages_after: usize,
+) {
+    harness_protocol::audit::record_audit(
+        "context.compacted",
+        Some(session_id),
+        None,
+        Some(assembler.scope.id()),
+        serde_json::json!({
+            "folded_records": folded_count,
+            "tokens_before": tokens_before,
+            "messages_after": messages_after,
+        }),
+    );
 }
 
 fn count_tokens(text: &str) -> u64 {

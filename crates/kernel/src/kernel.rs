@@ -180,9 +180,27 @@ impl Kernel {
     ) -> Result<ReconcileReport, KernelError> {
         let _reconcile_guard = self.reconcile_gate.lock().await;
 
+        let previous_profile = self.active_profile();
         let plan = self.build_reconcile_plan(&target)?;
         self.dispose_plugin_ids(&plan.to_dispose, mode).await;
-        let report = self.mount_planned_plugins(&plan).await?;
+        let report = match self.mount_planned_plugins(&plan).await {
+            Ok(report) => report,
+            Err(err) => {
+                // Best-effort rollback: dispose any new plugins that did mount, then
+                // re-apply the previous profile through the same plan/mount machinery.
+                if let Ok(rollback_plan) = self.build_reconcile_plan(&previous_profile) {
+                    self.dispose_plugin_ids(&rollback_plan.to_dispose, mode)
+                        .await;
+                    if let Err(rollback_err) = self.mount_planned_plugins(&rollback_plan).await {
+                        tracing::error!(
+                            error = %rollback_err,
+                            "reconcile rollback after failed mount also failed"
+                        );
+                    }
+                }
+                return Err(err);
+            }
+        };
 
         *self.write_active_profile() = target;
 
