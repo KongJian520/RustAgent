@@ -206,8 +206,8 @@ impl Plugin for LocalToolsPlugin {
 
             // Expose the concrete registry + settings locally so optional tool-set plugins
             // (e.g. tools.security-cli) can register their own lazy catalog entries.
-            scope.provide_local::<LocalToolRegistry>(Arc::clone(&registry))?;
-            scope.provide_local::<ToolSettings>(Arc::clone(&settings))?;
+            scope.provide::<LocalToolRegistry>(Arc::clone(&registry))?;
+            scope.provide::<ToolSettings>(Arc::clone(&settings))?;
             scope.provide::<dyn WorkspaceView>(Arc::new(workspace))?;
             scope.provide::<dyn ToolRegistry>(registry)?;
             tracing::info!(
