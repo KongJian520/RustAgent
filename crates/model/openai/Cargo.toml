@@ -1,6 +1,6 @@
 [package]
 name = "harness-model-openai"
-description = "OpenAI-compatible streaming model provider (DeepSeek, OpenAI, Ollama) and demo provider"
+description = "OpenAI 兼容流式模型适配器插件（DeepSeek/OpenAI/Ollama 等），附带零密钥 Demo 模型"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

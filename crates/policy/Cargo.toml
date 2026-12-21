@@ -1,6 +1,6 @@
 [package]
 name = "harness-policy"
-description = "Declarative before-tool policy gate plugin for ai-harness-rs"
+description = "声明式工具调用前策略门禁插件：TOML 规则、命令前缀/正则匹配、无人值守降级"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

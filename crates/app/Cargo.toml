@@ -1,6 +1,6 @@
 [package]
 name = "ai-harness"
-description = "CLI and Web launcher assembling all plugins for ai-harness-rs"
+description = "CLI 与组合根：用 clap 解析参数、装配内置插件、启动 Web 控制台或运行 TSecBench 评测驱动"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

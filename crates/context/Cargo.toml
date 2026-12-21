@@ -1,6 +1,6 @@
 [package]
 name = "harness-context"
-description = "Prompt-cache friendly context assembly, token budgeting, and compaction plugin"
+description = "上下文装配与压缩插件：稳定的区块排序、token 估算与预算触发的历史折叠"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "harness-storage-jsonl"
-description = "JSONL append-only event log source of truth and Session Tree plugin for ai-harness-rs"
+description = "JSONL 追加式事件日志真源插件：Session Tree 事件溯源与分支回溯"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

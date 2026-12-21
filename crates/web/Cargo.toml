@@ -1,6 +1,6 @@
 [package]
 name = "harness-web"
-description = "Pure-Rust Axum + Maud + SSE pluggable Web console plugin for ai-harness-rs"
+description = "纯 Rust 的 Axum + Maud + HTMX/SSE 可插拔 Web 控制台插件"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

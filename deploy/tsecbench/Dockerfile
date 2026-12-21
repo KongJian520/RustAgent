@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # ---------- build stage ----------
 FROM rust:1-bookworm AS build
 WORKDIR /src

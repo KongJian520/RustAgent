@@ -1,6 +1,6 @@
 [package]
 name = "harness-kernel"
-description = "Zero-privilege, Cordis-inspired plugin microkernel for ai-harness-rs"
+description = "零特权、Cordis 风格的插件微内核：Scope 生命周期、类型安全依赖注入、EventBus、Interceptor 与 Profile 热重载"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

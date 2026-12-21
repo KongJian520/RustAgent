@@ -1,6 +1,6 @@
 [package]
 name = "harness-orch-blackboard"
-description = "Blackboard state-space orchestration: facts, intents, hints, and a state-driven dispatcher"
+description = "黑板式状态空间编排插件：Fact/Intent/Hint、bootstrap/reason/explore 调度、快照续跑与并行探索"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

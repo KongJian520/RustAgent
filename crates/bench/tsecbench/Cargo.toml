@@ -1,6 +1,6 @@
 [package]
 name = "harness-bench-tsecbench"
-description = "TSecBench challenge API client, submit_flag tool, and blackboard driver"
+description = "TSecBench 评测适配：挑战 API 客户端、submit_flag 工具、断点续传 Driver 与退出清理"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

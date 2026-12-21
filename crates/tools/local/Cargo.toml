@@ -1,6 +1,6 @@
 [package]
 name = "harness-tools-local"
-description = "Local filesystem and shell tools with workspace isolation and output spilling"
+description = "本地工具插件：文件/Shell 工具、懒加载安全 CLI 工具目录与工作区边界隔离"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

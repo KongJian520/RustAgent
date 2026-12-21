@@ -1,6 +1,6 @@
 [package]
 name = "harness-protocol"
-description = "Shared domain types, events, hooks, and plugin trait contracts for ai-harness-rs"
+description = "共享领域模型与插件契约：消息/事件/Hook、工具、黑板、编排、存储与策略接口"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

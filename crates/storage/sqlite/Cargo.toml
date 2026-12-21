@@ -1,6 +1,6 @@
 [package]
 name = "harness-storage-sqlite"
-description = "SQLite WAL indexed state, task board, mailbox, and approval memory store plugin"
+description = "SQLite（WAL）状态存储插件：会话索引、任务板、邮箱与审批记忆持久化"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

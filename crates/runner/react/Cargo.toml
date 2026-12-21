@@ -1,6 +1,6 @@
 [package]
 name = "harness-runner-react"
-description = "Default removable ReAct (Session -> Turn -> Step) AgentRunner plugin for ai-harness-rs"
+description = "默认可拆卸的 ReAct AgentRunner 插件：Session → Turn → Step 的模型/工具循环"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
