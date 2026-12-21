@@ -3,10 +3,9 @@
 use harness_kernel::{PluginId, ScopeId};
 use serde::{Deserialize, Serialize};
 
-use crate::agent::{AgentRunState, MessageTarget, TaskStatus, TurnSummary};
-use crate::id::{AgentId, ApprovalId, EventId, SessionId, StepId, TaskId, ToolCallId, TurnId};
+use crate::agent::TurnSummary;
+use crate::id::{AgentId, EventId, SessionId, StepId, ToolCallId, TurnId};
 use crate::model::{ChatMessage, ModelDelta};
-use crate::policy::ApprovalDecision;
 use crate::tool::{OutputStream, ToolStatus};
 
 /// Returns the current wall-clock time in Unix epoch milliseconds.
@@ -134,25 +133,6 @@ pub enum HarnessEvent {
         artifact_path: Option<String>,
     },
 
-    /// Policy engine suspended a tool call and requested human approval.
-    ApprovalRequested {
-        /// Approval identifier.
-        approval_id: ApprovalId,
-        /// Target tool name.
-        tool: String,
-        /// Tool arguments JSON.
-        arguments: serde_json::Value,
-        /// Prompt hint for the reviewer.
-        hint: String,
-    },
-    /// A pending approval request was resolved.
-    ApprovalResolved {
-        /// Approval identifier.
-        approval_id: ApprovalId,
-        /// Chosen decision.
-        decision: ApprovalDecision,
-    },
-
     /// Context engine compacted older conversation history into a summary checkpoint.
     ContextCompacted {
         /// Number of older records folded.
@@ -160,44 +140,5 @@ pub enum HarnessEvent {
         /// Optional checkpoint event identifier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         checkpoint_event_id: Option<EventId>,
-    },
-
-    /// A new agent was spawned in the session.
-    AgentSpawned {
-        /// New agent identifier.
-        agent_id: AgentId,
-        /// Optional parent agent identifier.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        parent_agent: Option<AgentId>,
-        /// Runner kind powering the agent.
-        runner_kind: String,
-        /// Logical role name.
-        role: String,
-    },
-    /// An agent transitioned lifecycle states.
-    AgentStateChanged {
-        /// Agent identifier.
-        agent_id: AgentId,
-        /// New lifecycle state.
-        state: AgentRunState,
-    },
-    /// An agent sent a message via the shared mailbox.
-    AgentMessageSent {
-        /// Sender agent identifier.
-        from: AgentId,
-        /// Delivery target.
-        to: MessageTarget,
-        /// Brief preview of the message body.
-        preview: String,
-    },
-    /// A task on the shared task board was created or updated.
-    TaskBoardUpdated {
-        /// Task identifier.
-        task_id: TaskId,
-        /// New task status.
-        status: TaskStatus,
-        /// Current owner, if any.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        owner: Option<AgentId>,
     },
 }

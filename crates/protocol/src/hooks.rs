@@ -2,7 +2,6 @@
 
 use harness_kernel::HookPoint;
 
-use crate::agent::SpawnAgentRequest;
 use crate::context::{CompactionOutcome, CompactionRequest};
 use crate::error::ProtocolError;
 use crate::model::{ChatRequest, ModelResponse};
@@ -71,15 +70,5 @@ pub struct OnCompactionHook;
 impl HookPoint for OnCompactionHook {
     type Payload = CompactionRequest;
     type ShortCircuit = CompactionOutcome;
-    type Error = ProtocolError;
-}
-
-/// Intercepts subagent spawn requests before forking a child [`harness_kernel::Scope`].
-#[derive(Debug, Clone, Copy)]
-pub struct BeforeSpawnHook;
-
-impl HookPoint for BeforeSpawnHook {
-    type Payload = SpawnAgentRequest;
-    type ShortCircuit = ();
     type Error = ProtocolError;
 }

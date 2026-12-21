@@ -3,11 +3,9 @@
 use harness_kernel::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::{AgentMessage, AgentRecord, TaskItem, TaskStatus};
 use crate::error::ProtocolError;
 use crate::event::EventEnvelope;
-use crate::id::{AgentId, EventId, SessionId, TaskId};
-use crate::policy::{ApprovalMemoryEntry, ApprovalScope};
+use crate::id::{EventId, SessionId};
 
 /// Indexed metadata describing a conversation session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,60 +62,4 @@ pub trait StateStore: Send + Sync + 'static {
 
     /// Lists all sessions ordered by most recently updated first.
     fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionMeta>, ProtocolError>>;
-
-    /// Persists or updates an agent record.
-    fn upsert_agent<'a>(
-        &'a self,
-        record: &'a AgentRecord,
-    ) -> BoxFuture<'a, Result<(), ProtocolError>>;
-
-    /// Lists agents belonging to `session_id`.
-    fn list_agents(
-        &self,
-        session_id: SessionId,
-    ) -> BoxFuture<'_, Result<Vec<AgentRecord>, ProtocolError>>;
-
-    /// Saves a policy approval memory entry (`Session` or `Workspace` scope).
-    fn save_approval_memory<'a>(
-        &'a self,
-        entry: &'a ApprovalMemoryEntry,
-    ) -> BoxFuture<'a, Result<(), ProtocolError>>;
-
-    /// Loads approval memory entries applicable to `scope` and optional `session_id`.
-    fn list_approval_memories(
-        &self,
-        scope: ApprovalScope,
-        session_id: Option<SessionId>,
-    ) -> BoxFuture<'_, Result<Vec<ApprovalMemoryEntry>, ProtocolError>>;
-
-    /// Inserts a task into the shared task board.
-    fn insert_task<'a>(&'a self, task: &'a TaskItem) -> BoxFuture<'a, Result<(), ProtocolError>>;
-
-    /// Lists all tasks for `session_id`.
-    fn list_tasks(
-        &self,
-        session_id: SessionId,
-    ) -> BoxFuture<'_, Result<Vec<TaskItem>, ProtocolError>>;
-
-    /// Atomically updates a task using optimistic concurrency (`expected_version`).
-    fn transition_task(
-        &self,
-        task_id: TaskId,
-        status: TaskStatus,
-        owner: Option<AgentId>,
-        result: Option<String>,
-        expected_version: u64,
-    ) -> BoxFuture<'_, Result<TaskItem, ProtocolError>>;
-
-    /// Persists an inter-agent mailbox message.
-    fn append_mailbox_message<'a>(
-        &'a self,
-        message: &'a AgentMessage,
-    ) -> BoxFuture<'a, Result<(), ProtocolError>>;
-
-    /// Loads mailbox messages recorded for `session_id`.
-    fn list_mailbox_messages(
-        &self,
-        session_id: SessionId,
-    ) -> BoxFuture<'_, Result<Vec<AgentMessage>, ProtocolError>>;
 }

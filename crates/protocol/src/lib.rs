@@ -61,9 +61,7 @@ pub mod capability {
 }
 
 pub use agent::{
-    AgentContext, AgentDirectory, AgentHandle, AgentMessage, AgentRecord, AgentRunState,
-    AgentRunner, AgentSpawner, Mailbox, MessageTarget, SpawnAgentRequest, TaskBoard, TaskItem,
-    TaskStatus, TurnInput, TurnOutcome, TurnSummary, WorkspaceMode,
+    AgentContext, AgentRunState, AgentRunner, TurnInput, TurnOutcome, TurnSummary, WorkspaceMode,
 };
 pub use audit::{
     AuditRecord, AuditSink, audit_sink_installed, install_audit_sink, record_audit,
@@ -76,18 +74,15 @@ pub use context::{
 pub use error::ProtocolError;
 pub use event::{EventEnvelope, HarnessEvent, now_unix_ms};
 pub use hooks::{
-    AfterModelHook, AfterToolHook, BeforeModelHook, BeforeSpawnHook, BeforeToolHook,
-    OnCompactionHook, ToolResultContext,
+    AfterModelHook, AfterToolHook, BeforeModelHook, BeforeToolHook, OnCompactionHook,
+    ToolResultContext,
 };
 pub use id::{AgentId, ApprovalId, EventId, SessionId, StepId, TaskId, ToolCallId, TurnId};
 pub use model::{
     ChatMessage, ChatRequest, FinishReason, MessageRole, ModelDelta, ModelEventStream,
     ModelProvider, ModelResponse, TokenUsage, ToolCallRequest,
 };
-pub use policy::{
-    ApprovalDecision, ApprovalMemoryEntry, ApprovalRequest, ApprovalScope, PolicyContext,
-    PolicyGate, PolicyHook, PolicyVerdict,
-};
+pub use policy::PolicyVerdict;
 pub use storage::{EventLogStore, SessionMeta, StateStore};
 pub use tool::{
     ConcurrencyClass, OutputSink, OutputStream, Tool, ToolExecContext, ToolFilter, ToolInvocation,

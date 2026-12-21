@@ -6,11 +6,10 @@ use std::sync::Arc;
 
 use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, ScopeId, fn_interceptor};
 use harness_protocol::{
-    AgentContext, AgentId, AgentRunner, ApprovalDecision, ApprovalId, ApprovalScope,
-    BeforeToolHook, ConcurrencyClass, EventEnvelope, EventId, FinishReason, HarnessEvent,
-    ModelDelta, ProtocolError, SessionId, SpawnAgentRequest, StepId, TaskId, TokenUsage,
+    AgentContext, AgentId, AgentRunner, BeforeToolHook, ConcurrencyClass, EventEnvelope, EventId,
+    FinishReason, HarnessEvent, ModelDelta, ProtocolError, SessionId, StepId, TaskId, TokenUsage,
     ToolCallId, ToolFilter, ToolInvocation, ToolMutability, ToolOutput, ToolSpec, ToolStatus,
-    TurnId, TurnInput, TurnOutcome, TurnSummary, WorkspaceMode,
+    TurnId, TurnInput, TurnOutcome, TurnSummary,
 };
 
 struct EchoRunner;
@@ -187,7 +186,6 @@ fn domain_ids_and_events_round_trip_cleanly() {
     let agent_id = AgentId::new();
     let turn_id = TurnId::new();
     let step_id = StepId::new();
-    let approval_id = ApprovalId::new();
     let task_id = TaskId::new();
 
     // Verify Display -> FromStr round-trips for UUIDv7 newtypes.
@@ -196,10 +194,6 @@ fn domain_ids_and_events_round_trip_cleanly() {
     assert_eq!(agent_id.to_string().parse::<AgentId>(), Ok(agent_id));
     assert_eq!(turn_id.to_string().parse::<TurnId>(), Ok(turn_id));
     assert_eq!(step_id.to_string().parse::<StepId>(), Ok(step_id));
-    assert_eq!(
-        approval_id.to_string().parse::<ApprovalId>(),
-        Ok(approval_id)
-    );
     assert_eq!(task_id.to_string().parse::<TaskId>(), Ok(task_id));
 
     let envelope = EventEnvelope {
@@ -222,35 +216,6 @@ fn domain_ids_and_events_round_trip_cleanly() {
     let json = serde_json::to_string(&envelope).expect("serialize envelope");
     let decoded: EventEnvelope = serde_json::from_str(&json).expect("deserialize envelope");
     assert_eq!(decoded, envelope);
-
-    let approval_event = HarnessEvent::ApprovalResolved {
-        approval_id,
-        decision: ApprovalDecision::Allow {
-            scope: ApprovalScope::Session,
-            pattern: Some("cargo test*".into()),
-        },
-    };
-    let approval_json = serde_json::to_string(&approval_event).expect("serialize approval");
-    let decoded_approval: HarnessEvent =
-        serde_json::from_str(&approval_json).expect("deserialize approval");
-    assert_eq!(decoded_approval, approval_event);
-
-    let spawn = SpawnAgentRequest {
-        session_id,
-        parent_agent: Some(agent_id),
-        role: "researcher".into(),
-        system_prompt: Some("Inspect codebase only".into()),
-        runner_slot: None,
-        model_slot: None,
-        tool_filter: ToolFilter::read_only(),
-        workspace_mode: WorkspaceMode::GitWorktree {
-            branch_prefix: Some("agent/research".into()),
-        },
-    };
-    let spawn_json = serde_json::to_string(&spawn).expect("serialize spawn");
-    let decoded_spawn: SpawnAgentRequest =
-        serde_json::from_str(&spawn_json).expect("deserialize spawn");
-    assert_eq!(decoded_spawn, spawn);
 
     // Ensure ToolStatus serialization works cleanly.
     let out = ToolOutput::ok("done");
