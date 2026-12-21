@@ -205,9 +205,19 @@ impl ContextAssembler for DefaultContextAssembler {
     }
 }
 
+fn count_tokens(text: &str) -> u64 {
+    if text.is_empty() {
+        return 0;
+    }
+    // cl100k_base is used as a platform-independent estimator for prompt size.
+    // Real billing/budget decisions use the provider's reported `usage` instead.
+    let bpe = tiktoken_rs::cl100k_base_singleton();
+    u64::try_from(bpe.encode_with_special_tokens(text).len()).unwrap_or(u64::MAX)
+}
+
 fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
-    let chars = serde_json::to_string(tools).map_or(0, |json| json.len());
-    u64::try_from(chars / 4 + 8).unwrap_or(u64::MAX)
+    let json = serde_json::to_string(tools).unwrap_or_default();
+    count_tokens(&json).saturating_add(8)
 }
 
 fn tool_artifact_path(content: &str) -> Option<&str> {
@@ -235,14 +245,16 @@ fn mask_old_tool_outputs(history: &mut [ChatMessage], keep_recent: usize) {
 }
 
 fn estimate_message_tokens(msg: &ChatMessage) -> u64 {
-    let chars = msg.content.chars().count()
-        + msg.reasoning.as_ref().map_or(0, |r| r.chars().count())
-        + msg
-            .tool_calls
-            .iter()
-            .map(|tc| tc.name.len() + tc.arguments.to_string().len())
-            .sum::<usize>();
-    u64::try_from(chars / 4 + 8).unwrap_or(u64::MAX)
+    let mut total = count_tokens(&msg.content).saturating_add(8);
+    if let Some(reasoning) = &msg.reasoning {
+        total = total.saturating_add(count_tokens(reasoning));
+    }
+    for call in &msg.tool_calls {
+        total = total
+            .saturating_add(count_tokens(&call.name))
+            .saturating_add(count_tokens(&call.arguments.to_string()));
+    }
+    total
 }
 
 fn fallback_summarize(messages: &[ChatMessage]) -> ChatMessage {

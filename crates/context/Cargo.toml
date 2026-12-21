@@ -14,6 +14,7 @@ harness-kernel = { workspace = true }
 harness-protocol = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tiktoken-rs.workspace = true
 tokio = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }

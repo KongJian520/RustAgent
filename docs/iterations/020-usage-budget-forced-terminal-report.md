@@ -13,3 +13,11 @@
 - Also includes previous batch: compaction writeback, tools schema estimate, observation
   masking, read_artifact, lower context/steps/inline limits.
 - Tests pass, clippy -D warnings pass.
+
+## Follow-up: tiktoken-rs estimator
+
+- `crates/context` now uses `tiktoken-rs 0.12.1` (`cl100k_base_singleton`) for
+  `estimate_message_tokens` / tools-schema estimation instead of chars/4.
+- This estimator is only used for compaction thresholds; billing/budget decisions continue to
+  use provider-reported `usage` (as decided).
+- Workspace deps: `tiktoken-rs = "0.12.1"`; clippy/tests green.
