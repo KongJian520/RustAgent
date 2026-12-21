@@ -39,8 +39,9 @@ ENV PATH="/result/bin:/usr/local/bin:/bin:/usr/bin" \
     GHIDRA_HOME="/result"
 
 # Curated SecLists subset (read-only in the nix-image sense: store paths are immutable;
-# the copied wordlists are made a-w below).
-RUN git clone --depth 1 --filter=blob:none --sparse https://github.com/danielmiessler/SecLists.git /usr/share/seclists && \
+# the copied wordlists are made a-w below). nixos/nix is a minimal image with no /usr/share.
+RUN mkdir -p /usr/share/seclists && \
+    git clone --depth 1 --filter=blob:none --sparse https://github.com/danielmiessler/SecLists.git /usr/share/seclists && \
     cd /usr/share/seclists && \
     git sparse-checkout set --no-cone \
         '/Discovery/Web-Content/common.txt' \
