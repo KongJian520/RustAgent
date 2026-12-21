@@ -22,11 +22,9 @@
             doCheck = false;
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.openssl pkgs.sqlite ];
-            installPhase = ''
-              mkdir -p $out/bin
-              cp target/release/ai-harness $out/bin/ai-harness
-              chmod +x $out/bin/ai-harness
-            '';
+            # Use buildRustPackage's default install hook: cargoBuildHook passes
+            # --target @rustcTargetSpec@, so the binary is under
+            # target/<triple>/release, not target/release.
           };
           runtime = pkgs.buildEnv {
             name = "tsecbench-runtime";
