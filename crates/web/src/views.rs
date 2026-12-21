@@ -199,6 +199,19 @@ pub(crate) fn render_chat_message(msg: &ChatMessage) -> Markup {
                         }
                     }
                 }
+                @if !msg.tool_calls.is_empty() {
+                    details class="reasoning" {
+                        summary { "Tool calls (" (msg.tool_calls.len()) ")" }
+                        @for call in &msg.tool_calls {
+                            div style="margin:6px 0;" {
+                                div class="msg-role" {
+                                    span { (call.name) " · " (call.id.to_string()) }
+                                }
+                                pre { (serde_json::to_string_pretty(&call.arguments).unwrap_or_default()) }
+                            }
+                        }
+                    }
+                }
                 div { (msg.content) }
             }
         }
