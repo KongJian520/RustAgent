@@ -407,7 +407,7 @@ impl TaskExecutor for GatedStreamingExecutor {
             if request.kind == TaskKind::Reason {
                 self.started.lock().expect("started").push("reason".into());
                 return Ok(
-                    r#"{"complete":{"from":["f3","f4","f5"],"description":"all branches finished"}}"#
+                    r#"{"complete":{"from":["f3","f4"],"description":"all branches finished"}}"#
                         .into(),
                 );
             }
@@ -432,7 +432,7 @@ impl TaskExecutor for GatedStreamingExecutor {
 }
 
 #[tokio::test]
-async fn streaming_explore_records_fast_results_and_refills_slots_before_slow_worker_finishes() {
+async fn streaming_explore_pauses_refill_after_new_fact_until_inflight_drains() {
     let mut board = Board::new("proj-streaming", "origin", "goal");
     board
         .add_fact("a confirmed lead", Vec::new(), Vec::new(), "tester")
@@ -468,39 +468,21 @@ async fn streaming_explore_records_fast_results_and_refills_slots_before_slow_wo
     let task_executor = Arc::clone(&executor);
     let handle = tokio::spawn(async move { run(task_executor.as_ref(), &cfg, &mut board).await });
 
-    let mut observed = None;
+    // Wait until both initial explores have started, then let the fast one finish.
     for _ in 0..300 {
-        if let Ok(bytes) = std::fs::read(&status_path) {
-            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                let started_i3 = executor
-                    .started
-                    .lock()
-                    .expect("started")
-                    .iter()
-                    .any(|id| id == "i3");
-                if started_i3
-                    && value["state"] == "between_tasks"
-                    && value["tasks_done"] == 2
-                    && value["facts"] == 4
-                {
-                    observed = Some(value);
-                    break;
-                }
-            }
+        if executor.started.lock().expect("started").len() >= 2 {
+            break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let Some(observed) = observed else {
-        panic!(
-            "streaming observation missing; started={:?} status={:?}",
-            executor.started.lock().expect("started"),
-            std::fs::read_to_string(&status_path)
-        );
-    };
-    assert_eq!(observed["tasks_done"], 2);
-    assert_eq!(observed["facts"], 4);
-    let started = executor.started.lock().expect("started").clone();
-    assert_eq!(started, vec!["i1", "i2", "i3"]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // i1 produced a new fact (board revision bumped). The dispatcher must stop refilling
+    // slots while i2 is still in flight, then Reason instead of starting stale intent i3.
+    assert_eq!(
+        executor.started.lock().expect("started").clone(),
+        vec!["i1", "i2"],
+        "stale intent i3 must not be started after a new fact bumped the revision"
+    );
 
     release_i2.notify_one();
     let result = tokio::time::timeout(Duration::from_secs(3), handle)
@@ -509,11 +491,24 @@ async fn streaming_explore_records_fast_results_and_refills_slots_before_slow_wo
         .expect("join")
         .expect("run");
     assert_eq!(result.stop_reason, StopReason::Completed);
-    assert_eq!(result.tasks.len(), 4, "three explores + one reason");
-    assert_eq!(result.board.facts.len(), 5);
+    assert_eq!(
+        executor.started.lock().expect("started").clone(),
+        vec!["i1", "i2", "reason"]
+    );
+    assert_eq!(
+        result.tasks.len(),
+        3,
+        "two explores + one replanning reason"
+    );
+    assert_eq!(result.board.facts.len(), 4);
     assert_eq!(
         result.board.intent("i2").expect("i2").status,
         IntentStatus::Concluded
+    );
+    assert_eq!(
+        result.board.intent("i3").expect("i3").status,
+        IntentStatus::Open,
+        "stale intent remains open for the replanned graph"
     );
     let _ = std::fs::remove_dir_all(dir);
 }

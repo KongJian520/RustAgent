@@ -2,6 +2,7 @@
 //! challenge through a [`TaskExecutor`], submit flags via the `submit_flag` tool, close and
 //! reconcile state, and persist board/report snapshots for later iteration analysis.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -201,6 +202,46 @@ fn append_error(slot: &mut Option<String>, message: String) {
     }
 }
 
+fn merge_round_outcomes(
+    pending: &[Challenge],
+    round_outcomes: Vec<ChallengeOutcome>,
+    best_flag_counts: &mut HashMap<String, i64>,
+    outcomes: &mut Vec<ChallengeOutcome>,
+) -> Vec<Challenge> {
+    let mut next_pending: Vec<Challenge> = Vec::new();
+    for outcome in &round_outcomes {
+        if outcome.solved {
+            continue;
+        }
+        let previous = best_flag_counts.get(&outcome.unique_code).copied();
+        let made_progress = previous.is_none_or(|best| outcome.correct_flag_count > best);
+        if made_progress
+            && let Some(challenge) = pending
+                .iter()
+                .find(|challenge| challenge.unique_code == outcome.unique_code)
+        {
+            next_pending.push(challenge.clone());
+            best_flag_counts.insert(
+                outcome.unique_code.clone(),
+                outcome.correct_flag_count.max(previous.unwrap_or(0)),
+            );
+        }
+    }
+    // One latest outcome per challenge: a challenge that ran in multiple rounds
+    // must not appear multiple times in summary.outcomes / audit events.
+    for outcome in round_outcomes {
+        if let Some(existing) = outcomes
+            .iter_mut()
+            .find(|existing| existing.unique_code == outcome.unique_code)
+        {
+            *existing = outcome;
+        } else {
+            outcomes.push(outcome);
+        }
+    }
+    next_pending
+}
+
 fn sort_challenges(challenges: &mut [Challenge]) {
     challenges.sort_by_key(|challenge| {
         (
@@ -321,11 +362,12 @@ impl TsecBenchDriver {
                     .is_none_or(|codes| codes.iter().any(|code| code == &challenge.unique_code))
             })
             .collect();
+        // Quick pass: easy challenges first, then medium, then hard (score as tie-breaker).
+        // Sort before limiting so --limit picks the easiest N, not the first N in API order.
+        sort_challenges(&mut selected);
         if let Some(limit) = limit {
             selected.truncate(limit);
         }
-        // Quick pass: easy challenges first, then medium, then hard (score as tie-breaker).
-        sort_challenges(&mut selected);
 
         // One shared submit_flag tool for this run; it requires the caller to pass the
         // challenge unique_code, so concurrently running challenges never race to
@@ -348,6 +390,7 @@ impl TsecBenchDriver {
             .map(|budget| started + Duration::from_secs(budget));
         let mut pending = selected;
         let mut outcomes: Vec<ChallengeOutcome> = Vec::new();
+        let mut best_flag_counts: HashMap<String, i64> = HashMap::new();
         let mut round = 0usize;
         while !pending.is_empty() {
             if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
@@ -368,17 +411,12 @@ impl TsecBenchDriver {
             let round_outcomes = self
                 .run_round(pending.clone(), cancel.as_ref(), budget_deadline)
                 .await;
-            let mut next_pending: Vec<Challenge> = Vec::new();
-            for outcome in &round_outcomes {
-                if !outcome.solved
-                    && let Some(challenge) = pending
-                        .iter()
-                        .find(|challenge| challenge.unique_code == outcome.unique_code)
-                {
-                    next_pending.push(challenge.clone());
-                }
-            }
-            outcomes.extend(round_outcomes);
+            let mut next_pending = merge_round_outcomes(
+                &pending,
+                round_outcomes,
+                &mut best_flag_counts,
+                &mut outcomes,
+            );
             if next_pending.is_empty() {
                 break;
             }

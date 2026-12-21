@@ -702,7 +702,16 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                 continue;
             }
         }
-        if !budget_exhausted && !iterations_exhausted {
+        let needs_replan = last_reason_revision != Some(board.revision);
+        // After a new fact bumps the board revision, stop refilling exploration slots.
+        // Let the current in-flight explores drain naturally, then the empty-pool branch
+        // above runs Reason on the fresh board before exploring new intents.
+        let stale_claims = explores.is_empty()
+            && board
+                .intents
+                .iter()
+                .any(|intent| intent.status == harness_protocol::IntentStatus::Claimed);
+        if !budget_exhausted && !iterations_exhausted && (!needs_replan || stale_claims) {
             explores.fill(board, &mut iterations, tasks.len(), run_started)?;
         }
         let Some((intent_id, result, elapsed_ms)) = explores.next().await else {
