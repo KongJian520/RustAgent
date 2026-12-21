@@ -33,7 +33,7 @@
               p7zip gdb strace binutils tcpdump libpcap nodejs pnpm patchelf
               qemu-user ltrace checksec netcat-openbsd sqlite file unzip zip xz
               jq git curl wget less vim procps psmisc iproute2 bind openssl bash
-              cacert
+              coreutils cacert
             ]) ++ [ pythonEnv ];
             pathsToLink = [ "/bin" "/share" "/lib" "/libexec" "/opt" "/etc" ];
             ignoreCollisions = true;

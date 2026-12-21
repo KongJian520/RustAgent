@@ -21,7 +21,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM nixos/nix:latest
 
 RUN mkdir -p /src /usr/local/bin
-COPY . /src
+# Copy explicit inputs (not the whole repo incl. Dockerfile) so Dockerfile-only edits
+# don't invalidate the expensive Nix tool/Rust build cache layers.
+COPY Cargo.toml Cargo.lock flake.nix flake.lock ./
+COPY crates ./crates
 WORKDIR /src
 
 # Build in separate layers: if the Rust build needs another iteration, the large
@@ -32,7 +35,7 @@ RUN nix --extra-experimental-features 'nix-command flakes' build .#runtime -o /r
     && ln -sf /result/bin/ai-harness /usr/local/bin/ai-harness \
     && ln -sf /result/bin/ghidra-analyzeHeadless /usr/local/bin/analyzeHeadless
 
-ENV PATH="/result/bin:/usr/local/bin:/bin:/usr/bin" \
+ENV PATH="/result/bin:/usr/local/bin:${PATH}" \
     SSL_CERT_FILE="/result/etc/ssl/certs/ca-bundle.crt" \
     GIT_SSL_CAINFO="/result/etc/ssl/certs/ca-bundle.crt" \
     SECLISTS_DIR="/usr/share/seclists" \
