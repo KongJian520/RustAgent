@@ -27,16 +27,38 @@ enum Choice {
     Explore(String),
 }
 
-fn dispatch_timeout(config: &DispatcherConfig, run_started: Instant) -> Option<Duration> {
+fn task_timeout_secs(config: &DispatcherConfig, kind: TaskKind) -> Option<u64> {
+    let raw = match kind {
+        TaskKind::Bootstrap => config.bootstrap_timeout_secs,
+        TaskKind::Reason => config.reason_timeout_secs,
+        TaskKind::Explore => config.explore_timeout_secs,
+    };
+    raw.filter(|secs| *secs > 0)
+}
+
+fn dispatch_timeout(
+    config: &DispatcherConfig,
+    run_started: Instant,
+    kind: TaskKind,
+) -> Option<Duration> {
     let remaining = config
         .time_budget_secs
         .map(|budget| Duration::from_secs(budget).saturating_sub(run_started.elapsed()));
-    match (remaining, config.task_time_budget_secs) {
+    match (remaining, task_timeout_secs(config, kind)) {
         (Some(rem), Some(task)) => Some(rem.min(Duration::from_secs(task))),
         (Some(rem), None) => Some(rem),
         (None, Some(task)) => Some(Duration::from_secs(task)),
         (None, None) => None,
     }
+}
+
+fn conclude_timeout(config: &DispatcherConfig, kind: TaskKind) -> Option<Duration> {
+    let raw = match kind {
+        TaskKind::Bootstrap => config.bootstrap_conclude_timeout_secs,
+        TaskKind::Reason => None,
+        TaskKind::Explore => config.explore_conclude_timeout_secs,
+    };
+    raw.filter(|secs| *secs > 0).map(Duration::from_secs)
 }
 
 async fn call_executor<E: TaskExecutor + ?Sized>(
@@ -45,6 +67,7 @@ async fn call_executor<E: TaskExecutor + ?Sized>(
     kind: TaskKind,
     prompt: String,
     timeout: Option<Duration>,
+    conclude_timeout: Option<Duration>,
     provider: Option<&str>,
 ) -> (Result<String, ProtocolError>, u64) {
     let started = Instant::now();
@@ -53,19 +76,17 @@ async fn call_executor<E: TaskExecutor + ?Sized>(
         kind,
         prompt,
         timeout,
+        conclude_timeout,
         provider: provider.map(str::to_owned),
     };
     let result = if let Some(limit) = timeout {
-        // Safety net: give the executor ample grace past its own deadline because a
-        // RunnerTaskExecutor may run an additional same-session conclude turn (up to 45s)
-        // after the task timeout. Cutting that future short would skip scope disposal and
-        // leak its temporary interceptors into the shared registry.
-        match tokio::time::timeout(
-            limit.saturating_add(Duration::from_secs(60)),
-            executor.execute(request),
-        )
-        .await
-        {
+        // Give the executor its task budget plus its declared conclude budget and a small
+        // grace for scope cleanup/interceptor disposal. The outer guard must never cut a
+        // running conclude phase short.
+        let guard = limit
+            .saturating_add(conclude_timeout.unwrap_or(Duration::ZERO))
+            .saturating_add(Duration::from_secs(15));
+        match tokio::time::timeout(guard, executor.execute(request)).await {
             Ok(result) => result,
             Err(_) => Err(ProtocolError::Tool {
                 tool: "blackboard-dispatcher".into(),
@@ -161,7 +182,8 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
         &board.project_id,
         kind,
         prompt,
-        dispatch_timeout(config, run_started),
+        dispatch_timeout(config, run_started, kind),
+        conclude_timeout(config, kind),
         config.bootstrap_provider.as_deref(),
     )
     .await;
@@ -209,7 +231,8 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
         &board.project_id,
         kind,
         prompt,
-        dispatch_timeout(config, run_started),
+        dispatch_timeout(config, run_started, kind),
+        conclude_timeout(config, kind),
         config.reason_provider.as_deref(),
     )
     .await;
@@ -290,6 +313,7 @@ fn dispatch_explore<'a, E: TaskExecutor + ?Sized>(
             TaskKind::Explore,
             prompt,
             timeout,
+            conclude_timeout(config, TaskKind::Explore),
             provider.as_deref(),
         )
         .await;
@@ -450,7 +474,7 @@ impl<'a, E: TaskExecutor + ?Sized> ExplorePool<'a, E> {
                 tasks_done,
                 run_started,
             );
-            let timeout = dispatch_timeout(self.config, run_started);
+            let timeout = dispatch_timeout(self.config, run_started, TaskKind::Explore);
             let future = dispatch_explore(
                 self.executor,
                 self.config,
@@ -711,6 +735,23 @@ pub async fn run<E: TaskExecutor + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cairn_task_timeout_defaults_are_per_kind_and_reason_has_no_conclude() {
+        let cfg = DispatcherConfig::default();
+        assert_eq!(task_timeout_secs(&cfg, TaskKind::Bootstrap), Some(120));
+        assert_eq!(task_timeout_secs(&cfg, TaskKind::Reason), Some(45));
+        assert_eq!(task_timeout_secs(&cfg, TaskKind::Explore), Some(600));
+        assert_eq!(
+            conclude_timeout(&cfg, TaskKind::Bootstrap),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(conclude_timeout(&cfg, TaskKind::Reason), None);
+        assert_eq!(
+            conclude_timeout(&cfg, TaskKind::Explore),
+            Some(Duration::from_secs(120))
+        );
+    }
 
     #[test]
     fn adaptive_explore_concurrency_escalates_on_futile_rounds_and_respects_budgets() {

@@ -63,9 +63,21 @@ struct TsecArgs {
     /// Per-challenge dispatcher wall-clock budget in seconds
     #[arg(long, value_name = "SEC")]
     challenge_time_budget: Option<u64>,
-    /// Per-task wall-clock limit in seconds (cancels a stuck worker)
+    /// Per-task timeout for bootstrap in seconds (Cairn default 120; 0 disables)
     #[arg(long, value_name = "SEC")]
-    task_time_budget: Option<u64>,
+    bootstrap_timeout: Option<u64>,
+    /// Bootstrap conclude-phase timeout in seconds (Cairn default 30)
+    #[arg(long, value_name = "SEC")]
+    bootstrap_conclude_timeout: Option<u64>,
+    /// Per-task timeout for reason in seconds (Cairn default 45; no conclude fallback)
+    #[arg(long, value_name = "SEC")]
+    reason_timeout: Option<u64>,
+    /// Per-task timeout for explore in seconds (Cairn default 600)
+    #[arg(long, value_name = "SEC")]
+    explore_timeout: Option<u64>,
+    /// Explore conclude-phase timeout in seconds (Cairn default 120)
+    #[arg(long, value_name = "SEC")]
+    explore_conclude_timeout: Option<u64>,
     /// Explore up to N open intents concurrently (adaptive ceiling, default 1)
     #[arg(long, value_name = "N")]
     parallel_explores: Option<usize>,
@@ -196,6 +208,34 @@ async fn run_console(opts: ConsoleArgs) -> Result<()> {
     Ok(())
 }
 
+fn tsec_config_from_args(opts: &TsecArgs, state_dir: PathBuf) -> TsecBenchConfig {
+    TsecBenchConfig {
+        state_dir,
+        bootstrap_enabled: !opts.no_bootstrap,
+        max_iterations: opts.max_iterations.unwrap_or(40),
+        resume: !opts.no_resume,
+        challenge_time_budget_secs: opts.challenge_time_budget,
+        bootstrap_timeout_secs: opts.bootstrap_timeout.or(Some(120)),
+        bootstrap_conclude_timeout_secs: opts.bootstrap_conclude_timeout.or(Some(30)),
+        reason_timeout_secs: opts.reason_timeout.or(Some(45)),
+        explore_timeout_secs: opts.explore_timeout.or(Some(600)),
+        explore_conclude_timeout_secs: opts.explore_conclude_timeout.or(Some(120)),
+        max_parallel_explores: opts.parallel_explores.unwrap_or(1),
+        initial_parallel_explores: opts.initial_parallel_explores.unwrap_or(1),
+        escalate_after_futile_rounds: opts.escalate_after_futile_rounds.unwrap_or(2),
+        max_concurrent_challenges: opts.concurrent_challenges.unwrap_or(3),
+        challenge_workspace_root: opts
+            .workspace_root
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/workspace")),
+        bootstrap_provider: opts.bootstrap_provider.clone(),
+        reason_provider: opts.reason_provider.clone(),
+        explore_provider: opts.explore_provider.clone(),
+        overall_time_budget_secs: opts.overall_time_budget,
+        ..TsecBenchConfig::default()
+    }
+}
+
 async fn run_tsecbench(opts: TsecArgs) -> Result<()> {
     let profile = if opts.profiles.is_empty() {
         let layers = [
@@ -232,26 +272,7 @@ async fn run_tsecbench(opts: TsecArgs) -> Result<()> {
         .state_dir
         .clone()
         .unwrap_or_else(|| PathBuf::from(".harness/tsecbench"));
-    let config = TsecBenchConfig {
-        state_dir: state_dir.clone(),
-        bootstrap_enabled: !opts.no_bootstrap,
-        max_iterations: opts.max_iterations.unwrap_or(40),
-        resume: !opts.no_resume,
-        challenge_time_budget_secs: opts.challenge_time_budget,
-        task_time_budget_secs: opts.task_time_budget,
-        max_parallel_explores: opts.parallel_explores.unwrap_or(1),
-        initial_parallel_explores: opts.initial_parallel_explores.unwrap_or(1),
-        escalate_after_futile_rounds: opts.escalate_after_futile_rounds.unwrap_or(2),
-        max_concurrent_challenges: opts.concurrent_challenges.unwrap_or(3),
-        challenge_workspace_root: opts
-            .workspace_root
-            .unwrap_or_else(|| PathBuf::from("/workspace")),
-        bootstrap_provider: opts.bootstrap_provider,
-        reason_provider: opts.reason_provider,
-        explore_provider: opts.explore_provider,
-        overall_time_budget_secs: opts.overall_time_budget,
-        ..TsecBenchConfig::default()
-    };
+    let config = tsec_config_from_args(&opts, state_dir.clone());
     let driver = TsecBenchDriver::new(client, orchestrator, Some(registry), config);
     let selection = if opts.challenges.is_empty() {
         None

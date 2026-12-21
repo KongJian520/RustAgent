@@ -30,6 +30,9 @@ pub struct TaskRequest {
     pub prompt: String,
     /// Optional wall-clock limit for this task; executors should cancel and clean up.
     pub timeout: Option<Duration>,
+    /// Optional same-session conclude-phase timeout after `timeout` elapses.
+    /// `None` means timeout fails directly without a conclude fallback (Cairn: reason).
+    pub conclude_timeout: Option<Duration>,
     /// Optional named model-provider slot to use for this task (e.g. `flash` or `pro`).
     pub provider: Option<String>,
 }
@@ -51,8 +54,16 @@ pub struct DispatcherConfig {
     pub max_intents_per_reason: usize,
     /// Optional wall-clock budget for the whole run.
     pub time_budget_secs: Option<u64>,
-    /// Optional cap for a single dispatched task (bounded by the remaining run budget).
-    pub task_time_budget_secs: Option<u64>,
+    /// Per-task timeout for bootstrap (Cairn default: 120s). None/0 disables.
+    pub bootstrap_timeout_secs: Option<u64>,
+    /// Conclude-phase timeout after a bootstrap timeout (Cairn default: 30s).
+    pub bootstrap_conclude_timeout_secs: Option<u64>,
+    /// Per-task timeout for reason (Cairn default: 45s); reason has no conclude fallback.
+    pub reason_timeout_secs: Option<u64>,
+    /// Per-task timeout for explore (Cairn default: 600s).
+    pub explore_timeout_secs: Option<u64>,
+    /// Conclude-phase timeout after an explore timeout (Cairn default: 120s).
+    pub explore_conclude_timeout_secs: Option<u64>,
     /// Maximum number of open intents explored concurrently (adaptive ceiling, default 1).
     pub max_parallel_explores: usize,
     /// Starting explore concurrency (default 1; simple tasks stay single-worker).
@@ -85,7 +96,11 @@ impl Default for DispatcherConfig {
             max_iterations: 64,
             max_intents_per_reason: 3,
             time_budget_secs: None,
-            task_time_budget_secs: None,
+            bootstrap_timeout_secs: Some(120),
+            bootstrap_conclude_timeout_secs: Some(30),
+            reason_timeout_secs: Some(45),
+            explore_timeout_secs: Some(600),
+            explore_conclude_timeout_secs: Some(120),
             max_parallel_explores: 1,
             initial_parallel_explores: 1,
             escalate_after_futile_rounds: 2,

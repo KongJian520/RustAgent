@@ -340,7 +340,11 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         max_iterations: 12,
         max_intents_per_reason: 3,
         time_budget_secs: Some(60),
-        task_time_budget_secs: None,
+        bootstrap_timeout_secs: Some(120),
+        bootstrap_conclude_timeout_secs: Some(30),
+        reason_timeout_secs: Some(45),
+        explore_timeout_secs: Some(600),
+        explore_conclude_timeout_secs: Some(120),
         max_parallel_explores: 1,
         initial_parallel_explores: 1,
         escalate_after_futile_rounds: 2,
@@ -442,6 +446,7 @@ async fn runner_task_executor_cancels_and_cleans_up_a_hung_worker() {
             kind: TaskKind::Bootstrap,
             prompt: "# Task: BOOTSTRAP\nplease hang".into(),
             timeout: Some(std::time::Duration::from_millis(400)),
+            conclude_timeout: Some(std::time::Duration::from_secs(5)),
             provider: None,
         })
         .await;

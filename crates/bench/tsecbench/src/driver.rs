@@ -55,8 +55,16 @@ pub struct TsecBenchConfig {
     pub challenge_time_budget_secs: Option<u64>,
     /// Overall wall-clock budget across challenges.
     pub overall_time_budget_secs: Option<u64>,
-    /// Optional cap for one dispatched worker task (e.g. one bootstrap attempt).
-    pub task_time_budget_secs: Option<u64>,
+    /// Per-task timeout for bootstrap (Cairn default: 120s). None/0 disables.
+    pub bootstrap_timeout_secs: Option<u64>,
+    /// Conclude-phase timeout after a bootstrap timeout (Cairn default: 30s).
+    pub bootstrap_conclude_timeout_secs: Option<u64>,
+    /// Per-task timeout for reason (Cairn default: 45s); no conclude fallback.
+    pub reason_timeout_secs: Option<u64>,
+    /// Per-task timeout for explore (Cairn default: 600s).
+    pub explore_timeout_secs: Option<u64>,
+    /// Conclude-phase timeout after an explore timeout (Cairn default: 120s).
+    pub explore_conclude_timeout_secs: Option<u64>,
     /// Maximum number of intents explored concurrently (adaptive ceiling).
     pub max_parallel_explores: usize,
     /// Starting explore concurrency (default 1; simple tasks stay single-worker).
@@ -89,7 +97,11 @@ impl Default for TsecBenchConfig {
             max_intents_per_reason: 3,
             challenge_time_budget_secs: None,
             overall_time_budget_secs: None,
-            task_time_budget_secs: None,
+            bootstrap_timeout_secs: Some(120),
+            bootstrap_conclude_timeout_secs: Some(30),
+            reason_timeout_secs: Some(45),
+            explore_timeout_secs: Some(600),
+            explore_conclude_timeout_secs: Some(120),
             max_parallel_explores: 1,
             initial_parallel_explores: 1,
             escalate_after_futile_rounds: 2,
@@ -185,6 +197,15 @@ fn append_error(slot: &mut Option<String>, message: String) {
     }
 }
 
+fn difficulty_rank(difficulty: Option<&str>) -> u8 {
+    match difficulty.unwrap_or("").to_ascii_lowercase().as_str() {
+        "easy" => 0,
+        "medium" => 1,
+        "hard" => 2,
+        _ => 3,
+    }
+}
+
 impl TsecBenchDriver {
     /// Creates a driver. `registry`, when supplied, receives the temporary `submit_flag` tool
     /// for the duration of each challenge.
@@ -245,6 +266,14 @@ impl TsecBenchDriver {
         if let Some(limit) = limit {
             selected.truncate(limit);
         }
+        // Quick pass: easy challenges first, then medium, then hard (score as tie-breaker).
+        selected.sort_by_key(|challenge| {
+            (
+                difficulty_rank(challenge.difficulty.as_deref()),
+                challenge.total_score,
+                challenge.unique_code.clone(),
+            )
+        });
 
         // One shared submit_flag tool for this run; it requires the caller to pass the
         // challenge unique_code, so concurrently running challenges never race to
@@ -540,7 +569,11 @@ impl TsecBenchDriver {
             max_iterations: self.config.max_iterations,
             max_intents_per_reason: self.config.max_intents_per_reason,
             time_budget_secs: self.config.challenge_time_budget_secs,
-            task_time_budget_secs: self.config.task_time_budget_secs,
+            bootstrap_timeout_secs: self.config.bootstrap_timeout_secs,
+            bootstrap_conclude_timeout_secs: self.config.bootstrap_conclude_timeout_secs,
+            reason_timeout_secs: self.config.reason_timeout_secs,
+            explore_timeout_secs: self.config.explore_timeout_secs,
+            explore_conclude_timeout_secs: self.config.explore_conclude_timeout_secs,
             max_parallel_explores: self.config.max_parallel_explores,
             initial_parallel_explores: self.config.initial_parallel_explores,
             escalate_after_futile_rounds: self.config.escalate_after_futile_rounds,

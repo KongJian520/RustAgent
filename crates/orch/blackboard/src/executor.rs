@@ -18,8 +18,6 @@ use harness_protocol::{
 
 use harness_protocol::{TaskExecutor, TaskRequest};
 
-const CONCLUDE_TIMEOUT: Duration = Duration::from_secs(45);
-
 const CONCLUDE_PROMPT: &str = "You have reached the time limit for this task and must stop doing further work.\n\
 Do NOT call any tools; tool use is disabled for this phase.\n\
 Your conversation so far is preserved above. Re-read the task instructions and the output \
@@ -91,6 +89,7 @@ impl RunnerTaskExecutor {
         kind: TaskKind,
         limit: Duration,
         provider: Option<&str>,
+        conclude_timeout: Duration,
     ) -> Result<String, ProtocolError> {
         let scope = self
             .scope
@@ -126,7 +125,7 @@ impl RunnerTaskExecutor {
             metadata: BTreeMap::new(),
         };
         let result =
-            tokio::time::timeout(CONCLUDE_TIMEOUT, self.runner.run_turn(&context, input)).await;
+            tokio::time::timeout(conclude_timeout, self.runner.run_turn(&context, input)).await;
         scope.cancel_token().cancel();
         scope.dispose().await;
 
@@ -193,6 +192,9 @@ impl TaskExecutor for RunnerTaskExecutor {
                     // Stop model/tool work started inside this worker scope and clean it up.
                     worker_scope.cancel_token().cancel();
                     worker_scope.dispose().await;
+                    let Some(conclude_timeout) = request.conclude_timeout else {
+                        return Err(timed_out(limit));
+                    };
                     tracing::warn!(
                         task_kind = %request.kind,
                         "worker task hit its time limit; attempting same-session conclude phase"
@@ -206,6 +208,7 @@ impl TaskExecutor for RunnerTaskExecutor {
                             request.kind,
                             limit,
                             provider.as_deref(),
+                            conclude_timeout,
                         )
                         .await
                     {
