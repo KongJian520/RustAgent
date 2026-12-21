@@ -135,6 +135,7 @@ impl ContextAssembler for DefaultContextAssembler {
                 split_at -= 1;
             }
             if estimated > trigger && split_at > 0 && split_at < history.len() {
+                let tokens_before = estimated;
                 let budget = ContextBudget {
                     estimated_tokens: estimated,
                     max_tokens: self.config.max_context_tokens,
@@ -189,7 +190,7 @@ impl ContextAssembler for DefaultContextAssembler {
                         checkpoint_event_id,
                     },
                 });
-                audit_compaction(self, session_id, folded_count, estimated, history.len());
+                audit_compaction(self, session_id, folded_count, tokens_before, history.len());
             }
 
             let mut messages = Vec::with_capacity(history.len() + 1);

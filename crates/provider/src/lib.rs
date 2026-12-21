@@ -344,7 +344,7 @@ impl OpenAiModelProvider {
                         .get(reqwest::header::RETRY_AFTER)
                         .and_then(|value| value.to_str().ok())
                         .and_then(|value| value.parse::<u64>().ok())
-                        .map(|secs| secs.saturating_mul(1000));
+                        .map(|secs| secs.saturating_mul(1000).min(60_000));
                     let body = resp.text().await.unwrap_or_default();
                     let error = ProtocolError::Model {
                         message: format!("model API returned HTTP {}: {}", status.as_u16(), body),

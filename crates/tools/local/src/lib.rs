@@ -665,6 +665,30 @@ mod tests {
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
+    #[tokio::test]
+    async fn finalize_creates_missing_namespace_directory() {
+        let root = temp_root("artifact-ns");
+        let (_ws, settings) = harness(&root);
+        let call_id = ToolCallId::new("fresh-ns-call");
+        let out = settings
+            .finalize(
+                "brand-new-namespace",
+                "fs_read",
+                &call_id,
+                "x".repeat(1024),
+                ToolStatus::Success,
+            )
+            .await;
+        let path = out.artifact_path.expect("artifact path");
+        assert!(
+            path.exists(),
+            "artifact was not written: {}",
+            path.display()
+        );
+        assert!(root.join(".artifacts").join("brand-new-namespace").is_dir());
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
     struct DummyScopedCatalogTool;
 
     impl Tool for DummyScopedCatalogTool {

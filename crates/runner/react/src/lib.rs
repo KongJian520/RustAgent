@@ -335,14 +335,18 @@ fn step_tools(
     }
 }
 
-fn is_retryable_model_error(err: &ProtocolError) -> bool {
-    matches!(
-        err,
-        ProtocolError::Model {
-            retryable: true,
-            ..
-        }
-    )
+fn is_retryable_stream_error(err: &ProtocolError) -> bool {
+    let ProtocolError::Model {
+        message,
+        retryable: true,
+    } = err
+    else {
+        return false;
+    };
+    message.contains("error reading model stream")
+        || message.contains("non-utf8 SSE line")
+        || message.contains("malformed model SSE JSON")
+        || message.contains("stream ended without a finish reason")
 }
 
 fn is_tool_choice_rejection(err: &ProtocolError) -> bool {
@@ -389,13 +393,17 @@ async fn run_model_step_with_fallback(
     agent: &AgentContext,
     model: &dyn ModelProvider,
     mut request: ChatRequest,
-    wrap_up: bool,
+    _wrap_up: bool,
     turn_id: harness_protocol::TurnId,
     step_id: StepId,
     tracker: &EventTracker,
 ) -> Result<ModelResponse, ProtocolError> {
-    let max_attempts = 3_u32;
-    for attempt in 0..max_attempts {
+    // Provider retries cover pre-stream transport/429/5xx failures. Here we retry only
+    // retryable stream-decoding failures (never both layers for the same failure).
+    let cancel = agent.scope.cancel_token();
+    let max_stream_attempts = 3_u32;
+    let mut stream_attempts = 0_u32;
+    loop {
         match run_model_step(agent, model, request.clone(), turn_id, step_id, tracker).await {
             Ok(response) => return Ok(response),
             Err(err) if is_tool_choice_rejection(&err) && request.tool_choice.is_some() => {
@@ -405,24 +413,25 @@ async fn run_model_step_with_fallback(
                 );
                 request.tool_choice = None;
             }
-            Err(err) if is_retryable_model_error(&err) && attempt + 1 < max_attempts => {
-                let delay_ms = 250_u64 << attempt;
+            Err(err)
+                if is_retryable_stream_error(&err) && stream_attempts + 1 < max_stream_attempts =>
+            {
+                let delay_ms = 250_u64 << stream_attempts;
+                stream_attempts += 1;
                 tracing::warn!(
-                    attempt = attempt + 1,
+                    attempt = stream_attempts,
                     delay_ms,
                     error = %err,
                     "model stream failed; retrying whole step"
                 );
-                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                tokio::select! {
+                    () = cancel.cancelled() => return Err(ProtocolError::Cancelled),
+                    () = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
+                }
             }
             Err(err) => return Err(err),
         }
     }
-    let _ = wrap_up;
-    Err(ProtocolError::Model {
-        message: "model step retries exhausted".into(),
-        retryable: true,
-    })
 }
 
 async fn run_model_step(

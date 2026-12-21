@@ -90,6 +90,15 @@ impl ToolSettings {
         }
 
         let path = self.spill_path(namespace, tool, call);
+        if let Some(parent) = path.parent()
+            && let Err(err) = tokio::fs::create_dir_all(parent).await
+        {
+            return ToolOutput {
+                status,
+                content: format!("\n\n... [output truncated; artifact dir failed: {err}] ...\n\n"),
+                artifact_path: None,
+            };
+        }
         match tokio::fs::write(&path, full.as_bytes()).await {
             Ok(()) => {
                 let marker = format!(
