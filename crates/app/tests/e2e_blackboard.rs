@@ -341,6 +341,9 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         time_budget_secs: Some(60),
         task_time_budget_secs: None,
         max_parallel_explores: 1,
+        bootstrap_provider: None,
+        reason_provider: None,
+        explore_provider: None,
         intent_lease_ms: 30_000,
         worker_name: "e2e-worker".into(),
         status_file: None,
@@ -436,6 +439,7 @@ async fn runner_task_executor_cancels_and_cleans_up_a_hung_worker() {
             kind: TaskKind::Bootstrap,
             prompt: "# Task: BOOTSTRAP\nplease hang".into(),
             timeout: Some(std::time::Duration::from_millis(400)),
+            provider: None,
         })
         .await;
     let elapsed = started.elapsed();

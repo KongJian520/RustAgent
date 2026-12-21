@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use harness_context::ContextPlugin;
 use harness_kernel::{Kernel, KernelError, PluginCatalog, ProfileDocument, ReloadMode};
-use harness_model_openai::{DemoModelPlugin, OpenAiModelPlugin};
 use harness_orch_blackboard::BlackboardPlugin;
 use harness_policy::PolicyPlugin;
+use harness_provider::{DemoModelPlugin, OpenAiModelPlugin};
 use harness_runner_react::ReactRunnerPlugin;
 use harness_storage_jsonl::JsonlStoragePlugin;
 use harness_storage_sqlite::SqliteStoragePlugin;
@@ -70,7 +70,7 @@ enabled = true
 max_context_tokens = 64000
 compaction_threshold_ratio = 0.8
 
-[plugins."model.demo"]
+[plugins."provider.demo"]
 enabled = true
 chunk_delay_ms = {chunk_delay_ms}
 

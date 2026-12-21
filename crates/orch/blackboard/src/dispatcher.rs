@@ -42,6 +42,7 @@ async fn call_executor<E: TaskExecutor + ?Sized>(
     kind: TaskKind,
     prompt: String,
     timeout: Option<Duration>,
+    provider: Option<&str>,
 ) -> (Result<String, ProtocolError>, u64) {
     let started = Instant::now();
     let request = TaskRequest {
@@ -49,6 +50,7 @@ async fn call_executor<E: TaskExecutor + ?Sized>(
         kind,
         prompt,
         timeout,
+        provider: provider.map(str::to_owned),
     };
     let result = if let Some(limit) = timeout {
         // Safety net: give the executor ample grace past its own deadline because a
@@ -157,6 +159,7 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
         kind,
         prompt,
         dispatch_timeout(config, run_started),
+        config.bootstrap_provider.as_deref(),
     )
     .await;
     let mut record = empty_record(kind, None, elapsed_ms);
@@ -204,6 +207,7 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
         kind,
         prompt,
         dispatch_timeout(config, run_started),
+        config.reason_provider.as_deref(),
     )
     .await;
     let mut record = empty_record(kind, None, elapsed_ms);
@@ -275,7 +279,14 @@ async fn execute_explore_batch<E: TaskExecutor + ?Sized>(
     }
     let timeout = dispatch_timeout(config, run_started);
     let futures = batch.iter().map(|(_, prompt)| {
-        call_executor(executor, &board.project_id, kind, prompt.clone(), timeout)
+        call_executor(
+            executor,
+            &board.project_id,
+            kind,
+            prompt.clone(),
+            timeout,
+            config.explore_provider.as_deref(),
+        )
     });
     let results = futures_util::future::join_all(futures).await;
     for ((intent_id, _), (result, elapsed_ms)) in batch.into_iter().zip(results) {

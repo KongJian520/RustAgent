@@ -801,8 +801,8 @@ impl Plugin for ReactRunnerPlugin {
 mod tests {
     use harness_context::ContextPlugin;
     use harness_kernel::{Kernel, PluginCatalog, ProfileDocument, ReloadMode};
-    use harness_model_openai::DemoModelPlugin;
     use harness_protocol::{AgentId, SessionId, TurnId};
+    use harness_provider::DemoModelPlugin;
     use harness_storage_jsonl::JsonlStoragePlugin;
     use harness_storage_sqlite::SqliteStoragePlugin;
 
@@ -846,7 +846,7 @@ db_path = "{}"
 [plugins."context.default"]
 enabled = true
 
-[plugins."model.demo"]
+[plugins."provider.demo"]
 enabled = true
 chunk_delay_ms = 0
 

@@ -23,21 +23,9 @@ pub use demo::{DEMO_PLUGIN_ID, DemoModelConfig, DemoModelPlugin, DemoModelProvid
 use sse::SseDecoder;
 
 /// Canonical plugin identifier for the OpenAI-compatible model provider.
-pub const PLUGIN_ID: &str = "model.openai";
+pub const PLUGIN_ID: &str = "provider.openai";
 
 const STREAM_CHANNEL_CAPACITY: usize = 64;
-
-fn default_base_url() -> String {
-    "https://api.deepseek.com/v1".into()
-}
-
-fn default_model_name() -> String {
-    "deepseek-reasoner".into()
-}
-
-fn default_api_key_env() -> String {
-    "DEEPSEEK_API_KEY".into()
-}
 
 const fn default_timeout_secs() -> u64 {
     120
@@ -51,17 +39,60 @@ const fn default_retry_base_ms() -> u64 {
     500
 }
 
-/// Configuration table deserialized for `model.openai`.
+fn default_api_key_env() -> String {
+    "OPENAI_API_KEY".into()
+}
+
+/// One named OpenAI-compatible provider entry in `[[plugins."provider.openai".providers]]`.
+#[derive(Clone, Deserialize)]
+pub struct ProviderEntryConfig {
+    /// Named capability slot used to route this provider (`flash`, `pro`, ...).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Optional built-in preset: currently `deepseek` fills the official base URL/model/key env.
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Base URL for the OpenAI-compatible API (without trailing `/chat/completions`).
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Default model identifier used when requests omit `model`.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// Environment variable name holding the bearer API key.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// Optional explicit API key override (prefer `api_key_env` for production).
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// HTTP request timeout in seconds.
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Optional global cap on in-flight streaming calls through this provider instance.
+    #[serde(default)]
+    pub max_concurrency: Option<usize>,
+    /// Retries for retryable send failures / HTTP 429 / 5xx before giving up.
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
+    /// Base exponential-backoff delay in milliseconds for retries.
+    #[serde(default = "default_retry_base_ms")]
+    pub retry_base_ms: u64,
+}
+
+/// Configuration table deserialized for `provider.openai`.
+#[derive(Clone, Deserialize, Default)]
+#[serde(default)]
+struct ProviderPluginConfig {
+    /// Provider name used for the default `dyn ModelProvider` slot (first entry if omitted).
+    default: Option<String>,
+    providers: Vec<ProviderEntryConfig>,
+}
+
+/// Resolved runtime configuration of one OpenAI-compatible provider.
 #[derive(Clone, Deserialize)]
 pub struct OpenAiModelConfig {
-    /// Optional named capability slot (`None` or `"default"` registers the default provider).
-    #[serde(default)]
-    pub slot: Option<String>,
     /// Base URL for the OpenAI-compatible API (without trailing `/chat/completions`).
-    #[serde(default = "default_base_url")]
     pub base_url: String,
     /// Default model identifier used when requests omit `model`.
-    #[serde(default = "default_model_name")]
     pub default_model: String,
     /// Environment variable name holding the bearer API key.
     #[serde(default = "default_api_key_env")]
@@ -86,7 +117,6 @@ pub struct OpenAiModelConfig {
 impl fmt::Debug for OpenAiModelConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenAiModelConfig")
-            .field("slot", &self.slot)
             .field("base_url", &self.base_url)
             .field("default_model", &self.default_model)
             .field("api_key_env", &self.api_key_env)
@@ -102,10 +132,9 @@ impl fmt::Debug for OpenAiModelConfig {
 impl Default for OpenAiModelConfig {
     fn default() -> Self {
         Self {
-            slot: None,
-            base_url: default_base_url(),
-            default_model: default_model_name(),
-            api_key_env: default_api_key_env(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            default_model: "deepseek-reasoner".into(),
+            api_key_env: "DEEPSEEK_API_KEY".into(),
             api_key: None,
             timeout_secs: default_timeout_secs(),
             max_concurrency: None,
@@ -113,6 +142,102 @@ impl Default for OpenAiModelConfig {
             retry_base_ms: default_retry_base_ms(),
         }
     }
+}
+
+struct ResolvedProvider {
+    name: String,
+    slot: SlotName,
+    config: OpenAiModelConfig,
+}
+
+fn provider_config_error(id: PluginId, message: impl Into<String>) -> KernelError {
+    KernelError::mount_failed(
+        id,
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into()),
+    )
+}
+
+fn resolve_providers(
+    plugin: &ProviderPluginConfig,
+) -> Result<(Vec<ResolvedProvider>, String), String> {
+    use std::collections::BTreeSet;
+
+    if plugin.providers.is_empty() {
+        return Err(
+            "provider.openai requires at least one `[[plugins.\"provider.openai\".providers]]` entry"
+                .into(),
+        );
+    }
+    let mut resolved = Vec::with_capacity(plugin.providers.len());
+    let mut names = BTreeSet::new();
+    for (index, entry) in plugin.providers.iter().enumerate() {
+        let name = entry
+            .name
+            .clone()
+            .map_or_else(|| format!("provider{index}"), |raw| raw.trim().to_owned());
+        if name.is_empty() {
+            return Err(format!("provider entry #{index} has an empty `name`"));
+        }
+        if !names.insert(name.clone()) {
+            return Err(format!("duplicate provider name `{name}`"));
+        }
+        let mut base_url = entry.base_url.clone();
+        let mut default_model = entry.default_model.clone();
+        let mut api_key_env = entry.api_key_env.clone();
+        match entry.preset.as_deref() {
+            None => {}
+            Some("deepseek") => {
+                if base_url.is_none() {
+                    base_url = Some("https://api.deepseek.com/v1".into());
+                }
+                if default_model.is_none() {
+                    default_model = Some("deepseek-reasoner".into());
+                }
+                if api_key_env.is_none() {
+                    api_key_env = Some("DEEPSEEK_API_KEY".into());
+                }
+            }
+            Some(other) => {
+                return Err(format!(
+                    "unknown provider preset `{other}` (supported: deepseek)"
+                ));
+            }
+        }
+        let base_url =
+            base_url.ok_or_else(|| format!("provider `{name}` is missing `base_url`"))?;
+        let default_model =
+            default_model.ok_or_else(|| format!("provider `{name}` is missing `default_model`"))?;
+        let api_key_env = api_key_env.unwrap_or_else(default_api_key_env);
+        let slot = SlotName::try_new(name.clone())
+            .map_err(|err| format!("invalid provider name `{name}`: {err}"))?;
+        resolved.push(ResolvedProvider {
+            name,
+            slot,
+            config: OpenAiModelConfig {
+                base_url,
+                default_model,
+                api_key_env,
+                api_key: entry.api_key.clone(),
+                timeout_secs: entry.timeout_secs,
+                max_concurrency: entry.max_concurrency,
+                max_retries: entry.max_retries,
+                retry_base_ms: entry.retry_base_ms,
+            },
+        });
+    }
+    let default = plugin
+        .default
+        .clone()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
+        .unwrap_or_else(|| resolved[0].name.clone());
+    if !names.contains(&default) {
+        return Err(format!(
+            "default provider `{default}` is not defined; available providers: {}",
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok((resolved, default))
 }
 
 /// `OpenAI` Chat Completions streaming implementation of [`ModelProvider`].
@@ -387,19 +512,24 @@ fn parse_optional_slot(raw: Option<&str>) -> Result<Option<SlotName>, KernelErro
 impl Plugin for OpenAiModelPlugin {
     fn manifest(&self, config: &toml::Table) -> Result<PluginManifest, KernelError> {
         let id = Self::plugin_id();
-        let cfg: OpenAiModelConfig =
+        let cfg: ProviderPluginConfig =
             toml::Value::Table(config.clone())
                 .try_into()
                 .map_err(|source| KernelError::InvalidPluginConfig {
                     plugin_id: id.clone(),
                     source,
                 })?;
-        let slot = parse_optional_slot(cfg.slot.as_deref())?;
-        let cap = match slot {
-            Some(name) => capability::named(capability::MODEL_PROVIDER, name),
-            None => capability::key(capability::MODEL_PROVIDER),
-        };
-        Ok(PluginManifest::new(id).provides(cap))
+        let (providers, _default) = resolve_providers(&cfg)
+            .map_err(|message| provider_config_error(id.clone(), message))?;
+        let mut manifest =
+            PluginManifest::new(id).provides(capability::key(capability::MODEL_PROVIDER));
+        for provider in &providers {
+            manifest = manifest.provides(capability::named(
+                capability::MODEL_PROVIDER,
+                provider.slot.clone(),
+            ));
+        }
+        Ok(manifest)
     }
 
     fn mount<'a>(
@@ -409,26 +539,32 @@ impl Plugin for OpenAiModelPlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let id = Self::plugin_id();
-            let cfg: OpenAiModelConfig =
+            let cfg: ProviderPluginConfig =
                 toml::Value::Table(config.clone())
                     .try_into()
                     .map_err(|source| KernelError::InvalidPluginConfig {
                         plugin_id: id.clone(),
                         source,
                     })?;
-            let slot = parse_optional_slot(cfg.slot.as_deref())?;
-            tracing::info!(
-                base_url = %cfg.base_url,
-                model = %cfg.default_model,
-                slot = ?slot,
-                "mounted model.openai"
-            );
-            let provider = Arc::new(
-                OpenAiModelProvider::new(cfg).map_err(|err| KernelError::mount_failed(id, err))?,
-            );
-            match slot {
-                Some(name) => scope.provide_named::<dyn ModelProvider>(name, provider)?,
-                None => scope.provide::<dyn ModelProvider>(provider)?,
+            let (providers, default_name) = resolve_providers(&cfg)
+                .map_err(|message| provider_config_error(id.clone(), message))?;
+            for entry in providers {
+                let is_default = entry.name == default_name;
+                tracing::info!(
+                    provider = %entry.name,
+                    base_url = %entry.config.base_url,
+                    model = %entry.config.default_model,
+                    default = is_default,
+                    "mounted provider.openai instance"
+                );
+                let provider: Arc<dyn ModelProvider> = Arc::new(
+                    OpenAiModelProvider::new(entry.config)
+                        .map_err(|err| KernelError::mount_failed(id.clone(), err))?,
+                );
+                if is_default {
+                    scope.provide::<dyn ModelProvider>(Arc::clone(&provider))?;
+                }
+                scope.provide_named::<dyn ModelProvider>(entry.slot, provider)?;
             }
             Ok(())
         })
@@ -551,5 +687,67 @@ impl WireTool {
                 parameters: spec.input_schema.clone(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str) -> ProviderEntryConfig {
+        ProviderEntryConfig {
+            name: Some(name.into()),
+            preset: None,
+            base_url: None,
+            default_model: None,
+            api_key_env: None,
+            api_key: None,
+            timeout_secs: default_timeout_secs(),
+            max_concurrency: None,
+            max_retries: default_max_retries(),
+            retry_base_ms: default_retry_base_ms(),
+        }
+    }
+
+    #[test]
+    fn resolves_named_providers_and_deepseek_preset() {
+        let mut flash = entry("flash");
+        flash.base_url = Some("http://10.0.0.1:8000/v1".into());
+        flash.default_model = Some("model-a".into());
+        flash.api_key_env = Some("KEY_A".into());
+        flash.max_concurrency = Some(4);
+
+        let mut deepseek = entry("deep");
+        deepseek.preset = Some("deepseek".into());
+
+        let plugin = ProviderPluginConfig {
+            default: Some("flash".into()),
+            providers: vec![flash, deepseek],
+        };
+        let (resolved, default) = resolve_providers(&plugin).expect("resolve");
+        assert_eq!(default, "flash");
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].name, "flash");
+        assert_eq!(resolved[0].config.max_concurrency, Some(4));
+        assert_eq!(resolved[1].name, "deep");
+        assert_eq!(resolved[1].config.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(resolved[1].config.default_model, "deepseek-reasoner");
+        assert_eq!(resolved[1].config.api_key_env, "DEEPSEEK_API_KEY");
+
+        let mut duplicate = entry("flash");
+        duplicate.base_url = Some("x".into());
+        duplicate.default_model = Some("y".into());
+        let plugin = ProviderPluginConfig {
+            default: None,
+            providers: vec![entry("dup"), entry("dup")],
+        };
+        let _ = duplicate;
+        assert!(resolve_providers(&plugin).is_err());
+
+        let plugin = ProviderPluginConfig {
+            default: Some("missing".into()),
+            providers: vec![entry("flash")],
+        };
+        assert!(resolve_providers(&plugin).is_err());
     }
 }

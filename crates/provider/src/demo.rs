@@ -16,13 +16,13 @@ use tokio_util::sync::CancellationToken;
 use crate::parse_optional_slot;
 
 /// Canonical plugin identifier for the zero-key streaming demo provider.
-pub const DEMO_PLUGIN_ID: &str = "model.demo";
+pub const DEMO_PLUGIN_ID: &str = "provider.demo";
 
 const fn default_chunk_delay_ms() -> u64 {
     20
 }
 
-/// Configuration table deserialized for `model.demo`.
+/// Configuration table deserialized for `provider.demo`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DemoModelConfig {
     /// Optional capability slot name.
@@ -88,15 +88,15 @@ impl ModelProvider for DemoModelProvider {
             let reasoning_chunks = [
                 format!("分析第 {user_turns} 轮输入：「{last_user}」\n"),
                 "检查当前微内核上下文装配与会话历史连贯性……\n".to_owned(),
-                "准备生成流式回复（可通过 Web 控制台 Kernel Inspector 随时热切换为 model.openai）。".to_owned(),
+                "准备生成流式回复（可通过 Web 控制台 Kernel Inspector 随时热切换为 provider.openai）。".to_owned(),
             ];
 
             let reply = format!(
                 "收到你的消息（第 {user_turns} 轮对话）：「{last_user}」。\n\n\
-                 当前正在通过 `model.demo` 插件进行端到端流式对话验证：\n\
+                 当前正在通过 `provider.demo` 插件进行端到端流式对话验证：\n\
                  - 事件已写入 JSONL Session Tree 并同步索引到 SQLite\n\
                  - 你可以继续追问测试多轮上下文记忆\n\
-                 - 或在右侧 **Kernel Inspector** 中把 `model.demo` 热切换为 `model.openai` 接入 DeepSeek / OpenAI 真实模型"
+                 - 或在右侧 **Kernel Inspector** 中把 `provider.demo` 热切换为 `provider.openai` 接入 DeepSeek / OpenAI 真实模型"
             );
 
             let (tx, rx) = mpsc::channel::<Result<ModelDelta, ProtocolError>>(32);
@@ -208,7 +208,7 @@ impl Plugin for DemoModelPlugin {
                         source,
                     })?;
             let slot = parse_optional_slot(cfg.slot.as_deref())?;
-            tracing::info!(chunk_delay_ms = cfg.chunk_delay_ms, slot = ?slot, "mounted model.demo");
+            tracing::info!(chunk_delay_ms = cfg.chunk_delay_ms, slot = ?slot, "mounted provider.demo");
             let provider = Arc::new(DemoModelProvider::new(Duration::from_millis(
                 cfg.chunk_delay_ms,
             )));

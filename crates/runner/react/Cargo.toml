@@ -21,6 +21,6 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 harness-context = { path = "../../context" }
-harness-model-openai = { path = "../../model/openai" }
+harness-provider = { path = "../../provider" }
 harness-storage-jsonl = { path = "../../storage/jsonl" }
 harness-storage-sqlite = { path = "../../storage/sqlite" }

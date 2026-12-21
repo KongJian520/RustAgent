@@ -33,10 +33,10 @@ dependencies = [
  "harness-bench-tsecbench",
  "harness-context",
  "harness-kernel",
- "harness-model-openai",
  "harness-orch-blackboard",
  "harness-policy",
  "harness-protocol",
+ "harness-provider",
  "harness-runner-react",
  "harness-storage-jsonl",
  "harness-storage-sqlite",
@@ -478,22 +478,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-model-openai"
-version = "0.1.0"
-dependencies = [
- "harness-kernel",
- "harness-protocol",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "toml",
- "tracing",
-]
-
-[[package]]
 name = "harness-orch-blackboard"
 version = "0.1.0"
 dependencies = [
@@ -538,13 +522,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-provider"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "harness-runner-react"
 version = "0.1.0"
 dependencies = [
  "harness-context",
  "harness-kernel",
- "harness-model-openai",
  "harness-protocol",
+ "harness-provider",
  "harness-storage-jsonl",
  "harness-storage-sqlite",
  "serde",

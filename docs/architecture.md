@@ -97,7 +97,7 @@ ai-harness-rs/
     │   ├── jsonl/                  # L1:   harness-storage-jsonl（JSONL 事件轨迹真源 / Session Tree）
     │   └── sqlite/                 # L1:   harness-storage-sqlite（SQLite rusqlite WAL 索引 / 任务板 / 审批记忆）
     ├── model/
-    │   └── openai/                 # L1:   harness-model-openai（OpenAI 兼容流式适配器，含 DeepSeek）
+    │   └── openai/                 # L1:   harness-provider（OpenAI 兼容流式适配器，含 DeepSeek）
     ├── context/                    # L1:   harness-context（上下文组装 / 大输出落盘 / Compaction）
     ├── tools/
     │   └── local/                  # L1:   harness-tools-local（本地文件 / 搜索 / Shell 进程组管理）

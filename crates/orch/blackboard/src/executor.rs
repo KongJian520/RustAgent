@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, fn_interceptor};
+use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, SlotName, fn_interceptor};
 use harness_protocol::{
-    AgentContext, AgentId, AgentRunner, BeforeToolHook, ProtocolError, SessionId, TaskKind,
-    ToolOutput, TurnId, TurnInput, TurnOutcome,
+    AgentContext, AgentId, AgentRunner, BeforeToolHook, ModelProvider, ProtocolError, SessionId,
+    TaskKind, ToolOutput, TurnId, TurnInput, TurnOutcome,
 };
 
 use harness_protocol::{TaskExecutor, TaskRequest};
@@ -65,6 +65,24 @@ impl RunnerTaskExecutor {
         self
     }
 
+    fn bind_provider(&self, scope: &Scope, provider: Option<&str>) -> Result<(), ProtocolError> {
+        let Some(name) = provider else {
+            return Ok(());
+        };
+        let slot = SlotName::try_new(name).map_err(ProtocolError::from)?;
+        let model = self.scope.resolve_named::<dyn ModelProvider>(&slot).ok_or_else(|| {
+            ProtocolError::Tool {
+                tool: "blackboard-dispatcher".into(),
+                call_id: None,
+                message: format!(
+                    "model provider slot `{name}` is not registered (configure \"provider.openai\" providers or another plugin)"
+                ),
+            }
+        })?;
+        scope.provide_local::<dyn ModelProvider>(model)?;
+        Ok(())
+    }
+
     /// Runs a short same-session turn with tools blocked to force a JSON conclusion.
     async fn conclude_after_timeout(
         &self,
@@ -72,11 +90,17 @@ impl RunnerTaskExecutor {
         agent_id: AgentId,
         kind: TaskKind,
         limit: Duration,
+        provider: Option<&str>,
     ) -> Result<String, ProtocolError> {
         let scope = self
             .scope
             .fork(format!("blackboard:conclude:{kind}"))
             .map_err(ProtocolError::from)?;
+        if let Err(err) = self.bind_provider(&scope, provider) {
+            scope.cancel_token().cancel();
+            scope.dispose().await;
+            return Err(err);
+        }
         let deny_tools = fn_interceptor::<BeforeToolHook, _>(|_invocation| {
             Box::pin(async {
                 Ok(InterceptOutcome::ShortCircuit(ToolOutput::denied(
@@ -134,6 +158,12 @@ impl TaskExecutor for RunnerTaskExecutor {
                 .scope
                 .fork(format!("blackboard:{}", request.kind))
                 .map_err(ProtocolError::from)?;
+            let provider = request.provider.clone();
+            if let Err(err) = self.bind_provider(&worker_scope, provider.as_deref()) {
+                worker_scope.cancel_token().cancel();
+                worker_scope.dispose().await;
+                return Err(err);
+            }
             let context = AgentContext {
                 session_id: SessionId::new(),
                 agent_id: AgentId::new(),
@@ -175,6 +205,7 @@ impl TaskExecutor for RunnerTaskExecutor {
                             context.agent_id,
                             request.kind,
                             limit,
+                            provider.as_deref(),
                         )
                         .await
                     {

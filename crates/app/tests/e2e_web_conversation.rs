@@ -105,7 +105,7 @@ async fn complete_http_sse_multi_turn_conversation_and_live_hot_reconcile() {
         .await
         .expect("read html");
     assert!(page.contains("ai-harness-rs"));
-    assert!(page.contains("model.demo"));
+    assert!(page.contains("provider.demo"));
     assert!(page.contains("runner.react"));
 
     // 3. Open live SSE stream before posting turns.
@@ -168,7 +168,7 @@ async fn complete_http_sse_multi_turn_conversation_and_live_hot_reconcile() {
         .filter_map(serde_json::Value::as_str)
         .collect();
 
-    assert!(reloaded.contains(&"model.demo"));
+    assert!(reloaded.contains(&"provider.demo"));
     assert!(reloaded.contains(&"runner.react"));
     assert!(unchanged.contains(&"web.console"));
 

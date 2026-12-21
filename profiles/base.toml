@@ -13,12 +13,16 @@ enabled = true
 max_context_tokens = 64000
 compaction_threshold_ratio = 0.8
 
-[plugins."model.openai"]
+[plugins."provider.openai"]
 enabled = true
-slot = "default"
-base_url = "https://api.deepseek.com/v1"
-default_model = "deepseek-reasoner"
-api_key_env = "DEEPSEEK_API_KEY"
+default = "deepseek"
+
+[[plugins."provider.openai".providers]]
+name = "deepseek"
+preset = "deepseek"
+max_concurrency = 6
+max_retries = 2
+retry_base_ms = 500
 
 [plugins."runner.react"]
 enabled = true

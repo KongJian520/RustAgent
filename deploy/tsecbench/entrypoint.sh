@@ -8,7 +8,7 @@
 #   AI_HARNESS_MODEL_BASE_URL  e.g. http://api.deepseek.com.tsecbench.gw/v1  (hosted gateway)
 #                              or https://api.deepseek.com/v1             (local, public net)
 #   AI_HARNESS_MODEL           e.g. deepseek-chat
-#   AI_HARNESS_API_KEY         API key; exported as DEEPSEEK_API_KEY for model.openai
+#   AI_HARNESS_API_KEY         API key; exported as DEEPSEEK_API_KEY for provider.openai
 #                              (you may also pass DEEPSEEK_API_KEY directly)
 #
 # Extra arguments are forwarded to `ai-harness tsecbench` (e.g. --challenge e1-01 --limit 1).
@@ -33,13 +33,18 @@ fi
 
 overlay="/tmp/ai-harness-overlay.toml"
 {
-  echo '[plugins."model.openai"]'
-  if [ -n "${AI_HARNESS_MODEL_BASE_URL:-}" ]; then
-    printf 'base_url = "%s"\n' "$AI_HARNESS_MODEL_BASE_URL"
-  fi
-  if [ -n "${AI_HARNESS_MODEL:-}" ]; then
-    printf 'default_model = "%s"\n' "$AI_HARNESS_MODEL"
-  fi
+  echo '[plugins."provider.openai"]'
+  echo 'enabled = true'
+  echo 'default = "eval"'
+  echo
+  echo '[[plugins."provider.openai".providers]]'
+  echo 'name = "eval"'
+  printf 'base_url = "%s"\n' "${AI_HARNESS_MODEL_BASE_URL:-https://api.deepseek.com/v1}"
+  printf 'default_model = "%s"\n' "${AI_HARNESS_MODEL:-deepseek-reasoner}"
+  echo 'api_key_env = "DEEPSEEK_API_KEY"'
+  echo 'max_concurrency = 6'
+  echo 'max_retries = 2'
+  echo 'retry_base_ms = 500'
   echo
   echo '[plugins."tools.local"]'
   echo 'workspace_root = "/workspace"'

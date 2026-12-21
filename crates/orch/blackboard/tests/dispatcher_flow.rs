@@ -52,6 +52,9 @@ fn config() -> DispatcherConfig {
         time_budget_secs: None,
         task_time_budget_secs: None,
         max_parallel_explores: 1,
+        bootstrap_provider: None,
+        reason_provider: None,
+        explore_provider: None,
         intent_lease_ms: 60_000,
         worker_name: "test-worker".into(),
         status_file: None,
@@ -343,4 +346,42 @@ async fn explores_multiple_open_intents_in_one_parallel_batch() {
     let prompts = executor.prompts.lock().expect("prompts");
     assert!(prompts[0].prompt.contains("id: i1"));
     assert!(prompts[1].prompt.contains("id: i2"));
+}
+
+#[tokio::test]
+async fn task_provider_routing_is_passed_to_task_requests() {
+    let mut board = Board::new("proj-routing", "origin", "goal");
+    let mut cfg = config();
+    cfg.bootstrap_provider = Some("flash".into());
+    cfg.reason_provider = Some("pro".into());
+    cfg.explore_provider = Some("mid".into());
+    let executor = ScriptedExecutor::new(vec![
+        (
+            TaskKind::Bootstrap,
+            r#"{"fact":{"description":"lead found","evidence":["probe"]}}"#,
+        ),
+        (
+            TaskKind::Reason,
+            r#"{"intents":[{"from":["f2"],"description":"follow up"}]}"#,
+        ),
+        (
+            TaskKind::Explore,
+            r#"{"fact":{"description":"explore result"}}"#,
+        ),
+        (
+            TaskKind::Reason,
+            r#"{"complete":{"from":["f2","f3"],"description":"done"}}"#,
+        ),
+    ]);
+    let report = run(&executor, &cfg, &mut board).await.expect("run");
+    assert_eq!(report.stop_reason, StopReason::Completed);
+    let prompts = executor.prompts.lock().expect("prompts");
+    let providers: Vec<Option<&str>> = prompts
+        .iter()
+        .map(|request| request.provider.as_deref())
+        .collect();
+    assert_eq!(
+        providers,
+        vec![Some("flash"), Some("pro"), Some("mid"), Some("pro")]
+    );
 }

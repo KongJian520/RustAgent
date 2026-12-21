@@ -1,8 +1,8 @@
 # Zero-API-key demo profile for local streaming conversation testing.
 
-[plugins."model.openai"]
+[plugins."provider.openai"]
 enabled = false
 
-[plugins."model.demo"]
+[plugins."provider.demo"]
 enabled = true
 chunk_delay_ms = 25

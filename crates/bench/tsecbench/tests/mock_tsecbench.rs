@@ -34,6 +34,8 @@ struct MockState {
     start_attempts: AtomicUsize,
     closes: AtomicUsize,
     fail_first_starts: AtomicUsize,
+    reject_capacity_starts: AtomicUsize,
+    fail_first_closes: AtomicUsize,
 }
 
 impl MockState {
@@ -101,6 +103,14 @@ async fn start_challenge(
         ));
     }
     state.start_attempts.fetch_add(1, Ordering::SeqCst);
+    if state.reject_capacity_starts.load(Ordering::SeqCst) > 0 {
+        state.reject_capacity_starts.fetch_sub(1, Ordering::SeqCst);
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "invalid_state",
+            "max active challenge instances reached (3), please close an existing challenge",
+        ));
+    }
     if state.fail_first_starts.load(Ordering::SeqCst) > 0 {
         state.fail_first_starts.fetch_sub(1, Ordering::SeqCst);
         return Err(api_error(
@@ -175,6 +185,14 @@ async fn close_challenge(
         ));
     }
     state.closes.fetch_add(1, Ordering::SeqCst);
+    if state.fail_first_closes.load(Ordering::SeqCst) > 0 {
+        state.fail_first_closes.fetch_sub(1, Ordering::SeqCst);
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "resource_unavailable",
+            "simulated transient close failure",
+        ));
+    }
     *state.container_status.lock().expect("status") = "stopped".into();
     state.container_addr.lock().expect("addr").clear();
     Ok(Json(json!({"unique_code": CODE, "closed": true})))
@@ -408,6 +426,11 @@ fn as_orchestrator(executor: Arc<ScriptedExecutor>) -> Arc<dyn Orchestrator> {
 async fn driver_lists_starts_solves_persists_closes_and_retries_transient_errors() {
     let server = MockServer::start().await;
     server.state.fail_first_starts.store(1, Ordering::SeqCst);
+    server
+        .state
+        .reject_capacity_starts
+        .store(1, Ordering::SeqCst);
+    server.state.fail_first_closes.store(1, Ordering::SeqCst);
     let state_dir = temp_dir("driver-state");
     let executor = Arc::new(ScriptedExecutor::new(vec![
         (
@@ -446,9 +469,10 @@ async fn driver_lists_starts_solves_persists_closes_and_retries_transient_errors
     );
     assert!(!outcome.solved, "scripted executor never submitted a flag");
     assert_eq!(outcome.correct_flag_count, 0);
-    // One failed transient start + one successful retry.
-    assert_eq!(server.state.start_attempts.load(Ordering::SeqCst), 2);
-    assert_eq!(server.state.closes.load(Ordering::SeqCst), 1);
+    // One capacity rejection + one transient 503 + one successful start.
+    assert_eq!(server.state.start_attempts.load(Ordering::SeqCst), 3);
+    // First close returns transient 503, the retry succeeds.
+    assert_eq!(server.state.closes.load(Ordering::SeqCst), 2);
     assert_eq!(
         *server.state.container_status.lock().expect("status"),
         "stopped"

@@ -559,10 +559,10 @@ async fn reconciler_rejects_cycles_missing_caps_and_rolls_back_failed_mounts() {
 fn profile_deep_merges_nested_tables_deterministically() {
     let base = ProfileDocument::from_toml_str(
         r#"
-[plugins."model.openai"]
+[plugins."provider.openai"]
 enabled = true
 base_url = "https://api.deepseek.com/v1"
-[plugins."model.openai".retry]
+[plugins."provider.openai".retry]
 max_attempts = 3
 backoff_ms = 500
 
@@ -575,10 +575,10 @@ workspace_root = "."
 
     let overlay = ProfileDocument::from_toml_str(
         r#"
-[plugins."model.openai"]
+[plugins."provider.openai"]
 enabled = true
 default_model = "deepseek-chat"
-[plugins."model.openai".retry]
+[plugins."provider.openai".retry]
 max_attempts = 5
 
 [plugins."tools.local"]
@@ -589,7 +589,7 @@ enabled = false
 
     let merged = base.merge(&overlay);
 
-    let model = &merged.plugins[&pid("model.openai")];
+    let model = &merged.plugins[&pid("provider.openai")];
     assert!(model.enabled);
     assert_eq!(
         model.settings["base_url"].as_str(),

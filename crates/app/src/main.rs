@@ -75,6 +75,15 @@ struct TsecArgs {
     /// Root directory for per-challenge workspaces (default /workspace)
     #[arg(long, value_name = "DIR")]
     workspace_root: Option<PathBuf>,
+    /// Named model-provider slot for bootstrap tasks (default: default provider)
+    #[arg(long, value_name = "NAME")]
+    bootstrap_provider: Option<String>,
+    /// Named model-provider slot for reason tasks
+    #[arg(long, value_name = "NAME")]
+    reason_provider: Option<String>,
+    /// Named model-provider slot for explore tasks
+    #[arg(long, value_name = "NAME")]
+    explore_provider: Option<String>,
     /// Overall wall-clock budget across challenges in seconds
     #[arg(long, value_name = "SEC")]
     overall_time_budget: Option<u64>,
@@ -123,10 +132,10 @@ fn load_profile(opts: &ConsoleArgs) -> Result<ProfileDocument> {
     if opts.demo {
         let demo_overlay = ProfileDocument::from_toml_str(
             r#"
-[plugins."model.openai"]
+[plugins."provider.openai"]
 enabled = false
 
-[plugins."model.demo"]
+[plugins."provider.demo"]
 enabled = true
 chunk_delay_ms = 20
 "#,
@@ -152,7 +161,7 @@ async fn run_console(opts: ConsoleArgs) -> Result<()> {
     let profile = load_profile(&opts)?;
     let openai_enabled = profile
         .plugins
-        .get(&PluginId::from_static("model.openai"))
+        .get(&PluginId::from_static("provider.openai"))
         .is_some_and(|cfg| cfg.enabled);
 
     let kernel = boot_kernel(profile)
@@ -165,7 +174,7 @@ async fn run_console(opts: ConsoleArgs) -> Result<()> {
     if openai_enabled && std::env::var("DEEPSEEK_API_KEY").is_err() {
         tracing::warn!(
             "DEEPSEEK_API_KEY is not set; either export it, restart with `--demo`, \
-             or switch to `model.demo` live in the Web Kernel Inspector"
+             or switch to `provider.demo` live in the Web Kernel Inspector"
         );
     }
 
@@ -229,6 +238,9 @@ async fn run_tsecbench(opts: TsecArgs) -> Result<()> {
         challenge_workspace_root: opts
             .workspace_root
             .unwrap_or_else(|| PathBuf::from("/workspace")),
+        bootstrap_provider: opts.bootstrap_provider,
+        reason_provider: opts.reason_provider,
+        explore_provider: opts.explore_provider,
         overall_time_budget_secs: opts.overall_time_budget,
         ..TsecBenchConfig::default()
     };

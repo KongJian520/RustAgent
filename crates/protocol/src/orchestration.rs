@@ -30,6 +30,8 @@ pub struct TaskRequest {
     pub prompt: String,
     /// Optional wall-clock limit for this task; executors should cancel and clean up.
     pub timeout: Option<Duration>,
+    /// Optional named model-provider slot to use for this task (e.g. `flash` or `pro`).
+    pub provider: Option<String>,
 }
 
 /// Executes one worker task and returns its final textual answer (expected to be JSON).
@@ -53,6 +55,12 @@ pub struct DispatcherConfig {
     pub task_time_budget_secs: Option<u64>,
     /// Maximum number of open intents explored concurrently in one batch (default 1).
     pub max_parallel_explores: usize,
+    /// Optional named model-provider slot for bootstrap tasks (default provider if unset).
+    pub bootstrap_provider: Option<String>,
+    /// Optional named model-provider slot for reason tasks.
+    pub reason_provider: Option<String>,
+    /// Optional named model-provider slot for explore tasks.
+    pub explore_provider: Option<String>,
     /// Lease duration for a claimed intent.
     pub intent_lease_ms: u64,
     /// Worker label recorded on claims, facts and completions.
@@ -74,6 +82,9 @@ impl Default for DispatcherConfig {
             time_budget_secs: None,
             task_time_budget_secs: None,
             max_parallel_explores: 1,
+            bootstrap_provider: None,
+            reason_provider: None,
+            explore_provider: None,
             intent_lease_ms: 5 * 60 * 1000,
             worker_name: "blackboard-worker".into(),
             status_file: None,

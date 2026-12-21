@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::client::{Challenge, StartResult, TSecBenchClient, TSecError};
+use crate::client::{Challenge, CloseResult, StartResult, TSecBenchClient, TSecError};
 use crate::tool::{SUBMIT_FLAG_TOOL, SubmitFlagTool};
 
 /// Errors from the `TSecBench` driver.
@@ -63,6 +63,12 @@ pub struct TsecBenchConfig {
     pub max_concurrent_challenges: usize,
     /// Root directory beneath which each challenge gets its own workspace (`<root>/<code>`).
     pub challenge_workspace_root: PathBuf,
+    /// Optional named model-provider slot for bootstrap tasks.
+    pub bootstrap_provider: Option<String>,
+    /// Optional named model-provider slot for reason tasks.
+    pub reason_provider: Option<String>,
+    /// Optional named model-provider slot for explore tasks.
+    pub explore_provider: Option<String>,
     /// Load an existing `<challenge>.board.json` snapshot and continue its open intents.
     pub resume: bool,
     /// Lease duration for a claimed intent.
@@ -83,6 +89,9 @@ impl Default for TsecBenchConfig {
             max_parallel_explores: 1,
             max_concurrent_challenges: 3,
             challenge_workspace_root: PathBuf::from("/workspace"),
+            bootstrap_provider: None,
+            reason_provider: None,
+            explore_provider: None,
             resume: true,
             intent_lease_ms: 5 * 60 * 1000,
         }
@@ -301,23 +310,73 @@ impl TsecBenchDriver {
         })
     }
 
-    async fn start_with_retry(&self, unique_code: &str) -> Result<StartResult, TSecError> {
+    async fn start_with_retry(
+        &self,
+        unique_code: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<StartResult, TSecError> {
         let mut delay = Duration::from_millis(500);
-        for attempt in 1..=3 {
+        let mut transient_failures = 0_u32;
+        let mut capacity_deadline: Option<Instant> = None;
+        loop {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(TSecError::UnexpectedStatus {
+                    status: 0,
+                    body: "cancelled while waiting to start challenge".into(),
+                });
+            }
             match self.client.start_challenge(unique_code).await {
                 Ok(result) => return Ok(result),
-                Err(err) if err.is_transient() && attempt < 3 => {
-                    tracing::warn!(unique_code, attempt, error = %err, "transient start failure; retrying");
-                    tokio::time::sleep(delay).await;
-                    delay = delay.saturating_mul(2);
+                Err(err) if err.is_capacity_exhausted() => {
+                    let deadline = *capacity_deadline
+                        .get_or_insert_with(|| Instant::now() + Duration::from_secs(90));
+                    if Instant::now() >= deadline {
+                        return Err(err);
+                    }
+                    tracing::warn!(
+                        unique_code,
+                        error = %err,
+                        "all challenge slots still busy; waiting for a container slot"
+                    );
+                    tokio::time::sleep(delay.min(Duration::from_secs(2))).await;
+                    delay = (delay.saturating_mul(2)).min(Duration::from_secs(2));
+                }
+                Err(err) if err.is_transient() && transient_failures < 2 => {
+                    transient_failures += 1;
+                    tracing::warn!(
+                        unique_code,
+                        attempt = transient_failures,
+                        error = %err,
+                        "transient start failure; retrying"
+                    );
+                    tokio::time::sleep(delay.min(Duration::from_secs(2))).await;
+                    delay = (delay.saturating_mul(2)).min(Duration::from_secs(2));
                 }
                 Err(err) => return Err(err),
             }
         }
-        Err(TSecError::UnexpectedStatus {
-            status: 0,
-            body: "start retry loop exhausted".into(),
-        })
+    }
+
+    async fn close_with_retry(&self, unique_code: &str) -> Result<CloseResult, TSecError> {
+        let mut delay = Duration::from_millis(500);
+        let mut attempt = 0_u32;
+        loop {
+            match self.client.close_challenge(unique_code).await {
+                Ok(result) => return Ok(result),
+                Err(err) if err.is_transient() && attempt < 3 => {
+                    attempt += 1;
+                    tracing::warn!(
+                        unique_code,
+                        attempt,
+                        error = %err,
+                        "transient challenge close failure; retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                    delay = (delay.saturating_mul(2)).min(Duration::from_secs(2));
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     async fn run_one(
@@ -338,7 +397,7 @@ impl TsecBenchDriver {
             board_path: None,
         };
 
-        let target = match self.start_with_retry(&challenge.unique_code).await {
+        let target = match self.start_with_retry(&challenge.unique_code, cancel).await {
             Ok(started_container) => started_container,
             Err(err) => {
                 outcome.error = Some(format!("start failed: {err}"));
@@ -348,7 +407,7 @@ impl TsecBenchDriver {
         };
 
         let solve_result = self.solve(challenge, &target, cancel).await;
-        let close_result = self.client.close_challenge(&challenge.unique_code).await;
+        let close_result = self.close_with_retry(&challenge.unique_code).await;
 
         // Reconcile progress after the solve and close.
         match self.client.list_challenges().await {
@@ -468,6 +527,9 @@ impl TsecBenchDriver {
             time_budget_secs: self.config.challenge_time_budget_secs,
             task_time_budget_secs: self.config.task_time_budget_secs,
             max_parallel_explores: self.config.max_parallel_explores,
+            bootstrap_provider: self.config.bootstrap_provider.clone(),
+            reason_provider: self.config.reason_provider.clone(),
+            explore_provider: self.config.explore_provider.clone(),
             intent_lease_ms: self.config.intent_lease_ms,
             worker_name: self.config.worker_name.clone(),
             status_file: Some(self.config.state_dir.join(format!("status-{stem}.json"))),

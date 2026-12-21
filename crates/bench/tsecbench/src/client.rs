@@ -52,6 +52,17 @@ impl TSecError {
         self.api_code() == Some("duplicate")
     }
 
+    /// Whether allocation was rejected because all platform challenge slots are busy.
+    ///
+    /// `TSecBench` returns HTTP 409 `invalid_state` with a `max active challenge` message
+    /// when three containers are still active (including one that is finishing/closing).
+    /// This is retryable with backoff once another challenge finishes.
+    #[must_use]
+    pub fn is_capacity_exhausted(&self) -> bool {
+        matches!(self, Self::Api { status: 409, code, message }
+            if code == "invalid_state" && message.contains("max active challenge"))
+    }
+
     /// Whether retrying the same idempotent request may succeed.
     #[must_use]
     pub fn is_transient(&self) -> bool {

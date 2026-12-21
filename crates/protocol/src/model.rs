@@ -208,7 +208,7 @@ pub struct ModelResponse {
 pub type ModelEventStream =
     Pin<Box<dyn Stream<Item = Result<ModelDelta, ProtocolError>> + Send + 'static>>;
 
-/// Object-safe model provider contract implemented by adapters (e.g. `harness-model-openai`).
+/// Object-safe model provider contract implemented by adapters (e.g. `harness-provider`).
 pub trait ModelProvider: Send + Sync + 'static {
     /// Stable provider identifier (e.g. `"openai"`).
     fn id(&self) -> &str;

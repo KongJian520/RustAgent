@@ -5,7 +5,7 @@ members = [
     "crates/protocol",
     "crates/storage/jsonl",
     "crates/storage/sqlite",
-    "crates/model/openai",
+    "crates/provider",
     "crates/context",
     "crates/tools/local",
     "crates/policy",
@@ -27,7 +27,7 @@ harness-kernel = { path = "crates/kernel" }
 harness-protocol = { path = "crates/protocol" }
 harness-storage-jsonl = { path = "crates/storage/jsonl" }
 harness-storage-sqlite = { path = "crates/storage/sqlite" }
-harness-model-openai = { path = "crates/model/openai" }
+harness-provider = { path = "crates/provider" }
 harness-context = { path = "crates/context" }
 harness-tools-local = { path = "crates/tools/local" }
 harness-policy = { path = "crates/policy" }

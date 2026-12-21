@@ -10,12 +10,12 @@ use harness_kernel::{
     BoxFuture, Kernel, KernelError, Plugin, PluginCatalog, PluginId, PluginManifest, ReloadMode,
     Scope,
 };
-use harness_model_openai::DemoModelPlugin;
 use harness_protocol::{
     AgentContext, AgentId, AgentRunner, ChatMessage, ChatRequest, FinishReason, HarnessEvent,
     MessageRole, ModelDelta, ModelEventStream, ModelProvider, ProtocolError, SessionId, TokenUsage,
     ToolCallId, TurnId, TurnInput, TurnOutcome, capability,
 };
+use harness_provider::DemoModelPlugin;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]

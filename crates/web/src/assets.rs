@@ -503,18 +503,18 @@ pub const CLIENT_JS: &str = r#"
       const mode = btn.getAttribute('data-preset-model');
       let src = profileText.value;
       if (mode === 'demo') {
-        src = src.replace(/(\[plugins\."model\.openai"\][\s\S]*?enabled\s*=\s*)(true|false)/, '$1false');
-        if (src.includes('[plugins."model.demo"]')) {
-          src = src.replace(/(\[plugins\."model\.demo"\][\s\S]*?enabled\s*=\s*)(true|false)/, '$1true');
+        src = src.replace(/(\[plugins\."provider\.openai"\][\s\S]*?enabled\s*=\s*)(true|false)/, '$1false');
+        if (src.includes('[plugins."provider.demo"]')) {
+          src = src.replace(/(\[plugins\."provider\.demo"\][\s\S]*?enabled\s*=\s*)(true|false)/, '$1true');
         } else {
-          src += '\n[plugins."model.demo"]\nenabled = true\nchunk_delay_ms = 20\n';
+          src += '\n[plugins."provider.demo"]\nenabled = true\nchunk_delay_ms = 20\n';
         }
       } else if (mode === 'openai') {
-        src = src.replace(/(\[plugins\."model\.demo"\][\s\S]*?enabled\s*=\s*)(true|false)/, '$1false');
-        if (src.includes('[plugins."model.openai"]')) {
-          src = src.replace(/(\[plugins\."model\.openai"\][\s\S]*?enabled\s*=\s*)(true|false)/, '$1true');
+        src = src.replace(/(\[plugins\."provider\.demo"\][\s\S]*?enabled\s*=\s*)(true|false)/, '$1false');
+        if (src.includes('[plugins."provider.openai"]')) {
+          src = src.replace(/(\[plugins\."provider\.openai"\][\s\S]*?enabled\s*=\s*)(true|false)/, '$1true');
         } else {
-          src += '\n[plugins."model.openai"]\nenabled = true\nbase_url = "https://api.deepseek.com/v1"\ndefault_model = "deepseek-reasoner"\napi_key_env = "DEEPSEEK_API_KEY"\n';
+          src += '\n[plugins."provider.openai"]\nenabled = true\ndefault = "deepseek"\n\n[[plugins."provider.openai".providers]]\nname = "deepseek"\npreset = "deepseek"\napi_key_env = "DEEPSEEK_API_KEY"\n';
         }
       }
       profileText.value = src;
