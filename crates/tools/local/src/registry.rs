@@ -10,13 +10,27 @@ struct RegistryInner {
     /// Tools currently visible to the model (their full specs go into each request).
     visible: RwLock<BTreeMap<String, Arc<dyn Tool>>>,
     /// Optional preinstalled tools discovered via `tool_search` and activated by `tool_load`.
-    catalog: RwLock<BTreeMap<String, Arc<dyn Tool>>>,
+    catalog: Arc<RwLock<BTreeMap<String, Arc<dyn Tool>>>>,
 }
 
 /// Thread-safe tool registry holding the local tool set for a workspace.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct LocalToolRegistry {
     inner: Arc<RegistryInner>,
+    /// When this is a per-scope overlay, fall back to the parent's always-visible tools.
+    parent: Option<Arc<LocalToolRegistry>>,
+}
+
+impl Default for LocalToolRegistry {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(RegistryInner {
+                visible: RwLock::new(BTreeMap::new()),
+                catalog: Arc::new(RwLock::new(BTreeMap::new())),
+            }),
+            parent: None,
+        }
+    }
 }
 
 impl std::fmt::Debug for LocalToolRegistry {
@@ -198,14 +212,31 @@ impl LocalToolRegistry {
 
 impl ToolRegistry for LocalToolRegistry {
     fn specs(&self) -> Vec<ToolSpec> {
-        self.visible_read()
-            .values()
-            .map(|tool| tool.spec())
-            .collect()
+        let mut specs = self
+            .parent
+            .as_ref()
+            .map(|parent| {
+                parent
+                    .specs()
+                    .into_iter()
+                    .filter(|spec| {
+                        !matches!(
+                            spec.name.as_str(),
+                            "tool_search" | "tool_load" | "tool_unload"
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        specs.extend(self.visible_read().values().map(|tool| tool.spec()));
+        specs
     }
 
     fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.visible_read().get(name).cloned()
+        self.visible_read()
+            .get(name)
+            .cloned()
+            .or_else(|| self.parent.as_ref().and_then(|parent| parent.get(name)))
     }
 
     fn register(&self, tool: Arc<dyn Tool>) -> Result<(), ProtocolError> {
@@ -224,6 +255,28 @@ impl ToolRegistry for LocalToolRegistry {
 
     fn unregister(&self, name: &str) -> bool {
         self.visible_write().remove(name).is_some()
+    }
+
+    fn scoped_view(&self) -> Option<Arc<dyn ToolRegistry>> {
+        let child = Arc::new(LocalToolRegistry {
+            inner: Arc::new(RegistryInner {
+                visible: RwLock::new(BTreeMap::new()),
+                catalog: Arc::clone(&self.inner.catalog),
+            }),
+            parent: Some(Arc::new(self.clone())),
+        });
+        let weak = Arc::downgrade(&child);
+        for tool in [
+            Arc::new(crate::catalog::ToolSearchTool::new(weak.clone())) as Arc<dyn Tool>,
+            Arc::new(crate::catalog::ToolLoadTool::new(weak.clone())),
+            Arc::new(crate::catalog::ToolUnloadTool::new(weak)),
+        ] {
+            if let Err(err) = child.register(tool) {
+                tracing::warn!(error = %err, "failed to install scoped tool meta-tools");
+                return None;
+            }
+        }
+        Some(child)
     }
 
     fn filtered(&self, filter: ToolFilter) -> Arc<dyn ToolRegistry> {

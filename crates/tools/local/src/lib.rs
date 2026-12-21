@@ -316,8 +316,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use harness_protocol::{
-        AgentId, ProtocolError, SessionId, ToolCallId, ToolExecContext, ToolInvocation,
-        ToolMutability, ToolStatus, WorkspaceView,
+        AgentId, ConcurrencyClass, ProtocolError, SessionId, Tool, ToolCallId, ToolExecContext,
+        ToolInvocation, ToolMutability, ToolOutput, ToolSpec, ToolStatus, WorkspaceView,
     };
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
@@ -727,6 +727,86 @@ mod tests {
             "{}",
             escaped.content
         );
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    struct DummyScopedCatalogTool;
+
+    impl Tool for DummyScopedCatalogTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "dummy_scoped_catalog".into(),
+                description: "dummy".into(),
+                input_schema: json!({"type":"object"}),
+                mutability: ToolMutability::ReadOnly,
+                concurrency: ConcurrencyClass::Parallel,
+            }
+        }
+
+        fn execute(
+            &self,
+            _call: ToolInvocation,
+            _ctx: ToolExecContext,
+        ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
+            Box::pin(async { Ok(ToolOutput::ok("ok")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_tool_registry_isolates_lazy_load_and_unload_across_workers() {
+        let root = temp_root("scope-registry");
+        let (ws, _settings) = harness(&root);
+        let base = Arc::new(crate::registry::LocalToolRegistry::new());
+        let weak = Arc::downgrade(&base);
+        for tool in [
+            Arc::new(crate::catalog::ToolSearchTool::new(weak.clone())) as Arc<dyn Tool>,
+            Arc::new(crate::catalog::ToolLoadTool::new(weak.clone())),
+            Arc::new(crate::catalog::ToolUnloadTool::new(weak)),
+        ] {
+            base.register(tool).expect("register meta");
+        }
+        base.register_lazy(Arc::new(DummyScopedCatalogTool))
+            .expect("register lazy");
+        let worker_a = base.scoped_view().expect("overlay A");
+        let worker_b = base.scoped_view().expect("overlay B");
+
+        let loaded = worker_a
+            .get(crate::catalog::TOOL_LOAD)
+            .expect("load tool")
+            .execute(
+                invocation(
+                    crate::catalog::TOOL_LOAD,
+                    json!({"name": "dummy_scoped_catalog"}),
+                ),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("execute load");
+        assert_eq!(loaded.status, ToolStatus::Success, "{}", loaded.content);
+        assert!(worker_a.get("dummy_scoped_catalog").is_some());
+        assert!(
+            worker_b.get("dummy_scoped_catalog").is_none(),
+            "sibling must not see load"
+        );
+        assert!(
+            base.get("dummy_scoped_catalog").is_none(),
+            "base must not be mutated"
+        );
+
+        let unloaded = worker_a
+            .get(crate::catalog::TOOL_UNLOAD)
+            .expect("unload tool")
+            .execute(
+                invocation(
+                    crate::catalog::TOOL_UNLOAD,
+                    json!({"name": "dummy_scoped_catalog"}),
+                ),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("execute unload");
+        assert_eq!(unloaded.status, ToolStatus::Success, "{}", unloaded.content);
+        assert!(worker_a.get("dummy_scoped_catalog").is_none());
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }

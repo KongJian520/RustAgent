@@ -13,7 +13,7 @@ use std::time::Duration;
 use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, SlotName, fn_interceptor};
 use harness_protocol::{
     AgentContext, AgentId, AgentRunner, BeforeToolHook, ModelProvider, ProtocolError, SessionId,
-    TaskKind, ToolOutput, TurnId, TurnInput, TurnOutcome,
+    TaskKind, ToolOutput, ToolRegistry, TurnId, TurnInput, TurnOutcome,
 };
 
 use harness_protocol::{TaskExecutor, TaskRequest};
@@ -157,6 +157,13 @@ impl TaskExecutor for RunnerTaskExecutor {
                 .scope
                 .fork(format!("blackboard:{}", request.kind))
                 .map_err(ProtocolError::from)?;
+            if let Some(base) = self.scope.resolve::<dyn ToolRegistry>()
+                && let Some(scoped) = base.scoped_view()
+            {
+                worker_scope
+                    .provide_local::<dyn ToolRegistry>(scoped)
+                    .map_err(ProtocolError::from)?;
+            }
             let provider = request.provider.clone();
             if let Err(err) = self.bind_provider(&worker_scope, provider.as_deref()) {
                 worker_scope.cancel_token().cancel();

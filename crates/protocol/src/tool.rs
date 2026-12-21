@@ -273,4 +273,11 @@ pub trait ToolRegistry: Send + Sync + 'static {
 
     /// Returns a read-through attenuated view applying `filter` (used for subagent scopes).
     fn filtered(&self, filter: ToolFilter) -> Arc<dyn ToolRegistry>;
+    /// Creates a per-scope overlay for lazy-tool visibility when supported.
+    ///
+    /// The returned registry shares the underlying catalog/tools but keeps `tool_load` /
+    /// `tool_unload` state local to the returned view.
+    fn scoped_view(&self) -> Option<Arc<dyn ToolRegistry>> {
+        None
+    }
 }
