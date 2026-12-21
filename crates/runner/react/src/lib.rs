@@ -905,12 +905,22 @@ impl WorkspaceView for FallbackWorkspace {
         } else {
             self.root.join(candidate)
         };
-        if !joined.starts_with(&self.root) {
+        let mut normalized = PathBuf::new();
+        for component in joined.components() {
+            match component {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    normalized.pop();
+                }
+                other => normalized.push(other.as_os_str()),
+            }
+        }
+        if !normalized.starts_with(&self.root) {
             return Err(ProtocolError::WorkspaceBoundary {
                 path: candidate.display().to_string(),
             });
         }
-        Ok(joined)
+        Ok(normalized)
     }
 }
 

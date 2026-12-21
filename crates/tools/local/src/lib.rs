@@ -8,7 +8,6 @@ mod exec;
 mod fs_tools;
 mod registry;
 mod settings;
-mod shell;
 mod workspace;
 
 use std::path::PathBuf;
@@ -30,7 +29,6 @@ pub use exec::ExecCommandTool;
 pub use fs_tools::{FsEditTool, FsListTool, FsReadTool, FsSearchTool, FsWriteTool};
 pub use registry::LocalToolRegistry;
 pub use settings::ToolSettings;
-pub use shell::ShellExecTool;
 pub use workspace::LocalWorkspace;
 
 /// Canonical plugin identifier for the local tools plugin.
@@ -442,75 +440,6 @@ mod tests {
             ws.resolve_path(Path::new("../escape.txt")),
             Err(ProtocolError::WorkspaceBoundary { .. })
         ));
-        std::fs::remove_dir_all(&root).expect("cleanup");
-    }
-
-    #[tokio::test]
-    async fn spill_large_output_to_artifact_and_preview() {
-        let root = temp_root("spill");
-        let (ws, settings) = harness(&root);
-        let shell = ShellExecTool::new(Arc::new(settings));
-        let out = shell
-            .execute(
-                invocation(
-                    "shell_exec",
-                    json!({"command": "python3 -c \"print('abcdefghij' * 500)\""}),
-                ),
-                context(Arc::clone(&ws)),
-            )
-            .await
-            .expect("shell");
-        assert_eq!(out.status, ToolStatus::Success, "{}", out.content);
-        let artifact = out.artifact_path.expect("artifact path");
-        assert!(artifact.exists());
-        let content = std::fs::read_to_string(&artifact).expect("read artifact");
-        assert!(content.len() > 5000);
-        assert!(
-            out.content.len() < 900,
-            "preview too large: {}",
-            out.content.len()
-        );
-        assert!(out.content.contains("truncated"));
-        std::fs::remove_dir_all(&root).expect("cleanup");
-    }
-
-    #[tokio::test]
-    async fn shell_timeout_and_nonzero_exit() {
-        let root = temp_root("shell");
-        let (ws, settings) = harness(&root);
-        let shell = ShellExecTool::new(Arc::new(settings));
-        let failed = shell
-            .execute(
-                invocation("shell_exec", json!({"command": "echo oops >&2; exit 7"})),
-                context(Arc::clone(&ws)),
-            )
-            .await
-            .expect("shell");
-        assert_eq!(failed.status, ToolStatus::Error);
-        assert!(
-            failed.content.contains("exit_code: 7"),
-            "{}",
-            failed.content
-        );
-        assert!(failed.content.contains("oops"), "{}", failed.content);
-
-        let start = std::time::Instant::now();
-        let timed_out = shell
-            .execute(
-                invocation(
-                    "shell_exec",
-                    json!({"command": "sleep 30", "timeout_secs": 1}),
-                ),
-                context(Arc::clone(&ws)),
-            )
-            .await
-            .expect("shell");
-        assert!(
-            timed_out.content.contains("timed out"),
-            "{}",
-            timed_out.content
-        );
-        assert!(start.elapsed() < Duration::from_secs(8));
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 

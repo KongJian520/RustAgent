@@ -115,10 +115,28 @@ impl Tool for ArtifactReadTool {
             if let Err(err) = file.seek(SeekFrom::Start(offset)).await {
                 return Ok(ToolOutput::error(format!("artifact seek failed: {err}")));
             }
-            let mut buf = Vec::with_capacity(limit);
-            if let Err(err) = (&mut file).take(limit as u64).read_to_end(&mut buf).await {
+            let max_read = limit.saturating_add(4);
+            let mut buf = Vec::with_capacity(max_read.min(16384));
+            if let Err(err) = (&mut file)
+                .take(max_read as u64)
+                .read_to_end(&mut buf)
+                .await
+            {
                 return Ok(ToolOutput::error(format!("artifact read failed: {err}")));
             }
+            // Never cut a multi-byte UTF-8 character at the page boundary. Read a few extra
+            // bytes, then return the largest valid prefix no larger than `limit` (or the
+            // smallest valid prefix if a single character is bigger than the limit).
+            let mut take = buf.len().min(limit);
+            while take > 0 && std::str::from_utf8(&buf[..take]).is_err() {
+                take -= 1;
+            }
+            if take == 0 && !buf.is_empty() {
+                take = (1..=buf.len().min(4))
+                    .find(|candidate| std::str::from_utf8(&buf[..*candidate]).is_ok())
+                    .unwrap_or(buf.len().min(4));
+            }
+            buf.truncate(take);
             let next_offset = offset.saturating_add(buf.len() as u64);
             let eof = next_offset >= total;
             let content = String::from_utf8_lossy(&buf);

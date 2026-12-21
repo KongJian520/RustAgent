@@ -4,20 +4,18 @@
 //! timeout, spills large output to an artifact and is registered via `register_lazy` — its
 //! schema only reaches the model after `tool_search` + `tool_load`.
 
-use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
 
 use harness_kernel::BoxFuture;
 use harness_protocol::{
     ConcurrencyClass, ProtocolError, Tool, ToolExecContext, ToolInvocation, ToolMutability,
-    ToolOutput, ToolSpec, ToolStatus,
+    ToolOutput, ToolSpec,
 };
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::exec::ExecCommandTool;
 use crate::settings::ToolSettings;
-use crate::shell::kill_process_group;
 
 /// Static definition of one CLI-backed catalog tool.
 #[derive(Debug, Clone, Copy)]
@@ -101,79 +99,17 @@ impl Tool for CliTool {
                 .unwrap_or(self.def.default_timeout_secs)
                 .max(1)
                 .min(self.settings.max_timeout.as_secs().max(1));
-            let timeout = Duration::from_secs(timeout_secs);
-
-            let mut command = tokio::process::Command::new(self.def.binary);
-            command
-                .args(&args.args)
-                .current_dir(ctx.workspace.root())
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            #[cfg(unix)]
-            {
-                command.process_group(0);
-            }
-            let child = match command.spawn() {
-                Ok(child) => child,
-                Err(err) => {
-                    return Ok(ToolOutput::error(format!(
-                        "failed to spawn `{}`: {err}",
-                        self.def.binary
-                    )));
-                }
-            };
-            let pid = child.id();
-            let wait = child.wait_with_output();
-            tokio::pin!(wait);
-            let outcome = tokio::select! {
-                biased;
-                () = ctx.cancel.cancelled() => {
-                    kill_process_group(pid);
-                    return Err(ProtocolError::Cancelled);
-                }
-                res = tokio::time::timeout(timeout, wait.as_mut()) => res,
-            };
-            match outcome {
-                Err(_elapsed) => {
-                    kill_process_group(pid);
-                    Ok(ToolOutput::error(format!(
-                        "`{}` timed out after {}s and was killed (args: {:?})",
-                        self.def.binary, timeout_secs, args.args
-                    )))
-                }
-                Ok(Err(err)) => Ok(ToolOutput::error(format!(
-                    "failed to execute `{}`: {err}",
-                    self.def.binary
-                ))),
-                Ok(Ok(output)) => {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let exit = output
-                        .status
-                        .code()
-                        .map_or_else(|| "signal".to_owned(), |code| code.to_string());
-                    let mut text = format!("exit_code: {exit}\nstdout:\n{stdout}");
-                    if !stdout.is_empty() && !stdout.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str("stderr:\n");
-                    text.push_str(&stderr);
-                    if !stderr.is_empty() && !stderr.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    let status = if output.status.success() {
-                        ToolStatus::Success
-                    } else {
-                        ToolStatus::Error
-                    };
-                    Ok(self
-                        .settings
-                        .finalize(self.def.name, &call.call_id, text, status)
-                        .await)
-                }
-            }
+            // Reuse the same argv-only, process-wrap, bounded-capture implementation as
+            // exec_command. Convert this tool's {args, timeout_secs} into its schema.
+            let mut forwarded = call;
+            forwarded.arguments = json!({
+                "program": self.def.binary,
+                "args": args.args,
+                "timeout_secs": timeout_secs
+            });
+            ExecCommandTool::new(Arc::clone(&self.settings))
+                .execute(forwarded, ctx)
+                .await
         })
     }
 }

@@ -10,7 +10,6 @@
 - 支持 OpenAI 兼容的流式模型服务，并内置无需 API Key 的演示模型。
 - 在工具执行前加入可配置的策略检查，让自动化与人工确认之间有明确的边界。
 - 记录可追溯的运行轨迹，同时为会话索引和恢复保留结构化状态。
-- 提供简单的 Web 控制台，方便观察会话、工具调用和运行状态。
 - 通过 TSecBench 适配层验证多步骤、自主执行场景。
 
 ## 主要组成
@@ -21,14 +20,13 @@
 | `harness-protocol` | 消息、事件、工具、存储和策略等共享接口 |
 | `harness-provider` | OpenAI 兼容的流式模型适配器与 Demo 模型 |
 | `harness-context` | 上下文组装、Token 预算与历史压缩 |
-| `harness-tools-local` | 文件、搜索、Shell 等本地工具 |
+| `harness-tools-local` | 文件、搜索、参数化 exec_command 等本地工具 |
 | `harness-policy` | 基于 TOML 规则的工具调用前检查 |
 | `harness-storage-jsonl` | 追加式事件日志与会话记录 |
 | `harness-storage-sqlite` | 会话索引、任务和审批等结构化状态 |
 | `harness-runner-react` | 默认的 ReAct 执行循环 |
 | `harness-orch-blackboard` | 基于 Fact / Intent / Hint 的探索式编排 |
 | `harness-bench-tsecbench` | TSecBench 客户端与评测驱动 |
-| `harness-web` | 基于 Axum、Maud 和 HTMX/SSE 的 Web 控制台 |
 
 这些名称和边界主要反映当前代码的大致分工，后续可能会合并、拆分或重命名。
 
@@ -36,26 +34,20 @@
 
 需要 Rust 1.85 或更新版本，以及 Cargo。
 
-先运行不依赖外部模型服务的演示模式：
-
-```bash
-cargo run -p ai-harness -- --demo
-```
-
-默认会在 `http://127.0.0.1:3000` 启动控制台，具体监听地址可以通过 `--bind` 调整。
-
-如果要连接 OpenAI 兼容服务，可以设置对应凭据后运行：
+当前 CLI 只提供 `tsecbench` 评测驱动。先设置模型网关/凭据，再查看参数：
 
 ```bash
 export DEEPSEEK_API_KEY="your-api-key"
-cargo run -p ai-harness
+cargo run -p ai-harness -- tsecbench --help
 ```
 
-模型预设、额外 Provider 和重试等选项都放在 Profile 中。查看完整参数：
+典型运行（模型地址/模型名通过 `AI_HARNESS_MODEL_BASE_URL` / `AI_HARNESS_MODEL` 等环境变量或 Profile 配置）：
 
 ```bash
-cargo run -p ai-harness -- --help
+cargo run -p ai-harness -- tsecbench --challenge-time-budget 900
 ```
+
+模型预设、额外 Provider 等选项放在 Profile 中。
 
 ## 配置与运行模式
 
@@ -63,20 +55,18 @@ cargo run -p ai-harness -- --help
 
 - `base.toml`：存储、上下文、模型 Provider 和默认 Runner。
 - `local-coding.toml`：叠加本地工具与策略检查。
-- `web.toml`：启用 Web 控制台。
-- `demo.toml`：启用零密钥的演示模型。
 - `tsecbench.toml`：用于 TSecBench 本地模式评测。
 
 可以使用 `-p/--profile` 多次传入配置层：
 
 ```bash
-cargo run -p ai-harness -- \
+cargo run -p ai-harness -- tsecbench \
   -p profiles/base.toml \
   -p profiles/local-coding.toml \
-  -p profiles/web.toml
+  -p profiles/tsecbench.toml
 ```
 
-如果更关心评测流程，可以查看 TSecBench 驱动的参数：
+TSecBench 驱动的参数：
 
 ```bash
 cargo run -p ai-harness -- tsecbench --help

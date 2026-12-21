@@ -13,3 +13,17 @@
   tool_choice; terminal tool call now has a durable `tool` ack message recorded to JSONL so a
   later resume does not see a dangling tool_call. Fixed description whitespace.
 - clippy pedantic / fmt / workspace tests green.
+
+## P0-2/P0-3 + small P1 follow-ups
+
+- LocalToolRegistry per-scope overlay: child registry has independent visible map, shares catalog via
+  Arc, parent fallback in `get/specs`; child gets new `tool_search/load/unload` meta-tools bound by
+  Weak to the child. RunnerTaskExecutor installs it as worker-scope local `dyn ToolRegistry`.
+  Regression test: worker A load/unload does not affect sibling B/base.
+- cli_tools.rs now delegates to ExecCommandTool (shared process-wrap, timeout/cancel, bounded
+  capture). `shell.rs` deleted (dead ShellExecTool and tests removed).
+- read_artifact paging now reads a few extra bytes and returns a valid UTF-8 prefix so it never
+  splits multibyte chars.
+- FallbackWorkspace::resolve_path now lexically collapses `..` before the boundary check.
+- README updated: web/demo CLI instructions removed; tsecbench-only usage documented.
+- fmt / strict clippy / workspace tests green.
