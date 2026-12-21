@@ -26,21 +26,27 @@
             # --target @rustcTargetSpec@, so the binary is under
             # target/<triple>/release, not target/release.
           };
-          runtime = pkgs.buildEnv {
-            name = "tsecbench-runtime";
+          tools = pkgs.buildEnv {
+            name = "tsecbench-tools";
             paths = (with pkgs; [
               ghidra feroxbuster ffuf nmap sqlmap gobuster hydra samba binwalk
               p7zip gdb strace binutils tcpdump libpcap nodejs pnpm patchelf
               qemu-user ltrace checksec netcat-openbsd sqlite file unzip zip xz
               jq git curl wget less vim procps psmisc iproute2 bind openssl bash
               cacert
-            ]) ++ [ pythonEnv ai-harness ];
+            ]) ++ [ pythonEnv ];
+            pathsToLink = [ "/bin" "/share" "/lib" "/libexec" "/opt" "/etc" ];
+            ignoreCollisions = true;
+          };
+          runtime = pkgs.buildEnv {
+            name = "tsecbench-runtime";
+            paths = [ tools ai-harness ];
             pathsToLink = [ "/bin" "/share" "/lib" "/libexec" "/opt" "/etc" ];
             ignoreCollisions = true;
           };
         in {
           default = runtime;
-          inherit runtime ai-harness;
+          inherit runtime tools ai-harness;
         });
     };
 }

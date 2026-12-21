@@ -24,7 +24,10 @@ RUN mkdir -p /src /usr/local/bin
 COPY . /src
 WORKDIR /src
 
-# Build the complete runtime env (tools + ai-harness) and make it the image's /result.
+# Build in separate layers: if the Rust build needs another iteration, the large
+# prebuilt tool closure (Ghidra/JDK/python/etc.) stays in the Docker cache.
+RUN nix --extra-experimental-features 'nix-command flakes' build .#tools -o /tools
+RUN nix --extra-experimental-features 'nix-command flakes' build .#ai-harness -o /ai
 RUN nix --extra-experimental-features 'nix-command flakes' build .#runtime -o /result \
     && ln -sf /result/bin/ai-harness /usr/local/bin/ai-harness \
     && ln -sf /result/bin/ghidra-analyzeHeadless /usr/local/bin/analyzeHeadless
