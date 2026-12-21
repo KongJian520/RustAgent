@@ -152,12 +152,9 @@ impl CompiledRule {
         {
             return false;
         }
-        let command = invocation
-            .arguments
-            .get("command")
-            .and_then(serde_json::Value::as_str);
+        let command = command_text(&invocation.arguments);
         if !self.rule.command_prefix.is_empty() {
-            let Some(command) = command else {
+            let Some(command) = command.as_deref() else {
                 return false;
             };
             let trimmed = command.trim_start();
@@ -171,7 +168,7 @@ impl CompiledRule {
             }
         }
         if let Some(regex) = &self.regex {
-            let Some(command) = command else {
+            let Some(command) = command.as_deref() else {
                 return false;
             };
             if !regex.is_match(command) {
@@ -180,6 +177,25 @@ impl CompiledRule {
         }
         true
     }
+}
+
+/// Extracts the command text a rule matches against.
+///
+/// Shell-style tools carry a single `command` string. Structured argv tools carry
+/// `program` + `args`, rendered space-separated so existing prefix/regex rules work.
+fn command_text(arguments: &serde_json::Value) -> Option<String> {
+    if let Some(command) = arguments.get("command").and_then(serde_json::Value::as_str) {
+        return Some(command.to_owned());
+    }
+    let program = arguments.get("program")?.as_str()?;
+    let mut text = program.to_owned();
+    if let Some(args) = arguments.get("args").and_then(serde_json::Value::as_array) {
+        for arg in args {
+            text.push(' ');
+            text.push_str(arg.as_str()?);
+        }
+    }
+    Some(text)
 }
 
 /// Compiled policy evaluator.

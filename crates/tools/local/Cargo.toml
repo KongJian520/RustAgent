@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+process-wrap.workspace = true
 harness-kernel.workspace = true
 harness-protocol.workspace = true
 regex.workspace = true

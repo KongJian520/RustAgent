@@ -5,7 +5,7 @@ default_action = "allow"
 
 [[rules]]
 id = "deny-catastrophic-disk-operations"
-tool = "shell_exec"
+tool = "exec_command"
 command_regex = "(rm\\s+-rf\\s+--no-preserve-root|rm\\s+-rf\\s+/(\\s|$)|mkfs\\.|dd\\s+if=.*of=/dev/)"
 action = "deny"
 reason = "catastrophic disk operation blocked by policy"

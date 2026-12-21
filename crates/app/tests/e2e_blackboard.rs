@@ -143,13 +143,14 @@ impl ModelProvider for BoardModel {
 
             let stream = match (kind, last_is_tool) {
                 (Some(TaskKind::Bootstrap), false) => tool_call_stream(
-                    "shell_exec",
+                    "exec_command",
                     &serde_json::json!({
-                        "command": "echo 'flag{demo-flag-42}' > flag.txt && cat flag.txt"
+                        "program": "python3",
+                        "args": ["-c", "from pathlib import Path; Path('flag.txt').write_text('flag{demo-flag-42}\\n'); print('flag{demo-flag-42}')"]
                     }),
                 ),
                 (Some(TaskKind::Bootstrap), true) => text_stream(
-                    r#"{"fact":{"description":"shell_exec retrieved the protected flag value from the target workspace","evidence":["shell_exec: cat flag.txt"]}}"#,
+                    r#"{"fact":{"description":"exec_command retrieved the protected flag value from the target workspace","evidence":["exec_command: python3 wrote and printed flag.txt"]}}"#,
                 ),
                 (Some(TaskKind::Reason), _) => {
                     let call_index = {

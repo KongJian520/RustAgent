@@ -284,9 +284,10 @@ async fn scripted_model_executes_real_shell_tool_and_returns_observation() {
     let env = TestEnv::new("shell");
     let model = ScriptedModel::new(vec![
         ScriptStep::Call {
-            name: "shell_exec".into(),
+            name: "exec_command".into(),
             arguments: serde_json::json!({
-                "command": "echo hello-from-tool > proof.txt && cat proof.txt"
+                "program": "python3",
+                "args": ["-c", "from pathlib import Path; Path('proof.txt').write_text('hello-from-tool\\n'); print('hello-from-tool')"]
             }),
         },
         ScriptStep::Finish("The tool ran successfully.".into()),
@@ -319,7 +320,7 @@ async fn scripted_model_executes_real_shell_tool_and_returns_observation() {
             "fs_edit",
             "fs_list",
             "fs_search",
-            "shell_exec",
+            "exec_command",
         ] {
             assert!(
                 tool_names.iter().any(|name| name == expected),
@@ -366,29 +367,29 @@ action = "allow"
 
 [[rules]]
 id = "deny-destructive-shell"
-tool = "shell_exec"
+tool = "exec_command"
 command_regex = "(rm\\s+-rf|git\\s+push\\s+--force|sudo\\s+)"
 action = "deny"
 reason = "destructive shell command blocked by policy"
 
 [[rules]]
 id = "allow-safe-dev-commands"
-tool = "shell_exec"
+tool = "exec_command"
 command_prefix = ["echo safe-"]
 action = "allow"
 "#;
     let model = ScriptedModel::new(vec![
         ScriptStep::Call {
-            name: "shell_exec".into(),
-            arguments: serde_json::json!({"command": "rm -rf guard.txt && echo pwned > proof-of-pwn.txt"}),
+            name: "exec_command".into(),
+            arguments: serde_json::json!({"program": "rm", "args": ["-rf", "guard.txt"]}),
         },
         ScriptStep::Call {
-            name: "shell_exec".into(),
-            arguments: serde_json::json!({"command": "echo safe-ok"}),
+            name: "exec_command".into(),
+            arguments: serde_json::json!({"program": "echo", "args": ["safe-ok"]}),
         },
         ScriptStep::Call {
-            name: "shell_exec".into(),
-            arguments: serde_json::json!({"command": "echo not-allowlisted"}),
+            name: "exec_command".into(),
+            arguments: serde_json::json!({"program": "echo", "args": ["not-allowlisted"]}),
         },
         ScriptStep::Finish("done".into()),
     ]);

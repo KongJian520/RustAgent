@@ -9,13 +9,13 @@ action = "allow"
 
 [[rules]]
 id = "deny-destructive-shell"
-tool = "shell_exec"
+tool = "exec_command"
 command_regex = "(rm\\s+-rf\\s+/|git\\s+push\\s+--force|sudo\\s+)"
 action = "deny"
 reason = "destructive shell command blocked by policy"
 
 [[rules]]
 id = "allow-safe-dev-commands"
-tool = "shell_exec"
+tool = "exec_command"
 command_prefix = ["cargo check", "cargo test", "cargo fmt", "cargo clippy", "git status", "git diff"]
 action = "allow"

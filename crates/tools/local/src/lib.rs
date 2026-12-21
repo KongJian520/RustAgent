@@ -3,6 +3,7 @@
 
 mod catalog;
 mod cli_tools;
+mod exec;
 mod fs_tools;
 mod registry;
 mod settings;
@@ -23,6 +24,7 @@ pub use catalog::{
     TOOL_LOAD, TOOL_SEARCH, TOOL_UNLOAD, ToolLoadTool, ToolSearchTool, ToolUnloadTool,
 };
 pub use cli_tools::{CliTool, CliToolDef};
+pub use exec::ExecCommandTool;
 pub use fs_tools::{FsEditTool, FsListTool, FsReadTool, FsSearchTool, FsWriteTool};
 pub use registry::LocalToolRegistry;
 pub use settings::ToolSettings;
@@ -256,7 +258,7 @@ impl Plugin for LocalToolsPlugin {
                 Arc::new(FsEditTool),
                 Arc::new(FsListTool::new(Arc::clone(&settings))),
                 Arc::new(FsSearchTool::new(Arc::clone(&settings))),
-                Arc::new(ShellExecTool::new(Arc::clone(&settings))),
+                Arc::new(ExecCommandTool::new(Arc::clone(&settings))),
             ];
 
             let registry = Arc::new(LocalToolRegistry::new());
@@ -506,6 +508,177 @@ mod tests {
             timed_out.content
         );
         assert!(start.elapsed() < Duration::from_secs(8));
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn exec_command_passes_argv_literally_and_defaults_to_workspace_cwd() {
+        let root = temp_root("exec-argv");
+        let (ws, settings) = harness(&root);
+        let exec = ExecCommandTool::new(Arc::new(settings));
+        let out = exec
+            .execute(
+                invocation(
+                    "exec_command",
+                    json!({
+                        "program": "python3",
+                        "args": [
+                            "-c",
+                            "import os, sys; print(os.getcwd()); print('|'.join(sys.argv[1:]))",
+                            "a; touch pwned",
+                            "$(echo pwned)",
+                            "x y"
+                        ]
+                    }),
+                ),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("exec");
+        assert_eq!(out.status, ToolStatus::Success, "{}", out.content);
+        assert!(
+            out.content.contains(&ws.root().display().to_string()),
+            "{}",
+            out.content
+        );
+        assert!(
+            out.content.contains("a; touch pwned|$(echo pwned)|x y"),
+            "{}",
+            out.content
+        );
+        assert!(
+            !root.join("pwned").exists(),
+            "shell metacharacters must not execute"
+        );
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn exec_command_cwd_stdin_boundary_and_shell_rejection() {
+        let root = temp_root("exec-cwd");
+        let (ws, settings) = harness(&root);
+        std::fs::create_dir_all(root.join("sub")).expect("subdir");
+        let exec = ExecCommandTool::new(Arc::new(settings));
+
+        let cwd_out = exec
+            .execute(
+                invocation(
+                    "exec_command",
+                    json!({"program": "python3", "args": ["-c", "import os; print(os.getcwd())"], "cwd": "sub"}),
+                ),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("cwd exec");
+        assert_eq!(cwd_out.status, ToolStatus::Success, "{}", cwd_out.content);
+        assert!(
+            cwd_out
+                .content
+                .contains(&root.join("sub").display().to_string()),
+            "{}",
+            cwd_out.content
+        );
+
+        let stdin_out = exec
+            .execute(
+                invocation(
+                    "exec_command",
+                    json!({"program": "python3", "args": ["-c", "import sys; print(sys.stdin.read())"], "stdin": "hello stdin\n"}),
+                ),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("stdin exec");
+        assert_eq!(
+            stdin_out.status,
+            ToolStatus::Success,
+            "{}",
+            stdin_out.content
+        );
+        assert!(
+            stdin_out.content.contains("hello stdin"),
+            "{}",
+            stdin_out.content
+        );
+
+        let boundary = exec
+            .execute(
+                invocation(
+                    "exec_command",
+                    json!({"program": "python3", "args": ["-c", "print(1)"], "cwd": "../"}),
+                ),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("boundary");
+        assert_eq!(boundary.status, ToolStatus::Error);
+        assert!(
+            boundary.content.contains("escapes workspace root"),
+            "{}",
+            boundary.content
+        );
+
+        let shell = exec
+            .execute(
+                invocation(
+                    "exec_command",
+                    json!({"program": "sh", "args": ["-c", "echo pwned"]}),
+                ),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("shell rejected");
+        assert_eq!(shell.status, ToolStatus::Error);
+        assert!(
+            shell.content.contains("shell interpreters are not allowed"),
+            "{}",
+            shell.content
+        );
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn exec_command_timeout_kills_grandchildren_in_process_group() {
+        let root = temp_root("exec-timeout");
+        let (ws, settings) = harness(&root);
+        let exec = ExecCommandTool::new(Arc::new(settings));
+        let start = std::time::Instant::now();
+        let timed_out = exec
+            .execute(
+                invocation(
+                    "exec_command",
+                    json!({
+                        "program": "python3",
+                        "args": ["-c", "import subprocess,time; child=subprocess.Popen(['sleep','30']); open('grandchild.pid','w').write(str(child.pid)); time.sleep(30)"],
+                        "timeout_secs": 1
+                    }),
+                ),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("timeout exec");
+        assert_eq!(timed_out.status, ToolStatus::Error);
+        assert!(
+            timed_out.content.contains("timed out"),
+            "{}",
+            timed_out.content
+        );
+        assert!(start.elapsed() < Duration::from_secs(8));
+        let pid = std::fs::read_to_string(root.join("grandchild.pid"))
+            .expect("pid file")
+            .trim()
+            .to_owned();
+        let alive = matches!(
+            std::process::Command::new("kill")
+                .arg("-0")
+                .arg(&pid)
+                .status(),
+            Ok(status) if status.success()
+        );
+        assert!(
+            !alive,
+            "grandchild sleep process {pid} survived process-group timeout kill"
+        );
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }
