@@ -59,6 +59,10 @@ pub struct DispatcherConfig {
     pub worker_name: String,
     /// Optional path where a live JSON status snapshot is rewritten at task boundaries.
     pub status_file: Option<PathBuf>,
+    /// Optional per-challenge workspace root. When set, the orchestrator forks a child
+    /// scope providing this [`WorkspaceView`](crate::WorkspaceView) locally so concurrent
+    /// challenge projects do not share one working directory.
+    pub workspace_root: Option<PathBuf>,
 }
 
 impl Default for DispatcherConfig {
@@ -73,6 +77,7 @@ impl Default for DispatcherConfig {
             intent_lease_ms: 5 * 60 * 1000,
             worker_name: "blackboard-worker".into(),
             status_file: None,
+            workspace_root: None,
         }
     }
 }

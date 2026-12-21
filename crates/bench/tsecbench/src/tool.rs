@@ -13,11 +13,16 @@ use crate::client::TSecBenchClient;
 /// Name of the tool registered for the duration of one challenge.
 pub const SUBMIT_FLAG_TOOL: &str = "submit_flag";
 
-/// Tool that submits a flag for the bound challenge.
+/// Tool that submits a flag for a `TSecBench` challenge.
+///
+/// A tool created with [`new`](Self::new) is bound to one challenge and takes only `flag`.
+/// [`for_any_challenge`](Self::for_any_challenge) is shared by concurrent challenges: it
+/// requires the caller to pass `unique_code` together with the flag (the driver registers
+/// one shared instance so parallel challenge projects cannot overwrite each other's tool).
 #[derive(Clone)]
 pub struct SubmitFlagTool {
     client: TSecBenchClient,
-    unique_code: String,
+    unique_code: Option<String>,
 }
 
 impl SubmitFlagTool {
@@ -26,7 +31,16 @@ impl SubmitFlagTool {
     pub fn new(client: TSecBenchClient, unique_code: impl Into<String>) -> Self {
         Self {
             client,
-            unique_code: unique_code.into(),
+            unique_code: Some(unique_code.into()),
+        }
+    }
+
+    /// Creates a submit tool that accepts the challenge `unique_code` with each call.
+    #[must_use]
+    pub fn for_any_challenge(client: TSecBenchClient) -> Self {
+        Self {
+            client,
+            unique_code: None,
         }
     }
 }
@@ -34,25 +48,51 @@ impl SubmitFlagTool {
 #[derive(Deserialize)]
 struct SubmitFlagArgs {
     flag: String,
+    #[serde(default)]
+    unique_code: Option<String>,
 }
 
 impl Tool for SubmitFlagTool {
     fn spec(&self) -> ToolSpec {
+        let (description, input_schema) = if self.unique_code.is_some() {
+            (
+                "Submit a candidate flag for the current TSecBench challenge. Returns whether \
+                 it was correct, how many points it awarded, and the progress \
+                 (correct_flag_count / total_flag_count). Call this as soon as you obtain a \
+                 likely flag; a wrong submission costs nothing."
+                    .to_owned(),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "flag": {"type": "string", "description": "The exact flag string, typically of the form flag{...}."}
+                    },
+                    "required": ["flag"],
+                    "additionalProperties": false
+                }),
+            )
+        } else {
+            (
+                "Submit a candidate flag for a TSecBench challenge. Pass the challenge's \
+                 `unique_code` (shown in your task prompt) together with the exact flag \
+                 string, e.g. {\"unique_code\":\"e1-01\",\"flag\":\"flag{...}\"}. Returns whether \
+                 it was correct, how many points it awarded, and the progress \
+                 (correct_flag_count / total_flag_count). A wrong submission costs nothing."
+                    .to_owned(),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "unique_code": {"type": "string", "description": "Challenge identifier from your task prompt, e.g. e1-01."},
+                        "flag": {"type": "string", "description": "The exact flag string, typically of the form flag{...}."}
+                    },
+                    "required": ["unique_code", "flag"],
+                    "additionalProperties": false
+                }),
+            )
+        };
         ToolSpec {
             name: SUBMIT_FLAG_TOOL.into(),
-            description: "Submit a candidate flag for the current TSecBench challenge. \
-                Returns whether it was correct, how many points it awarded, and the progress \
-                (correct_flag_count / total_flag_count). Call this as soon as you obtain a \
-                likely flag; a wrong submission costs nothing."
-                .into(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "flag": {"type": "string", "description": "The exact flag string, typically of the form flag{...}."}
-                },
-                "required": ["flag"],
-                "additionalProperties": false
-            }),
+            description,
+            input_schema,
             mutability: ToolMutability::Network,
             concurrency: ConcurrencyClass::Serial,
         }
@@ -72,7 +112,23 @@ impl Tool for SubmitFlagTool {
             if flag.is_empty() {
                 return Ok(ToolOutput::error("flag must not be empty"));
             }
-            match self.client.submit_flag(&self.unique_code, &flag).await {
+            let unique_code = match &self.unique_code {
+                Some(code) => code.clone(),
+                None => match args
+                    .unique_code
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|code| !code.is_empty())
+                {
+                    Some(code) => code.to_owned(),
+                    None => {
+                        return Ok(ToolOutput::error(
+                            "`unique_code` is required: pass the challenge id from your task prompt",
+                        ));
+                    }
+                },
+            };
+            match self.client.submit_flag(&unique_code, &flag).await {
                 Ok(result) => Ok(ToolOutput {
                     status: ToolStatus::Success,
                     content: format!(

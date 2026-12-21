@@ -10,6 +10,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+futures-util = { workspace = true }
 harness-kernel = { workspace = true }
 harness-protocol = { workspace = true }
 reqwest = { workspace = true }

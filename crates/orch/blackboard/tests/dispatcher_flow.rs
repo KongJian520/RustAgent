@@ -55,6 +55,7 @@ fn config() -> DispatcherConfig {
         intent_lease_ms: 60_000,
         worker_name: "test-worker".into(),
         status_file: None,
+        workspace_root: None,
     }
 }
 

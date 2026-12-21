@@ -439,6 +439,7 @@ name = "harness-bench-tsecbench"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "harness-kernel",
  "harness-orch-blackboard",
  "harness-protocol",

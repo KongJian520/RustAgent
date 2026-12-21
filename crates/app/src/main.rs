@@ -69,6 +69,12 @@ struct TsecArgs {
     /// Explore up to N open intents concurrently (default 1)
     #[arg(long, value_name = "N")]
     parallel_explores: Option<usize>,
+    /// Process up to N challenges concurrently (default 3; platform allows 3 active containers)
+    #[arg(long, value_name = "N")]
+    concurrent_challenges: Option<usize>,
+    /// Root directory for per-challenge workspaces (default /workspace)
+    #[arg(long, value_name = "DIR")]
+    workspace_root: Option<PathBuf>,
     /// Overall wall-clock budget across challenges in seconds
     #[arg(long, value_name = "SEC")]
     overall_time_budget: Option<u64>,
@@ -219,6 +225,10 @@ async fn run_tsecbench(opts: TsecArgs) -> Result<()> {
         challenge_time_budget_secs: opts.challenge_time_budget,
         task_time_budget_secs: opts.task_time_budget,
         max_parallel_explores: opts.parallel_explores.unwrap_or(1),
+        max_concurrent_challenges: opts.concurrent_challenges.unwrap_or(3),
+        challenge_workspace_root: opts
+            .workspace_root
+            .unwrap_or_else(|| PathBuf::from("/workspace")),
         overall_time_budget_secs: opts.overall_time_budget,
         ..TsecBenchConfig::default()
     };
