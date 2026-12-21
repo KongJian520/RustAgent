@@ -6,6 +6,7 @@
 - Modify files only with `write`, `edit`, or `apply_patch`.
 - Do **not** write files through bash: no `python - <<EOF`, no `cat > file`, no `sed -i`, no `tee`.
 - Bash is only for building, testing, running read-only searches/inspections, and querying state.
+- Do **not** pipe command output through `less`, `head`, `tail`, `cut`, or other truncation/pagination; show the full relevant output. For large output use the tool's saved output file with `read` line ranges.
 - Prefer one `apply_patch` for related edits across files or separated regions.
 - Use `glob` for path discovery and `grep` for content search; do not use `find`/`rg` through bash for these.
 
