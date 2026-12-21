@@ -1,6 +1,6 @@
 //! Shared limits, artifact spilling, and UTF-8 safe output truncation helpers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use harness_protocol::{ToolCallId, ToolOutput, ToolStatus};
@@ -26,10 +26,35 @@ pub struct ToolSettings {
     pub max_search_file_bytes: u64,
 }
 
+/// Stable directory name for a worker's challenge workspace root. Artifacts are stored
+/// under `artifacts_dir/<namespace>/...` and `read_artifact` can only see its own namespace.
+#[must_use]
+pub fn artifact_namespace(root: &Path) -> String {
+    let raw = root.file_name().map_or_else(
+        || "default".to_owned(),
+        |name| name.to_string_lossy().to_string(),
+    );
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "default".to_owned()
+    } else {
+        cleaned
+    }
+}
+
 impl ToolSettings {
     /// Builds the artifact path for a given tool invocation.
     #[must_use]
-    pub fn spill_path(&self, tool: &str, call: &ToolCallId) -> PathBuf {
+    pub fn spill_path(&self, namespace: &str, tool: &str, call: &ToolCallId) -> PathBuf {
         let safe_tool: String = tool
             .chars()
             .map(|ch| {
@@ -40,13 +65,16 @@ impl ToolSettings {
                 }
             })
             .collect();
-        self.artifacts_dir.join(format!("{safe_tool}-{call}.log"))
+        self.artifacts_dir
+            .join(namespace)
+            .join(format!("{safe_tool}-{call}.log"))
     }
 
     /// Wraps full tool output: passes it through when small, otherwise spills to disk and
     /// returns a head/tail preview.
     pub async fn finalize(
         &self,
+        namespace: &str,
         tool: &str,
         call: &ToolCallId,
         full: String,
@@ -61,7 +89,7 @@ impl ToolSettings {
             };
         }
 
-        let path = self.spill_path(tool, call);
+        let path = self.spill_path(namespace, tool, call);
         match tokio::fs::write(&path, full.as_bytes()).await {
             Ok(()) => {
                 let marker = format!(

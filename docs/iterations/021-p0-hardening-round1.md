@@ -27,3 +27,12 @@
 - FallbackWorkspace::resolve_path now lexically collapses `..` before the boundary check.
 - README updated: web/demo CLI instructions removed; tsecbench-only usage documented.
 - fmt / strict clippy / workspace tests green.
+
+## P1 follow-ups (part 2)
+
+- JsonlAuditSink: `write` now enqueues to an unbounded channel; a dedicated named OS thread
+  owns the File + BufWriter. `AuditSink::flush` default added; `flush_audit_sink()` called in
+  main after tsecbench returns so shutdown persists last records.
+- Artifacts are namespaced by challenge workspace root (`artifacts_dir/<workspace>/...`);
+  read_artifact resolves relative names inside that namespace and canonicalize-prefix checks
+  reject cross-challenge absolute paths. Tests updated.

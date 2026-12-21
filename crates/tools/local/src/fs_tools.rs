@@ -175,7 +175,13 @@ impl Tool for FsReadTool {
             }
             Ok(self
                 .settings
-                .finalize("fs_read", &call.call_id, out, ToolStatus::Success)
+                .finalize(
+                    &crate::settings::artifact_namespace(ctx.workspace.root()),
+                    "fs_read",
+                    &call.call_id,
+                    out,
+                    ToolStatus::Success,
+                )
                 .await)
         })
     }
@@ -503,7 +509,13 @@ impl Tool for FsListTool {
             }
             Ok(self
                 .settings
-                .finalize("fs_list", &call.call_id, out, ToolStatus::Success)
+                .finalize(
+                    &crate::settings::artifact_namespace(ctx.workspace.root()),
+                    "fs_list",
+                    &call.call_id,
+                    out,
+                    ToolStatus::Success,
+                )
                 .await)
         })
     }
@@ -693,7 +705,13 @@ impl Tool for FsSearchTool {
             out.push('\n');
             Ok(self
                 .settings
-                .finalize("fs_search", &call.call_id, out, ToolStatus::Success)
+                .finalize(
+                    &crate::settings::artifact_namespace(ctx.workspace.root()),
+                    "fs_search",
+                    &call.call_id,
+                    out,
+                    ToolStatus::Success,
+                )
                 .await)
         })
     }

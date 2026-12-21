@@ -65,7 +65,7 @@ impl Tool for ArtifactReadTool {
     fn execute(
         &self,
         call: ToolInvocation,
-        _ctx: ToolExecContext,
+        ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
             let args: ArtifactArgs = match serde_json::from_value(call.arguments.clone()) {
@@ -83,19 +83,28 @@ impl Tool for ArtifactReadTool {
                     )));
                 }
             };
+            let namespace = crate::settings::artifact_namespace(ctx.workspace.root());
+            let allowed_root = match tokio::fs::canonicalize(root.join(&namespace)).await {
+                Ok(path) => path,
+                Err(err) => {
+                    return Ok(ToolOutput::error(format!(
+                        "no artifacts for this challenge: {err}"
+                    )));
+                }
+            };
             let candidate = Path::new(args.artifact.trim());
             let joined = if candidate.is_absolute() {
                 candidate.to_path_buf()
             } else {
-                self.settings.artifacts_dir.join(candidate)
+                allowed_root.join(candidate)
             };
             let canonical = match tokio::fs::canonicalize(&joined).await {
                 Ok(path) => path,
                 Err(err) => return Ok(ToolOutput::error(format!("cannot open artifact: {err}"))),
             };
-            if !canonical.starts_with(&root) {
+            if !canonical.starts_with(&allowed_root) {
                 return Ok(ToolOutput::error(
-                    "artifact path escapes the artifacts directory",
+                    "artifact path is outside this challenge's artifacts directory",
                 ));
             }
             let mut file = match tokio::fs::File::open(&canonical).await {

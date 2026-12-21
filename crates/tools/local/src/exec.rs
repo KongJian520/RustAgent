@@ -202,8 +202,14 @@ impl ExecCommandTool {
                 )))
             }
             Some(Ok(Ok(status))) => {
-                self.finish_success(status, stdout_task, stderr_task, call_id)
-                    .await
+                self.finish_success(
+                    status,
+                    stdout_task,
+                    stderr_task,
+                    call_id,
+                    &crate::settings::artifact_namespace(ctx.workspace.root()),
+                )
+                .await
             }
         }
     }
@@ -214,6 +220,7 @@ impl ExecCommandTool {
         stdout_task: Option<CaptureTask>,
         stderr_task: Option<CaptureTask>,
         call_id: &ToolCallId,
+        namespace: &str,
     ) -> Result<ToolOutput, ProtocolError> {
         let (stdout_bytes, stdout_total) = collect_output(stdout_task).await;
         let (stderr_bytes, stderr_total) = collect_output(stderr_task).await;
@@ -238,7 +245,7 @@ impl ExecCommandTool {
         };
         let mut final_output = self
             .settings
-            .finalize("exec_command", call_id, text, tool_status)
+            .finalize(namespace, "exec_command", call_id, text, tool_status)
             .await;
         if let Some(artifact) = &final_output.artifact_path {
             let _ = writeln!(

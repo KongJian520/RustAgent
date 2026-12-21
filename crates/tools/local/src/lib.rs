@@ -618,7 +618,11 @@ mod tests {
     async fn read_artifact_reads_paged_ranges_and_rejects_escape() {
         let root = temp_root("artifact-reader");
         let (ws, settings) = harness(&root);
-        let artifact = settings.artifacts_dir.join("sample.log");
+        let artifact = settings
+            .artifacts_dir
+            .join(crate::settings::artifact_namespace(ws.root()))
+            .join("sample.log");
+        std::fs::create_dir_all(artifact.parent().expect("parent")).expect("artifact dir");
         std::fs::write(&artifact, "abcdefghij").expect("artifact");
         let tool = ArtifactReadTool::new(Arc::new(settings));
         let first = tool
@@ -652,7 +656,9 @@ mod tests {
             .expect("escape");
         assert_eq!(escaped.status, ToolStatus::Error);
         assert!(
-            escaped.content.contains("escapes the artifacts directory"),
+            escaped
+                .content
+                .contains("outside this challenge's artifacts directory"),
             "{}",
             escaped.content
         );

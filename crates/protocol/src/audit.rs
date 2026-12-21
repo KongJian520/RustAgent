@@ -45,6 +45,9 @@ pub trait AuditSink: Send + Sync + 'static {
     ///
     /// Returns a human-readable error if the record could not be persisted.
     fn write(&self, record: &AuditRecord) -> Result<(), String>;
+
+    /// Flushes buffered records. Called at harness shutdown after the driver returns.
+    fn flush(&self) {}
 }
 
 static AUDIT_SINK: OnceLock<Arc<dyn AuditSink>> = OnceLock::new();
@@ -54,6 +57,13 @@ static AUDIT_SINK: OnceLock<Arc<dyn AuditSink>> = OnceLock::new();
 /// Returns `false` if a sink was already installed (the first installation wins).
 pub fn install_audit_sink(sink: Arc<dyn AuditSink>) -> bool {
     AUDIT_SINK.set(sink).is_ok()
+}
+
+/// Flushes the installed audit sink, if any (no-op when no sink was installed).
+pub fn flush_audit_sink() {
+    if let Some(sink) = AUDIT_SINK.get() {
+        sink.flush();
+    }
 }
 
 /// Returns whether the harness audit sink has been installed.

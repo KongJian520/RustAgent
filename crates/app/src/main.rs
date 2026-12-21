@@ -260,7 +260,9 @@ async fn main() -> Result<()> {
         .map_or_else(|| PathBuf::from(".harness/audit.jsonl"), PathBuf::from);
     init_builtin_audit(audit_path).context("failed to initialize built-in audit trail")?;
 
-    match cli.command {
+    let result = match cli.command {
         Command::Tsecbench(args) => run_tsecbench(args).await,
-    }
+    };
+    harness_protocol::audit::flush_audit_sink();
+    result
 }

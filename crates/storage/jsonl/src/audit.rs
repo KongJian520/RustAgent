@@ -1,16 +1,24 @@
 //! Always-on built-in audit trail writer (not a plugin).
 
-use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::fs::OpenOptions;
+use std::io::{BufWriter, Write};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::mpsc::{Sender, channel};
 
 use harness_protocol::{AuditRecord, AuditSink};
 
+enum AuditMessage {
+    Record(AuditRecord),
+    Flush(Sender<()>),
+}
+
 /// Append-only JSONL writer for the harness-wide audit trail.
-#[derive(Debug)]
+///
+/// `write` only enqueues on a channel; a dedicated OS thread owns the file and `BufWriter`.
+/// The harness calls `flush()`/`flush_audit_sink()` after the driver returns so SIGTERM
+/// shutdown does not drop the last records.
 pub struct JsonlAuditSink {
-    file: Mutex<File>,
+    sender: Sender<AuditMessage>,
 }
 
 impl JsonlAuditSink {
@@ -27,23 +35,43 @@ impl JsonlAuditSink {
             }
         }
         let file = OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(Self {
-            file: Mutex::new(file),
-        })
+        let (sender, receiver) = channel::<AuditMessage>();
+        std::thread::Builder::new()
+            .name("harness-audit-writer".into())
+            .spawn(move || {
+                let mut writer = BufWriter::new(file);
+                while let Ok(message) = receiver.recv() {
+                    match message {
+                        AuditMessage::Record(record) => {
+                            if let Ok(line) = serde_json::to_string(&record) {
+                                let _ = writer.write_all(line.as_bytes());
+                                let _ = writer.write_all(b"\n");
+                            }
+                        }
+                        AuditMessage::Flush(done) => {
+                            let _ = writer.flush();
+                            let _ = done.send(());
+                        }
+                    }
+                }
+                let _ = writer.flush();
+            })?;
+        Ok(Self { sender })
     }
 }
 
 impl AuditSink for JsonlAuditSink {
     fn write(&self, record: &AuditRecord) -> Result<(), String> {
-        let mut line = serde_json::to_string(record).map_err(|err| err.to_string())?;
-        line.push('\n');
-        let mut file = self
-            .file
-            .lock()
-            .map_err(|_| "audit log lock poisoned".to_owned())?;
-        file.write_all(line.as_bytes())
-            .map_err(|err| err.to_string())?;
-        file.flush().map_err(|err| err.to_string())
+        self.sender
+            .send(AuditMessage::Record(record.clone()))
+            .map_err(|_| "audit writer thread is gone".to_owned())
+    }
+
+    fn flush(&self) {
+        let (done, wait) = channel();
+        if self.sender.send(AuditMessage::Flush(done)).is_ok() {
+            let _ = wait.recv();
+        }
     }
 }
 
@@ -67,6 +95,7 @@ mod tests {
             data: serde_json::json!({"tool": "exec_command"}),
         };
         sink.write(&record).expect("write record");
+        sink.flush();
         let text = std::fs::read_to_string(&path).expect("read audit");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 1);
