@@ -21,7 +21,7 @@ use process_wrap::tokio::ProcessGroup;
 use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
 
 use crate::settings::ToolSettings;
@@ -29,6 +29,43 @@ use crate::settings::ToolSettings;
 const SHELL_PROGRAMS: &[&str] = &[
     "sh", "bash", "dash", "zsh", "ash", "ksh", "fish", "csh", "tcsh",
 ];
+
+/// Hard memory cap for each captured stream. Data beyond this is drained and discarded so
+/// a runaway child cannot OOM the harness or get SIGPIPE.
+const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
+
+type CaptureResult = std::io::Result<(Vec<u8>, u64)>;
+type CaptureTask = JoinHandle<CaptureResult>;
+
+async fn read_capped(mut reader: impl AsyncRead + Unpin) -> std::io::Result<(Vec<u8>, u64)> {
+    let mut captured = Vec::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        let remaining = MAX_CAPTURE_BYTES.saturating_sub(captured.len());
+        if remaining > 0 {
+            captured.extend_from_slice(&buf[..n.min(remaining)]);
+        }
+    }
+    Ok((captured, total))
+}
+
+fn captured_text(mut bytes: Vec<u8>, total: u64, stream: &str) -> String {
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if total > bytes.len() as u64 {
+        let discarded = total - bytes.len() as u64;
+        bytes.clear();
+        return format!(
+            "{text}\n[... {stream} capture capped at {MAX_CAPTURE_BYTES} bytes; {discarded} more bytes discarded ...]"
+        );
+    }
+    text
+}
 
 fn is_shell_program(program: &str) -> bool {
     let base = Path::new(program)
@@ -40,24 +77,21 @@ fn is_shell_program(program: &str) -> bool {
         .any(|shell| shell.eq_ignore_ascii_case(base))
 }
 
-async fn collect_output(handle: Option<JoinHandle<std::io::Result<Vec<u8>>>>) -> Vec<u8> {
+async fn collect_output(handle: Option<CaptureTask>) -> (Vec<u8>, u64) {
     match handle {
         Some(handle) => match handle.await {
-            Ok(Ok(bytes)) => bytes,
+            Ok(Ok(captured)) => captured,
             Ok(Err(err)) => {
                 tracing::debug!(error = %err, "exec_command output read failed");
-                Vec::new()
+                (Vec::new(), 0)
             }
-            Err(_) => Vec::new(),
+            Err(_) => (Vec::new(), 0),
         },
-        None => Vec::new(),
+        None => (Vec::new(), 0),
     }
 }
 
-fn abort_output(
-    stdout: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
-    stderr: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
-) {
+fn abort_output(stdout: Option<CaptureTask>, stderr: Option<CaptureTask>) {
     if let Some(handle) = stdout {
         handle.abort();
     }
@@ -129,18 +163,14 @@ impl ExecCommandTool {
                 }
             });
         }
-        let stdout_task = child.stdout().take().map(|mut stdout| {
-            tokio::spawn(async move {
-                let mut bytes = Vec::new();
-                stdout.read_to_end(&mut bytes).await.map(|_| bytes)
-            })
-        });
-        let stderr_task = child.stderr().take().map(|mut stderr| {
-            tokio::spawn(async move {
-                let mut bytes = Vec::new();
-                stderr.read_to_end(&mut bytes).await.map(|_| bytes)
-            })
-        });
+        let stdout_task = child
+            .stdout()
+            .take()
+            .map(|stdout| tokio::spawn(read_capped(stdout)));
+        let stderr_task = child
+            .stderr()
+            .take()
+            .map(|stderr| tokio::spawn(read_capped(stderr)));
 
         let wait_outcome = tokio::select! {
             biased;
@@ -181,14 +211,14 @@ impl ExecCommandTool {
     async fn finish_success(
         &self,
         status: std::process::ExitStatus,
-        stdout_task: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
-        stderr_task: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
+        stdout_task: Option<CaptureTask>,
+        stderr_task: Option<CaptureTask>,
         call_id: &ToolCallId,
     ) -> Result<ToolOutput, ProtocolError> {
-        let stdout = collect_output(stdout_task).await;
-        let stderr = collect_output(stderr_task).await;
-        let stdout = String::from_utf8_lossy(&stdout);
-        let stderr = String::from_utf8_lossy(&stderr);
+        let (stdout_bytes, stdout_total) = collect_output(stdout_task).await;
+        let (stderr_bytes, stderr_total) = collect_output(stderr_task).await;
+        let stdout = captured_text(stdout_bytes, stdout_total, "stdout");
+        let stderr = captured_text(stderr_bytes, stderr_total, "stderr");
         let exit = status
             .code()
             .map_or_else(|| "signal".to_owned(), |code| code.to_string());

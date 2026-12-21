@@ -182,13 +182,7 @@ impl ReactRunner {
             steps_executed = steps_executed.saturating_add(1);
 
             let wrap_up = should_wrap_up(self.config.token_budget, &total_usage);
-            let tools = if wrap_up {
-                vec![terminal_report_tool_spec()]
-            } else {
-                tool_registry
-                    .as_ref()
-                    .map_or_else(Vec::new, |reg| reg.specs())
-            };
+            let tools = step_tools(wrap_up, tool_registry.as_ref());
             let sections = self.build_sections(agent);
 
             let mut request = if let Some(assembler) = &context_assembler {
@@ -206,7 +200,10 @@ impl ReactRunner {
             };
             request.tool_choice = wrap_up.then(forced_terminal_tool_choice);
 
-            let response = run_model_step(agent, model, request, turn_id, step_id, tracker).await?;
+            let response = run_model_step_with_fallback(
+                agent, model, request, wrap_up, turn_id, step_id, tracker,
+            )
+            .await?;
 
             accumulate_usage(&mut total_usage, response.usage);
             if !response.message.content.is_empty() {
@@ -222,15 +219,18 @@ impl ReactRunner {
                 .await?;
             history.push(response.message.clone());
 
+            if response.finish_reason == FinishReason::Cancelled || cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
             if wrap_up {
-                if let Some(report) = final_report_argument(&response.message) {
+                if let Some(report) =
+                    record_wrap_up_ack(tracker, history, turn_id, step_id, &response.message)
+                        .await?
+                {
                     final_text = report;
                 }
                 completed_naturally = true;
-                break;
-            }
-            if response.finish_reason == FinishReason::Cancelled || cancel.is_cancelled() {
-                cancelled = true;
                 break;
             }
 
@@ -295,6 +295,53 @@ impl ReactRunner {
     }
 }
 
+async fn record_wrap_up_ack(
+    tracker: &mut EventTracker,
+    history: &mut Vec<ChatMessage>,
+    turn_id: harness_protocol::TurnId,
+    step_id: StepId,
+    message: &ChatMessage,
+) -> Result<Option<String>, ProtocolError> {
+    let Some(call) = message
+        .tool_calls
+        .iter()
+        .find(|call| call.name == "submit_final_report")
+    else {
+        return Ok(None);
+    };
+    let ack = ChatMessage::tool_result(call.id.clone(), r#"{"accepted":true}"#);
+    tracker
+        .record_durable(HarnessEvent::MessageRecorded {
+            turn_id,
+            step_id: Some(step_id),
+            message: ack.clone(),
+        })
+        .await?;
+    history.push(ack);
+    Ok(Some(
+        serde_json::to_string(&call.arguments).unwrap_or_default(),
+    ))
+}
+
+fn step_tools(
+    wrap_up: bool,
+    tool_registry: Option<&Arc<dyn ToolRegistry>>,
+) -> Vec<harness_protocol::ToolSpec> {
+    if wrap_up {
+        vec![terminal_report_tool_spec()]
+    } else {
+        tool_registry.map_or_else(Vec::new, |reg| reg.specs())
+    }
+}
+
+fn is_tool_choice_rejection(err: &ProtocolError) -> bool {
+    let ProtocolError::Model { message, .. } = err else {
+        return false;
+    };
+    let lower = message.to_ascii_lowercase();
+    lower.contains("tool_choice") || lower.contains("tool choice")
+}
+
 fn should_wrap_up(token_budget: Option<u64>, usage: &TokenUsage) -> bool {
     token_budget.is_some_and(|budget| effective_tokens(usage) >= budget)
 }
@@ -317,7 +364,9 @@ fn forced_terminal_tool_choice() -> serde_json::Value {
 fn terminal_report_tool_spec() -> harness_protocol::ToolSpec {
     harness_protocol::ToolSpec {
         name: "submit_final_report".into(),
-        description: "Token budget reached. Submit the final structured report for this task             using the same JSON object contract required by the original task (fact /             complete / intents / abandon / noop). No further exploration is allowed."
+        description: "Token budget reached. Submit the final structured report for this task \
+            using the same JSON object contract required by the original task (fact / \
+            complete / intents / abandon / noop). No further exploration is allowed."
             .into(),
         input_schema: serde_json::json!({"type": "object"}),
         mutability: harness_protocol::ToolMutability::ReadOnly,
@@ -325,12 +374,31 @@ fn terminal_report_tool_spec() -> harness_protocol::ToolSpec {
     }
 }
 
-fn final_report_argument(message: &ChatMessage) -> Option<String> {
-    message
-        .tool_calls
-        .iter()
-        .find(|call| call.name == "submit_final_report")
-        .and_then(|call| serde_json::to_string(&call.arguments).ok())
+async fn run_model_step_with_fallback(
+    agent: &AgentContext,
+    model: &dyn ModelProvider,
+    request: ChatRequest,
+    wrap_up: bool,
+    turn_id: harness_protocol::TurnId,
+    step_id: StepId,
+    tracker: &EventTracker,
+) -> Result<ModelResponse, ProtocolError> {
+    if !wrap_up {
+        return run_model_step(agent, model, request, turn_id, step_id, tracker).await;
+    }
+    match run_model_step(agent, model, request.clone(), turn_id, step_id, tracker).await {
+        Ok(response) => Ok(response),
+        Err(err) if is_tool_choice_rejection(&err) => {
+            tracing::warn!(
+                error = %err,
+                "forced tool_choice rejected; retrying wrap-up without tool_choice"
+            );
+            let mut retry = request;
+            retry.tool_choice = None;
+            run_model_step(agent, model, retry, turn_id, step_id, tracker).await
+        }
+        Err(err) => Err(err),
+    }
 }
 
 async fn run_model_step(

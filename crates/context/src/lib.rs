@@ -128,13 +128,18 @@ impl ContextAssembler for DefaultContextAssembler {
                     + history.iter().map(estimate_message_tokens).sum::<u64>()
                     + tool_tokens;
             }
-            if estimated > trigger && history.len() > self.config.keep_recent_messages {
+            let mut split_at = history
+                .len()
+                .saturating_sub(self.config.keep_recent_messages);
+            while split_at > 0 && history[split_at].role == MessageRole::Tool {
+                split_at -= 1;
+            }
+            if estimated > trigger && split_at > 0 && split_at < history.len() {
                 let budget = ContextBudget {
                     estimated_tokens: estimated,
                     max_tokens: self.config.max_context_tokens,
                     message_count: history.len() + 1,
                 };
-                let split_at = history.len() - self.config.keep_recent_messages;
                 let older: Vec<ChatMessage> = history.drain(..split_at).collect();
 
                 let req = CompactionRequest {
@@ -143,7 +148,7 @@ impl ContextAssembler for DefaultContextAssembler {
                     budget,
                 };
 
-                let (summary_msg, folded_count, checkpoint_event_id) = match self
+                let (mut summary_msg, folded_count, checkpoint_event_id) = match self
                     .scope
                     .interceptors()
                     .run::<OnCompactionHook>(req)
@@ -160,7 +165,12 @@ impl ContextAssembler for DefaultContextAssembler {
                         (summary, folded, None)
                     }
                 };
-
+                // Never insert a second `system` message in the middle of history: several
+                // OpenAI-compatible gateways reject non-leading system roles. The compacted
+                // summary is a synthetic user message (the dynamic system section stays at 0).
+                if summary_msg.role == MessageRole::System {
+                    summary_msg.role = MessageRole::User;
+                }
                 history.insert(0, summary_msg);
                 estimated = estimate_message_tokens(&system_message)
                     + history.iter().map(estimate_message_tokens).sum::<u64>()
@@ -267,7 +277,7 @@ fn fallback_summarize(messages: &[ChatMessage]) -> ChatMessage {
         let preview: String = msg.content.chars().take(120).collect();
         lines.push(format!("- {:?}: {preview}", msg.role));
     }
-    ChatMessage::system(lines.join("\n"))
+    ChatMessage::user(lines.join("\n"))
 }
 
 /// Kernel plugin mounting [`DefaultContextAssembler`] under [`capability::CONTEXT_ASSEMBLER`].
@@ -410,6 +420,49 @@ mod tests {
                 .iter()
                 .any(|m| m.content.contains("Compacted summary")),
             "masking alone should bring context below threshold"
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_never_splits_assistant_tool_calls_and_uses_user_summary() {
+        let scope = Scope::root("test-pairs");
+        let cfg = ContextConfig {
+            max_context_tokens: 100,
+            compaction_threshold_ratio: 0.5,
+            keep_recent_messages: 2,
+            default_system_prompt: "base".into(),
+        };
+        let assembler = DefaultContextAssembler::new(scope, cfg);
+        let mut history = Vec::new();
+        for i in 0..4 {
+            let id = harness_protocol::ToolCallId::new(format!("t{i}"));
+            history.push(ChatMessage {
+                role: MessageRole::Assistant,
+                content: String::new(),
+                reasoning: None,
+                tool_calls: vec![harness_protocol::ToolCallRequest {
+                    id: id.clone(),
+                    name: "fs_read".into(),
+                    arguments: serde_json::json!({"path": "a"}),
+                }],
+                tool_call_id: None,
+            });
+            history.push(ChatMessage::tool_result(id, "x".repeat(200)));
+        }
+        let (req, _budget) = assembler
+            .assemble(SessionId::new(), Vec::new(), history, Vec::new())
+            .await
+            .expect("assemble");
+        assert_eq!(req.messages[0].role, MessageRole::System);
+        assert_eq!(req.messages[1].role, MessageRole::User);
+        assert_eq!(req.messages[2].role, MessageRole::Assistant);
+        assert_eq!(req.messages[3].role, MessageRole::Tool);
+        assert!(req.messages[1].content.contains("Compacted summary"));
+        assert!(
+            !req.messages
+                .iter()
+                .skip(1)
+                .any(|m| m.role == MessageRole::System)
         );
     }
 }

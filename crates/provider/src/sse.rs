@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 #[derive(Debug, Default)]
 pub(crate) struct SseDecoder {
-    buffer: String,
+    buffer: Vec<u8>,
     tool_call_ids: HashMap<usize, ToolCallId>,
 }
 
@@ -17,26 +17,39 @@ impl SseDecoder {
     }
 
     pub(crate) fn push_bytes(&mut self, bytes: &[u8]) -> Result<Vec<ModelDelta>, ProtocolError> {
-        let chunk = std::str::from_utf8(bytes).map_err(|err| ProtocolError::Model {
-            message: format!("non-utf8 SSE chunk from model: {err}"),
-            retryable: false,
-        })?;
-        self.buffer.push_str(chunk);
+        // UTF-8 is decoded only after a complete `\n`-terminated line is available. A
+        // multi-byte character may legally be split across two TCP chunks; decoding the raw
+        // chunk here would spuriously fail with `non-utf8 SSE chunk`.
+        self.buffer.extend_from_slice(bytes);
 
         let mut out = Vec::new();
-        while let Some(newline_idx) = self.buffer.find('\n') {
-            let line = self.buffer[..newline_idx].trim_end_matches('\r').to_owned();
-            self.buffer.drain(..=newline_idx);
-            self.process_line(&line, &mut out)?;
+        while let Some(newline_idx) = self.buffer.iter().position(|byte| *byte == b'\n') {
+            let mut line_bytes: Vec<u8> = self.buffer.drain(..=newline_idx).collect();
+            if line_bytes.last() == Some(&b'\n') {
+                line_bytes.pop();
+            }
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
+            }
+            let line = std::str::from_utf8(&line_bytes).map_err(|err| ProtocolError::Model {
+                message: format!("non-utf8 SSE line from model: {err}"),
+                retryable: false,
+            })?;
+            self.process_line(line, &mut out)?;
         }
         Ok(out)
     }
 
     pub(crate) fn finish(&mut self) -> Result<Vec<ModelDelta>, ProtocolError> {
         let mut out = Vec::new();
-        if !self.buffer.trim().is_empty() {
+        if !self.buffer.is_empty() {
             let remaining = std::mem::take(&mut self.buffer);
-            self.process_line(remaining.trim(), &mut out)?;
+            // A truncated trailing sequence can remain if the connection dies mid-character;
+            // use lossy decoding here instead of failing the whole finish path.
+            let line = String::from_utf8_lossy(&remaining);
+            if !line.trim().is_empty() {
+                self.process_line(line.trim(), &mut out)?;
+            }
         }
         Ok(out)
     }
@@ -309,6 +322,26 @@ mod tests {
                 ModelDelta::ToolCallStart { id, .. } if id.as_str().is_empty()
             )),
             "empty continuation ids must not start a second blank tool call"
+        );
+    }
+
+    #[test]
+    fn decodes_multibyte_utf8_split_across_chunks() {
+        let mut decoder = SseDecoder::new();
+        let raw = "data: {\"choices\":[{\"delta\":{\"content\":\"你好世界\"}}]}\n\n";
+        let bytes = raw.as_bytes();
+        let split = raw.find('你').expect("chinese") + 1; // middle of the 3-byte char
+        let first = decoder
+            .push_bytes(&bytes[..split])
+            .expect("first partial chunk");
+        assert!(first.is_empty(), "no complete line yet");
+        let second = decoder.push_bytes(&bytes[split..]).expect("second chunk");
+        assert!(
+            second.iter().any(|delta| matches!(
+                delta,
+                ModelDelta::ContentText { text } if text == "你好世界"
+            )),
+            "{second:?}"
         );
     }
 }
