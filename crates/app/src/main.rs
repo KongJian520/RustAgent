@@ -54,7 +54,7 @@ struct TsecArgs {
     /// Bootstrap conclude-phase timeout in seconds (Cairn default 30)
     #[arg(long, value_name = "SEC")]
     bootstrap_conclude_timeout: Option<u64>,
-    /// Per-task timeout for reason in seconds (Cairn default 45; no conclude fallback)
+    /// Per-task timeout for reason in seconds (Cairn default 120; no conclude fallback)
     #[arg(long, value_name = "SEC")]
     reason_timeout: Option<u64>,
     /// Per-task timeout for explore in seconds (Cairn default 600)
@@ -124,7 +124,7 @@ fn tsec_config_from_args(opts: &TsecArgs, state_dir: PathBuf) -> TsecBenchConfig
         challenge_time_budget_secs: opts.challenge_time_budget,
         bootstrap_timeout_secs: opts.bootstrap_timeout.or(Some(120)),
         bootstrap_conclude_timeout_secs: opts.bootstrap_conclude_timeout.or(Some(30)),
-        reason_timeout_secs: opts.reason_timeout.or(Some(45)),
+        reason_timeout_secs: opts.reason_timeout.or(Some(120)),
         explore_timeout_secs: opts.explore_timeout.or(Some(600)),
         explore_conclude_timeout_secs: opts.explore_conclude_timeout.or(Some(120)),
         max_parallel_explores: opts.parallel_explores.unwrap_or(1),

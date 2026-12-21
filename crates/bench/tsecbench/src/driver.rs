@@ -61,7 +61,7 @@ pub struct TsecBenchConfig {
     pub bootstrap_timeout_secs: Option<u64>,
     /// Conclude-phase timeout after a bootstrap timeout (Cairn default: 30s).
     pub bootstrap_conclude_timeout_secs: Option<u64>,
-    /// Per-task timeout for reason (Cairn default: 45s); no conclude fallback.
+    /// Per-task timeout for reason (Cairn default: 120s); no conclude fallback.
     pub reason_timeout_secs: Option<u64>,
     /// Per-task timeout for explore (Cairn default: 600s).
     pub explore_timeout_secs: Option<u64>,
@@ -104,7 +104,7 @@ impl Default for TsecBenchConfig {
             overall_time_budget_secs: None,
             bootstrap_timeout_secs: Some(120),
             bootstrap_conclude_timeout_secs: Some(30),
-            reason_timeout_secs: Some(45),
+            reason_timeout_secs: Some(120),
             explore_timeout_secs: Some(600),
             explore_conclude_timeout_secs: Some(120),
             max_parallel_explores: 1,

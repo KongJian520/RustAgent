@@ -16,9 +16,18 @@ use harness_protocol::{
     ToolOutput, ToolRegistry, TurnId, TurnInput, TurnOutcome,
 };
 
+use crate::parse::{parse_bootstrap, parse_explore};
 use crate::{TaskExecutor, TaskKind, TaskRequest};
 
 const CONCLUDE_PROMPT: &str = "You have reached the time limit for this task and must stop doing further work.\n\
+Do NOT call any tools; tool use is disabled for this phase.\n\
+Your conversation so far is preserved above. Re-read the task instructions and the output \
+contract of your original task. Based only on evidence you already gathered, return immediately \
+with the single required raw JSON object for that contract (for example a confirmed fact, a \
+completion claim, new intents, or the contract's no-op/abandon form if nothing was confirmed). \
+Do not include commentary or markdown fences.";
+
+const MAX_STEPS_PROMPT: &str = "You have reached the maximum number of steps for this task and must stop doing further work.\n\
 Do NOT call any tools; tool use is disabled for this phase.\n\
 Your conversation so far is preserved above. Re-read the task instructions and the output \
 contract of your original task. Based only on evidence you already gathered, return immediately \
@@ -35,6 +44,24 @@ fn timed_out(limit: Duration) -> ProtocolError {
             limit.as_secs_f64()
         ),
     }
+}
+
+fn validate_task_output(kind: TaskKind, raw: &str) -> Result<(), String> {
+    match kind {
+        TaskKind::Bootstrap => parse_bootstrap(raw).map(|_| ()),
+        TaskKind::Explore => parse_explore(raw).map(|_| ()),
+        // Reason repair is intentionally not done here; reason has no conclude budget.
+        TaskKind::Reason => Ok(()),
+    }
+}
+
+fn parse_repair_prompt(kind: TaskKind, error: &str) -> String {
+    format!(
+        "Your previous output could not be parsed ({error}). Do NOT call any tools. \n\
+         Return ONLY a single valid JSON object matching the {kind} output contract.\n\
+         Explore: {{\"fact\":{{\"description\":\"...\"}}}} or {{\"abandon\":true,\"reason\":\"...\"}}.\n\
+         Bootstrap: {{\"fact\":...}} / {{\"complete\":...}} / no-op. No commentary or markdown fences."
+    )
 }
 
 /// Executes tasks with the kernel's configured [`AgentRunner`] (typically `runner.react`).
@@ -82,14 +109,14 @@ impl RunnerTaskExecutor {
     }
 
     /// Runs a short same-session turn with tools blocked to force a JSON conclusion.
-    async fn conclude_after_timeout(
+    async fn finish_same_session(
         &self,
         session_id: SessionId,
         agent_id: AgentId,
         kind: TaskKind,
-        limit: Duration,
         provider: Option<&str>,
         conclude_timeout: Duration,
+        prompt: String,
     ) -> Result<String, ProtocolError> {
         let scope = self
             .scope
@@ -121,7 +148,7 @@ impl RunnerTaskExecutor {
         };
         let input = TurnInput {
             turn_id: TurnId::new(),
-            prompt: CONCLUDE_PROMPT.to_owned(),
+            prompt,
             metadata: BTreeMap::new(),
         };
         let result =
@@ -134,12 +161,12 @@ impl RunnerTaskExecutor {
                 TurnOutcome::Completed(summary) | TurnOutcome::MaxStepsReached { partial: summary },
             )) => {
                 if summary.final_text.trim().is_empty() {
-                    Err(timed_out(limit))
+                    Err(timed_out(conclude_timeout))
                 } else {
                     Ok(summary.final_text)
                 }
             }
-            Ok(Ok(TurnOutcome::Cancelled { .. })) | Err(_) => Err(timed_out(limit)),
+            Ok(Ok(TurnOutcome::Cancelled { .. })) | Err(_) => Err(timed_out(conclude_timeout)),
             Ok(Err(err)) => Err(err),
             Ok(Ok(other)) => Err(ProtocolError::Tool {
                 tool: "blackboard-dispatcher".into(),
@@ -209,13 +236,13 @@ impl TaskExecutor for RunnerTaskExecutor {
                     // Same session_id => the runner reloads the full prior transcript from
                     // the JSONL event log, while this fresh scope blocks all tool calls.
                     return match self
-                        .conclude_after_timeout(
+                        .finish_same_session(
                             context.session_id,
                             context.agent_id,
                             request.kind,
-                            limit,
                             provider.as_deref(),
                             conclude_timeout,
+                            CONCLUDE_PROMPT.to_owned(),
                         )
                         .await
                     {
@@ -241,16 +268,104 @@ impl TaskExecutor for RunnerTaskExecutor {
                 self.runner.run_turn(&context, turn).await
             };
             worker_scope.dispose().await;
-            match outcome? {
-                TurnOutcome::Completed(summary)
-                | TurnOutcome::MaxStepsReached { partial: summary } => Ok(summary.final_text),
-                TurnOutcome::Cancelled { .. } => Err(ProtocolError::Cancelled),
-                other => Err(ProtocolError::Tool {
-                    tool: "blackboard-dispatcher".into(),
-                    call_id: None,
-                    message: format!("unexpected turn outcome: {other:?}"),
-                }),
-            }
+            let kind = request.kind;
+            let outcome = outcome?;
+            self.normalize_outcome(
+                &context,
+                kind,
+                request.conclude_timeout,
+                provider.as_deref(),
+                outcome,
+            )
+            .await
         })
+    }
+}
+
+impl RunnerTaskExecutor {
+    async fn normalize_outcome(
+        &self,
+        context: &AgentContext,
+        kind: TaskKind,
+        conclude_timeout: Option<Duration>,
+        provider: Option<&str>,
+        outcome: TurnOutcome,
+    ) -> Result<String, ProtocolError> {
+        let repair_timeout = conclude_timeout
+            .map(|timeout| timeout.min(Duration::from_secs(30)))
+            .filter(|timeout| !timeout.is_zero());
+        match outcome {
+            TurnOutcome::Completed(summary) => {
+                let text = summary.final_text;
+                if let Some(timeout) = repair_timeout
+                    && let Err(parse_error) = validate_task_output(kind, &text)
+                {
+                    tracing::warn!(
+                        task_kind = %kind,
+                        error = %parse_error,
+                        "worker output parse failed; attempting same-session format repair"
+                    );
+                    match self
+                        .finish_same_session(
+                            context.session_id,
+                            context.agent_id,
+                            kind,
+                            provider,
+                            timeout,
+                            parse_repair_prompt(kind, &parse_error),
+                        )
+                        .await
+                    {
+                        Ok(repaired) => return Ok(repaired),
+                        Err(err) => tracing::warn!(
+                            task_kind = %kind,
+                            error = %err,
+                            "format repair failed; returning original output"
+                        ),
+                    }
+                }
+                Ok(text)
+            }
+            TurnOutcome::MaxStepsReached { partial } => {
+                if let Some(timeout) = repair_timeout {
+                    tracing::warn!(
+                        task_kind = %kind,
+                        "worker hit max steps; attempting same-session conclude phase"
+                    );
+                    match self
+                        .finish_same_session(
+                            context.session_id,
+                            context.agent_id,
+                            kind,
+                            provider,
+                            timeout,
+                            MAX_STEPS_PROMPT.to_owned(),
+                        )
+                        .await
+                    {
+                        Ok(repaired) => {
+                            tracing::info!(
+                                task_kind = %kind,
+                                chars = repaired.len(),
+                                "max-steps conclude phase returned a result"
+                            );
+                            return Ok(repaired);
+                        }
+                        Err(err) => tracing::warn!(
+                            task_kind = %kind,
+                            error = %err,
+                            "max-steps conclude phase failed; returning partial output"
+                        ),
+                    }
+                }
+                Ok(partial.final_text)
+            }
+            TurnOutcome::Cancelled { .. } => Err(ProtocolError::Cancelled),
+            other => Err(ProtocolError::Tool {
+                tool: "blackboard-dispatcher".into(),
+                call_id: None,
+                message: format!("unexpected turn outcome: {other:?}"),
+            }),
+        }
     }
 }

@@ -220,6 +220,10 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
     Ok(record)
 }
 
+fn is_task_timeout(err: &ProtocolError) -> bool {
+    err.to_string().contains("timed out after")
+}
+
 async fn execute_reason<E: TaskExecutor + ?Sized>(
     executor: &E,
     config: &DispatcherConfig,
@@ -228,16 +232,34 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
 ) -> Result<TaskRecord, OrchestrationError> {
     let kind = TaskKind::Reason;
     let prompt = prompts::reason_prompt(board, config.max_intents_per_reason);
-    let (result, elapsed_ms) = call_executor(
+    let (mut result, mut elapsed_ms) = call_executor(
         executor,
         &board.project_id,
         kind,
-        prompt,
+        prompt.clone(),
         dispatch_timeout(config, run_started, kind),
         conclude_timeout(config, kind),
         config.reason_provider.as_deref(),
     )
     .await;
+    if result.as_ref().is_err_and(is_task_timeout) {
+        let retry_timeout = dispatch_timeout(config, run_started, kind);
+        if retry_timeout.is_some_and(|timeout| timeout >= Duration::from_secs(5)) {
+            tracing::warn!("reason timed out; retrying once in a fresh session");
+            let (retry_result, retry_elapsed_ms) = call_executor(
+                executor,
+                &board.project_id,
+                kind,
+                prompt,
+                retry_timeout,
+                conclude_timeout(config, kind),
+                config.reason_provider.as_deref(),
+            )
+            .await;
+            result = retry_result;
+            elapsed_ms = elapsed_ms.saturating_add(retry_elapsed_ms);
+        }
+    }
     let mut record = empty_record(kind, None, elapsed_ms);
     match result {
         Err(err) => record.error = Some(err.to_string()),
@@ -758,7 +780,7 @@ mod tests {
     fn cairn_task_timeout_defaults_are_per_kind_and_reason_has_no_conclude() {
         let cfg = DispatcherConfig::default();
         assert_eq!(task_timeout_secs(&cfg, TaskKind::Bootstrap), Some(120));
-        assert_eq!(task_timeout_secs(&cfg, TaskKind::Reason), Some(45));
+        assert_eq!(task_timeout_secs(&cfg, TaskKind::Reason), Some(120));
         assert_eq!(task_timeout_secs(&cfg, TaskKind::Explore), Some(600));
         assert_eq!(
             conclude_timeout(&cfg, TaskKind::Bootstrap),

@@ -63,25 +63,58 @@ pub enum ExploreOutcome {
     },
 }
 
-/// Extracts the first `{` through the last `}` and parses it as JSON, tolerating markdown
-/// fences or short prose around the object.
+/// Extracts a JSON object from worker output. Prefer the last fenced code block, then
+/// scan the whole text for a complete JSON value from every `{` position. A valid object
+/// with a top-level contract key wins over incidental JSON/log fragments such as `FLAG{x}`.
 ///
 /// # Errors
 ///
 /// Returns a message when no JSON object can be found or parsed.
 pub fn extract_json(raw: &str) -> Result<Value, String> {
     let trimmed = raw.trim();
-    let start = trimmed
-        .find('{')
-        .ok_or_else(|| "worker output contained no JSON object".to_owned())?;
-    let end = trimmed
-        .rfind('}')
-        .ok_or_else(|| "worker output contained no complete JSON object".to_owned())?;
-    if end < start {
-        return Err("worker output contained a malformed JSON region".into());
+    if trimmed.is_empty() {
+        return Err("worker output contained no JSON object".to_owned());
     }
-    serde_json::from_str::<Value>(&trimmed[start..=end])
-        .map_err(|err| format!("worker output was not valid JSON: {err}"))
+    let mut fenced = trimmed.split("```").skip(1).step_by(2).collect::<Vec<_>>();
+    fenced.reverse();
+    for block in fenced {
+        let block = block.trim_start();
+        let block = block.strip_prefix("json").unwrap_or(block).trim_start();
+        if let Some(value) = find_json_object(block) {
+            return Ok(value);
+        }
+    }
+    if let Some(value) = find_json_object(trimmed) {
+        return Ok(value);
+    }
+    if trimmed.contains('{') {
+        Err("worker output was not valid JSON: no complete JSON object".to_owned())
+    } else {
+        Err("worker output contained no JSON object".to_owned())
+    }
+}
+
+fn find_json_object(text: &str) -> Option<Value> {
+    let mut fallback = None;
+    for (index, _) in text.match_indices('{') {
+        let mut values = serde_json::Deserializer::from_str(&text[index..]).into_iter::<Value>();
+        if let Some(Ok(Value::Object(map))) = values.next() {
+            let value = Value::Object(map);
+            if has_contract_key(&value) {
+                return Some(value);
+            }
+            if fallback.is_none() {
+                fallback = Some(value);
+            }
+        }
+    }
+    fallback
+}
+
+fn has_contract_key(value: &Value) -> bool {
+    ["fact", "abandon", "complete", "intents", "noop"]
+        .iter()
+        .any(|key| value.get(key).is_some())
 }
 
 fn required_string(value: &Value, field: &str) -> Result<String, String> {
@@ -258,6 +291,21 @@ mod tests {
         let value = extract_json(raw).expect("json");
         assert!(value.get("fact").is_some());
         assert!(extract_json("no json at all").is_err());
+    }
+
+    #[test]
+    fn extract_json_ignores_flag_braces_and_prefers_contract_object() {
+        let raw = r#"The flag may look like FLAG{not_json}; final result:
+```json
+{"fact": {"description": "found", "evidence": ["FLAG{literal}"]}}
+```
+"#;
+        let value = extract_json(raw).expect("json after flag braces");
+        assert_eq!(value["fact"]["description"], "found");
+
+        let nested = r#"log {"inner": 1} then {"fact": {"description": "ok"}}"#;
+        let value = extract_json(nested).expect("outer contract object");
+        assert!(value.get("fact").is_some());
     }
 
     #[test]
