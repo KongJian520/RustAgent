@@ -21,11 +21,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM nixos/nix:latest
 
 RUN mkdir -p /src /usr/local/bin
+WORKDIR /src
 # Copy explicit inputs (not the whole repo incl. Dockerfile) so Dockerfile-only edits
 # don't invalidate the expensive Nix tool/Rust build cache layers.
 COPY Cargo.toml Cargo.lock flake.nix flake.lock ./
 COPY crates ./crates
-WORKDIR /src
 
 # Build in separate layers: if the Rust build needs another iteration, the large
 # prebuilt tool closure (Ghidra/JDK/python/etc.) stays in the Docker cache.
