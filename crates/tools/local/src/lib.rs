@@ -1,6 +1,7 @@
 //! Local action layer: filesystem/shell tools, canonical workspace boundaries, and
 //! artifact spilling. Registers a [`ToolRegistry`] and a [`WorkspaceView`] into its scope.
 
+mod artifact;
 mod catalog;
 mod cli_tools;
 mod exec;
@@ -20,6 +21,7 @@ use harness_protocol::{
 };
 use serde::Deserialize;
 
+pub use artifact::ArtifactReadTool;
 pub use catalog::{
     TOOL_LOAD, TOOL_SEARCH, TOOL_UNLOAD, ToolLoadTool, ToolSearchTool, ToolUnloadTool,
 };
@@ -259,6 +261,7 @@ impl Plugin for LocalToolsPlugin {
                 Arc::new(FsListTool::new(Arc::clone(&settings))),
                 Arc::new(FsSearchTool::new(Arc::clone(&settings))),
                 Arc::new(ExecCommandTool::new(Arc::clone(&settings))),
+                Arc::new(ArtifactReadTool::new(Arc::clone(&settings))),
             ];
 
             let registry = Arc::new(LocalToolRegistry::new());
@@ -678,6 +681,51 @@ mod tests {
         assert!(
             !alive,
             "grandchild sleep process {pid} survived process-group timeout kill"
+        );
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn read_artifact_reads_paged_ranges_and_rejects_escape() {
+        let root = temp_root("artifact-reader");
+        let (ws, settings) = harness(&root);
+        let artifact = settings.artifacts_dir.join("sample.log");
+        std::fs::write(&artifact, "abcdefghij").expect("artifact");
+        let tool = ArtifactReadTool::new(Arc::new(settings));
+        let first = tool
+            .execute(
+                invocation(
+                    "read_artifact",
+                    json!({"artifact": "sample.log", "offset": 0, "limit": 4}),
+                ),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("first page");
+        assert_eq!(first.status, ToolStatus::Success, "{}", first.content);
+        assert!(
+            first.content.contains("content:\nabcd"),
+            "{}",
+            first.content
+        );
+        assert!(
+            first.content.contains("next_offset: 4"),
+            "{}",
+            first.content
+        );
+        assert!(first.content.contains("eof: false"), "{}", first.content);
+        let escaped = tool
+            .execute(
+                invocation("read_artifact", json!({"artifact": "/etc/passwd"})),
+                context(Arc::clone(&ws)),
+            )
+            .await
+            .expect("escape");
+        assert_eq!(escaped.status, ToolStatus::Error);
+        assert!(
+            escaped.content.contains("escapes the artifacts directory"),
+            "{}",
+            escaped.content
         );
         std::fs::remove_dir_all(&root).expect("cleanup");
     }

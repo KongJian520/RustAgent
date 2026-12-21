@@ -6,7 +6,7 @@
 enabled = true
 workspace_root = "."
 artifacts_dir = ".harness/artifacts"
-max_inline_output_bytes = 16384
+max_inline_output_bytes = 4096
 default_timeout_secs = 120
 max_timeout_secs = 1800
 
@@ -20,9 +20,9 @@ unattended_ask_action = "allow"
 
 [plugins."runner.react"]
 enabled = true
-max_steps_per_turn = 80
+max_steps_per_turn = 30
 
 [plugins."context.default"]
 enabled = true
-max_context_tokens = 128000
+max_context_tokens = 48000
 compaction_threshold_ratio = 0.8

@@ -7,8 +7,8 @@ use harness_kernel::{
 };
 use harness_protocol::{
     ChatMessage, ChatRequest, CompactionRequest, ContextAssembler, ContextBudget, ContextSection,
-    EventEnvelope, EventId, HarnessEvent, OnCompactionHook, ProtocolError, SessionId, ToolSpec,
-    capability, now_unix_ms,
+    EventEnvelope, EventId, HarnessEvent, MessageRole, OnCompactionHook, ProtocolError, SessionId,
+    ToolSpec, capability, now_unix_ms,
 };
 use serde::Deserialize;
 
@@ -113,10 +113,21 @@ impl ContextAssembler for DefaultContextAssembler {
             }
 
             let system_message = ChatMessage::system(system_blocks.join("\n\n"));
+            let tool_tokens = estimate_tools_tokens(&tools);
             let mut estimated = estimate_message_tokens(&system_message)
-                + history.iter().map(estimate_message_tokens).sum::<u64>();
+                + history.iter().map(estimate_message_tokens).sum::<u64>()
+                + tool_tokens;
 
             let trigger = self.compaction_trigger_tokens();
+            // Observation masking first: replace old tool outputs that already have a
+            // full artifact on disk with a tiny pointer. No extra model call, and the
+            // last `keep_recent_messages` tool outputs stay intact.
+            if estimated > trigger {
+                mask_old_tool_outputs(&mut history, self.config.keep_recent_messages);
+                estimated = estimate_message_tokens(&system_message)
+                    + history.iter().map(estimate_message_tokens).sum::<u64>()
+                    + tool_tokens;
+            }
             if estimated > trigger && history.len() > self.config.keep_recent_messages {
                 let budget = ContextBudget {
                     estimated_tokens: estimated,
@@ -152,7 +163,8 @@ impl ContextAssembler for DefaultContextAssembler {
 
                 history.insert(0, summary_msg);
                 estimated = estimate_message_tokens(&system_message)
-                    + history.iter().map(estimate_message_tokens).sum::<u64>();
+                    + history.iter().map(estimate_message_tokens).sum::<u64>()
+                    + tool_tokens;
 
                 self.scope.bus().publish(EventEnvelope {
                     event_id: EventId::new(),
@@ -189,6 +201,35 @@ impl ContextAssembler for DefaultContextAssembler {
 
             Ok((request, budget))
         })
+    }
+}
+
+fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
+    let chars = serde_json::to_string(tools).map_or(0, |json| json.len());
+    u64::try_from(chars / 4 + 8).unwrap_or(u64::MAX)
+}
+
+fn tool_artifact_path(content: &str) -> Option<&str> {
+    let marker = "full output saved to ";
+    let start = content.rfind(marker)? + marker.len();
+    let rest = &content[start..];
+    Some(rest.split_once(']').map_or(rest, |(path, _)| path).trim())
+}
+
+fn mask_old_tool_outputs(history: &mut [ChatMessage], keep_recent: usize) {
+    let mut seen = 0usize;
+    for message in history.iter_mut().rev() {
+        if message.role != MessageRole::Tool {
+            continue;
+        }
+        if seen < keep_recent {
+            seen += 1;
+            continue;
+        }
+        if let Some(path) = tool_artifact_path(&message.content) {
+            message.content =
+                format!("[old tool output omitted to save context; full output saved to {path}]");
+        }
     }
 }
 
@@ -313,5 +354,49 @@ mod tests {
         assert_eq!(req.messages.len(), 4);
         assert!(req.messages[1].content.contains("Compacted summary of 4"));
         assert_eq!(budget.message_count, 4);
+    }
+
+    #[tokio::test]
+    async fn masks_old_artifact_tool_outputs_before_llm_free_summary() {
+        let scope = Scope::root("test-mask");
+        let cfg = ContextConfig {
+            max_context_tokens: 500,
+            compaction_threshold_ratio: 0.5,
+            keep_recent_messages: 1,
+            default_system_prompt: "base".into(),
+        };
+        let assembler = DefaultContextAssembler::new(scope, cfg);
+        let mut history = Vec::new();
+        for i in 0..4 {
+            history.push(ChatMessage::tool_result(
+                harness_protocol::ToolCallId::new(format!("call-{i}")),
+                format!(
+                    "{} [output truncated: 1000 bytes total; full output saved to /tmp/artifacts/out-{i}.log]",
+                    "x".repeat(400)
+                ),
+            ));
+        }
+        let last = history[3].content.clone();
+        let (req, _budget) = assembler
+            .assemble(SessionId::new(), Vec::new(), history, Vec::new())
+            .await
+            .expect("assemble");
+        assert_eq!(
+            req.messages.len(),
+            5,
+            "system + 4 messages; masking must not drop rounds"
+        );
+        assert!(req.messages[1].content.contains("old tool output omitted"));
+        assert!(req.messages[1].content.contains("/tmp/artifacts/out-0.log"));
+        assert_eq!(
+            req.messages[4].content, last,
+            "most recent tool output stays intact"
+        );
+        assert!(
+            !req.messages
+                .iter()
+                .any(|m| m.content.contains("Compacted summary")),
+            "masking alone should bring context below threshold"
+        );
     }
 }

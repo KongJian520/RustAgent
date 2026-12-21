@@ -184,6 +184,11 @@ impl ReactRunner {
                 let (req, _budget) = assembler
                     .assemble(agent.session_id, sections, history.clone(), tools)
                     .await?;
+                // The assembler may have compacted/masked history (dropping the leading
+                // system message). Persist that result back into the runner's history so
+                // the next step builds on the compacted version instead of retriggering
+                // compaction (which would also invalidate the prompt-cache prefix every step).
+                *history = req.messages.iter().skip(1).cloned().collect();
                 req
             } else {
                 build_fallback_request(sections, history.clone(), tools)

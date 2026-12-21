@@ -478,6 +478,7 @@ dependencies = [
  "harness-kernel",
  "harness-protocol",
  "serde",
+ "serde_json",
  "tokio",
  "toml",
  "tracing",
