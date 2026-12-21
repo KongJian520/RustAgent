@@ -1,12 +1,38 @@
 # syntax=docker/dockerfile:1.7
-FROM nixos/nix:latest
+FROM kalilinux/kali-rolling
 
-RUN mkdir -p /src /usr/local/bin /opt/seclists
-WORKDIR /src
+ENV DEBIAN_FRONTEND=noninteractive
 
-# 1. 静态词典放最前，不碰 /usr/share，永不受代码或 flake 变动影响
-RUN git clone --depth 1 --filter=blob:none --sparse https://github.com/danielmiessler/SecLists.git /opt/seclists && \
-    cd /opt/seclists && \
+# 切换清华 Kali 镜像源提速。新版 Kali 使用 deb822 文件 (/etc/apt/sources.list.d/kali.sources)，
+# 没有旧的 /etc/apt/sources.list；同时兼容两种布局。
+RUN for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do \
+        if [ -f "$f" ]; then sed -i 's|http://http.kali.org/kali|http://mirrors.cernet.edu.cn/kali|g' "$f"; fi; \
+    done
+
+# 对应 flake.nix 里的全部工具（不含巨型 seclists 全家桶，词典下面按需拉取）
+# 注意：ltrace 在 arm64 源里可能缺失，单独做可选安装
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    bash curl wget git jq less vim file unzip zip xz-utils \
+    procps psmisc iproute2 dnsutils openssl sqlite3 \
+    nmap sqlmap ffuf feroxbuster gobuster hydra smbclient \
+    binwalk p7zip-full gdb strace binutils tcpdump patchelf \
+    qemu-user checksec netcat-openbsd \
+    ghidra \
+    nodejs npm \
+    python3 python3-pip python3-requests python3-pwntools python3-cryptodome \
+    && (apt-get install -y --no-install-recommends ltrace || true) \
+    && npm install -g pnpm \
+    && if [ -x /usr/share/ghidra/support/analyzeHeadless ]; then \
+    ln -sf /usr/share/ghidra/support/analyzeHeadless /usr/local/bin/analyzeHeadless; \
+    fi
+
+# 精选 SecLists 子集（标准 /usr/share/seclists 路径，且只读）
+RUN mkdir -p /usr/share/seclists && \
+    git clone --depth 1 --filter=blob:none --sparse https://github.com/danielmiessler/SecLists.git /usr/share/seclists && \
+    cd /usr/share/seclists && \
     git sparse-checkout set --no-cone \
     '/Discovery/Web-Content/common.txt' \
     '/Discovery/Web-Content/common_directories.txt' \
@@ -22,25 +48,10 @@ RUN git clone --depth 1 --filter=blob:none --sparse https://github.com/danielmie
     '/Passwords/Common-Credentials/10k-most-common.txt' \
     '/Passwords/Common-Credentials/100k-most-used-passwords-NCSC.txt' \
     '/Passwords/Common-Credentials/Language-Specific/Chinese-common-password-list-top-100000.txt' && \
-    rm -rf .git && chmod -R a-w /opt/seclists
+    rm -rf .git && chmod -R a-w /usr/share/seclists
 
-# 2. 只拷贝 flake.nix / flake.lock，走国内镜像 + 16 并发构建 .#tools（含 cacert 与 ghidra）
-COPY flake.nix flake.lock ./
-RUN --mount=type=cache,target=/root/.cache/nix \
-    nix --extra-experimental-features 'nix-command flakes' \
-    --option substituters "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store https://mirrors.ustc.edu.cn/nix-channels/store https://cache.nixos.org" \
-    --option trusted-substituters "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store https://mirrors.ustc.edu.cn/nix-channels/store" \
-    --option max-substitution-jobs 16 \
-    --option http-connections 50 \
-    build .#tools -o /result \
-    && ln -sf /result/bin/ghidra-analyzeHeadless /usr/local/bin/analyzeHeadless \
-    && rm -rf /src
-
-ENV PATH="/result/bin:/usr/local/bin:${PATH}" \
-    SSL_CERT_FILE="/result/etc/ssl/certs/ca-bundle.crt" \
-    GIT_SSL_CAINFO="/result/etc/ssl/certs/ca-bundle.crt" \
-    SECLISTS_DIR="/opt/seclists" \
-    GHIDRA_HOME="/result" \
+ENV SECLISTS_DIR="/usr/share/seclists" \
+    GHIDRA_HOME="/usr/share/ghidra" \
     HOME=/root
 
 WORKDIR /workspace
