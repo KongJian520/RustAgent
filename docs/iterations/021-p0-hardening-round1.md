@@ -36,3 +36,13 @@
 - Artifacts are namespaced by challenge workspace root (`artifacts_dir/<workspace>/...`);
   read_artifact resolves relative names inside that namespace and canonicalize-prefix checks
   reject cross-challenge absolute paths. Tests updated.
+
+## P1 follow-ups (part 3)
+
+- Provider retry: semaphore permit now acquired per send inside send_with_retry (dropped during
+  backoff, returned to stream task), Retry-After honored, small local-time jitter added.
+- Runner: retryable model errors (including mid-stream read errors) retry the whole model step
+  up to 3 attempts with 250ms/500ms backoff; stream is not applied to history/tools until fully
+  received, so retry is side-effect-free.
+- JsonlEventLogStore: per-session write mutex sharding (HashMap<SessionId, Arc<Mutex<()>>>)
+  instead of one global lock.

@@ -44,7 +44,7 @@ impl Default for JsonlStorageConfig {
 #[derive(Debug)]
 pub struct JsonlEventLogStore {
     data_dir: PathBuf,
-    write_lock: Mutex<()>,
+    write_locks: std::sync::Mutex<HashMap<SessionId, Arc<Mutex<()>>>>,
 }
 
 impl JsonlEventLogStore {
@@ -53,7 +53,7 @@ impl JsonlEventLogStore {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
-            write_lock: Mutex::new(()),
+            write_locks: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -82,7 +82,18 @@ impl EventLogStore for JsonlEventLogStore {
             })?;
             line.push('\n');
 
-            let _guard = self.write_lock.lock().await;
+            let lock = {
+                let mut locks = self
+                    .write_locks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Arc::clone(
+                    locks
+                        .entry(session_id)
+                        .or_insert_with(|| Arc::new(Mutex::new(()))),
+                )
+            };
+            let _guard = lock.lock().await;
             fs::create_dir_all(&self.data_dir)
                 .await
                 .map_err(|err| ProtocolError::Storage {

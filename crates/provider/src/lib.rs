@@ -308,10 +308,24 @@ impl OpenAiModelProvider {
         url: &str,
         api_key: Option<&str>,
         cancel: &CancellationToken,
-    ) -> Result<reqwest::Response, ProtocolError> {
+    ) -> Result<(reqwest::Response, Option<tokio::sync::OwnedSemaphorePermit>), ProtocolError> {
         let max_attempts = self.config.max_retries.saturating_add(1).max(1);
         let mut last_error = None;
+        let mut retry_after_ms = None;
         for attempt in 0..max_attempts {
+            // Acquire only for the actual send; the permit is dropped while backing off and
+            // handed back to the caller for the streaming lifetime on success.
+            let permit = if let Some(semaphore) = &self.semaphore {
+                tokio::select! {
+                    () = cancel.cancelled() => return Err(ProtocolError::Cancelled),
+                    acquired = semaphore.clone().acquire_owned() => Some(acquired.map_err(|_| ProtocolError::Model {
+                        message: "model concurrency semaphore is closed".into(),
+                        retryable: false,
+                    })?),
+                }
+            } else {
+                None
+            };
             let mut http_req = self.client.post(url).json(wire_request);
             if let Some(key) = api_key {
                 http_req = http_req.bearer_auth(key);
@@ -321,10 +335,16 @@ impl OpenAiModelProvider {
                 result = http_req.send() => result,
             };
             match outcome {
-                Ok(resp) if resp.status().is_success() => return Ok(resp),
+                Ok(resp) if resp.status().is_success() => return Ok((resp, permit)),
                 Ok(resp) => {
                     let status = resp.status();
                     let retryable = status.as_u16() == 429 || status.is_server_error();
+                    retry_after_ms = resp
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .map(|secs| secs.saturating_mul(1000));
                     let body = resp.text().await.unwrap_or_default();
                     let error = ProtocolError::Model {
                         message: format!("model API returned HTTP {}: {}", status.as_u16(), body),
@@ -347,10 +367,18 @@ impl OpenAiModelProvider {
                     last_error = Some(error);
                 }
             }
-            let delay_ms = self
+            drop(permit);
+            let exponential = self
                 .config
                 .retry_base_ms
                 .saturating_mul(1_u64 << attempt.min(16));
+            // Small local-time jitter avoids synchronized retry storms across workers.
+            let jitter_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| u64::from(time.subsec_nanos()) / 1_000_000);
+            let delay_ms = exponential
+                .saturating_add(jitter_ms % 250)
+                .max(retry_after_ms.take().unwrap_or(0));
             if let Some(error) = &last_error {
                 tracing::warn!(
                     attempt = attempt + 1,
@@ -396,21 +424,7 @@ impl ModelProvider for OpenAiModelProvider {
             let wire_request = WireChatRequest::from_protocol(&request, model);
             let url = self.completions_url();
 
-            // Global concurrency gate for this provider instance: the permit is held until
-            // the streaming task finishes (not just until response headers arrive).
-            let permit = if let Some(semaphore) = &self.semaphore {
-                tokio::select! {
-                    () = cancel.cancelled() => return Err(ProtocolError::Cancelled),
-                    acquired = semaphore.clone().acquire_owned() => Some(acquired.map_err(|_| ProtocolError::Model {
-                        message: "model concurrency semaphore is closed".into(),
-                        retryable: false,
-                    })?),
-                }
-            } else {
-                None
-            };
-
-            let response = self
+            let (response, permit) = self
                 .send_with_retry(&wire_request, &url, api_key.as_deref(), &cancel)
                 .await?;
 

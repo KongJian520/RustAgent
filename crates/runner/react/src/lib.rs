@@ -334,6 +334,16 @@ fn step_tools(
     }
 }
 
+fn is_retryable_model_error(err: &ProtocolError) -> bool {
+    matches!(
+        err,
+        ProtocolError::Model {
+            retryable: true,
+            ..
+        }
+    )
+}
+
 fn is_tool_choice_rejection(err: &ProtocolError) -> bool {
     let ProtocolError::Model { message, .. } = err else {
         return false;
@@ -377,28 +387,41 @@ fn terminal_report_tool_spec() -> harness_protocol::ToolSpec {
 async fn run_model_step_with_fallback(
     agent: &AgentContext,
     model: &dyn ModelProvider,
-    request: ChatRequest,
+    mut request: ChatRequest,
     wrap_up: bool,
     turn_id: harness_protocol::TurnId,
     step_id: StepId,
     tracker: &EventTracker,
 ) -> Result<ModelResponse, ProtocolError> {
-    if !wrap_up {
-        return run_model_step(agent, model, request, turn_id, step_id, tracker).await;
-    }
-    match run_model_step(agent, model, request.clone(), turn_id, step_id, tracker).await {
-        Ok(response) => Ok(response),
-        Err(err) if is_tool_choice_rejection(&err) => {
-            tracing::warn!(
-                error = %err,
-                "forced tool_choice rejected; retrying wrap-up without tool_choice"
-            );
-            let mut retry = request;
-            retry.tool_choice = None;
-            run_model_step(agent, model, retry, turn_id, step_id, tracker).await
+    let max_attempts = 3_u32;
+    for attempt in 0..max_attempts {
+        match run_model_step(agent, model, request.clone(), turn_id, step_id, tracker).await {
+            Ok(response) => return Ok(response),
+            Err(err) if is_tool_choice_rejection(&err) && request.tool_choice.is_some() => {
+                tracing::warn!(
+                    error = %err,
+                    "forced tool_choice rejected; retrying wrap-up without tool_choice"
+                );
+                request.tool_choice = None;
+            }
+            Err(err) if is_retryable_model_error(&err) && attempt + 1 < max_attempts => {
+                let delay_ms = 250_u64 << attempt;
+                tracing::warn!(
+                    attempt = attempt + 1,
+                    delay_ms,
+                    error = %err,
+                    "model stream failed; retrying whole step"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            Err(err) => return Err(err),
         }
-        Err(err) => Err(err),
     }
+    let _ = wrap_up;
+    Err(ProtocolError::Model {
+        message: "model step retries exhausted".into(),
+        retryable: true,
+    })
 }
 
 async fn run_model_step(
