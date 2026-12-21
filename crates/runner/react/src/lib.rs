@@ -305,6 +305,32 @@ async fn run_model_step(
     }
 }
 
+fn audit_model_event(agent: &AgentContext, kind: &str, data: serde_json::Value) {
+    harness_protocol::audit::record_audit(
+        kind,
+        Some(agent.session_id),
+        Some(agent.agent_id),
+        Some(agent.scope.id()),
+        data,
+    );
+}
+
+fn audit_tool_blocked(agent: &AgentContext, invocation: &ToolInvocation, output: &ToolOutput) {
+    harness_protocol::audit::record_audit(
+        "tool.blocked",
+        Some(agent.session_id),
+        Some(agent.agent_id),
+        Some(agent.scope.id()),
+        serde_json::json!({
+            "call_id": format!("{:?}", invocation.call_id),
+            "tool": invocation.tool,
+            "arguments": invocation.arguments,
+            "reason": output.content,
+            "status": format!("{:?}", output.status),
+        }),
+    );
+}
+
 async fn stream_from_provider(
     agent: &AgentContext,
     model: &dyn ModelProvider,
@@ -314,7 +340,24 @@ async fn stream_from_provider(
     tracker: &EventTracker,
 ) -> Result<ModelResponse, ProtocolError> {
     let cancel = agent.scope.cancel_token();
-    let mut stream = model.stream_chat(request, cancel).await?;
+    let model_summary = serde_json::json!({
+        "provider": model.id(),
+        "model": request.model.clone(),
+        "messages": request.messages.len(),
+        "tool_specs": request.tools.len(),
+    });
+    audit_model_event(agent, "model.call.started", model_summary.clone());
+    let mut stream = match model.stream_chat(request, cancel).await {
+        Ok(stream) => stream,
+        Err(err) => {
+            audit_model_event(
+                agent,
+                "model.call.failed",
+                serde_json::json!({"provider": model.id(), "error": err.to_string()}),
+            );
+            return Err(err);
+        }
+    };
 
     let mut content = String::new();
     let mut reasoning = String::new();
@@ -370,6 +413,18 @@ async fn stream_from_provider(
         }
     }
 
+    audit_model_event(
+        agent,
+        "model.call.finished",
+        serde_json::json!({
+            "provider": model.id(),
+            "finish_reason": format!("{finish_reason:?}"),
+            "usage": &usage,
+            "content_chars": content.len(),
+            "reasoning_chars": reasoning.len(),
+            "tool_calls": tool_calls.len(),
+        }),
+    );
     let message = ChatMessage {
         role: MessageRole::Assistant,
         content,
@@ -415,7 +470,10 @@ async fn execute_tool_calls(
             .run::<BeforeToolHook>(invocation.clone())
             .await?
         {
-            InterceptOutcome::ShortCircuit(output) => output,
+            InterceptOutcome::ShortCircuit(output) => {
+                audit_tool_blocked(agent, &invocation, &output);
+                output
+            }
             InterceptOutcome::Continue(inv) => {
                 tracker
                     .record_durable(HarnessEvent::ToolCallStarted {
@@ -573,6 +631,7 @@ impl EventTracker {
         if let Some(store) = &self.event_log {
             store.append(&envelope).await?;
         }
+        harness_protocol::audit::record_audit_envelope(&envelope);
         self.agent.scope.bus().publish(envelope);
         self.last_event_id = Some(event_id);
         self.next_seq = self.next_seq.saturating_add(1);

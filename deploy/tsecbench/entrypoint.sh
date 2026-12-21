@@ -63,6 +63,9 @@ overlay="/tmp/ai-harness-overlay.toml"
   echo 'enabled = false'
 } > "$overlay"
 
+: "${AI_HARNESS_AUDIT_LOG:=/var/lib/ai-harness/audit.jsonl}"
+export AI_HARNESS_AUDIT_LOG
+
 mkdir -p /var/lib/ai-harness
 
 if [ "${AI_HARNESS_ENTRYPOINT_SHELL:-0}" = "1" ]; then

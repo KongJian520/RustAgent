@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ai_harness::{boot_kernel, build_demo_profile};
+use ai_harness::{boot_kernel, build_demo_profile, init_builtin_audit};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use harness_bench_tsecbench::{TSecBenchClient, TsecBenchConfig, TsecBenchDriver, save_summary};
@@ -328,6 +328,10 @@ async fn wait_for_shutdown_signal() {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     init_tracing();
+
+    let audit_path = std::env::var_os("AI_HARNESS_AUDIT_LOG")
+        .map_or_else(|| PathBuf::from(".harness/audit.jsonl"), PathBuf::from);
+    init_builtin_audit(audit_path).context("failed to initialize built-in audit trail")?;
 
     if let Some(command) = cli.command {
         match command {

@@ -503,6 +503,20 @@ fn announce_dispatch(
         tasks_done,
         run_started,
     );
+    harness_protocol::audit::record_audit(
+        "dispatcher.dispatch",
+        None,
+        None,
+        None,
+        serde_json::json!({
+            "project_id": board.project_id,
+            "task": dispatch_kind.to_string(),
+            "intent_id": dispatch_intent,
+            "tasks_done": tasks_done,
+            "facts": board.facts.len(),
+            "intents": board.intents.len(),
+        }),
+    );
 }
 
 fn announce_stop(
@@ -535,6 +549,19 @@ fn announce_stop(
         tasks_done,
         run_started,
     );
+    harness_protocol::audit::record_audit(
+        "dispatcher.stopped",
+        None,
+        None,
+        None,
+        serde_json::json!({
+            "project_id": board.project_id,
+            "stop_reason": format!("{stop_reason:?}"),
+            "tasks_done": tasks_done,
+            "facts": board.facts.len(),
+            "intents": board.intents.len(),
+        }),
+    );
 }
 
 fn log_task_finished(
@@ -560,6 +587,22 @@ fn log_task_finished(
         None,
         tasks_done,
         run_started,
+    );
+    harness_protocol::audit::record_audit(
+        "dispatcher.task_finished",
+        None,
+        None,
+        None,
+        serde_json::json!({
+            "project_id": board.project_id,
+            "task": record.kind.to_string(),
+            "intent_id": record.intent_id,
+            "ok": record.ok,
+            "elapsed_ms": record.elapsed_ms,
+            "error": record.error,
+            "tasks_done": tasks_done,
+            "facts": board.facts.len(),
+        }),
     );
 }
 

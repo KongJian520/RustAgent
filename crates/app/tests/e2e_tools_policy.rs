@@ -431,3 +431,65 @@ action = "allow"
 
     kernel.shutdown(ReloadMode::Immediate).await;
 }
+
+#[tokio::test]
+async fn builtin_audit_records_model_tool_and_policy_block_events() {
+    let env = TestEnv::new("audit");
+    let audit_path = env.root.join("audit.jsonl");
+    ai_harness::init_builtin_audit(&audit_path).expect("init builtin audit");
+
+    let model = ScriptedModel::new(vec![
+        ScriptStep::Call {
+            name: "exec_command".into(),
+            arguments: serde_json::json!({"program": "python3", "args": ["-c", "print('audited')"]}),
+        },
+        ScriptStep::Finish("audit turn done".into()),
+    ]);
+    let kernel = boot(model, &env, "default_action = \"allow\"\n").await;
+    let (outcome, _) = run_scripted_turn(&kernel, "run an audited tool").await;
+    assert!(matches!(outcome, TurnOutcome::Completed(_)));
+    kernel.shutdown(ReloadMode::Immediate).await;
+
+    let blocked_env = TestEnv::new("audit-blocked");
+    let blocked_model = ScriptedModel::new(vec![
+        ScriptStep::Call {
+            name: "exec_command".into(),
+            arguments: serde_json::json!({"program": "echo", "args": ["nope"]}),
+        },
+        ScriptStep::Finish("blocked".into()),
+    ]);
+    let blocked_kernel = boot(blocked_model, &blocked_env, "default_action = \"deny\"\n").await;
+    let (blocked_outcome, _) = run_scripted_turn(&blocked_kernel, "blocked by policy").await;
+    assert!(matches!(blocked_outcome, TurnOutcome::Completed(_)));
+    blocked_kernel.shutdown(ReloadMode::Immediate).await;
+
+    let text = std::fs::read_to_string(&audit_path).expect("read audit log");
+    let records: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("audit line json"))
+        .collect();
+    let kinds: Vec<&str> = records
+        .iter()
+        .filter_map(|record| record["kind"].as_str())
+        .collect();
+    for expected in [
+        "model.call.started",
+        "model.call.finished",
+        "harness.turn_started",
+        "harness.tool_call_started",
+        "harness.tool_call_finished",
+        "tool.blocked",
+    ] {
+        assert!(
+            kinds.contains(&expected),
+            "missing audit kind `{expected}`: {kinds:?}"
+        );
+    }
+    assert!(
+        records
+            .iter()
+            .any(|record| record["kind"] == "tool.blocked"
+                && record["data"]["tool"] == "exec_command"),
+        "blocked tool must be recorded with its tool name"
+    );
+}

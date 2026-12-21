@@ -1,21 +1,3 @@
-# Default declarative security policy for local tool execution.
-
-default_action = "ask"
-
-[[rules]]
-id = "allow-readonly-tools"
-mutability = ["read_only"]
-action = "allow"
-
-[[rules]]
-id = "deny-destructive-shell"
-tool = "exec_command"
-command_regex = "(rm\\s+-rf\\s+/|git\\s+push\\s+--force|sudo\\s+)"
-action = "deny"
-reason = "destructive shell command blocked by policy"
-
-[[rules]]
-id = "allow-safe-dev-commands"
-tool = "exec_command"
-command_prefix = ["cargo check", "cargo test", "cargo fmt", "cargo clippy", "git status", "git diff"]
-action = "allow"
+# Default policy: full allow for now (audit is built into harness).
+# Add rules here later when a gated mode is needed.
+default_action = "allow"

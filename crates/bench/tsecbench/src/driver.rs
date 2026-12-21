@@ -302,6 +302,15 @@ impl TsecBenchDriver {
         completed.sort_by_key(|(index, _)| *index);
         let outcomes: Vec<ChallengeOutcome> =
             completed.into_iter().map(|(_, outcome)| outcome).collect();
+        for outcome in &outcomes {
+            harness_protocol::audit::record_audit(
+                "tsecbench.challenge.finished",
+                None,
+                None,
+                None,
+                serde_json::to_value(outcome).unwrap_or(serde_json::Value::Null),
+            );
+        }
         if submission_tool_registered {
             if let Some(registry) = &self.registry {
                 registry.unregister(SUBMIT_FLAG_TOOL);

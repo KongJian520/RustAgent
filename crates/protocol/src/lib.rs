@@ -5,6 +5,7 @@
 //! rather than direct crate-to-crate dependencies.
 
 mod agent;
+pub mod audit;
 mod board;
 mod context;
 mod error;
@@ -68,6 +69,10 @@ pub use agent::{
     AgentContext, AgentDirectory, AgentHandle, AgentMessage, AgentRecord, AgentRunState,
     AgentRunner, AgentSpawner, Mailbox, MessageTarget, SpawnAgentRequest, TaskBoard, TaskItem,
     TaskStatus, TurnInput, TurnOutcome, TurnSummary, WorkspaceMode,
+};
+pub use audit::{
+    AuditRecord, AuditSink, audit_sink_installed, install_audit_sink, record_audit,
+    record_audit_envelope,
 };
 pub use board::{Board, Completion, Fact, Hint, Intent, IntentStatus, TaskKind};
 pub use context::{

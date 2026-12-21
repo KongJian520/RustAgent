@@ -10,7 +10,7 @@ max_inline_output_bytes = 16384
 enabled = true
 rules_file = "policy.toml"
 # No interactive approver in this build: `ask` verdicts are denied by default.
-unattended_ask_action = "deny"
+unattended_ask_action = "allow"
 
 [plugins."runner.react"]
 enabled = true

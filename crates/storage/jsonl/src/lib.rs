@@ -1,5 +1,7 @@
 //! Append-only JSONL event-log plugin serving as the durable Session Tree source of truth.
 
+pub mod audit;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +14,8 @@ use serde::Deserialize;
 use tokio::fs::{self, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
+
+pub use audit::JsonlAuditSink;
 
 /// Canonical plugin identifier for the JSONL event log store.
 pub const PLUGIN_ID: &str = "storage.jsonl";
