@@ -565,3 +565,67 @@ async fn second_driver_run_resumes_saved_board_and_continues_open_intent() {
     assert_eq!(server.state.closes.load(Ordering::SeqCst), 2);
     let _ = std::fs::remove_dir_all(state_dir);
 }
+
+struct HangingOrchestrator;
+
+impl harness_protocol::Orchestrator for HangingOrchestrator {
+    fn run<'a>(
+        &'a self,
+        _board: &'a mut harness_protocol::Board,
+        _config: &'a harness_protocol::DispatcherConfig,
+    ) -> harness_kernel::BoxFuture<
+        'a,
+        Result<harness_protocol::RunReport, harness_protocol::OrchestrationError>,
+    > {
+        Box::pin(async {
+            std::future::pending::<
+                Result<harness_protocol::RunReport, harness_protocol::OrchestrationError>,
+            >()
+            .await
+        })
+    }
+}
+
+#[tokio::test]
+async fn cancellation_during_solve_saves_board_and_closes_challenge_container() {
+    let server = MockServer::start().await;
+    let state_dir = temp_dir("cancel-state");
+    let cfg = TsecBenchConfig {
+        state_dir: state_dir.clone(),
+        ..TsecBenchConfig::default()
+    };
+    let driver = TsecBenchDriver::new(server.client(), Arc::new(HangingOrchestrator), None, cfg);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        trigger.cancel();
+    });
+
+    let started = std::time::Instant::now();
+    let summary = driver
+        .run_cancellable(None, None, Some(cancel))
+        .await
+        .expect("summary");
+    assert!(summary.cancelled);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "cancellation took too long"
+    );
+    assert_eq!(summary.outcomes.len(), 1);
+    assert!(
+        summary.outcomes[0]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("cancelled")),
+        "{:?}",
+        summary.outcomes[0].error
+    );
+    assert_eq!(server.state.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *server.state.container_status.lock().expect("status"),
+        "stopped"
+    );
+    assert!(state_dir.join("demo-01.board.json").exists());
+    let _ = std::fs::remove_dir_all(state_dir);
+}

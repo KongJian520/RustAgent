@@ -12,6 +12,7 @@ use harness_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
 use crate::client::{Challenge, StartResult, TSecBenchClient, TSecError};
 use crate::tool::{SUBMIT_FLAG_TOOL, SubmitFlagTool};
@@ -31,6 +32,9 @@ pub enum DriverError {
     /// Report serialization failure.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    /// A shutdown signal cancelled the run.
+    #[error("cancelled by shutdown signal")]
+    Cancelled,
 }
 
 /// Tunables for [`TsecBenchDriver`].
@@ -115,6 +119,9 @@ pub struct TsecBenchSummary {
     pub total_elapsed_ms: u64,
     /// Per-challenge outcomes in processing order.
     pub outcomes: Vec<ChallengeOutcome>,
+    /// Whether a shutdown signal requested an early stop.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 struct SolveOk {
@@ -186,6 +193,22 @@ impl TsecBenchDriver {
         selection: Option<&[String]>,
         limit: Option<usize>,
     ) -> Result<TsecBenchSummary, DriverError> {
+        self.run_cancellable(selection, limit, None).await
+    }
+
+    /// Like [`run`](Self::run), but stops gracefully when `cancel` is signalled: the active
+    /// task is dropped, its board snapshot is saved, and the challenge container is closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when listing challenges initially fails; per-challenge failures are
+    /// recorded in [`ChallengeOutcome::error`].
+    pub async fn run_cancellable(
+        &self,
+        selection: Option<&[String]>,
+        limit: Option<usize>,
+        cancel: Option<CancellationToken>,
+    ) -> Result<TsecBenchSummary, DriverError> {
         let started = Instant::now();
         let started_at_ms = now_unix_ms();
         let challenges = self.client.list_challenges().await?;
@@ -203,6 +226,9 @@ impl TsecBenchDriver {
 
         let mut outcomes = Vec::with_capacity(selected.len());
         for challenge in selected {
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                break;
+            }
             if let Some(budget) = self.config.overall_time_budget_secs {
                 if started.elapsed().as_secs() >= budget {
                     tracing::warn!(
@@ -212,7 +238,7 @@ impl TsecBenchDriver {
                     break;
                 }
             }
-            let outcome = self.run_one(&challenge).await;
+            let outcome = self.run_one(&challenge, cancel.as_ref()).await;
             tracing::info!(
                 unique_code = %outcome.unique_code,
                 solved = outcome.solved,
@@ -229,6 +255,7 @@ impl TsecBenchDriver {
             finished_at_ms: now_unix_ms(),
             total_elapsed_ms: elapsed_ms(started),
             outcomes,
+            cancelled: cancel.as_ref().is_some_and(CancellationToken::is_cancelled),
         })
     }
 
@@ -251,7 +278,11 @@ impl TsecBenchDriver {
         })
     }
 
-    async fn run_one(&self, challenge: &Challenge) -> ChallengeOutcome {
+    async fn run_one(
+        &self,
+        challenge: &Challenge,
+        cancel: Option<&CancellationToken>,
+    ) -> ChallengeOutcome {
         let started = Instant::now();
         let mut outcome = ChallengeOutcome {
             unique_code: challenge.unique_code.clone(),
@@ -274,7 +305,7 @@ impl TsecBenchDriver {
             }
         };
 
-        let solve_result = self.solve(challenge, &target).await;
+        let solve_result = self.solve(challenge, &target, cancel).await;
         if let Some(registry) = &self.registry {
             registry.unregister(SUBMIT_FLAG_TOOL);
         }
@@ -313,10 +344,49 @@ impl TsecBenchDriver {
         outcome
     }
 
+    fn prepare_board(
+        &self,
+        project_id: String,
+        origin: String,
+        goal: String,
+        board_path: &Path,
+    ) -> Board {
+        if !self.config.resume {
+            return Board::new(project_id, origin, goal);
+        }
+        match load_board(board_path) {
+            Ok(mut existing)
+                if existing.project_id == project_id && existing.completion.is_none() =>
+            {
+                // A crashed/killed previous attempt may have left claimed intents behind;
+                // release every stale claim so the intent can be explored again.
+                let released = existing.reclaim_expired(i64::MAX);
+                if !released.is_empty() {
+                    tracing::warn!(?released, "released stale claims from previous attempt");
+                }
+                existing.origin = format!(
+                    "{origin}\n\n(Resumed attempt: the target address above is the currently \
+                     valid one. Facts written in an earlier attempt may mention an older \
+                     container address.)"
+                );
+                tracing::info!(
+                    project_id = %existing.project_id,
+                    facts = existing.facts.len(),
+                    intents = existing.intents.len(),
+                    open_intents = existing.open_intents().len(),
+                    "resuming existing blackboard snapshot"
+                );
+                existing
+            }
+            _ => Board::new(project_id, origin, goal),
+        }
+    }
+
     async fn solve(
         &self,
         challenge: &Challenge,
         target: &StartResult,
+        cancel: Option<&CancellationToken>,
     ) -> Result<SolveOk, DriverError> {
         let code = &challenge.unique_code;
         if let Some(registry) = &self.registry {
@@ -355,34 +425,7 @@ impl TsecBenchDriver {
         let project_id = format!("tsecbench:{code}");
         let stem = safe_file_stem(code);
         let board_path = self.config.state_dir.join(format!("{stem}.board.json"));
-        let mut board = if self.config.resume {
-            match load_board(&board_path) {
-                Ok(mut existing)
-                    if existing.project_id == project_id && existing.completion.is_none() =>
-                {
-                    // A crashed/killed previous attempt may have left claimed intents behind;
-                    // release every stale claim so the intent can be explored again.
-                    let released = existing.reclaim_expired(i64::MAX);
-                    if !released.is_empty() {
-                        tracing::warn!(?released, "released stale claims from previous attempt");
-                    }
-                    existing.origin = format!(
-                        "{origin}\n\n(Resumed attempt: the target address above is the currently                          valid one. Facts written in an earlier attempt may mention an older                          container address.)"
-                    );
-                    tracing::info!(
-                        unique_code = code,
-                        facts = existing.facts.len(),
-                        intents = existing.intents.len(),
-                        open_intents = existing.open_intents().len(),
-                        "resuming existing blackboard snapshot"
-                    );
-                    existing
-                }
-                _ => Board::new(project_id, origin, goal),
-            }
-        } else {
-            Board::new(project_id, origin, goal)
-        };
+        let mut board = self.prepare_board(project_id, origin, goal, &board_path);
 
         let dispatcher_config = DispatcherConfig {
             bootstrap_enabled: self.config.bootstrap_enabled,
@@ -395,10 +438,28 @@ impl TsecBenchDriver {
             worker_name: self.config.worker_name.clone(),
             status_file: Some(self.config.state_dir.join("status.json")),
         };
-        let report = self
-            .orchestrator
-            .run(&mut board, &dispatcher_config)
-            .await?;
+        let report = {
+            let future = self.orchestrator.run(&mut board, &dispatcher_config);
+            tokio::pin!(future);
+            match cancel {
+                Some(token) => tokio::select! {
+                    biased;
+                    () = token.cancelled() => None,
+                    result = &mut future => Some(result?),
+                },
+                None => Some(future.await?),
+            }
+        };
+        let Some(report) = report else {
+            std::fs::create_dir_all(&self.config.state_dir)?;
+            save_board(&board_path, &board)?;
+            tracing::warn!(
+                unique_code = code,
+                board = %board_path.display(),
+                "cancelled by shutdown signal; saved board snapshot and closing challenge"
+            );
+            return Err(DriverError::Cancelled);
+        };
 
         std::fs::create_dir_all(&self.config.state_dir)?;
         save_board(&board_path, &report.board)?;

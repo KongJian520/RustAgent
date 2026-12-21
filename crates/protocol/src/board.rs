@@ -328,11 +328,8 @@ impl Board {
                 intent.status
             ));
         }
-        #[expect(
-            clippy::cast_possible_wrap,
-            reason = "lease durations are small relative to i64 milliseconds"
-        )]
-        let lease_expires_at_ms = now_ms.saturating_add(lease_ms as i64);
+        let lease_ms = i64::try_from(lease_ms).unwrap_or(i64::MAX);
+        let lease_expires_at_ms = now_ms.saturating_add(lease_ms);
         intent.status = IntentStatus::Claimed;
         intent.worker = Some(worker.to_owned());
         intent.claimed_at_ms = Some(now_ms);

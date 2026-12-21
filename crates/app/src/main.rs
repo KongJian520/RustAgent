@@ -11,6 +11,7 @@ use harness_bench_tsecbench::{TSecBenchClient, TsecBenchConfig, TsecBenchDriver,
 use harness_kernel::{PluginConfigEntry, PluginId, ProfileDocument, ReloadMode};
 use harness_protocol::{Orchestrator, ToolRegistry};
 use harness_web::{BoundWebServer, WebConsolePlugin};
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -227,8 +228,17 @@ async fn run_tsecbench(opts: TsecArgs) -> Result<()> {
     } else {
         Some(opts.challenges.as_slice())
     };
+    // SIGINT/SIGTERM trigger a graceful stop: the in-flight task is dropped, the board
+    // snapshot is saved, and the active challenge container is closed before exit.
+    let cancel = CancellationToken::new();
+    let signal_cancel = cancel.clone();
+    let _signal_task = tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        tracing::warn!("shutdown signal received; cancelling the current challenge gracefully");
+        signal_cancel.cancel();
+    });
     let summary = driver
-        .run(selection, opts.limit)
+        .run_cancellable(selection, opts.limit, Some(cancel))
         .await
         .context("TSecBench driver failed")?;
     let summary_path = save_summary(&state_dir, &summary).context("failed to save summary")?;
@@ -258,6 +268,30 @@ async fn run_tsecbench(opts: TsecArgs) -> Result<()> {
         .shutdown(ReloadMode::Drain(Duration::from_secs(5)))
         .await;
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!(%err, "cannot listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
 }
 
 #[tokio::main]
