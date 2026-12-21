@@ -17,7 +17,6 @@ mod orchestration;
 mod policy;
 mod storage;
 mod tool;
-mod ui;
 
 /// Standard capability interface identifiers used in [`harness_kernel::PluginManifest`].
 pub mod capability {
@@ -47,8 +46,6 @@ pub mod capability {
     pub const MAILBOX: &str = "harness.agent.mailbox";
     /// Interface key for [`crate::TaskBoard`].
     pub const TASK_BOARD: &str = "harness.agent.task_board";
-    /// Interface key for [`crate::UiRegistry`].
-    pub const UI_REGISTRY: &str = "harness.web.ui_registry";
     /// Interface key for [`crate::Orchestrator`].
     pub const ORCHESTRATOR: &str = "harness.orch.orchestrator";
 
@@ -103,7 +100,6 @@ pub use tool::{
     ConcurrencyClass, OutputSink, OutputStream, Tool, ToolExecContext, ToolFilter, ToolInvocation,
     ToolMutability, ToolOutput, ToolRegistry, ToolSpec, ToolStatus, WorkspaceAccess, WorkspaceView,
 };
-pub use ui::{SlotRegion, UiPanel, UiRegistry, UiSlot};
 
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}

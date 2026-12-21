@@ -12,7 +12,6 @@ members = [
     "crates/orch/blackboard",
     "crates/bench/tsecbench",
     "crates/runner/react",
-    "crates/web",
     "crates/app",
 ]
 
@@ -34,15 +33,12 @@ harness-policy = { path = "crates/policy" }
 harness-orch-blackboard = { path = "crates/orch/blackboard" }
 harness-bench-tsecbench = { path = "crates/bench/tsecbench" }
 harness-runner-react = { path = "crates/runner/react" }
-harness-web = { path = "crates/web" }
 
 anyhow = "1"
-arc-swap = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 futures-core = "0.3"
 futures-util = "0.3"
-maud = "0.27"
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "stream",

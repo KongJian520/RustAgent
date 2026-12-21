@@ -1,16 +1,15 @@
-//! CLI entry point launching `ai-harness-rs`: console mode, the Web console and the
-//! `tsecbench` local-mode evaluation driver. Argument parsing is handled by `clap`.
+//! CLI entry point for the `tsecbench` evaluation driver. Argument parsing is handled by
+//! `clap`.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ai_harness::{boot_kernel, build_demo_profile, init_builtin_audit};
+use ai_harness::{boot_kernel, init_builtin_audit};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use harness_bench_tsecbench::{TSecBenchClient, TsecBenchConfig, TsecBenchDriver, save_summary};
-use harness_kernel::{PluginConfigEntry, PluginId, ProfileDocument, ReloadMode};
+use harness_kernel::{ProfileDocument, ReloadMode};
 use harness_protocol::{Orchestrator, ToolRegistry};
-use harness_web::{BoundWebServer, WebConsolePlugin};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
@@ -21,23 +20,8 @@ use tracing_subscriber::EnvFilter;
     about = "ai-harness-rs — Cordis-inspired modular AI agent harness"
 )]
 struct Cli {
-    #[command(flatten)]
-    console: ConsoleArgs,
     #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Debug, Args, Default)]
-struct ConsoleArgs {
-    /// Layer a TOML profile file (repeatable)
-    #[arg(short = 'p', long = "profile", value_name = "PATH")]
-    profiles: Vec<PathBuf>,
-    /// Use the built-in zero-API-key streaming demo model
-    #[arg(long)]
-    demo: bool,
-    /// Override Web console bind address (default 127.0.0.1:3000)
-    #[arg(long, value_name = "ADDR")]
-    bind: Option<String>,
+    command: Command,
 }
 
 #[derive(Debug, Subcommand)]
@@ -119,93 +103,11 @@ struct TsecArgs {
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(
-            "info,harness_kernel=info,harness_web=info,harness_orch_blackboard=info,\
+            "info,harness_kernel=info,harness_orch_blackboard=info,\
              harness_bench_tsecbench=info",
         )
     });
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
-}
-
-fn load_profile(opts: &ConsoleArgs) -> Result<ProfileDocument> {
-    let mut profile = if opts.profiles.is_empty() {
-        let default_base = PathBuf::from("profiles/base.toml");
-        let default_web = PathBuf::from("profiles/web.toml");
-        if default_base.exists() && default_web.exists() {
-            let mut layers = vec![default_base, default_web];
-            if opts.demo {
-                let demo_layer = PathBuf::from("profiles/demo.toml");
-                if demo_layer.exists() {
-                    layers.push(demo_layer);
-                }
-            }
-            ProfileDocument::load_layers(&layers).context("failed to load default profiles")?
-        } else {
-            build_demo_profile(&PathBuf::from(".harness"), "127.0.0.1:3000", 20)
-                .context("failed to build fallback demo profile")?
-        }
-    } else {
-        ProfileDocument::load_layers(&opts.profiles).context("failed to load specified profiles")?
-    };
-
-    if opts.demo {
-        let demo_overlay = ProfileDocument::from_toml_str(
-            r#"
-[plugins."provider.openai"]
-enabled = false
-
-[plugins."provider.demo"]
-enabled = true
-chunk_delay_ms = 20
-"#,
-        )?;
-        profile = profile.merge(&demo_overlay);
-    }
-
-    if let Some(addr) = &opts.bind {
-        let mut settings = toml::Table::new();
-        settings.insert("bind_addr".into(), toml::Value::String(addr.clone()));
-        let mut overlay = ProfileDocument::new();
-        overlay.insert(
-            WebConsolePlugin::plugin_id(),
-            PluginConfigEntry::with_settings(settings),
-        );
-        profile = profile.merge(&overlay);
-    }
-
-    Ok(profile)
-}
-
-async fn run_console(opts: ConsoleArgs) -> Result<()> {
-    let profile = load_profile(&opts)?;
-    let openai_enabled = profile
-        .plugins
-        .get(&PluginId::from_static("provider.openai"))
-        .is_some_and(|cfg| cfg.enabled);
-
-    let kernel = boot_kernel(profile)
-        .await
-        .context("failed to boot ai-harness kernel")?;
-
-    if let Some(bound) = kernel.root_scope().resolve::<BoundWebServer>() {
-        tracing::info!("Web console ready at http://{}", bound.local_addr);
-    }
-    if openai_enabled && std::env::var("DEEPSEEK_API_KEY").is_err() {
-        tracing::warn!(
-            "DEEPSEEK_API_KEY is not set; either export it, restart with `--demo`, \
-             or switch to `provider.demo` live in the Web Kernel Inspector"
-        );
-    }
-
-    tracing::info!("Press Ctrl-C to shut down gracefully");
-    tokio::signal::ctrl_c()
-        .await
-        .context("failed to listen for Ctrl-C")?;
-
-    tracing::info!("Shutting down kernel...");
-    kernel
-        .shutdown(ReloadMode::Drain(Duration::from_secs(5)))
-        .await;
-    Ok(())
 }
 
 fn tsec_config_from_args(opts: &TsecArgs, state_dir: PathBuf) -> TsecBenchConfig {
@@ -354,10 +256,7 @@ async fn main() -> Result<()> {
         .map_or_else(|| PathBuf::from(".harness/audit.jsonl"), PathBuf::from);
     init_builtin_audit(audit_path).context("failed to initialize built-in audit trail")?;
 
-    if let Some(command) = cli.command {
-        match command {
-            Command::Tsecbench(args) => return run_tsecbench(args).await,
-        }
+    match cli.command {
+        Command::Tsecbench(args) => run_tsecbench(args).await,
     }
-    run_console(cli.console).await
 }
