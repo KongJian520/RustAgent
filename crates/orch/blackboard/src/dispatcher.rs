@@ -352,18 +352,76 @@ fn apply_explore_outcome(
     Ok(record)
 }
 
+fn adjust_explore_concurrency(
+    current: usize,
+    config: &DispatcherConfig,
+    futile_rounds: &mut u32,
+    produced_fact: bool,
+    elapsed: Duration,
+) -> usize {
+    let ceiling = config.max_parallel_explores.max(1);
+    let mut next = current.clamp(1, ceiling);
+    if produced_fact {
+        *futile_rounds = 0;
+    } else {
+        *futile_rounds = futile_rounds.saturating_add(1);
+    }
+    let elapsed_ms = elapsed.as_millis();
+    let low_budget = config.time_budget_secs.is_some_and(|budget| {
+        elapsed_ms.saturating_mul(5) >= u128::from(budget).saturating_mul(4000)
+    });
+    if low_budget && next > 1 {
+        return 1;
+    }
+    let half_budget = config.time_budget_secs.is_some_and(|budget| {
+        elapsed_ms.saturating_mul(2) >= u128::from(budget).saturating_mul(1000)
+    });
+    let futile_ready = config.escalate_after_futile_rounds > 0
+        && *futile_rounds >= config.escalate_after_futile_rounds;
+    if next < ceiling && (futile_ready || half_budget) {
+        next += 1;
+        *futile_rounds = 0;
+    }
+    next
+}
+
 struct ExplorePool<'a, E: TaskExecutor + ?Sized> {
     executor: &'a E,
     config: &'a DispatcherConfig,
+    concurrency: usize,
     in_flight: FuturesUnordered<ExploreFuture<'a>>,
 }
 
 impl<'a, E: TaskExecutor + ?Sized> ExplorePool<'a, E> {
     fn new(executor: &'a E, config: &'a DispatcherConfig) -> Self {
+        let ceiling = config.max_parallel_explores.max(1);
+        let concurrency = config.initial_parallel_explores.clamp(1, ceiling);
         Self {
             executor,
             config,
+            concurrency,
             in_flight: FuturesUnordered::new(),
+        }
+    }
+
+    fn adapt(&mut self, produced_fact: bool, futile_rounds: &mut u32, elapsed: Duration) {
+        let previous = self.concurrency;
+        let next = adjust_explore_concurrency(
+            previous,
+            self.config,
+            futile_rounds,
+            produced_fact,
+            elapsed,
+        );
+        if next != previous {
+            tracing::info!(
+                from = previous,
+                to = next,
+                futile_rounds = *futile_rounds,
+                produced_fact,
+                "adjusted explore concurrency"
+            );
+            self.concurrency = next;
         }
     }
 
@@ -380,8 +438,7 @@ impl<'a, E: TaskExecutor + ?Sized> ExplorePool<'a, E> {
         tasks_done: usize,
         run_started: Instant,
     ) -> Result<(), OrchestrationError> {
-        let concurrency = self.config.max_parallel_explores.max(1);
-        while self.in_flight.len() < concurrency && *iterations < self.config.max_iterations {
+        while self.in_flight.len() < self.concurrency && *iterations < self.config.max_iterations {
             let Some((intent_id, prompt)) = claim_next_explore(board, self.config)? else {
                 break;
             };
@@ -531,6 +588,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         || (resuming
             && (board.facts.len() > 1 || !board.intents.is_empty() || !board.hints.is_empty()));
     let mut iterations = 0usize;
+    let mut futile_rounds = 0u32;
     let mut explores = ExplorePool::new(executor, config);
 
     let stop_reason = loop {
@@ -589,7 +647,10 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             }
             break StopReason::NoProgress;
         };
+        let facts_before = board.facts.len();
         let record = apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
+        let produced_fact = board.facts.len() > facts_before;
+        explores.adapt(produced_fact, &mut futile_rounds, run_started.elapsed());
         log_task_finished(config, board, &record, tasks.len() + 1, run_started);
         tasks.push(record);
     };
@@ -602,4 +663,60 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         stop_reason,
         elapsed_ms: u64::try_from(run_started.elapsed().as_millis()).unwrap_or(u64::MAX),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_explore_concurrency_escalates_on_futile_rounds_and_respects_budgets() {
+        let mut cfg = DispatcherConfig {
+            max_parallel_explores: 4,
+            initial_parallel_explores: 1,
+            escalate_after_futile_rounds: 2,
+            ..DispatcherConfig::default()
+        };
+        let mut futile = 0;
+        assert_eq!(
+            adjust_explore_concurrency(1, &cfg, &mut futile, false, Duration::ZERO),
+            1
+        );
+        assert_eq!(futile, 1);
+        assert_eq!(
+            adjust_explore_concurrency(1, &cfg, &mut futile, false, Duration::ZERO),
+            2,
+            "two consecutive non-fact completions should escalate by one"
+        );
+        assert_eq!(futile, 0);
+        futile = 3;
+        assert_eq!(
+            adjust_explore_concurrency(2, &cfg, &mut futile, true, Duration::ZERO),
+            2,
+            "a produced fact must not escalate and resets the futile counter"
+        );
+        assert_eq!(futile, 0);
+
+        cfg.time_budget_secs = Some(100);
+        let mut futile = 0;
+        assert_eq!(
+            adjust_explore_concurrency(1, &cfg, &mut futile, true, Duration::from_secs(50)),
+            2,
+            "half of the time budget should raise concurrency"
+        );
+        assert_eq!(
+            adjust_explore_concurrency(4, &cfg, &mut futile, false, Duration::from_secs(80)),
+            1,
+            "the last 20% of the time budget falls back to a single worker"
+        );
+
+        cfg.time_budget_secs = None;
+        cfg.escalate_after_futile_rounds = 0;
+        let mut futile = 99;
+        assert_eq!(
+            adjust_explore_concurrency(1, &cfg, &mut futile, false, Duration::ZERO),
+            1,
+            "threshold zero disables futile-round escalation"
+        );
+    }
 }

@@ -57,8 +57,12 @@ pub struct TsecBenchConfig {
     pub overall_time_budget_secs: Option<u64>,
     /// Optional cap for one dispatched worker task (e.g. one bootstrap attempt).
     pub task_time_budget_secs: Option<u64>,
-    /// Maximum number of intents explored concurrently per batch.
+    /// Maximum number of intents explored concurrently (adaptive ceiling).
     pub max_parallel_explores: usize,
+    /// Starting explore concurrency (default 1; simple tasks stay single-worker).
+    pub initial_parallel_explores: usize,
+    /// Consecutive non-fact explore completions before raising explore concurrency.
+    pub escalate_after_futile_rounds: u32,
     /// Maximum number of challenges processed concurrently (`TSecBench` allows 3 active containers).
     pub max_concurrent_challenges: usize,
     /// Root directory beneath which each challenge gets its own workspace (`<root>/<code>`).
@@ -87,6 +91,8 @@ impl Default for TsecBenchConfig {
             overall_time_budget_secs: None,
             task_time_budget_secs: None,
             max_parallel_explores: 1,
+            initial_parallel_explores: 1,
+            escalate_after_futile_rounds: 2,
             max_concurrent_challenges: 3,
             challenge_workspace_root: PathBuf::from("/workspace"),
             bootstrap_provider: None,
@@ -527,6 +533,8 @@ impl TsecBenchDriver {
             time_budget_secs: self.config.challenge_time_budget_secs,
             task_time_budget_secs: self.config.task_time_budget_secs,
             max_parallel_explores: self.config.max_parallel_explores,
+            initial_parallel_explores: self.config.initial_parallel_explores,
+            escalate_after_futile_rounds: self.config.escalate_after_futile_rounds,
             bootstrap_provider: self.config.bootstrap_provider.clone(),
             reason_provider: self.config.reason_provider.clone(),
             explore_provider: self.config.explore_provider.clone(),

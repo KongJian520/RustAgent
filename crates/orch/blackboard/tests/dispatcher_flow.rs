@@ -55,6 +55,8 @@ fn config() -> DispatcherConfig {
         time_budget_secs: None,
         task_time_budget_secs: None,
         max_parallel_explores: 1,
+        initial_parallel_explores: 1,
+        escalate_after_futile_rounds: 2,
         bootstrap_provider: None,
         reason_provider: None,
         explore_provider: None,
@@ -305,6 +307,7 @@ async fn explores_multiple_open_intents_in_one_parallel_batch() {
     let mut cfg = config();
     cfg.bootstrap_enabled = false;
     cfg.max_parallel_explores = 2;
+    cfg.initial_parallel_explores = 2;
     let executor = ScriptedExecutor::new(vec![
         (
             TaskKind::Explore,
@@ -455,6 +458,7 @@ async fn streaming_explore_records_fast_results_and_refills_slots_before_slow_wo
     let mut cfg = config();
     cfg.bootstrap_enabled = false;
     cfg.max_parallel_explores = 2;
+    cfg.initial_parallel_explores = 2;
     cfg.status_file = Some(status_path.clone());
 
     let task_executor = Arc::clone(&executor);

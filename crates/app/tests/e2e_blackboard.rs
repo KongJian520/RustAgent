@@ -341,6 +341,8 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         time_budget_secs: Some(60),
         task_time_budget_secs: None,
         max_parallel_explores: 1,
+        initial_parallel_explores: 1,
+        escalate_after_futile_rounds: 2,
         bootstrap_provider: None,
         reason_provider: None,
         explore_provider: None,

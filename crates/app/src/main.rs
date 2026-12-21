@@ -66,9 +66,15 @@ struct TsecArgs {
     /// Per-task wall-clock limit in seconds (cancels a stuck worker)
     #[arg(long, value_name = "SEC")]
     task_time_budget: Option<u64>,
-    /// Explore up to N open intents concurrently (default 1)
+    /// Explore up to N open intents concurrently (adaptive ceiling, default 1)
     #[arg(long, value_name = "N")]
     parallel_explores: Option<usize>,
+    /// Starting explore concurrency (default 1; escalates on futile completions)
+    #[arg(long, value_name = "N")]
+    initial_parallel_explores: Option<usize>,
+    /// Consecutive non-fact explore completions before raising concurrency by one (0 disables)
+    #[arg(long, value_name = "N")]
+    escalate_after_futile_rounds: Option<u32>,
     /// Process up to N challenges concurrently (default 3; platform allows 3 active containers)
     #[arg(long, value_name = "N")]
     concurrent_challenges: Option<usize>,
@@ -234,6 +240,8 @@ async fn run_tsecbench(opts: TsecArgs) -> Result<()> {
         challenge_time_budget_secs: opts.challenge_time_budget,
         task_time_budget_secs: opts.task_time_budget,
         max_parallel_explores: opts.parallel_explores.unwrap_or(1),
+        initial_parallel_explores: opts.initial_parallel_explores.unwrap_or(1),
+        escalate_after_futile_rounds: opts.escalate_after_futile_rounds.unwrap_or(2),
         max_concurrent_challenges: opts.concurrent_challenges.unwrap_or(3),
         challenge_workspace_root: opts
             .workspace_root

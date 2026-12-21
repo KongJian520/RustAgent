@@ -53,8 +53,13 @@ pub struct DispatcherConfig {
     pub time_budget_secs: Option<u64>,
     /// Optional cap for a single dispatched task (bounded by the remaining run budget).
     pub task_time_budget_secs: Option<u64>,
-    /// Maximum number of open intents explored concurrently in one batch (default 1).
+    /// Maximum number of open intents explored concurrently (adaptive ceiling, default 1).
     pub max_parallel_explores: usize,
+    /// Starting explore concurrency (default 1; simple tasks stay single-worker).
+    pub initial_parallel_explores: usize,
+    /// Consecutive non-fact explore completions before raising concurrency by one.
+    /// Zero disables futile-round escalation.
+    pub escalate_after_futile_rounds: u32,
     /// Optional named model-provider slot for bootstrap tasks (default provider if unset).
     pub bootstrap_provider: Option<String>,
     /// Optional named model-provider slot for reason tasks.
@@ -82,6 +87,8 @@ impl Default for DispatcherConfig {
             time_budget_secs: None,
             task_time_budget_secs: None,
             max_parallel_explores: 1,
+            initial_parallel_explores: 1,
+            escalate_after_futile_rounds: 2,
             bootstrap_provider: None,
             reason_provider: None,
             explore_provider: None,
