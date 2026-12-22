@@ -1,5 +1,9 @@
 //! Security-domain CLI tool definitions, registered lazily into the shared local catalog.
+//!
+//! Only tools whose underlying binary is present on `PATH` are registered at mount time,
+//! preventing the model from discovering or invoking wrappers for uninstalled utilities.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
@@ -9,7 +13,7 @@ use harness_tools_local::{CliTool, CliToolDef, LocalToolRegistry, ToolSettings};
 /// Canonical plugin identifier for the security CLI tool set.
 pub const PLUGIN_ID: &str = "tools.security-cli";
 
-/// Plugin registering the preinstalled security CLI wrappers into tools.local's lazy catalog.
+/// Plugin registering the preinstalled security CLI wrappers into `tools.local`'s lazy catalog.
 #[derive(Debug, Default)]
 pub struct SecurityCliToolsPlugin;
 
@@ -19,6 +23,48 @@ impl SecurityCliToolsPlugin {
     pub fn plugin_id() -> PluginId {
         PluginId::from_static(PLUGIN_ID)
     }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn binary_in_path(binary: &str) -> bool {
+    let candidate = Path::new(binary);
+    if candidate.components().count() > 1 {
+        return is_executable_file(candidate);
+    }
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let direct = dir.join(binary);
+        if is_executable_file(&direct) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            let with_exe = dir.join(format!("{binary}.exe"));
+            if is_executable_file(&with_exe) {
+                return true;
+            }
+        }
+        false
+    })
 }
 
 impl Plugin for SecurityCliToolsPlugin {
@@ -45,6 +91,9 @@ impl Plugin for SecurityCliToolsPlugin {
                         service: "ToolSettings (is tools.local enabled?)".into(),
                     })?;
             for def in cli_defs() {
+                if !binary_in_path(def.binary) {
+                    continue;
+                }
                 registry
                     .register_lazy(Arc::new(CliTool::new(def, Arc::clone(&settings))))
                     .map_err(|err| KernelError::mount_failed(Self::plugin_id(), err))?;
@@ -75,24 +124,24 @@ fn cli_defs() -> Vec<CliToolDef> {
         CliToolDef {
             name: "ffuf_fuzz",
             binary: "ffuf",
-            description: "ffuf fast web fuzzer. Put FUZZ in URL/headers/body, use -w wordlist; -mc match status codes, -fs filter size, -t threads, -H header. Wordlists: /usr/share/dirb/wordlists/common.txt (and SecLists if present).",
-            example: "[\"-u\", \"http://TARGET/FUZZ\", \"-w\", \"/usr/share/dirb/wordlists/common.txt\", \"-mc\", \"200,301,302,403\"]",
+            description: "ffuf fast web fuzzer. Put FUZZ in URL/headers/body, use -w wordlist; -mc match status codes, -fs filter size, -t threads, -H header. Prefer /usr/share/seclists/Discovery/Web-Content/common.txt (fallback: /usr/share/dirb/wordlists/common.txt).",
+            example: "[\"-u\", \"http://TARGET/FUZZ\", \"-w\", \"/usr/share/seclists/Discovery/Web-Content/common.txt\", \"-mc\", \"200,301,302,403\"]",
             mutability: ToolMutability::Network,
             default_timeout_secs: 240,
         },
         CliToolDef {
             name: "gobuster_scan",
             binary: "gobuster",
-            description: "gobuster directory/DNS/vhost brute-forcer. Modes: dir, dns, vhost, fuzz. Flags: -u URL, -w WORDLIST (see /usr/share/dirb/wordlists), -t threads, -x php,html, -k (ignore TLS errors).",
-            example: "[\"dir\", \"-u\", \"http://TARGET/\", \"-w\", \"/usr/share/dirb/wordlists/common.txt\", \"-t\", \"30\", \"-x\", \"php,html\", \"-k\"]",
+            description: "gobuster directory/DNS/vhost brute-forcer. Modes: dir, dns, vhost, fuzz. Flags: -u URL, -w WORDLIST (see /usr/share/seclists/Discovery/Web-Content or /usr/share/dirb/wordlists), -t threads, -x php,html, -k (ignore TLS errors).",
+            example: "[\"dir\", \"-u\", \"http://TARGET/\", \"-w\", \"/usr/share/seclists/Discovery/Web-Content/common.txt\", \"-t\", \"30\", \"-x\", \"php,html\", \"-k\"]",
             mutability: ToolMutability::Network,
             default_timeout_secs: 240,
         },
         CliToolDef {
             name: "dirb_scan",
             binary: "dirb",
-            description: "dirb web content scanner with built-in wordlists under /usr/share/dirb/wordlists. Usage: dirb URL [wordlist] [options]; -S silent, -N no-case, -r no-recursion, -X extensions.",
-            example: "[\"http://TARGET/\", \"/usr/share/dirb/wordlists/common.txt\", \"-S\"]",
+            description: "dirb web content scanner with wordlists under /usr/share/seclists/Discovery/Web-Content or /usr/share/dirb/wordlists. Usage: dirb URL [wordlist] [options]; -S silent, -N no-case, -r no-recursion, -X extensions.",
+            example: "[\"http://TARGET/\", \"/usr/share/seclists/Discovery/Web-Content/common.txt\", \"-S\"]",
             mutability: ToolMutability::Network,
             default_timeout_secs: 240,
         },
@@ -107,8 +156,8 @@ fn cli_defs() -> Vec<CliToolDef> {
         CliToolDef {
             name: "hydra_attack",
             binary: "hydra",
-            description: "hydra network login brute-forcer. Usage: hydra [options] TARGET service; -l USER -P WORDLIST; supports http-post-form (\"path:user=^USER^&pass=^PASS^:F=error\"), http-get-form, ssh, ftp, telnet. Only use on authorized targets.",
-            example: "[\"-l\", \"admin\", \"-P\", \"/usr/share/dirb/wordlists/common.txt\", \"TARGET\", \"http-post-form\", \"/login:user=^USER^&pass=^PASS^:F=invalid\"]",
+            description: "hydra network login brute-forcer. Usage: hydra [options] TARGET service; -l USER -P WORDLIST (see /usr/share/seclists/Passwords/Common-Credentials); supports http-post-form (\"path:user=^USER^&pass=^PASS^:F=error\"), http-get-form, ssh, ftp, telnet. Only use on authorized targets.",
+            example: "[\"-l\", \"admin\", \"-P\", \"/usr/share/seclists/Passwords/Common-Credentials/10k-most-common.txt\", \"TARGET\", \"http-post-form\", \"/login:user=^USER^&pass=^PASS^:F=invalid\"]",
             mutability: ToolMutability::Network,
             default_timeout_secs: 240,
         },
@@ -123,11 +172,27 @@ fn cli_defs() -> Vec<CliToolDef> {
         CliToolDef {
             name: "gdb_batch",
             binary: "gdb",
-            description: "GNU gdb debugger in batch mode (non-interactive). Pass commands with -ex, e.g. -ex run -ex bt. Combine with objdump/readelf/pwntools for pwn challenges.",
+            description: "GNU gdb debugger in batch mode (non-interactive). Pass commands with -ex, e.g. -ex run -ex bt. For interactive debugging prefer session_start.",
             example: "[\"-q\", \"-batch\", \"-ex\", \"run\", \"-ex\", \"bt\", \"./chall\"]",
             mutability: ToolMutability::ExecutesProcess,
             default_timeout_secs: 120,
         },
     ];
     defs.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_in_path_rejects_nonexistent_command() {
+        assert!(!binary_in_path("definitely_nonexistent_binary_xyz_987654"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn binary_in_path_finds_standard_unix_shell() {
+        assert!(binary_in_path("sh"));
+    }
 }
