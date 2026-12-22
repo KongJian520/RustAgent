@@ -12,4 +12,4 @@ pub use client::{
 pub use driver::{
     ChallengeOutcome, DriverError, TsecBenchConfig, TsecBenchDriver, TsecBenchSummary, save_summary,
 };
-pub use tool::{SUBMIT_FLAG_TOOL, SubmitFlagTool};
+pub use tool::{ChallengeFlagGuard, FlagProgressRegistry, SUBMIT_FLAG_TOOL, SubmitFlagTool};

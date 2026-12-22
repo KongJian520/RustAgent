@@ -8,8 +8,8 @@ use tokio::sync::Notify;
 
 use harness_kernel::BoxFuture;
 use harness_orch_blackboard::{
-    Board, DispatcherConfig, IntentStatus, StopReason, TaskExecutor, TaskKind, TaskRequest,
-    load_board, run, save_board,
+    Board, CompletionGuard, CompletionVerdict, DispatcherConfig, IntentStatus, StopReason,
+    TaskExecutor, TaskKind, TaskRequest, load_board, run, save_board,
 };
 use harness_protocol::ProtocolError;
 
@@ -69,6 +69,7 @@ fn config() -> DispatcherConfig {
         worker_name: "test-worker".into(),
         status_file: None,
         workspace_root: None,
+        completion_guard: None,
     }
 }
 
@@ -616,4 +617,75 @@ async fn streaming_explore_still_refills_after_abandon_while_other_explore_is_in
             .map(|(last, _)| last.clone()),
         Some("reason".to_owned())
     );
+}
+
+#[derive(Debug)]
+struct QuotaGuard {
+    hits: std::sync::atomic::AtomicUsize,
+    external_facts: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl CompletionGuard for QuotaGuard {
+    fn drain_external_facts(&self) -> Vec<(String, Vec<String>)> {
+        std::mem::take(&mut *self.external_facts.lock().expect("facts"))
+    }
+
+    fn short_circuit_completion(&self) -> Option<String> {
+        (self.hits.load(std::sync::atomic::Ordering::SeqCst) >= 2)
+            .then(|| "all 2/2 external goals verified".to_owned())
+    }
+
+    fn validate_completion(&self, _board: &Board) -> CompletionVerdict {
+        let count = self.hits.load(std::sync::atomic::Ordering::SeqCst);
+        if count < 2 {
+            CompletionVerdict::Reject(format!("only {count}/2 goals verified so far"))
+        } else {
+            CompletionVerdict::Allow
+        }
+    }
+}
+
+#[tokio::test]
+async fn completion_guard_rejects_premature_complete_and_short_circuits_when_quota_met() {
+    let guard = Arc::new(QuotaGuard {
+        hits: std::sync::atomic::AtomicUsize::new(1),
+        external_facts: Mutex::new(vec![(
+            "Verified goal 1/2".to_owned(),
+            vec!["submit_flag".to_owned()],
+        )]),
+    });
+    let mut board = Board::new("proj-guard", "origin", "reach 2 goals");
+    let cfg = DispatcherConfig {
+        bootstrap_enabled: false,
+        completion_guard: Some(Arc::clone(&guard) as Arc<dyn CompletionGuard>),
+        ..config()
+    };
+    let executor = ScriptedExecutor::new(vec![
+        (
+            TaskKind::Reason,
+            r#"{"complete":{"from":["f1"],"description":"premature claim"}}"#,
+        ),
+        (
+            TaskKind::Reason,
+            r#"{"intents":[{"from":["f2"],"description":"find second goal"}]}"#,
+        ),
+    ]);
+
+    // Step 1: Reason tries to complete prematurely -> rejected and hint added.
+    // Step 2: Reason opens an intent, then we simulate external quota completion before Explore.
+    let mut partial_cfg = cfg.clone();
+    partial_cfg.max_iterations = 2;
+    let report = run(&executor, &partial_cfg, &mut board).await.expect("run");
+    assert_eq!(report.stop_reason, StopReason::MaxIterations);
+    assert!(board.completion.is_none());
+    assert!(board.facts.iter().any(|f| f.description == "Verified goal 1/2"));
+    assert!(board.hints.iter().any(|h| h.content.contains("1/2")));
+
+    // Now external state reaches 2/2 -> next run short-circuits immediately without calling executor.
+    guard.hits.store(2, std::sync::atomic::Ordering::SeqCst);
+    let empty_exec = ScriptedExecutor::new(Vec::new());
+    let final_report = run(&empty_exec, &cfg, &mut board).await.expect("short-circuit");
+    assert_eq!(final_report.stop_reason, StopReason::Completed);
+    assert!(final_report.tasks.is_empty());
+    assert!(board.completion.is_some());
 }

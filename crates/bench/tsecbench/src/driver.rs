@@ -18,7 +18,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{Challenge, CloseResult, StartResult, TSecBenchClient, TSecError};
-use crate::tool::{SUBMIT_FLAG_TOOL, SubmitFlagTool};
+use crate::tool::{FlagProgressRegistry, SUBMIT_FLAG_TOOL, SubmitFlagTool};
 
 /// Errors from the `TSecBench` driver.
 #[derive(Debug, Error)]
@@ -175,6 +175,18 @@ pub struct TsecBenchDriver {
     orchestrator: Arc<dyn Orchestrator>,
     registry: Option<Arc<dyn ToolRegistry>>,
     config: TsecBenchConfig,
+    progress: FlagProgressRegistry,
+}
+
+struct ProgressGuardCleanup<'a> {
+    registry: &'a FlagProgressRegistry,
+    unique_code: String,
+}
+
+impl Drop for ProgressGuardCleanup<'_> {
+    fn drop(&mut self) {
+        self.registry.unregister(&self.unique_code);
+    }
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -277,6 +289,7 @@ impl TsecBenchDriver {
             orchestrator,
             registry,
             config,
+            progress: FlagProgressRegistry::default(),
         }
     }
 
@@ -376,9 +389,10 @@ impl TsecBenchDriver {
         let submission_tool_registered = if let Some(registry) = &self.registry {
             registry.unregister(SUBMIT_FLAG_TOOL);
             registry
-                .register(Arc::new(SubmitFlagTool::for_any_challenge(
-                    self.client.clone(),
-                )))
+                .register(Arc::new(
+                    SubmitFlagTool::for_any_challenge(self.client.clone())
+                        .with_progress(self.progress.clone()),
+                ))
                 .map_err(|err| DriverError::Orchestration(OrchestrationError::Protocol(err)))?;
             true
         } else {
@@ -657,6 +671,18 @@ impl TsecBenchDriver {
         let board_path = self.config.state_dir.join(format!("{stem}.board.json"));
         let mut board = self.prepare_board(project_id, origin, goal, &board_path);
 
+        let (completion_guard, _progress_cleanup) = if self.registry.is_some() {
+            let guard = self.progress.register(code, challenge.flag_count);
+            (
+                Some(guard as Arc<dyn harness_orch_blackboard::CompletionGuard>),
+                Some(ProgressGuardCleanup {
+                    registry: &self.progress,
+                    unique_code: code.clone(),
+                }),
+            )
+        } else {
+            (None, None)
+        };
         let dispatcher_config = DispatcherConfig {
             bootstrap_enabled: self.config.bootstrap_enabled,
             max_iterations: self.config.max_iterations,
@@ -680,6 +706,7 @@ impl TsecBenchDriver {
             worker_name: self.config.worker_name.clone(),
             status_file: Some(self.config.state_dir.join(format!("status-{stem}.json"))),
             workspace_root: Some(challenge_workspace),
+            completion_guard,
         };
         let report = {
             let future = self.orchestrator.run(&mut board, &dispatcher_config);

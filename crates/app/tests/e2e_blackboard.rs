@@ -356,6 +356,7 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         worker_name: "e2e-worker".into(),
         status_file: None,
         workspace_root: None,
+        completion_guard: None,
     };
 
     let report = run(&executor, &cfg, &mut board).await.expect("dispatch");

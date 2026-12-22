@@ -1,6 +1,7 @@
 //! Orchestration service contracts shared by the blackboard orchestrator plugin and drivers.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use harness_kernel::BoxFuture;
@@ -35,6 +36,37 @@ pub struct TaskRequest {
     pub conclude_timeout: Option<Duration>,
     /// Optional named model-provider slot to use for this task (e.g. `flash` or `pro`).
     pub provider: Option<String>,
+}
+
+/// Decision returned by a [`CompletionGuard`] when validating a worker's completion claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompletionVerdict {
+    /// Accept the worker's completion claim.
+    Allow,
+    /// Reject the claim and inject the reason onto the board as a system hint.
+    Reject(String),
+}
+
+/// External progress and completion policy hook injected into the blackboard dispatcher.
+///
+/// Keeps domain-specific success rules (such as benchmark flag quotas) outside the generic
+/// blackboard orchestrator.
+pub trait CompletionGuard: Send + Sync + std::fmt::Debug + 'static {
+    /// Drains newly verified external facts `(description, evidence)` to append to the board.
+    fn drain_external_facts(&self) -> Vec<(String, Vec<String>)> {
+        Vec::new()
+    }
+
+    /// Returns `Some(summary)` when external state already proves the goal is satisfied and
+    /// the dispatcher should short-circuit to [`StopReason::Completed`].
+    fn short_circuit_completion(&self) -> Option<String> {
+        None
+    }
+
+    /// Validates a worker-declared completion claim before accepting it.
+    fn validate_completion(&self, _board: &Board) -> CompletionVerdict {
+        CompletionVerdict::Allow
+    }
 }
 
 /// Executes one worker task and returns its final textual answer (expected to be JSON).
@@ -87,6 +119,8 @@ pub struct DispatcherConfig {
     /// scope providing this [`WorkspaceView`](crate::WorkspaceView) locally so concurrent
     /// challenge projects do not share one working directory.
     pub workspace_root: Option<PathBuf>,
+    /// Optional domain-specific completion guard and external progress feed.
+    pub completion_guard: Option<Arc<dyn CompletionGuard>>,
 }
 
 impl Default for DispatcherConfig {
@@ -111,6 +145,7 @@ impl Default for DispatcherConfig {
             worker_name: "blackboard-worker".into(),
             status_file: None,
             workspace_root: None,
+            completion_guard: None,
         }
     }
 }

@@ -10,15 +10,15 @@ use std::time::{Duration, Instant};
 use harness_protocol::{ProtocolError, now_unix_ms};
 
 use crate::parse::{
-    BootstrapOutcome, ExploreOutcome, ReasonOutcome, RetractDraft, parse_bootstrap, parse_explore,
-    parse_reason,
+    BootstrapOutcome, CompletionDraft, ExploreOutcome, ReasonOutcome, RetractDraft,
+    parse_bootstrap, parse_explore, parse_reason,
 };
 use crate::pool::ExplorePool;
 use crate::prompts;
 use crate::status::{DispatchChoice, announce_dispatch, announce_stop, log_task_finished};
 use crate::{
-    Board, DispatcherConfig, OrchestrationError, RunReport, StopReason, TaskExecutor, TaskKind,
-    TaskRecord, TaskRequest,
+    Board, CompletionVerdict, DispatcherConfig, OrchestrationError, RunReport, StopReason,
+    TaskExecutor, TaskKind, TaskRecord, TaskRequest,
 };
 
 fn task_timeout_secs(config: &DispatcherConfig, kind: TaskKind) -> Option<u64> {
@@ -135,6 +135,54 @@ fn apply_retracts(
     (retired, rejected)
 }
 
+fn sync_completion_guard(
+    config: &DispatcherConfig,
+    board: &mut Board,
+) -> Result<bool, OrchestrationError> {
+    let Some(guard) = &config.completion_guard else {
+        return Ok(board.completion.is_some());
+    };
+    for (description, evidence) in guard.drain_external_facts() {
+        if let Err(err) = board.add_fact(description, evidence, vec!["f1".into()], "system") {
+            tracing::warn!(error = %err, "ignored invalid external fact from completion guard");
+        }
+    }
+    if board.completion.is_none()
+        && let Some(summary) = guard.short_circuit_completion()
+    {
+        board
+            .complete(vec!["f1".into()], summary, "system")
+            .map_err(OrchestrationError::Board)?;
+        return Ok(true);
+    }
+    Ok(board.completion.is_some())
+}
+
+fn try_complete(
+    config: &DispatcherConfig,
+    board: &mut Board,
+    completion: CompletionDraft,
+    record: &mut TaskRecord,
+) -> Result<bool, OrchestrationError> {
+    if sync_completion_guard(config, board)? {
+        record.ok = true;
+        return Ok(false);
+    }
+    if let Some(guard) = &config.completion_guard
+        && let CompletionVerdict::Reject(reason) = guard.validate_completion(board)
+    {
+        let _ = board.add_hint(&reason, "system");
+        record.error = Some(format!("completion rejected: {reason}"));
+        record.ok = true;
+        return Ok(true);
+    }
+    board
+        .complete(completion.from, completion.description, &config.worker_name)
+        .map_err(OrchestrationError::Board)?;
+    record.ok = true;
+    Ok(false)
+}
+
 async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
     executor: &E,
     config: &DispatcherConfig,
@@ -160,10 +208,7 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
             record.raw_output = Some(raw.clone());
             match parse_bootstrap(&raw) {
                 Ok(BootstrapOutcome::Complete(completion)) => {
-                    board
-                        .complete(completion.from, completion.description, &config.worker_name)
-                        .map_err(OrchestrationError::Board)?;
-                    record.ok = true;
+                    let _ = try_complete(config, board, completion, &mut record)?;
                 }
                 Ok(BootstrapOutcome::Fact(fact)) => {
                     board
@@ -234,10 +279,8 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
             record.raw_output = Some(raw.clone());
             match parse_reason(&raw) {
                 Ok(ReasonOutcome::Complete(completion)) => {
-                    board
-                        .complete(completion.from, completion.description, &config.worker_name)
-                        .map_err(OrchestrationError::Board)?;
-                    record.ok = true;
+                    let rejected = try_complete(config, board, completion, &mut record)?;
+                    re_reason = rejected && board.next_open_intent().is_none();
                 }
                 Ok(ReasonOutcome::Intents { retract, intents }) => {
                     let (_, mut rejected) = apply_retracts(board, &retract, None);
@@ -369,7 +412,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
     let mut explores = ExplorePool::new(executor, config);
 
     let stop_reason = loop {
-        if board.completion.is_some() {
+        if sync_completion_guard(config, board)? {
             break StopReason::Completed;
         }
         let budget_exhausted = config
@@ -399,6 +442,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                     run_started,
                 );
                 let record = execute_bootstrap(executor, config, board, run_started).await?;
+                let _ = sync_completion_guard(config, board)?;
                 log_task_finished(config, board, &record, tasks.len() + 1, run_started);
                 tasks.push(record);
                 continue;
@@ -443,6 +487,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         };
         let facts_before = board.facts.len();
         let record = apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
+        let _ = sync_completion_guard(config, board)?;
         let produced_fact = board.facts.len() > facts_before;
         if produced_fact {
             fact_since_reason = true;
