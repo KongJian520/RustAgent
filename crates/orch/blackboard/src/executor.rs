@@ -110,6 +110,21 @@ impl RunnerTaskExecutor {
         Ok(())
     }
 
+    fn block_reason_tools(scope: &Scope) -> Result<(), ProtocolError> {
+        let deny_tools = fn_interceptor::<BeforeToolHook, _>(|_invocation| {
+            Box::pin(async {
+                Ok(InterceptOutcome::ShortCircuit(ToolOutput::denied(
+                    "Tool use is disabled during REASON. Read the board snapshot and \
+                     return the required JSON object directly.",
+                )))
+            })
+        });
+        scope
+            .intercept::<BeforeToolHook>(Priority::HIGH, Arc::new(deny_tools))
+            .map(|_| ())
+            .map_err(ProtocolError::from)
+    }
+
     /// Runs a short same-session turn with tools blocked to force a JSON conclusion.
     async fn finish_same_session(
         &self,
@@ -199,22 +214,12 @@ impl TaskExecutor for RunnerTaskExecutor {
                 worker_scope.dispose().await;
                 return Err(err);
             }
-            if request.kind == TaskKind::Reason {
-                let deny_tools = fn_interceptor::<BeforeToolHook, _>(|_invocation| {
-                    Box::pin(async {
-                        Ok(InterceptOutcome::ShortCircuit(ToolOutput::denied(
-                            "Tool use is disabled during REASON. Read the board snapshot and \
-                             return the required JSON object directly.",
-                        )))
-                    })
-                });
-                if let Err(err) =
-                    worker_scope.intercept::<BeforeToolHook>(Priority::HIGH, Arc::new(deny_tools))
-                {
-                    worker_scope.cancel_token().cancel();
-                    worker_scope.dispose().await;
-                    return Err(ProtocolError::from(err));
-                }
+            if request.kind == TaskKind::Reason
+                && let Err(err) = Self::block_reason_tools(&worker_scope)
+            {
+                worker_scope.cancel_token().cancel();
+                worker_scope.dispose().await;
+                return Err(err);
             }
             let context = AgentContext {
                 session_id: SessionId::new(),
@@ -222,15 +227,10 @@ impl TaskExecutor for RunnerTaskExecutor {
                 role: self.role.clone(),
                 scope: worker_scope.clone(),
             };
-            let mut metadata = BTreeMap::new();
-            metadata.insert(
-                "task_kind".into(),
-                serde_json::Value::String(request.kind.to_string()),
-            );
-            metadata.insert(
-                "project_id".into(),
-                serde_json::Value::String(request.project_id),
-            );
+            let metadata: BTreeMap<String, serde_json::Value> = BTreeMap::from([
+                ("task_kind".to_owned(), request.kind.to_string().into()),
+                ("project_id".to_owned(), request.project_id.into()),
+            ]);
             let turn = TurnInput {
                 turn_id: TurnId::new(),
                 prompt: request.prompt,

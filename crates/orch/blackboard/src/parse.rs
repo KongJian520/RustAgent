@@ -397,7 +397,7 @@ mod tests {
                 .expect("reason");
         match reason {
             ReasonOutcome::Intents { retract, intents } => {
-                assert!(retract.is_empty());
+                assert_eq!(retract.len(), 0);
                 assert_eq!(intents.len(), 1);
             }
             other => panic!("unexpected: {other:?}"),
@@ -429,8 +429,8 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         }
 
-        let retract_only =
-            parse_reason(r#"{"retract": [{"id": "f3", "reason": "stale"}]}"#).expect("retract only");
+        let retract_only = parse_reason(r#"{"retract": [{"id": "f3", "reason": "stale"}]}"#)
+            .expect("retract only");
         assert!(matches!(retract_only, ReasonOutcome::Retract(items) if items.len() == 1));
 
         let explore = parse_explore(
@@ -443,7 +443,9 @@ mod tests {
                 assert_eq!(retract.len(), 1);
                 assert_eq!(retract[0].id, "f2");
             }
-            other => panic!("unexpected: {other:?}"),
+            ExploreOutcome::Fact { .. } => {
+                panic!("unexpected: parsed a Fact from an abandon input")
+            }
         }
     }
 }

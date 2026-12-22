@@ -18,7 +18,10 @@ pub enum FactStatus {
     Retired,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires fn(&T) -> bool"
+)]
 fn is_active_fact(status: &FactStatus) -> bool {
     *status == FactStatus::Active
 }
@@ -590,20 +593,42 @@ mod tests {
     fn retire_fact_marks_fact_retired_and_protects_origin() {
         let mut board = Board::new("p1", "origin", "goal");
         let f2 = board
-            .add_fact("suspected sqli on /login", vec!["curl".into()], vec!["f1".into()], "w")
+            .add_fact(
+                "suspected sqli on /login",
+                vec!["curl".into()],
+                vec!["f1".into()],
+                "w",
+            )
             .expect("f2");
         let f3 = board
-            .add_fact("login uses parameterized queries", vec!["src".into()], vec!["f1".into()], "w")
+            .add_fact(
+                "login uses parameterized queries",
+                vec!["src".into()],
+                vec!["f1".into()],
+                "w",
+            )
             .expect("f3");
         let rev_before = board.revision;
 
-        assert!(board.retire_fact("f1", "cannot retire origin", None).is_err());
+        assert!(
+            board
+                .retire_fact("f1", "cannot retire origin", None)
+                .is_err()
+        );
         assert!(board.retire_fact("f99", "missing", None).is_err());
         assert!(board.retire_fact(&f2.id, "   ", None).is_err());
-        assert!(board.retire_fact(&f2.id, "bad sup", Some("f99".into())).is_err());
+        assert!(
+            board
+                .retire_fact(&f2.id, "bad sup", Some("f99".into()))
+                .is_err()
+        );
 
         let changed = board
-            .retire_fact(&f2.id, "disproven by source inspection", Some(f3.id.clone()))
+            .retire_fact(
+                &f2.id,
+                "disproven by source inspection",
+                Some(f3.id.clone()),
+            )
             .expect("retire");
         assert!(changed);
         assert!(board.revision > rev_before);

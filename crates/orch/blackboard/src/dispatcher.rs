@@ -700,6 +700,13 @@ fn log_task_finished(
     );
 }
 
+fn has_claimed_intent(board: &Board) -> bool {
+    board
+        .intents
+        .iter()
+        .any(|intent| intent.status == crate::IntentStatus::Claimed)
+}
+
 /// Runs the blackboard loop against `executor` until completion, stall, or a limit is hit.
 ///
 /// # Errors
@@ -713,23 +720,15 @@ pub async fn run<E: TaskExecutor + ?Sized>(
 ) -> Result<RunReport, OrchestrationError> {
     let run_started = Instant::now();
     let mut tasks: Vec<TaskRecord> = Vec::new();
-    // A resumed board (revision > 1) with an open intent should continue exploring it
-    // instead of spending a fresh reason turn; if no open intent exists, reason re-evaluates.
     let resuming = board.revision > 1;
-    let mut last_reason_revision: Option<u64> = if resuming && board.next_open_intent().is_some() {
-        Some(board.revision)
-    } else {
-        None
-    };
+    let mut last_reason_revision: Option<u64> =
+        (resuming && board.next_open_intent().is_some()).then_some(board.revision);
     let mut bootstrap_attempted = !config.bootstrap_enabled
         || (resuming
             && (board.facts.len() > 1 || !board.intents.is_empty() || !board.hints.is_empty()));
     let mut iterations = 0usize;
     let mut futile_rounds = 0u32;
     let mut consecutive_futile_explores = 0u32;
-    // Set only when an explore actually produces a new Fact (not when an intent is merely
-    // claimed, because claim_intent also bumps board.revision). While true, stop refilling
-    // the explore pool and let in-flight explores drain so Reason can use the fresh fact.
     let mut fact_since_reason = false;
     let mut explores = ExplorePool::new(executor, config);
 
@@ -752,10 +751,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             if !released.is_empty() {
                 tracing::warn!(?released, "reclaimed expired intent leases");
             }
-            let any_claimed = board
-                .intents
-                .iter()
-                .any(|intent| intent.status == crate::IntentStatus::Claimed);
+            let any_claimed = has_claimed_intent(board);
             if !bootstrap_attempted && board.intents.is_empty() {
                 iterations += 1;
                 bootstrap_attempted = true;
@@ -789,11 +785,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         // Only an actual new Fact pauses refilling. Intent claims bump board.revision too,
         // so board.revision alone would degrade the streaming pool into a barrier on every
         // abandon/error outcome.
-        let stale_claims = explores.is_empty()
-            && board
-                .intents
-                .iter()
-                .any(|intent| intent.status == crate::IntentStatus::Claimed);
+        let stale_claims = explores.is_empty() && has_claimed_intent(board);
         if !budget_exhausted && !iterations_exhausted && (!fact_since_reason || stale_claims) {
             explores.fill(board, &mut iterations, tasks.len(), run_started)?;
         }
