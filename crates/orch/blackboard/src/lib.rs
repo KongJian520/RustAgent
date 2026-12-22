@@ -14,6 +14,7 @@ mod parse;
 mod plugin;
 mod pool;
 mod prompts;
+mod provenance;
 mod status;
 
 pub use board::{Board, Completion, Fact, FactStatus, Hint, Intent, IntentStatus, TaskKind};

@@ -17,6 +17,7 @@ use harness_protocol::{
 };
 
 use crate::parse::{parse_bootstrap, parse_explore, parse_reason};
+use crate::provenance::EvidenceObserver;
 use crate::{TaskExecutor, TaskKind, TaskRequest};
 
 const REASON_REPAIR_TIMEOUT: Duration = Duration::from_secs(20);
@@ -56,14 +57,35 @@ fn validate_task_output(kind: TaskKind, raw: &str) -> Result<(), String> {
     }
 }
 
+fn audit_worker_output(
+    kind: TaskKind,
+    prompt: &str,
+    raw: &str,
+    observer: Option<&EvidenceObserver>,
+) -> Result<(), String> {
+    validate_task_output(kind, raw)?;
+    if let Some(observer) = observer {
+        observer.audit_output(kind, prompt, raw)?;
+    }
+    Ok(())
+}
+
 fn parse_repair_prompt(kind: TaskKind, error: &str) -> String {
     format!(
-        "Your previous output could not be parsed ({error}). Do NOT call any tools.\n\
+        "Your previous output could not be accepted ({error}). Do NOT call any tools.\n\
          Return ONLY a single valid JSON object matching the {kind} output contract.\n\
          Explore: {{\"fact\":{{\"description\":\"...\",\"evidence\":[\"...\"]}}}} or {{\"abandon\":true,\"reason\":\"...\"}} (optional \"retract\").\n\
          Reason: {{\"intents\":[{{\"from\":[\"f1\"],\"description\":\"...\"}}]}} or {{\"complete\":...}} or {{\"retract\":[...]}} or {{}}.\n\
          Bootstrap: {{\"fact\":...}} / {{\"complete\":...}} / {{\"noop\":true}}. No commentary or markdown fences."
     )
+}
+
+struct OutcomeMeta<'a> {
+    kind: TaskKind,
+    prompt: &'a str,
+    observer: Option<&'a EvidenceObserver>,
+    conclude_timeout: Option<Duration>,
+    provider: Option<&'a str>,
 }
 
 /// Executes tasks with the kernel's configured [`AgentRunner`] (typically `runner.react`).
@@ -110,7 +132,10 @@ impl RunnerTaskExecutor {
         Ok(())
     }
 
-    fn configure_worker_hooks(scope: &Scope, kind: TaskKind) -> Result<(), ProtocolError> {
+    fn configure_worker_hooks(
+        scope: &Scope,
+        kind: TaskKind,
+    ) -> Result<Option<EvidenceObserver>, ProtocolError> {
         match kind {
             TaskKind::Reason => {
                 let deny_tools = fn_interceptor::<BeforeToolHook, _>(|_invocation| {
@@ -123,10 +148,14 @@ impl RunnerTaskExecutor {
                 });
                 scope
                     .intercept::<BeforeToolHook>(Priority::HIGH, Arc::new(deny_tools))
-                    .map(|_| ())
+                    .map(|_| None)
                     .map_err(ProtocolError::from)
             }
-            TaskKind::Bootstrap | TaskKind::Explore => crate::loop_breaker::install(scope),
+            TaskKind::Bootstrap | TaskKind::Explore => {
+                crate::loop_breaker::install(scope)?;
+                let observer = EvidenceObserver::install(scope)?;
+                Ok(Some(observer))
+            }
         }
     }
 
@@ -219,11 +248,14 @@ impl TaskExecutor for RunnerTaskExecutor {
                 worker_scope.dispose().await;
                 return Err(err);
             }
-            if let Err(err) = Self::configure_worker_hooks(&worker_scope, request.kind) {
-                worker_scope.cancel_token().cancel();
-                worker_scope.dispose().await;
-                return Err(err);
-            }
+            let observer = match Self::configure_worker_hooks(&worker_scope, request.kind) {
+                Ok(observer) => observer,
+                Err(err) => {
+                    worker_scope.cancel_token().cancel();
+                    worker_scope.dispose().await;
+                    return Err(err);
+                }
+            };
             let context = AgentContext {
                 session_id: SessionId::new(),
                 agent_id: AgentId::new(),
@@ -234,6 +266,7 @@ impl TaskExecutor for RunnerTaskExecutor {
                 ("task_kind".to_owned(), request.kind.to_string().into()),
                 ("project_id".to_owned(), request.project_id.into()),
             ]);
+            let prompt_snapshot = request.prompt.clone();
             let turn = TurnInput {
                 turn_id: TurnId::new(),
                 prompt: request.prompt,
@@ -290,16 +323,15 @@ impl TaskExecutor for RunnerTaskExecutor {
                 self.runner.run_turn(&context, turn).await
             };
             worker_scope.dispose().await;
-            let kind = request.kind;
+            let meta = OutcomeMeta {
+                kind: request.kind,
+                prompt: &prompt_snapshot,
+                observer: observer.as_ref(),
+                conclude_timeout: request.conclude_timeout,
+                provider: provider.as_deref(),
+            };
             let outcome = outcome?;
-            self.normalize_outcome(
-                &context,
-                kind,
-                request.conclude_timeout,
-                provider.as_deref(),
-                outcome,
-            )
-            .await
+            self.normalize_outcome(&context, &meta, outcome).await
         })
     }
 }
@@ -308,12 +340,12 @@ impl RunnerTaskExecutor {
     async fn normalize_outcome(
         &self,
         context: &AgentContext,
-        kind: TaskKind,
-        conclude_timeout: Option<Duration>,
-        provider: Option<&str>,
+        meta: &OutcomeMeta<'_>,
         outcome: TurnOutcome,
     ) -> Result<String, ProtocolError> {
-        let repair_timeout = conclude_timeout
+        let kind = meta.kind;
+        let repair_timeout = meta
+            .conclude_timeout
             .map(|timeout| timeout.min(Duration::from_secs(30)))
             .filter(|timeout| !timeout.is_zero())
             .or(match kind {
@@ -324,21 +356,22 @@ impl RunnerTaskExecutor {
             TurnOutcome::Completed(summary) => {
                 let text = summary.final_text;
                 if let Some(timeout) = repair_timeout
-                    && let Err(parse_error) = validate_task_output(kind, &text)
+                    && let Err(audit_error) =
+                        audit_worker_output(kind, meta.prompt, &text, meta.observer)
                 {
                     tracing::warn!(
                         task_kind = %kind,
-                        error = %parse_error,
-                        "worker output parse failed; attempting same-session format repair"
+                        error = %audit_error,
+                        "worker output validation/provenance failed; attempting same-session repair"
                     );
                     match self
                         .finish_same_session(
                             context.session_id,
                             context.agent_id,
                             kind,
-                            provider,
+                            meta.provider,
                             timeout,
-                            parse_repair_prompt(kind, &parse_error),
+                            parse_repair_prompt(kind, &audit_error),
                         )
                         .await
                     {
@@ -346,7 +379,7 @@ impl RunnerTaskExecutor {
                         Err(err) => tracing::warn!(
                             task_kind = %kind,
                             error = %err,
-                            "format repair failed; returning original output"
+                            "format/provenance repair failed; returning original output"
                         ),
                     }
                 }
@@ -363,7 +396,7 @@ impl RunnerTaskExecutor {
                             context.session_id,
                             context.agent_id,
                             kind,
-                            provider,
+                            meta.provider,
                             timeout,
                             MAX_STEPS_PROMPT.to_owned(),
                         )

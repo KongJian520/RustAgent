@@ -17,6 +17,100 @@ Multiple recent explorations failed to produce new confirmed facts. Before propo
 2. Check whether any abandoned intent contradicts an earlier assumption recorded as a fact.\n\
 3. If any fact looks unverified, hallucinated, or disproven, include it in `retract` so future workers stop building on a false premise, then open fresh intents from reliable facts.";
 
+const PLAYBOOK_BINARY_KEYWORDS: &[&str] = &[
+    "elf",
+    "binary",
+    "pwn",
+    "rop",
+    "gdb",
+    "radare",
+    "objdump",
+    "reverse",
+    "decompile",
+    "shellcode",
+    "libc",
+    "overflow",
+    "netcat",
+];
+
+const PLAYBOOK_WEB_KEYWORDS: &[&str] = &[
+    "http://",
+    "https://",
+    "web",
+    "api",
+    "login",
+    "cookie",
+    "jwt",
+    "sqli",
+    "xss",
+    "ssrf",
+    "ssti",
+    "endpoint",
+    "nginx",
+    "apache",
+    "flask",
+    "php",
+];
+
+const PLAYBOOK_LATERAL_KEYWORDS: &[&str] = &[
+    "ssh",
+    "sudo",
+    "suid",
+    "cron",
+    "docker",
+    "kubernetes",
+    "k8s",
+    "pivot",
+    "lateral",
+    "internal",
+    "subnet",
+    "kerberos",
+    "smb",
+    "ldap",
+    "privesc",
+    "privilege",
+];
+
+fn matches_any_keyword(haystack: &str, keywords: &[&str]) -> bool {
+    keywords.iter().any(|kw| haystack.contains(kw))
+}
+
+fn detect_playbook_hints(board: &Board) -> String {
+    let context = format!("{} {}", board.origin, board.goal).to_ascii_lowercase();
+    let mut sections: Vec<&str> = Vec::new();
+    if matches_any_keyword(&context, PLAYBOOK_BINARY_KEYWORDS) {
+        sections.push(
+            "- **Binary / Reverse / Pwn**: Run `file`, `checksec`, `strings`, and `nm`/`objdump` \
+             first to map protections and symbols; use `session_start`/`session_send`/`session_read` \
+             for interactive `gdb` or remote TCP services; verify offsets and addresses empirically \
+             before claiming exploitation.",
+        );
+    }
+    if matches_any_keyword(&context, PLAYBOOK_WEB_KEYWORDS) {
+        sections.push(
+            "- **Web / HTTP**: Inspect status codes, response headers, cookies, redirects, and \
+             client source first; test auth/session boundaries and injection points systematically; \
+             cite exact reproducible request/response snippets as evidence.",
+        );
+    }
+    if matches_any_keyword(&context, PLAYBOOK_LATERAL_KEYWORDS) {
+        sections.push(
+            "- **Privilege Escalation / Lateral Movement**: Enumerate current user/groups, \
+             `sudo -l`, SUID/capabilities, cron jobs, env vars, and internal interfaces; tag \
+             confirmed credentials with `\"cred\"` and newly discovered hosts/ports with `\"asset\"`; \
+             use `session_start` for stateful shells or SSH hops.",
+        );
+    }
+    if sections.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n\n## Tactical playbook hints\n");
+    for section in sections {
+        let _ = writeln!(out, "{section}");
+    }
+    out
+}
+
 fn is_cred_tag(tag: &str) -> bool {
     matches!(
         tag,
@@ -150,7 +244,9 @@ pub fn render_graph(board: &Board) -> String {
 /// Renders the initial direct-attempt prompt.
 #[must_use]
 pub fn bootstrap_prompt(board: &Board) -> String {
-    BOOTSTRAP_TEMPLATE.replace("{graph}", &render_graph(board))
+    let mut rendered = BOOTSTRAP_TEMPLATE.replace("{graph}", &render_graph(board));
+    rendered.push_str(&detect_playbook_hints(board));
+    rendered
 }
 
 /// Renders the graph-reasoning prompt.
@@ -184,11 +280,13 @@ pub fn explore_prompt(
     intent_from: &[String],
     description: &str,
 ) -> String {
-    EXPLORE_TEMPLATE
+    let mut rendered = EXPLORE_TEMPLATE
         .replace("{graph}", &render_graph(board))
         .replace("{intent_id}", intent_id)
         .replace("{intent_from}", &intent_from.join(", "))
-        .replace("{intent_description}", description)
+        .replace("{intent_description}", description);
+    rendered.push_str(&detect_playbook_hints(board));
+    rendered
 }
 
 #[cfg(test)]
@@ -222,5 +320,30 @@ mod tests {
         assert!(rendered.contains("## Pinned assets & endpoints (1):"));
         assert!(rendered.contains("[tags: cred]"));
         assert!(rendered.contains("[tags: asset]"));
+    }
+
+    #[test]
+    fn detect_playbook_hints_matches_domain_keywords_and_stays_quiet_otherwise() {
+        let web_board = Board::new(
+            "p-web",
+            "Target web app at http://10.0.0.5:8080/login",
+            "Bypass authentication and retrieve the flag",
+        );
+        let web_prompt = bootstrap_prompt(&web_board);
+        assert!(web_prompt.contains("## Tactical playbook hints"));
+        assert!(web_prompt.contains("Web / HTTP"));
+        assert!(!web_prompt.contains("Binary / Reverse / Pwn"));
+
+        let multi_board = Board::new(
+            "p-multi",
+            "SSH shell on jump host with an ELF binary",
+            "Escalate privilege via sudo and pivot to internal subnet",
+        );
+        let multi_hints = detect_playbook_hints(&multi_board);
+        assert!(multi_hints.contains("Binary / Reverse / Pwn"));
+        assert!(multi_hints.contains("Privilege Escalation / Lateral Movement"));
+
+        let generic = Board::new("p-gen", "local workspace", "summarize notes");
+        assert!(detect_playbook_hints(&generic).is_empty());
     }
 }
