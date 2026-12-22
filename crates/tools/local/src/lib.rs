@@ -7,6 +7,7 @@ mod cli_tools;
 mod exec;
 mod fs_tools;
 mod registry;
+mod session;
 mod settings;
 mod workspace;
 
@@ -26,6 +27,10 @@ pub use cli_tools::{CliTool, CliToolDef};
 pub use exec::ExecCommandTool;
 pub use fs_tools::{FsEditTool, FsListTool, FsReadTool, FsSearchTool, FsWriteTool};
 pub use registry::LocalToolRegistry;
+pub use session::{
+    SESSION_CLOSE, SESSION_READ, SESSION_SEND, SESSION_START, SessionCloseTool, SessionManager,
+    SessionReadTool, SessionSendTool, SessionStartTool,
+};
 pub use settings::ToolSettings;
 pub use workspace::LocalWorkspace;
 
@@ -172,6 +177,12 @@ impl Plugin for LocalToolsPlugin {
                 max_search_file_bytes: cfg.max_search_file_bytes.max(1024),
             });
 
+            let session_manager = SessionManager::new();
+            let cleanup_manager = session_manager.clone();
+            scope.on_dispose_async(move || async move {
+                cleanup_manager.close_all().await;
+            })?;
+
             let tools: Vec<Arc<dyn Tool>> = vec![
                 Arc::new(FsReadTool::new(Arc::clone(&settings))),
                 Arc::new(FsWriteTool),
@@ -180,6 +191,19 @@ impl Plugin for LocalToolsPlugin {
                 Arc::new(FsSearchTool::new(Arc::clone(&settings))),
                 Arc::new(ExecCommandTool::new(Arc::clone(&settings))),
                 Arc::new(ArtifactReadTool::new(Arc::clone(&settings))),
+                Arc::new(SessionStartTool::new(
+                    session_manager.clone(),
+                    Arc::clone(&settings),
+                )),
+                Arc::new(SessionSendTool::new(
+                    session_manager.clone(),
+                    Arc::clone(&settings),
+                )),
+                Arc::new(SessionReadTool::new(
+                    session_manager.clone(),
+                    Arc::clone(&settings),
+                )),
+                Arc::new(SessionCloseTool::new(session_manager)),
             ];
 
             let registry = Arc::new(LocalToolRegistry::new());

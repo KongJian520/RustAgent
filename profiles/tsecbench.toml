@@ -30,6 +30,7 @@ system_prompt = """Preinstalled offline tooling (reuse, do not download again):
 - Ghidra headless: analyzeHeadless on PATH (Nix ghidra-analyzeHeadless alias)
 - feroxbuster, ffuf, binwalk, 7z, gdb, pwntools, checksec, objdump/readelf are installed on PATH
 - Node.js + pnpm are installed on PATH (nodejs package also includes npm)
+- For interactive debugging (gdb), reverse listeners (nc), or SSH/pivot tunnels, use session_start / session_send / session_read / session_close
 """
 
 [plugins."context.default"]
