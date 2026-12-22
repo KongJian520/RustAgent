@@ -13,7 +13,7 @@ use std::time::Duration;
 use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, SlotName, fn_interceptor};
 use harness_protocol::{
     AgentContext, AgentId, AgentRunner, BeforeToolHook, ModelProvider, ProtocolError, SessionId,
-    ToolOutput, ToolRegistry, TurnId, TurnInput, TurnOutcome,
+    ToolOutput, ToolRegistry, TurnId, TurnInput, TurnOutcome, record_audit,
 };
 
 use crate::parse::{parse_bootstrap, parse_explore, parse_reason};
@@ -57,17 +57,35 @@ fn validate_task_output(kind: TaskKind, raw: &str) -> Result<(), String> {
     }
 }
 
-fn audit_worker_output(
+fn emit_provenance_audit(
+    context: &AgentContext,
     kind: TaskKind,
     prompt: &str,
     raw: &str,
     observer: Option<&EvidenceObserver>,
-) -> Result<(), String> {
-    validate_task_output(kind, raw)?;
-    if let Some(observer) = observer {
-        observer.audit_output(kind, prompt, raw)?;
+) {
+    let Some(observer) = observer else {
+        return;
+    };
+    for warning in observer.inspect_output(kind, prompt, raw) {
+        tracing::warn!(
+            task_kind = %kind,
+            warning_kind = warning.kind,
+            detail = %warning.detail,
+            "blackboard provenance shadow-audit warning (would_reject)"
+        );
+        record_audit(
+            "blackboard.provenance_warning",
+            Some(context.session_id),
+            Some(context.agent_id),
+            Some(context.scope.id()),
+            serde_json::json!({
+                "task_kind": kind.to_string(),
+                "warning_kind": warning.kind,
+                "detail": warning.detail,
+            }),
+        );
     }
-    Ok(())
 }
 
 fn parse_repair_prompt(kind: TaskKind, error: &str) -> String {
@@ -356,13 +374,12 @@ impl RunnerTaskExecutor {
             TurnOutcome::Completed(summary) => {
                 let text = summary.final_text;
                 if let Some(timeout) = repair_timeout
-                    && let Err(audit_error) =
-                        audit_worker_output(kind, meta.prompt, &text, meta.observer)
+                    && let Err(parse_error) = validate_task_output(kind, &text)
                 {
                     tracing::warn!(
                         task_kind = %kind,
-                        error = %audit_error,
-                        "worker output validation/provenance failed; attempting same-session repair"
+                        error = %parse_error,
+                        "worker output parse failed; attempting same-session format repair"
                     );
                     match self
                         .finish_same_session(
@@ -371,18 +388,22 @@ impl RunnerTaskExecutor {
                             kind,
                             meta.provider,
                             timeout,
-                            parse_repair_prompt(kind, &audit_error),
+                            parse_repair_prompt(kind, &parse_error),
                         )
                         .await
                     {
-                        Ok(repaired) => return Ok(repaired),
+                        Ok(repaired) => {
+                            emit_provenance_audit(context, kind, meta.prompt, &repaired, meta.observer);
+                            return Ok(repaired);
+                        }
                         Err(err) => tracing::warn!(
                             task_kind = %kind,
                             error = %err,
-                            "format/provenance repair failed; returning original output"
+                            "format repair failed; returning original output"
                         ),
                     }
                 }
+                emit_provenance_audit(context, kind, meta.prompt, &text, meta.observer);
                 Ok(text)
             }
             TurnOutcome::MaxStepsReached { partial } => {

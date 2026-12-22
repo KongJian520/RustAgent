@@ -1,11 +1,15 @@
 //! Per-worker `AfterToolHook` observer and lightweight provenance auditor.
 //!
 //! Tracks tool invocations and a bounded corpus of observed tool outputs for a single worker
-//! run, then checks claimed `Fact` outputs before they enter the blackboard:
-//! 1. `Explore` workers must execute at least one tool before claiming a new `Fact`.
-//! 2. Any concrete flag-like token (`flag{...}`, `ctf{...}`, `tsec{...}`, etc.) cited inside a
-//!    claimed `Fact` must appear verbatim (case-insensitively) in either the task prompt or an
-//!    observed tool output from that worker session.
+//! run, then inspects claimed `Fact` outputs before they enter the blackboard:
+//! 1. `Explore` workers reporting a `Fact` without executing any tool (`zero_tool_explore_fact`).
+//! 2. Concrete flag-like tokens (`flag{...}`, `ctf{...}`, `tsec{...}`, etc.) cited inside a
+//!    claimed `Fact` that never appeared verbatim (case-insensitively) in either the task
+//!    prompt or an observed tool output (`unobserved_flag_token`).
+//!
+//! By default the executor runs this auditor in non-destructive shadow mode (recording
+//! structured warnings to tracing and the audit trail without blocking transformed/decoded
+//! flags).
 
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +22,15 @@ use crate::parse::{BootstrapOutcome, ExploreOutcome, FactDraft, parse_bootstrap,
 const MAX_CORPUS_BYTES: usize = 256 * 1024;
 const MAX_FLAG_TOKEN_BYTES: usize = 128;
 const FLAG_PREFIXES: &[&str] = &["flag{", "ctf{", "tsec{", "htb{", "picoctf{"];
+
+/// One structured provenance finding emitted by [`EvidenceObserver::inspect_output`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProvenanceWarning {
+    /// Machine-readable warning category (e.g. `zero_tool_explore_fact`, `unobserved_flag_token`).
+    pub(crate) kind: &'static str,
+    /// Human-readable explanation of the finding.
+    pub(crate) detail: String,
+}
 
 #[derive(Debug, Default)]
 struct ObservedEvidence {
@@ -45,7 +58,7 @@ impl ObservedEvidence {
     }
 }
 
-/// Captures tool outputs for a single worker scope and audits its final JSON output.
+/// Captures tool outputs for a single worker scope and inspects its final JSON output.
 #[derive(Clone, Debug)]
 pub(crate) struct EvidenceObserver {
     state: Arc<Mutex<ObservedEvidence>>,
@@ -89,29 +102,27 @@ impl EvidenceObserver {
         }
     }
 
-    /// Audits a parsed worker response against observed tool calls and outputs.
-    ///
-    /// Returns `Err(reason)` when the response violates provenance checks and should be
-    /// repaired in the same session before entering the blackboard.
-    pub(crate) fn audit_output(
+    /// Returns all provenance warnings for a parsed worker response without mutating or
+    /// rejecting it (suitable for shadow-audit telemetry).
+    pub(crate) fn inspect_output(
         &self,
         kind: TaskKind,
         prompt: &str,
         raw_output: &str,
-    ) -> Result<(), String> {
+    ) -> Vec<ProvenanceWarning> {
         let Some(fact) = extract_claimed_fact(kind, raw_output) else {
-            return Ok(());
+            return Vec::new();
         };
         let Ok(guard) = self.state.lock() else {
-            return Ok(());
+            return Vec::new();
         };
 
+        let mut warnings = Vec::new();
         if kind == TaskKind::Explore && guard.tool_calls == 0 {
-            return Err(
-                "explore fact reported without running any verification tool; verify with tools \
-                 or return {\"abandon\":true,\"reason\":\"...\"}"
-                    .to_owned(),
-            );
+            warnings.push(ProvenanceWarning {
+                kind: "zero_tool_explore_fact",
+                detail: "explore fact reported without running any verification tool".to_owned(),
+            });
         }
 
         let prompt_lower = prompt.to_ascii_lowercase();
@@ -126,13 +137,16 @@ impl EvidenceObserver {
 
         for token in claimed_tokens {
             if !guard.corpus.contains(&token) && !prompt_lower.contains(&token) {
-                return Err(format!(
-                    "fact claims flag token `{token}` that was not observed in any tool output or \
-                     the prompt; cite only verbatim observed output or retract/abandon"
-                ));
+                warnings.push(ProvenanceWarning {
+                    kind: "unobserved_flag_token",
+                    detail: format!(
+                        "fact claims flag token `{token}` not observed verbatim in tool output or \
+                         prompt"
+                    ),
+                });
             }
         }
-        Ok(())
+        warnings
     }
 }
 
@@ -194,31 +208,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_explore_fact_when_no_tool_was_called() {
+    fn flags_explore_fact_when_no_tool_was_called() {
         let observer = EvidenceObserver::new_for_test();
         let raw = r#"{"fact":{"description":"port 80 is open","evidence":["assumed"]}}"#;
-        let err = observer
-            .audit_output(TaskKind::Explore, "prompt", raw)
-            .expect_err("zero-tool explore fact must be rejected");
-        assert!(err.contains("without running any verification tool"));
+        let warnings = observer.inspect_output(TaskKind::Explore, "prompt", raw);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].kind, "zero_tool_explore_fact");
     }
 
     #[test]
-    fn rejects_unobserved_flag_token_and_accepts_observed_one() {
+    fn flags_unobserved_flag_token_and_passes_observed_one() {
         let observer = EvidenceObserver::new_for_test();
         observer.record_for_test("cat /flag => flag{real_value_123}\n");
 
         let hallucinated =
             r#"{"fact":{"description":"found flag{invented_999}","evidence":["cat /flag"]}}"#;
-        let err = observer
-            .audit_output(TaskKind::Explore, "find the flag", hallucinated)
-            .expect_err("unobserved flag token must be rejected");
-        assert!(err.contains("flag{invented_999}"));
+        let warnings = observer.inspect_output(TaskKind::Explore, "find the flag", hallucinated);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].kind, "unobserved_flag_token");
+        assert!(warnings[0].detail.contains("flag{invented_999}"));
 
         let verified = r#"{"fact":{"description":"found flag{real_value_123}","evidence":["cat /flag => flag{real_value_123}"]}}"#;
-        observer
-            .audit_output(TaskKind::Explore, "find the flag", verified)
-            .expect("observed flag token should pass");
+        assert!(
+            observer
+                .inspect_output(TaskKind::Explore, "find the flag", verified)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -228,18 +243,22 @@ mod tests {
 
         let from_prompt =
             r#"{"fact":{"description":"verified tsec{known_from_board}","evidence":["echo ok"]}}"#;
-        observer
-            .audit_output(
-                TaskKind::Explore,
-                "existing board mentions tsec{known_from_board}",
-                from_prompt,
-            )
-            .expect("flag already in prompt should pass");
+        assert!(
+            observer
+                .inspect_output(
+                    TaskKind::Explore,
+                    "existing board mentions tsec{known_from_board}",
+                    from_prompt,
+                )
+                .is_empty()
+        );
 
         let placeholder =
             r#"{"fact":{"description":"format looks like flag{...}","evidence":["echo ok"]}}"#;
-        observer
-            .audit_output(TaskKind::Explore, "prompt", placeholder)
-            .expect("placeholder token should be ignored");
+        assert!(
+            observer
+                .inspect_output(TaskKind::Explore, "prompt", placeholder)
+                .is_empty()
+        );
     }
 }
