@@ -3,8 +3,10 @@
 //! SSH/pivot tunnels.
 //!
 //! Each child is spawned in its own process group (Unix) or job object (Windows) via
-//! `process_wrap` with `KillOnDrop`, so closing a session or disposing the owning scope
-//! terminates both the direct child and any background grandchildren it spawned.
+//! `process_wrap` with `KillOnDrop`. Sessions are owned by the calling worker's [`SessionId`]
+//! and automatically reaped as soon as that worker's [`CancellationToken`] fires (on normal
+//! scope disposal, timeout, or cancellation), preventing cross-worker interference and orphan
+//! leaks across multi-challenge runs.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -15,8 +17,8 @@ use std::time::Duration;
 
 use harness_kernel::BoxFuture;
 use harness_protocol::{
-    ConcurrencyClass, ProtocolError, Tool, ToolExecContext, ToolInvocation, ToolMutability,
-    ToolOutput, ToolSpec, ToolStatus,
+    ConcurrencyClass, ProtocolError, SessionId, Tool, ToolExecContext, ToolInvocation,
+    ToolMutability, ToolOutput, ToolSpec, ToolStatus,
 };
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -53,10 +55,12 @@ enum SessionError {
 }
 
 struct ManagedSession {
+    owner: SessionId,
     child: Box<dyn TokioChildWrapper>,
     stdin: Option<ChildStdin>,
     output: Arc<StdMutex<VecDeque<u8>>>,
     readers: Vec<JoinHandle<()>>,
+    reaper: Option<JoinHandle<()>>,
 }
 
 impl ManagedSession {
@@ -77,14 +81,16 @@ impl ManagedSession {
     }
 
     async fn terminate(mut self) -> String {
+        if let Some(reaper) = self.reaper.take() {
+            reaper.abort();
+        }
         self.stdin.take();
         let _ = Box::into_pin(self.child.kill()).await;
         let _ = Box::into_pin(self.child.wait()).await;
-        let output = self.drain_output();
         for handle in self.readers {
             handle.abort();
         }
-        output
+        self.drain_output()
     }
 }
 
@@ -124,8 +130,8 @@ async fn sleep_cancellable(wait_ms: u64, cancel: &CancellationToken) -> Result<(
     }
 }
 
-/// Manages persistent interactive child processes and guarantees process-group cleanup on
-/// scope disposal.
+/// Manages persistent interactive child processes with per-worker ownership isolation and
+/// automatic process-group cleanup when a worker scope cancels or disposes.
 #[derive(Clone, Default)]
 pub struct SessionManager {
     sessions: Arc<AsyncMutex<HashMap<String, ManagedSession>>>,
@@ -139,14 +145,48 @@ impl SessionManager {
         Self::default()
     }
 
+    async fn reap_exited(&self) {
+        let exited: Vec<ManagedSession> = {
+            let mut map = self.sessions.lock().await;
+            let dead_ids: Vec<String> = map
+                .iter_mut()
+                .filter_map(|(id, session)| session.poll_exit_code().map(|_| id.clone()))
+                .collect();
+            dead_ids
+                .into_iter()
+                .filter_map(|id| map.remove(&id))
+                .collect()
+        };
+        for session in exited {
+            let _ = session.terminate().await;
+        }
+    }
+
+    async fn reap_by_id(&self, session_id: &str) {
+        let session = {
+            let mut map = self.sessions.lock().await;
+            map.remove(session_id)
+        };
+        if let Some(mut session) = session {
+            // Avoid aborting the currently executing reaper task itself.
+            session.reaper.take();
+            let _ = session.terminate().await;
+        }
+    }
+
     async fn start(
         &self,
+        owner: SessionId,
         program: &str,
         args: &[String],
         cwd: &Path,
         wait_ms: u64,
         cancel: &CancellationToken,
     ) -> Result<(String, String, Option<i32>), SessionError> {
+        if cancel.is_cancelled() {
+            return Err(SessionError::Cancelled);
+        }
+        self.reap_exited().await;
         {
             let map = self.sessions.lock().await;
             if map.len() >= MAX_ACTIVE_SESSIONS {
@@ -184,23 +224,34 @@ impl SessionManager {
 
         let id_num = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let session_id = format!("sess-{id_num}");
+        let reaper_manager = self.clone();
+        let reaper_id = session_id.clone();
+        let reaper_cancel = cancel.clone();
+        let reaper = tokio::spawn(async move {
+            reaper_cancel.cancelled().await;
+            reaper_manager.reap_by_id(&reaper_id).await;
+        });
+
         self.sessions.lock().await.insert(
             session_id.clone(),
             ManagedSession {
+                owner,
                 child,
                 stdin,
                 output,
                 readers,
+                reaper: Some(reaper),
             },
         );
 
         sleep_cancellable(wait_ms, cancel).await?;
-        let (initial_output, exit_code) = self.read(&session_id, 0, cancel).await?;
+        let (initial_output, exit_code) = self.read(owner, &session_id, 0, cancel).await?;
         Ok((session_id, initial_output, exit_code))
     }
 
     async fn send(
         &self,
+        owner: SessionId,
         session_id: &str,
         input: &str,
         append_newline: bool,
@@ -214,6 +265,11 @@ impl SessionManager {
                     "session `{session_id}` does not exist"
                 )));
             };
+            if session.owner != owner {
+                return Err(SessionError::Message(format!(
+                    "session `{session_id}` does not exist"
+                )));
+            }
             let Some(stdin) = session.stdin.as_mut() else {
                 return Err(SessionError::Message(format!(
                     "session `{session_id}` stdin is closed"
@@ -230,11 +286,12 @@ impl SessionManager {
                 SessionError::Message(format!("failed to flush `{session_id}`: {err}"))
             })?;
         }
-        self.read(session_id, wait_ms, cancel).await
+        self.read(owner, session_id, wait_ms, cancel).await
     }
 
     async fn read(
         &self,
+        owner: SessionId,
         session_id: &str,
         wait_ms: u64,
         cancel: &CancellationToken,
@@ -246,15 +303,23 @@ impl SessionManager {
                 "session `{session_id}` does not exist"
             )));
         };
+        if session.owner != owner {
+            return Err(SessionError::Message(format!(
+                "session `{session_id}` does not exist"
+            )));
+        }
         let exit_code = session.poll_exit_code();
         let text = session.drain_output();
         Ok((text, exit_code))
     }
 
-    async fn close(&self, session_id: &str) -> Result<String, String> {
+    async fn close(&self, owner: SessionId, session_id: &str) -> Result<String, String> {
         let session = {
             let mut map = self.sessions.lock().await;
-            map.remove(session_id)
+            match map.get(session_id) {
+                Some(entry) if entry.owner == owner => map.remove(session_id),
+                _ => None,
+            }
         };
         let Some(session) = session else {
             return Err(format!("session `{session_id}` does not exist"));
@@ -373,7 +438,14 @@ impl Tool for SessionStartTool {
             let wait_ms = args.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
             match self
                 .manager
-                .start(program, &args.args, &cwd, wait_ms, &ctx.cancel)
+                .start(
+                    ctx.session_id,
+                    program,
+                    &args.args,
+                    &cwd,
+                    wait_ms,
+                    &ctx.cancel,
+                )
                 .await
             {
                 Ok((id, output, exit_code)) => {
@@ -458,6 +530,7 @@ impl Tool for SessionSendTool {
             match self
                 .manager
                 .send(
+                    ctx.session_id,
                     &args.session_id,
                     &args.input,
                     args.append_newline,
@@ -537,7 +610,7 @@ impl Tool for SessionReadTool {
             let wait_ms = args.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
             match self
                 .manager
-                .read(&args.session_id, wait_ms, &ctx.cancel)
+                .read(ctx.session_id, &args.session_id, wait_ms, &ctx.cancel)
                 .await
             {
                 Ok((output, exit_code)) => {
@@ -596,14 +669,14 @@ impl Tool for SessionCloseTool {
     fn execute(
         &self,
         call: ToolInvocation,
-        _ctx: ToolExecContext,
+        ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
             let args: CloseArgs = match serde_json::from_value(call.arguments) {
                 Ok(args) => args,
                 Err(err) => return Ok(ToolOutput::error(format!("invalid arguments: {err}"))),
             };
-            match self.manager.close(&args.session_id).await {
+            match self.manager.close(ctx.session_id, &args.session_id).await {
                 Ok(rem) => Ok(ToolOutput::ok(format!(
                     "closed session `{}`{}",
                     args.session_id,
@@ -626,39 +699,91 @@ mod tests {
     #[tokio::test]
     async fn session_lifecycle_start_send_read_close_and_cleanup() {
         let manager = SessionManager::new();
+        let owner = SessionId::new();
         let cwd = std::env::temp_dir();
         let cancel = CancellationToken::new();
         let (id, _, exit_code) = manager
-            .start("cat", &[], &cwd, 50, &cancel)
+            .start(owner, "cat", &[], &cwd, 50, &cancel)
             .await
             .ok()
             .expect("start cat");
         assert!(exit_code.is_none());
 
         let (out, exit_code) = manager
-            .send(&id, "hello interactive", true, 100, &cancel)
+            .send(owner, &id, "hello interactive", true, 100, &cancel)
             .await
             .ok()
             .expect("send");
         assert!(exit_code.is_none());
         assert!(out.contains("hello interactive"));
 
-        let _ = manager.close(&id).await.expect("close");
-        assert!(manager.read(&id, 0, &cancel).await.is_err());
+        let _ = manager.close(owner, &id).await.expect("close");
+        assert!(manager.read(owner, &id, 0, &cancel).await.is_err());
 
         let (id2, _, _) = manager
-            .start("cat", &[], &cwd, 20, &cancel)
+            .start(owner, "cat", &[], &cwd, 20, &cancel)
             .await
             .ok()
             .expect("start 2");
         manager.close_all().await;
-        assert!(manager.read(&id2, 0, &cancel).await.is_err());
+        assert!(manager.read(owner, &id2, 0, &cancel).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn session_isolates_access_by_owner_session_id() {
+        let manager = SessionManager::new();
+        let owner_a = SessionId::new();
+        let owner_b = SessionId::new();
+        let cwd = std::env::temp_dir();
+        let cancel = CancellationToken::new();
+
+        let (id, _, _) = manager
+            .start(owner_a, "cat", &[], &cwd, 20, &cancel)
+            .await
+            .ok()
+            .expect("start cat");
+
+        assert!(manager.read(owner_b, &id, 0, &cancel).await.is_err());
+        assert!(
+            manager
+                .send(owner_b, &id, "hi", true, 0, &cancel)
+                .await
+                .is_err()
+        );
+        assert!(manager.close(owner_b, &id).await.is_err());
+
+        let _ = manager.close(owner_a, &id).await.expect("owner_a close");
+    }
+
+    #[tokio::test]
+    async fn session_auto_reaps_when_owner_cancel_fires() {
+        let manager = SessionManager::new();
+        let owner = SessionId::new();
+        let cwd = std::env::temp_dir();
+        let cancel = CancellationToken::new();
+
+        let (id, _, _) = manager
+            .start(owner, "cat", &[], &cwd, 20, &cancel)
+            .await
+            .ok()
+            .expect("start cat");
+
+        cancel.cancel();
+        let probe_cancel = CancellationToken::new();
+        for _ in 0..40 {
+            if manager.read(owner, &id, 0, &probe_cancel).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("session `{id}` was not reaped after owner cancel fired");
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn session_close_all_kills_grandchildren_in_process_group() {
         let manager = SessionManager::new();
+        let owner = SessionId::new();
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
@@ -670,7 +795,14 @@ mod tests {
         let script = "import subprocess,time; child=subprocess.Popen(['sleep','30']); \
                       open('gc.pid','w').write(str(child.pid)); time.sleep(30)";
         let (_id, _, _) = manager
-            .start("python3", &["-c".into(), script.into()], &dir, 250, &cancel)
+            .start(
+                owner,
+                "python3",
+                &["-c".into(), script.into()],
+                &dir,
+                250,
+                &cancel,
+            )
             .await
             .ok()
             .expect("start python3");
