@@ -13,6 +13,6 @@ When you are finished, your FINAL message must be exactly one raw JSON object (n
 - Nothing useful: {"noop": true}
 
 Rules:
-- Only report confirmed observations as facts, never guesses or plans.
+- Only report confirmed observations as facts, never guesses or plans. Every `fact` MUST include at least one non-empty `evidence` entry (command, URL, file path, or verbatim output excerpt).
 - Prefer one strong, specific fact over several vague ones.
 - Do not include long data blobs in the description; reference files or artifacts instead.

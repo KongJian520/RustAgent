@@ -19,7 +19,7 @@ Your FINAL message must be exactly one raw JSON object (no markdown fences, no c
 
 Rules:
 - The fact must be new information produced by exploring this intent, not a restatement of the graph.
-- Only report confirmed positive observations as `fact`, never guesses. Do NOT record negative or failed outcomes (e.g. "not vulnerable", "endpoint returned 404", "tool failed") as a confirmed `fact`; use `abandon` instead.
+- Only report confirmed positive observations as `fact`, never guesses. Every `fact` MUST include at least one non-empty `evidence` entry (command, URL, file path, or verbatim output excerpt). Do NOT record negative or failed outcomes (e.g. "not vulnerable", "endpoint returned 404", "tool failed") as a confirmed `fact`; use `abandon` instead.
 - If your investigation directly disproves an earlier confirmed fact (never `f1`), include it in `retract` with concrete counter-evidence.
 - For multi-stage challenges, persist reusable state (credentials, session tokens, internal host/port maps, exploit paths) to `notes.md` in your workspace and cite `notes.md` in `fact.evidence` so later workers can reuse it without redoing recon.
 - Do not include long data blobs in the description; reference files or artifacts instead.

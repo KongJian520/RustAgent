@@ -60,7 +60,7 @@ fn parse_repair_prompt(kind: TaskKind, error: &str) -> String {
     format!(
         "Your previous output could not be parsed ({error}). Do NOT call any tools.\n\
          Return ONLY a single valid JSON object matching the {kind} output contract.\n\
-         Explore: {{\"fact\":{{\"description\":\"...\"}}}} or {{\"abandon\":true,\"reason\":\"...\"}} (optional \"retract\").\n\
+         Explore: {{\"fact\":{{\"description\":\"...\",\"evidence\":[\"...\"]}}}} or {{\"abandon\":true,\"reason\":\"...\"}} (optional \"retract\").\n\
          Reason: {{\"intents\":[{{\"from\":[\"f1\"],\"description\":\"...\"}}]}} or {{\"complete\":...}} or {{\"retract\":[...]}} or {{}}.\n\
          Bootstrap: {{\"fact\":...}} / {{\"complete\":...}} / {{\"noop\":true}}. No commentary or markdown fences."
     )

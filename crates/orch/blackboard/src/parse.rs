@@ -192,9 +192,17 @@ fn parse_fact(value: &Value) -> Result<FactDraft, String> {
     if !value.is_object() {
         return Err("`fact` must be an object".into());
     }
+    let evidence: Vec<String> = optional_string_array(value, "evidence")?
+        .into_iter()
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .collect();
+    if evidence.is_empty() {
+        return Err("`fact.evidence` must contain at least one non-empty evidence item".into());
+    }
     Ok(FactDraft {
         description: required_string(value, "description")?,
-        evidence: optional_string_array(value, "evidence")?,
+        evidence,
     })
 }
 
@@ -447,5 +455,18 @@ mod tests {
                 panic!("unexpected: parsed a Fact from an abandon input")
             }
         }
+    }
+
+    #[test]
+    fn rejects_fact_without_evidence() {
+        assert!(parse_explore(r#"{"fact": {"description": "port 80 open"}}"#).is_err());
+        assert!(
+            parse_explore(r#"{"fact": {"description": "port 80 open", "evidence": []}}"#).is_err()
+        );
+        assert!(
+            parse_explore(r#"{"fact": {"description": "port 80 open", "evidence": ["   "]}}"#)
+                .is_err()
+        );
+        assert!(parse_bootstrap(r#"{"fact": {"description": "port 80 open"}}"#).is_err());
     }
 }

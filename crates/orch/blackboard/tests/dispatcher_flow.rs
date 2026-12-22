@@ -274,7 +274,7 @@ async fn writes_a_live_status_snapshot_at_task_boundaries() {
     let executor = ScriptedExecutor::new(vec![
         (
             TaskKind::Bootstrap,
-            r#"{"fact":{"description":"the service is reachable"}}"#,
+            r#"{"fact":{"description":"the service is reachable","evidence":["ping"]}}"#,
         ),
         (
             TaskKind::Reason,
@@ -316,11 +316,11 @@ async fn explores_multiple_open_intents_in_one_parallel_batch() {
     let executor = ScriptedExecutor::new(vec![
         (
             TaskKind::Explore,
-            r#"{"fact":{"description":"direction A produced result A"}}"#,
+            r#"{"fact":{"description":"direction A produced result A","evidence":["probe A"]}}"#,
         ),
         (
             TaskKind::Explore,
-            r#"{"fact":{"description":"direction B produced result B"}}"#,
+            r#"{"fact":{"description":"direction B produced result B","evidence":["probe B"]}}"#,
         ),
         (
             TaskKind::Reason,
@@ -377,7 +377,7 @@ async fn task_provider_routing_is_passed_to_task_requests() {
         ),
         (
             TaskKind::Explore,
-            r#"{"fact":{"description":"explore result"}}"#,
+            r#"{"fact":{"description":"explore result","evidence":["probe"]}}"#,
         ),
         (
             TaskKind::Reason,
@@ -420,12 +420,12 @@ impl TaskExecutor for GatedStreamingExecutor {
                 .to_owned();
             self.started.lock().expect("started").push(intent.clone());
             match intent.as_str() {
-                "i1" => Ok(r#"{"fact":{"description":"fast branch i1"}}"#.into()),
+                "i1" => Ok(r#"{"fact":{"description":"fast branch i1","evidence":["probe i1"]}}"#.into()),
                 "i2" => {
                     self.release_i2.notified().await;
-                    Ok(r#"{"fact":{"description":"slow branch i2"}}"#.into())
+                    Ok(r#"{"fact":{"description":"slow branch i2","evidence":["probe i2"]}}"#.into())
                 }
-                "i3" => Ok(r#"{"fact":{"description":"refill branch i3"}}"#.into()),
+                "i3" => Ok(r#"{"fact":{"description":"refill branch i3","evidence":["probe i3"]}}"#.into()),
                 other => panic!("unexpected intent {other}"),
             }
         })
@@ -540,9 +540,9 @@ impl TaskExecutor for GatedAbandonExecutor {
                 "i1" => Ok(r#"{"abandon":true,"reason":"dead end"}"#.into()),
                 "i2" => {
                     self.release_i2.notified().await;
-                    Ok(r#"{"fact":{"description":"slow branch i2"}}"#.into())
+                    Ok(r#"{"fact":{"description":"slow branch i2","evidence":["probe i2"]}}"#.into())
                 }
-                "i3" => Ok(r#"{"fact":{"description":"refill branch i3"}}"#.into()),
+                "i3" => Ok(r#"{"fact":{"description":"refill branch i3","evidence":["probe i3"]}}"#.into()),
                 other => panic!("unexpected intent {other}"),
             }
         })
