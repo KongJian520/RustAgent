@@ -95,6 +95,10 @@ pub struct LocalToolsConfig {
     pub max_search_results: usize,
     /// Maximum size of a single file scanned by `fs_search`.
     pub max_search_file_bytes: u64,
+    /// Opt-in gate for persistent interactive session tools (`session_*`).
+    /// Keep `false` outside trusted sandbox/benchmark environments because interactive stdin
+    /// bypasses command-level policy rules after `session_start`.
+    pub enable_sessions: bool,
 }
 
 impl Default for LocalToolsConfig {
@@ -109,6 +113,7 @@ impl Default for LocalToolsConfig {
             max_line_chars: default_max_line_chars(),
             max_search_results: default_max_search_results(),
             max_search_file_bytes: default_max_search_file_bytes(),
+            enable_sessions: false,
         }
     }
 }
@@ -177,13 +182,7 @@ impl Plugin for LocalToolsPlugin {
                 max_search_file_bytes: cfg.max_search_file_bytes.max(1024),
             });
 
-            let session_manager = SessionManager::new();
-            let cleanup_manager = session_manager.clone();
-            scope.on_dispose_async(move || async move {
-                cleanup_manager.close_all().await;
-            })?;
-
-            let tools: Vec<Arc<dyn Tool>> = vec![
+            let mut tools: Vec<Arc<dyn Tool>> = vec![
                 Arc::new(FsReadTool::new(Arc::clone(&settings))),
                 Arc::new(FsWriteTool),
                 Arc::new(FsEditTool),
@@ -191,20 +190,30 @@ impl Plugin for LocalToolsPlugin {
                 Arc::new(FsSearchTool::new(Arc::clone(&settings))),
                 Arc::new(ExecCommandTool::new(Arc::clone(&settings))),
                 Arc::new(ArtifactReadTool::new(Arc::clone(&settings))),
-                Arc::new(SessionStartTool::new(
-                    session_manager.clone(),
-                    Arc::clone(&settings),
-                )),
-                Arc::new(SessionSendTool::new(
-                    session_manager.clone(),
-                    Arc::clone(&settings),
-                )),
-                Arc::new(SessionReadTool::new(
-                    session_manager.clone(),
-                    Arc::clone(&settings),
-                )),
-                Arc::new(SessionCloseTool::new(session_manager)),
             ];
+
+            if cfg.enable_sessions {
+                let session_manager = SessionManager::new();
+                let cleanup_manager = session_manager.clone();
+                scope.on_dispose_async(move || async move {
+                    cleanup_manager.close_all().await;
+                })?;
+                tools.extend([
+                    Arc::new(SessionStartTool::new(
+                        session_manager.clone(),
+                        Arc::clone(&settings),
+                    )) as Arc<dyn Tool>,
+                    Arc::new(SessionSendTool::new(
+                        session_manager.clone(),
+                        Arc::clone(&settings),
+                    )),
+                    Arc::new(SessionReadTool::new(
+                        session_manager.clone(),
+                        Arc::clone(&settings),
+                    )),
+                    Arc::new(SessionCloseTool::new(session_manager)),
+                ]);
+            }
 
             let registry = Arc::new(LocalToolRegistry::new());
             let mut names = Vec::with_capacity(tools.len());

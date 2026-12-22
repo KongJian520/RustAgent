@@ -1,6 +1,10 @@
 //! Persistent interactive process sessions (`session_start`, `session_send`, `session_read`,
 //! `session_close`) for stateful workflows such as `gdb`, `pwntools`, reverse listeners, and
 //! SSH/pivot tunnels.
+//!
+//! Each child is spawned in its own process group (Unix) or job object (Windows) via
+//! `process_wrap` with `KillOnDrop`, so closing a session or disposing the owning scope
+//! terminates both the direct child and any background grandchildren it spawned.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -14,12 +18,18 @@ use harness_protocol::{
     ConcurrencyClass, ProtocolError, Tool, ToolExecContext, ToolInvocation, ToolMutability,
     ToolOutput, ToolSpec, ToolStatus,
 };
+#[cfg(windows)]
+use process_wrap::tokio::JobObject;
+#[cfg(unix)]
+use process_wrap::tokio::ProcessGroup;
+use process_wrap::tokio::{KillOnDrop, TokioChildWrapper, TokioCommandWrap};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{ChildStdin, Command};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::settings::{ToolSettings, artifact_namespace};
 
@@ -37,8 +47,13 @@ const RING_BUFFER_LIMIT_BYTES: usize = 256 * 1024;
 const DEFAULT_WAIT_MS: u64 = 300;
 const MAX_WAIT_MS: u64 = 10_000;
 
+enum SessionError {
+    Cancelled,
+    Message(String),
+}
+
 struct ManagedSession {
-    child: Child,
+    child: Box<dyn TokioChildWrapper>,
     stdin: Option<ChildStdin>,
     output: Arc<StdMutex<VecDeque<u8>>>,
     readers: Vec<JoinHandle<()>>,
@@ -63,8 +78,8 @@ impl ManagedSession {
 
     async fn terminate(mut self) -> String {
         self.stdin.take();
-        let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
+        let _ = Box::into_pin(self.child.kill()).await;
+        let _ = Box::into_pin(self.child.wait()).await;
         for handle in self.readers {
             handle.abort();
         }
@@ -96,7 +111,20 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
     })
 }
 
-/// Manages persistent interactive child processes and guarantees cleanup on scope disposal.
+async fn sleep_cancellable(wait_ms: u64, cancel: &CancellationToken) -> Result<(), SessionError> {
+    let wait = Duration::from_millis(wait_ms.min(MAX_WAIT_MS));
+    if wait.is_zero() {
+        return Ok(());
+    }
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(SessionError::Cancelled),
+        () = tokio::time::sleep(wait) => Ok(()),
+    }
+}
+
+/// Manages persistent interactive child processes and guarantees process-group cleanup on
+/// scope disposal.
 #[derive(Clone, Default)]
 pub struct SessionManager {
     sessions: Arc<AsyncMutex<HashMap<String, ManagedSession>>>,
@@ -116,14 +144,15 @@ impl SessionManager {
         args: &[String],
         cwd: &Path,
         wait_ms: u64,
-    ) -> Result<(String, String, Option<i32>), String> {
+        cancel: &CancellationToken,
+    ) -> Result<(String, String, Option<i32>), SessionError> {
         {
             let map = self.sessions.lock().await;
             if map.len() >= MAX_ACTIVE_SESSIONS {
-                return Err(format!(
+                return Err(SessionError::Message(format!(
                     "maximum active sessions ({MAX_ACTIVE_SESSIONS}) reached; close an existing \
                      session with `session_close` first"
-                ));
+                )));
             }
         }
         let mut cmd = Command::new(program);
@@ -131,18 +160,24 @@ impl SessionManager {
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = cmd
+            .stderr(Stdio::piped());
+        let mut wrapped: TokioCommandWrap = cmd.into();
+        #[cfg(unix)]
+        wrapped.wrap(ProcessGroup::leader());
+        #[cfg(windows)]
+        wrapped.wrap(JobObject::new());
+        wrapped.wrap(KillOnDrop);
+
+        let mut child = wrapped
             .spawn()
-            .map_err(|err| format!("failed to spawn `{program}`: {err}"))?;
-        let stdin = child.stdin.take();
+            .map_err(|err| SessionError::Message(format!("failed to spawn `{program}`: {err}")))?;
+        let stdin = child.stdin().take();
         let output = Arc::new(StdMutex::new(VecDeque::new()));
         let mut readers = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
+        if let Some(stdout) = child.stdout().take() {
             readers.push(spawn_reader(stdout, Arc::clone(&output)));
         }
-        if let Some(stderr) = child.stderr.take() {
+        if let Some(stderr) = child.stderr().take() {
             readers.push(spawn_reader(stderr, Arc::clone(&output)));
         }
 
@@ -158,11 +193,8 @@ impl SessionManager {
             },
         );
 
-        let wait = Duration::from_millis(wait_ms.min(MAX_WAIT_MS));
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
-        }
-        let (initial_output, exit_code) = self.read(&session_id, 0).await?;
+        sleep_cancellable(wait_ms, cancel).await?;
+        let (initial_output, exit_code) = self.read(&session_id, 0, cancel).await?;
         Ok((session_id, initial_output, exit_code))
     }
 
@@ -172,39 +204,46 @@ impl SessionManager {
         input: &str,
         append_newline: bool,
         wait_ms: u64,
-    ) -> Result<(String, Option<i32>), String> {
+        cancel: &CancellationToken,
+    ) -> Result<(String, Option<i32>), SessionError> {
         {
             let mut map = self.sessions.lock().await;
             let Some(session) = map.get_mut(session_id) else {
-                return Err(format!("session `{session_id}` does not exist"));
+                return Err(SessionError::Message(format!(
+                    "session `{session_id}` does not exist"
+                )));
             };
             let Some(stdin) = session.stdin.as_mut() else {
-                return Err(format!("session `{session_id}` stdin is closed"));
+                return Err(SessionError::Message(format!(
+                    "session `{session_id}` stdin is closed"
+                )));
             };
             let mut payload = input.as_bytes().to_vec();
             if append_newline && !input.ends_with('\n') {
                 payload.push(b'\n');
             }
-            stdin
-                .write_all(&payload)
-                .await
-                .map_err(|err| format!("failed to write to `{session_id}`: {err}"))?;
-            stdin
-                .flush()
-                .await
-                .map_err(|err| format!("failed to flush `{session_id}`: {err}"))?;
+            stdin.write_all(&payload).await.map_err(|err| {
+                SessionError::Message(format!("failed to write to `{session_id}`: {err}"))
+            })?;
+            stdin.flush().await.map_err(|err| {
+                SessionError::Message(format!("failed to flush `{session_id}`: {err}"))
+            })?;
         }
-        self.read(session_id, wait_ms).await
+        self.read(session_id, wait_ms, cancel).await
     }
 
-    async fn read(&self, session_id: &str, wait_ms: u64) -> Result<(String, Option<i32>), String> {
-        let wait = Duration::from_millis(wait_ms.min(MAX_WAIT_MS));
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
-        }
+    async fn read(
+        &self,
+        session_id: &str,
+        wait_ms: u64,
+        cancel: &CancellationToken,
+    ) -> Result<(String, Option<i32>), SessionError> {
+        sleep_cancellable(wait_ms, cancel).await?;
         let mut map = self.sessions.lock().await;
         let Some(session) = map.get_mut(session_id) else {
-            return Err(format!("session `{session_id}` does not exist"));
+            return Err(SessionError::Message(format!(
+                "session `{session_id}` does not exist"
+            )));
         };
         let exit_code = session.poll_exit_code();
         let text = session.drain_output();
@@ -331,7 +370,11 @@ impl Tool for SessionStartTool {
                 Err(out) => return Ok(out),
             };
             let wait_ms = args.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
-            match self.manager.start(program, &args.args, &cwd, wait_ms).await {
+            match self
+                .manager
+                .start(program, &args.args, &cwd, wait_ms, &ctx.cancel)
+                .await
+            {
                 Ok((id, output, exit_code)) => {
                     let body = format_session_body(&id, exit_code, &output);
                     let ns = artifact_namespace(ctx.workspace.root());
@@ -340,7 +383,8 @@ impl Tool for SessionStartTool {
                         .finalize(&ns, SESSION_START, &call.call_id, body, ToolStatus::Success)
                         .await)
                 }
-                Err(err) => Ok(ToolOutput::error(err)),
+                Err(SessionError::Cancelled) => Err(ProtocolError::Cancelled),
+                Err(SessionError::Message(err)) => Ok(ToolOutput::error(err)),
             }
         })
     }
@@ -412,7 +456,13 @@ impl Tool for SessionSendTool {
             let wait_ms = args.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
             match self
                 .manager
-                .send(&args.session_id, &args.input, args.append_newline, wait_ms)
+                .send(
+                    &args.session_id,
+                    &args.input,
+                    args.append_newline,
+                    wait_ms,
+                    &ctx.cancel,
+                )
                 .await
             {
                 Ok((output, exit_code)) => {
@@ -423,7 +473,8 @@ impl Tool for SessionSendTool {
                         .finalize(&ns, SESSION_SEND, &call.call_id, body, ToolStatus::Success)
                         .await)
                 }
-                Err(err) => Ok(ToolOutput::error(err)),
+                Err(SessionError::Cancelled) => Err(ProtocolError::Cancelled),
+                Err(SessionError::Message(err)) => Ok(ToolOutput::error(err)),
             }
         })
     }
@@ -483,7 +534,7 @@ impl Tool for SessionReadTool {
                 Err(err) => return Ok(ToolOutput::error(format!("invalid arguments: {err}"))),
             };
             let wait_ms = args.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
-            match self.manager.read(&args.session_id, wait_ms).await {
+            match self.manager.read(&args.session_id, wait_ms, &ctx.cancel).await {
                 Ok((output, exit_code)) => {
                     let body = format_session_body(&args.session_id, exit_code, &output);
                     let ns = artifact_namespace(ctx.workspace.root());
@@ -492,7 +543,8 @@ impl Tool for SessionReadTool {
                         .finalize(&ns, SESSION_READ, &call.call_id, body, ToolStatus::Success)
                         .await)
                 }
-                Err(err) => Ok(ToolOutput::error(err)),
+                Err(SessionError::Cancelled) => Err(ProtocolError::Cancelled),
+                Err(SessionError::Message(err)) => Ok(ToolOutput::error(err)),
             }
         })
     }
@@ -570,24 +622,71 @@ mod tests {
     async fn session_lifecycle_start_send_read_close_and_cleanup() {
         let manager = SessionManager::new();
         let cwd = std::env::temp_dir();
+        let cancel = CancellationToken::new();
         let (id, _, exit_code) = manager
-            .start("cat", &[], &cwd, 50)
+            .start("cat", &[], &cwd, 50, &cancel)
             .await
+            .ok()
             .expect("start cat");
         assert!(exit_code.is_none());
 
         let (out, exit_code) = manager
-            .send(&id, "hello interactive", true, 100)
+            .send(&id, "hello interactive", true, 100, &cancel)
             .await
+            .ok()
             .expect("send");
         assert!(exit_code.is_none());
         assert!(out.contains("hello interactive"));
 
         let _ = manager.close(&id).await.expect("close");
-        assert!(manager.read(&id, 0).await.is_err());
+        assert!(manager.read(&id, 0, &cancel).await.is_err());
 
-        let (id2, _, _) = manager.start("cat", &[], &cwd, 20).await.expect("start 2");
+        let (id2, _, _) = manager
+            .start("cat", &[], &cwd, 20, &cancel)
+            .await
+            .ok()
+            .expect("start 2");
         manager.close_all().await;
-        assert!(manager.read(&id2, 0).await.is_err());
+        assert!(manager.read(&id2, 0, &cancel).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_close_all_kills_grandchildren_in_process_group() {
+        let manager = SessionManager::new();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("harness-session-pgid-{nanos}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cancel = CancellationToken::new();
+
+        let script = "import subprocess,time; child=subprocess.Popen(['sleep','30']); \
+                      open('gc.pid','w').write(str(child.pid)); time.sleep(30)";
+        let (_id, _, _) = manager
+            .start("python3", &["-c".into(), script.into()], &dir, 250, &cancel)
+            .await
+            .ok()
+            .expect("start python3");
+
+        let pid = std::fs::read_to_string(dir.join("gc.pid"))
+            .expect("gc.pid")
+            .trim()
+            .to_owned();
+        manager.close_all().await;
+
+        let alive = matches!(
+            std::process::Command::new("kill")
+                .arg("-0")
+                .arg(&pid)
+                .status(),
+            Ok(status) if status.success()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !alive,
+            "grandchild sleep process {pid} survived session process-group cleanup"
+        );
     }
 }

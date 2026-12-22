@@ -12,6 +12,7 @@ artifacts_dir = ".harness/artifacts"
 max_inline_output_bytes = 4096
 default_timeout_secs = 120
 max_timeout_secs = 1800
+enable_sessions = true
 
 [plugins."orch.blackboard"]
 enabled = true
