@@ -67,6 +67,14 @@ pub trait CompletionGuard: Send + Sync + std::fmt::Debug + 'static {
     fn validate_completion(&self, _board: &Board) -> CompletionVerdict {
         CompletionVerdict::Allow
     }
+
+    /// Drains the number of newly verified progress units since the last call.
+    ///
+    /// Each unit extends the dispatcher deadline by
+    /// [`DispatcherConfig::time_budget_extension_secs`] when that field is set.
+    fn drain_budget_extensions(&self) -> u64 {
+        0
+    }
 }
 
 /// Executes one worker task and returns its final textual answer (expected to be JSON).
@@ -86,13 +94,19 @@ pub struct DispatcherConfig {
     pub max_intents_per_reason: usize,
     /// Optional wall-clock budget for the whole run.
     pub time_budget_secs: Option<u64>,
-    /// Per-task timeout for bootstrap (Cairn default: 120s). None/0 disables.
+    /// Seconds added to the deadline for each unit returned by
+    /// [`CompletionGuard::drain_budget_extensions`].
+    ///
+    /// The initial deadline is `time_budget_secs`; this field lets a verified
+    /// milestone (for example a newly accepted flag) earn additional time.
+    pub time_budget_extension_secs: Option<u64>,
+    /// Per-task timeout for bootstrap (default: 180s). None/0 disables.
     pub bootstrap_timeout_secs: Option<u64>,
     /// Conclude-phase timeout after a bootstrap timeout (Cairn default: 30s).
     pub bootstrap_conclude_timeout_secs: Option<u64>,
     /// Per-task timeout for reason (Cairn default: 120s); reason has no conclude fallback.
     pub reason_timeout_secs: Option<u64>,
-    /// Per-task timeout for explore (Cairn default: 600s).
+    /// Per-task timeout for explore (default: 420s).
     pub explore_timeout_secs: Option<u64>,
     /// Conclude-phase timeout after an explore timeout (Cairn default: 120s).
     pub explore_conclude_timeout_secs: Option<u64>,
@@ -130,10 +144,11 @@ impl Default for DispatcherConfig {
             max_iterations: 64,
             max_intents_per_reason: 3,
             time_budget_secs: None,
-            bootstrap_timeout_secs: Some(120),
+            time_budget_extension_secs: None,
+            bootstrap_timeout_secs: Some(180),
             bootstrap_conclude_timeout_secs: Some(30),
             reason_timeout_secs: Some(120),
-            explore_timeout_secs: Some(600),
+            explore_timeout_secs: Some(420),
             explore_conclude_timeout_secs: Some(120),
             max_parallel_explores: 1,
             initial_parallel_explores: 1,

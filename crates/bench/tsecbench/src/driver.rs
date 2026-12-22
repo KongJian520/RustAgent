@@ -16,11 +16,10 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{Challenge, CloseResult, StartResult, TSecBenchClient, TSecError};
-use crate::summary::{
-    ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary, read_non_empty_env,
-    scale_challenge_budget,
+use crate::summary::{ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary, read_non_empty_env};
+use crate::tool::{
+    FlagProgressRegistry, GET_HINT_TOOL, GetHintTool, SUBMIT_FLAG_TOOL, SubmitFlagTool,
 };
-use crate::tool::{FlagProgressRegistry, SUBMIT_FLAG_TOOL, SubmitFlagTool};
 
 /// Errors from the `TSecBench` driver.
 #[derive(Debug, Error)]
@@ -55,17 +54,18 @@ pub struct TsecBenchConfig {
     pub max_iterations: usize,
     /// Maximum intents accepted from one reason pass.
     pub max_intents_per_reason: usize,
-    /// Per-challenge wall-clock budget for the dispatcher.
+    /// Initial per-challenge wall-clock budget; each newly verified flag extends it by
+    /// the same amount.
     pub challenge_time_budget_secs: Option<u64>,
     /// Overall wall-clock budget across challenges.
     pub overall_time_budget_secs: Option<u64>,
-    /// Per-task timeout for bootstrap (Cairn default: 120s). None/0 disables.
+    /// Per-task timeout for bootstrap (default: 180s). None/0 disables.
     pub bootstrap_timeout_secs: Option<u64>,
     /// Conclude-phase timeout after a bootstrap timeout (Cairn default: 30s).
     pub bootstrap_conclude_timeout_secs: Option<u64>,
     /// Per-task timeout for reason (Cairn default: 120s); no conclude fallback.
     pub reason_timeout_secs: Option<u64>,
-    /// Per-task timeout for explore (Cairn default: 600s).
+    /// Per-task timeout for explore (default: 420s).
     pub explore_timeout_secs: Option<u64>,
     /// Conclude-phase timeout after an explore timeout (Cairn default: 120s).
     pub explore_conclude_timeout_secs: Option<u64>,
@@ -104,10 +104,10 @@ impl Default for TsecBenchConfig {
             max_intents_per_reason: 3,
             challenge_time_budget_secs: None,
             overall_time_budget_secs: None,
-            bootstrap_timeout_secs: Some(120),
+            bootstrap_timeout_secs: Some(180),
             bootstrap_conclude_timeout_secs: Some(30),
             reason_timeout_secs: Some(120),
-            explore_timeout_secs: Some(600),
+            explore_timeout_secs: Some(420),
             explore_conclude_timeout_secs: Some(120),
             max_parallel_explores: 1,
             initial_parallel_explores: 1,
@@ -194,7 +194,10 @@ fn merge_round_outcomes(
                 .iter()
                 .find(|challenge| challenge.unique_code == outcome.unique_code)
         {
-            next_pending.push(challenge.clone());
+            let mut next_challenge = challenge.clone();
+            next_challenge.correct_flag_count = outcome.correct_flag_count;
+            next_challenge.flag_count = outcome.flag_count;
+            next_pending.push(next_challenge);
             best_flag_counts.insert(
                 outcome.unique_code.clone(),
                 outcome.correct_flag_count.max(previous.unwrap_or(0)),
@@ -236,8 +239,8 @@ fn difficulty_rank(difficulty: Option<&str>) -> u8 {
 }
 
 impl TsecBenchDriver {
-    /// Creates a driver. `registry`, when supplied, receives the temporary `submit_flag` tool
-    /// for the duration of each challenge.
+    /// Creates a driver. `registry`, when supplied, receives the temporary `submit_flag` and
+    /// `get_hint` tools for the duration of the run.
     #[must_use]
     pub fn new(
         client: TSecBenchClient,
@@ -251,6 +254,36 @@ impl TsecBenchDriver {
             registry,
             config,
             progress: FlagProgressRegistry::default(),
+        }
+    }
+
+    fn register_run_tools(&self) -> Result<bool, DriverError> {
+        let Some(registry) = &self.registry else {
+            return Ok(false);
+        };
+        registry.unregister(SUBMIT_FLAG_TOOL);
+        registry.unregister(GET_HINT_TOOL);
+        registry
+            .register(Arc::new(
+                SubmitFlagTool::for_any_challenge(self.client.clone())
+                    .with_progress(self.progress.clone()),
+            ))
+            .map_err(|err| DriverError::Orchestration(OrchestrationError::Protocol(err)))?;
+        if let Err(err) = registry.register(Arc::new(GetHintTool::for_any_challenge(
+            self.client.clone(),
+        ))) {
+            registry.unregister(SUBMIT_FLAG_TOOL);
+            return Err(DriverError::Orchestration(OrchestrationError::Protocol(
+                err,
+            )));
+        }
+        Ok(true)
+    }
+
+    fn unregister_run_tools(&self) {
+        if let Some(registry) = &self.registry {
+            registry.unregister(SUBMIT_FLAG_TOOL);
+            registry.unregister(GET_HINT_TOOL);
         }
     }
 
@@ -344,21 +377,7 @@ impl TsecBenchDriver {
             selected.truncate(limit);
         }
 
-        // One shared submit_flag tool for this run; it requires the caller to pass the
-        // challenge unique_code, so concurrently running challenges never race to
-        // overwrite a per-challenge tool binding in the global ToolRegistry.
-        let submission_tool_registered = if let Some(registry) = &self.registry {
-            registry.unregister(SUBMIT_FLAG_TOOL);
-            registry
-                .register(Arc::new(
-                    SubmitFlagTool::for_any_challenge(self.client.clone())
-                        .with_progress(self.progress.clone()),
-                ))
-                .map_err(|err| DriverError::Orchestration(OrchestrationError::Protocol(err)))?;
-            true
-        } else {
-            false
-        };
+        let tools_registered = self.register_run_tools()?;
 
         let budget_deadline = self
             .config
@@ -408,10 +427,8 @@ impl TsecBenchDriver {
                 serde_json::to_value(outcome).unwrap_or(serde_json::Value::Null),
             );
         }
-        if submission_tool_registered {
-            if let Some(registry) = &self.registry {
-                registry.unregister(SUBMIT_FLAG_TOOL);
-            }
+        if tools_registered {
+            self.unregister_run_tools();
         }
         Ok(TsecBenchSummary {
             started_at_ms,
@@ -618,7 +635,9 @@ impl TsecBenchDriver {
              A `submit_flag` tool is available: call it with the challenge `unique_code` \
              (\"{code}\") and the exact flag string, e.g. \
              {{\"unique_code\":\"{code}\",\"flag\":\"flag{{...}}\"}}. Submit every flag you \
-             obtain (wrong guesses cost nothing).",
+             obtain (wrong guesses cost nothing). A `get_hint` tool is also available if you \
+             are stuck: call it with the same `unique_code`; viewing a hint reduces this \
+             challenge's score, so use it only when necessary.",
             difficulty = challenge.difficulty.as_deref().unwrap_or("unknown"),
             score = challenge.total_score,
             flag_count = challenge.flag_count,
@@ -638,26 +657,14 @@ impl TsecBenchDriver {
         let project_id = format!("tsecbench:{code}");
         let board_path = self.config.state_dir.join(format!("{stem}.board.json"));
         let mut board = self.prepare_board(project_id, origin, goal, &board_path);
-
-        let (completion_guard, _progress_cleanup) = if self.registry.is_some() {
-            let guard = self.progress.register(code, challenge.flag_count);
-            (
-                Some(guard as Arc<dyn harness_orch_blackboard::CompletionGuard>),
-                Some(ProgressGuardCleanup {
-                    registry: &self.progress,
-                    unique_code: code.clone(),
-                }),
-            )
-        } else {
-            (None, None)
-        };
-        let budget_secs =
-            scale_challenge_budget(self.config.challenge_time_budget_secs, challenge.flag_count);
+        let (completion_guard, _progress_cleanup) = self.progress_guard_for(code, challenge);
+        let budget_secs = self.config.challenge_time_budget_secs;
         let dispatcher_config = DispatcherConfig {
             bootstrap_enabled: self.config.bootstrap_enabled,
             max_iterations: self.config.max_iterations,
             max_intents_per_reason: self.config.max_intents_per_reason,
             time_budget_secs: budget_secs,
+            time_budget_extension_secs: self.config.challenge_time_budget_secs,
             bootstrap_timeout_secs: self.config.bootstrap_timeout_secs,
             bootstrap_conclude_timeout_secs: self.config.bootstrap_conclude_timeout_secs,
             reason_timeout_secs: self.config.reason_timeout_secs,
@@ -697,13 +704,35 @@ impl TsecBenchDriver {
             );
             return Err(DriverError::Cancelled);
         };
-
         self.save_solve_snapshots(code, &stem, &report, &board_path)?;
         Ok(SolveOk {
             report,
             board_path,
             budget_secs,
         })
+    }
+
+    fn progress_guard_for<'a>(
+        &'a self,
+        code: &str,
+        challenge: &Challenge,
+    ) -> (
+        Option<Arc<dyn harness_orch_blackboard::CompletionGuard>>,
+        Option<ProgressGuardCleanup<'a>>,
+    ) {
+        if self.registry.is_none() {
+            return (None, None);
+        }
+        let guard =
+            self.progress
+                .register(code, challenge.flag_count, challenge.correct_flag_count);
+        (
+            Some(guard as Arc<dyn harness_orch_blackboard::CompletionGuard>),
+            Some(ProgressGuardCleanup {
+                registry: &self.progress,
+                unique_code: code.to_owned(),
+            }),
+        )
     }
 
     fn save_solve_snapshots(

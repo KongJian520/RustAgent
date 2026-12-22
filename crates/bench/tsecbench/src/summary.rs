@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// Per-challenge blackboard and budget telemetry captured for benchmark analysis.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChallengeTelemetry {
-    /// Actual per-challenge time budget applied after multi-flag scaling, in seconds.
+    /// Initial per-challenge budget in seconds before any verified-flag extensions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_secs: Option<u64>,
     /// Number of `Reason` tasks dispatched.
@@ -152,10 +152,10 @@ pub fn save_summary(state_dir: &Path, summary: &TsecBenchSummary) -> std::io::Re
     Ok(path)
 }
 
-/// Scales a per-challenge wall-clock budget for multi-flag challenges.
+/// Legacy upfront budget scaling helper retained for comparison with older runs.
 ///
-/// Each additional flag beyond the first adds 50% of the base budget, capped at +200%
-/// (3x base for 5+ flags: e.g. 900s -> 1800s for 3 flags, 2700s for 5 flags).
+/// The driver now starts with the base budget and extends it by the base amount each time
+/// a newly verified flag is credited; this helper is no longer used by the driver.
 #[must_use]
 pub fn scale_challenge_budget(base_secs: Option<u64>, flag_count: i64) -> Option<u64> {
     let base = base_secs?;

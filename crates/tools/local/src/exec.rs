@@ -67,11 +67,15 @@ fn captured_text(mut bytes: Vec<u8>, total: u64, stream: &str) -> String {
     text
 }
 
-fn is_shell_program(program: &str) -> bool {
-    let base = Path::new(program)
+fn program_basename(program: &str) -> &str {
+    Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or(program);
+        .unwrap_or(program)
+}
+
+fn is_shell_program(program: &str) -> bool {
+    let base = program_basename(program);
     SHELL_PROGRAMS
         .iter()
         .any(|shell| shell.eq_ignore_ascii_case(base))
@@ -149,8 +153,13 @@ impl ExecCommandTool {
         let mut child = match wrapped.spawn() {
             Ok(child) => child,
             Err(err) => {
+                let hint = if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    "; if this is a local script or binary, make it executable first (chmod +x)"
+                } else {
+                    ""
+                };
                 return Ok(ToolOutput::error(format!(
-                    "failed to spawn `{}`: {err}",
+                    "failed to spawn `{}`: {err}{hint}",
                     args.program
                 )));
             }
@@ -280,8 +289,11 @@ impl Tool for ExecCommandTool {
                 literally (no pipes, redirection, globbing, command substitution or variable \
                 expansion). The framework already sets the working directory to the workspace \
                 root: do NOT add `cd`; pass a relative `cwd` only for a subdirectory. Use \
-                `python3` with a script file for multi-line work, or its `-c` argument. Returns \
-                exit_code, stdout and stderr; timeout/cancel kills the whole process group."
+                `python3` with a script file for multi-line work, or its `-c` argument. Do not \
+                set `program` to a shell interpreter (sh/bash/...) or to `exec_command` itself. \
+                Use the `timeout_secs` field for time limits instead of wrapping with the \
+                `timeout` binary. Returns exit_code, stdout and stderr; timeout/cancel kills \
+                the whole process group."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -323,6 +335,19 @@ impl Tool for ExecCommandTool {
                 return Ok(ToolOutput::error(
                     "shell interpreters are not allowed through exec_command; use python3 \
                      or write a script and run its interpreter with argv",
+                ));
+            }
+            let base = program_basename(program);
+            if base.eq_ignore_ascii_case("exec_command") {
+                return Ok(ToolOutput::error(
+                    "program must be an executable name/path, not the tool name `exec_command`; \
+                     pass the real program (for example `python3` or `curl`)",
+                ));
+            }
+            if base.eq_ignore_ascii_case("timeout") && args.args.iter().any(|arg| arg == "-c") {
+                return Ok(ToolOutput::error(
+                    "`timeout -c` is not a Python launcher; pass program `python3` with \
+                     args [\"-c\", ...] and set the `timeout_secs` field instead",
                 ));
             }
             let cwd = if let Some(raw) = &args.cwd {

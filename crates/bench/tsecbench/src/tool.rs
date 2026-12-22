@@ -16,12 +16,15 @@ use crate::client::{SubmitResult, TSecBenchClient};
 
 /// Name of the tool registered for the duration of one challenge.
 pub const SUBMIT_FLAG_TOOL: &str = "submit_flag";
+/// Name of the tool for requesting the platform hint for a challenge.
+pub const GET_HINT_TOOL: &str = "get_hint";
 
 #[derive(Debug)]
 struct ChallengeFlagState {
     expected_flags: i64,
     correct_flags: i64,
     pending_facts: Vec<(String, Vec<String>)>,
+    pending_extensions: u64,
 }
 
 /// Per-challenge [`CompletionGuard`] backed by verified `submit_flag` responses.
@@ -36,13 +39,20 @@ pub struct ChallengeFlagGuard {
 }
 
 impl ChallengeFlagGuard {
-    fn new(unique_code: impl Into<String>, expected_flags: i64) -> Self {
+    fn new(
+        unique_code: impl Into<String>,
+        expected_flags: i64,
+        initial_correct_flags: i64,
+    ) -> Self {
+        let expected_flags = expected_flags.max(0);
+        let correct_flags = initial_correct_flags.clamp(0, expected_flags);
         Self {
             unique_code: unique_code.into(),
             state: Mutex::new(ChallengeFlagState {
-                expected_flags: expected_flags.max(0),
-                correct_flags: 0,
+                expected_flags,
+                correct_flags,
                 pending_facts: Vec::new(),
+                pending_extensions: 0,
             }),
         }
     }
@@ -55,9 +65,16 @@ impl ChallengeFlagGuard {
         if result.total_flag_count > state.expected_flags {
             state.expected_flags = result.total_flag_count;
         }
+        let previous_correct = state.correct_flags;
         let next_correct = state.correct_flags.max(result.correct_flag_count);
         let progressed = next_correct > state.correct_flags || state.correct_flags == 0;
         state.correct_flags = next_correct;
+        let newly_credited = next_correct.saturating_sub(previous_correct);
+        if newly_credited > 0 {
+            state.pending_extensions = state
+                .pending_extensions
+                .saturating_add(u64::try_from(newly_credited).unwrap_or(u64::MAX));
+        }
         if progressed {
             let total = state.expected_flags.max(result.total_flag_count);
             let idx = result
@@ -112,6 +129,13 @@ impl CompletionGuard for ChallengeFlagGuard {
             CompletionVerdict::Allow
         }
     }
+
+    fn drain_budget_extensions(&self) -> u64 {
+        let Ok(mut state) = self.state.lock() else {
+            return 0;
+        };
+        std::mem::take(&mut state.pending_extensions)
+    }
 }
 
 /// Thread-safe registry mapping active challenge codes to their [`ChallengeFlagGuard`].
@@ -127,9 +151,14 @@ impl FlagProgressRegistry {
         &self,
         unique_code: impl Into<String>,
         expected_flags: i64,
+        initial_correct_flags: i64,
     ) -> Arc<ChallengeFlagGuard> {
         let code = unique_code.into();
-        let guard = Arc::new(ChallengeFlagGuard::new(code.clone(), expected_flags));
+        let guard = Arc::new(ChallengeFlagGuard::new(
+            code.clone(),
+            expected_flags,
+            initial_correct_flags,
+        ));
         if let Ok(mut map) = self.guards.lock() {
             map.insert(code, Arc::clone(&guard));
         }
@@ -314,14 +343,134 @@ impl Tool for SubmitFlagTool {
     }
 }
 
+/// Tool that requests the official hint for a `TSecBench` challenge.
+///
+/// The platform deducts a fraction of the challenge score when a hint is viewed; the
+/// challenge prompt tells the worker to prefer solving without hints.
+#[derive(Clone)]
+pub struct GetHintTool {
+    client: TSecBenchClient,
+    unique_code: Option<String>,
+}
+
+impl GetHintTool {
+    /// Creates a hint tool bound to one challenge.
+    #[must_use]
+    pub fn new(client: TSecBenchClient, unique_code: impl Into<String>) -> Self {
+        Self {
+            client,
+            unique_code: Some(unique_code.into()),
+        }
+    }
+
+    /// Creates a hint tool that accepts the challenge `unique_code` with each call.
+    #[must_use]
+    pub fn for_any_challenge(client: TSecBenchClient) -> Self {
+        Self {
+            client,
+            unique_code: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GetHintArgs {
+    #[serde(default)]
+    unique_code: Option<String>,
+}
+
+impl Tool for GetHintTool {
+    fn spec(&self) -> ToolSpec {
+        let (description, input_schema) = if self.unique_code.is_some() {
+            (
+                "Request the official hint for the current TSecBench challenge. Viewing a hint \
+                 reduces this challenge's score according to the platform's hint cost ratio; \
+                 use it only when stuck. Returns the hint text."
+                    .to_owned(),
+                json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
+            )
+        } else {
+            (
+                "Request the official hint for a TSecBench challenge. Pass the challenge's \
+                 `unique_code` (shown in your task prompt). Viewing a hint reduces this \
+                 challenge's score according to the platform's hint cost ratio; use it only \
+                 when stuck. Completed challenges cannot request hints."
+                    .to_owned(),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "unique_code": {"type": "string", "description": "Challenge identifier from your task prompt, e.g. e1-01."}
+                    },
+                    "required": ["unique_code"],
+                    "additionalProperties": false
+                }),
+            )
+        };
+        ToolSpec {
+            name: GET_HINT_TOOL.into(),
+            description,
+            input_schema,
+            mutability: ToolMutability::Network,
+            concurrency: ConcurrencyClass::Serial,
+        }
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        _ctx: ToolExecContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
+        Box::pin(async move {
+            let args: GetHintArgs = match serde_json::from_value(call.arguments.clone()) {
+                Ok(args) => args,
+                Err(err) => return Ok(ToolOutput::error(format!("invalid arguments: {err}"))),
+            };
+            let unique_code = match &self.unique_code {
+                Some(code) => code.clone(),
+                None => match args
+                    .unique_code
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|code| !code.is_empty())
+                {
+                    Some(code) => code.to_owned(),
+                    None => {
+                        return Ok(ToolOutput::error(
+                            "`unique_code` is required: pass the challenge id from your task prompt",
+                        ));
+                    }
+                },
+            };
+            match self.client.get_hint(&unique_code).await {
+                Ok(result) => match result.hint {
+                    Some(hint) if !hint.trim().is_empty() => Ok(ToolOutput::ok(format!(
+                        "hint for `{unique_code}`:\n{}\n(viewing this hint reduced the challenge score)",
+                        hint.trim()
+                    ))),
+                    _ => Ok(ToolOutput::ok(format!(
+                        "no hint is available for challenge `{unique_code}`"
+                    ))),
+                },
+                Err(err) => Ok(ToolOutput::error(format!("get_hint failed: {err}"))),
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use harness_protocol::{AgentId, SessionId, ToolCallId, WorkspaceAccess};
+    use harness_tools_local::LocalWorkspace;
 
     #[test]
     fn flag_progress_guard_tracks_partial_and_complete_submissions() {
         let registry = FlagProgressRegistry::default();
-        let guard = registry.register("b-01", 3);
+        let guard = registry.register("b-01", 3, 0);
         let board = Board::new("tsecbench:b-01", "origin", "goal");
 
         assert!(guard.short_circuit_completion().is_none());
@@ -344,6 +493,8 @@ mod tests {
         let facts = guard.drain_external_facts();
         assert_eq!(facts.len(), 1);
         assert!(facts[0].0.contains("1/3"));
+        assert_eq!(guard.drain_budget_extensions(), 1);
+        assert_eq!(guard.drain_budget_extensions(), 0);
         assert_eq!(guard.drain_external_facts().len(), 0);
         assert!(guard.short_circuit_completion().is_none());
         assert!(matches!(
@@ -367,7 +518,87 @@ mod tests {
                 .short_circuit_completion()
                 .is_some_and(|summary| summary.contains("3/3"))
         );
+        assert_eq!(guard.drain_budget_extensions(), 2);
         assert_eq!(guard.validate_completion(&board), CompletionVerdict::Allow);
         registry.unregister("b-01");
+    }
+
+    #[test]
+    fn flag_progress_guard_only_extends_for_newly_credited_flags() {
+        let registry = FlagProgressRegistry::default();
+        let guard = registry.register("b-02", 6, 1);
+        assert_eq!(guard.drain_budget_extensions(), 0);
+
+        registry.record_accepted(
+            "b-02",
+            &SubmitResult {
+                correct: true,
+                awarded: 10,
+                cumulative_score: 10,
+                correct_flag_count: 2,
+                total_flag_count: 6,
+                matched_flag_index: Some(1),
+            },
+        );
+        assert_eq!(guard.drain_budget_extensions(), 1);
+
+        registry.record_accepted(
+            "b-02",
+            &SubmitResult {
+                correct: true,
+                awarded: 10,
+                cumulative_score: 20,
+                correct_flag_count: 2,
+                total_flag_count: 6,
+                matched_flag_index: Some(1),
+            },
+        );
+        assert_eq!(guard.drain_budget_extensions(), 0);
+        registry.unregister("b-02");
+    }
+
+    #[test]
+    fn hint_tool_spec_requires_unique_code_only_for_shared_mode() {
+        let client = TSecBenchClient::new("http://127.0.0.1:1", "token");
+        let shared = GetHintTool::for_any_challenge(client.clone());
+        assert_eq!(shared.spec().name, GET_HINT_TOOL);
+        assert_eq!(
+            shared.spec().input_schema["required"],
+            json!(["unique_code"])
+        );
+        let bound = GetHintTool::new(client, "demo-01");
+        assert!(bound.spec().input_schema.get("required").is_none());
+    }
+
+    #[tokio::test]
+    async fn hint_tool_rejects_missing_unique_code_without_network() {
+        let client = TSecBenchClient::new("http://127.0.0.1:1", "token");
+        let tool = GetHintTool::for_any_challenge(client);
+        let workspace = std::env::temp_dir().join(format!(
+            "harness-hint-tool-{}",
+            harness_protocol::SessionId::new()
+        ));
+        let view = Arc::new(
+            LocalWorkspace::new(&workspace, WorkspaceAccess::ReadWrite).expect("workspace"),
+        );
+        let ctx = ToolExecContext {
+            session_id: SessionId::new(),
+            agent_id: AgentId::new(),
+            workspace: view,
+            cancel: tokio_util::sync::CancellationToken::new(),
+            output_sink: None,
+        };
+        let call = ToolInvocation {
+            call_id: ToolCallId::new("call-hint"),
+            tool: GET_HINT_TOOL.into(),
+            arguments: json!({}),
+            session_id: SessionId::new(),
+            agent_id: AgentId::new(),
+            mutability: ToolMutability::Network,
+        };
+        let output = tool.execute(call, ctx).await.expect("execute");
+        assert_eq!(output.status, ToolStatus::Error);
+        assert!(output.content.contains("unique_code"), "{}", output.content);
+        let _ = std::fs::remove_dir_all(&workspace);
     }
 }

@@ -32,12 +32,11 @@ fn task_timeout_secs(config: &DispatcherConfig, kind: TaskKind) -> Option<u64> {
 
 pub(crate) fn dispatch_timeout(
     config: &DispatcherConfig,
-    run_started: Instant,
+    budget_deadline: Option<Instant>,
     kind: TaskKind,
 ) -> Option<Duration> {
-    let remaining = config
-        .time_budget_secs
-        .map(|budget| Duration::from_secs(budget).saturating_sub(run_started.elapsed()));
+    let remaining =
+        budget_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
     match (remaining, task_timeout_secs(config, kind)) {
         (Some(rem), Some(task)) => Some(rem.min(Duration::from_secs(task))),
         (Some(rem), None) => Some(rem),
@@ -158,6 +157,46 @@ fn sync_completion_guard(
     Ok(board.completion.is_some())
 }
 
+fn apply_budget_extensions(config: &DispatcherConfig, budget_deadline: &mut Option<Instant>) {
+    let Some(guard) = &config.completion_guard else {
+        return;
+    };
+    let units = guard.drain_budget_extensions();
+    if units == 0 {
+        return;
+    }
+    let Some(extension_secs) = config.time_budget_extension_secs else {
+        return;
+    };
+    let Some(current) = budget_deadline.as_mut() else {
+        return;
+    };
+    let extension = Duration::from_secs(extension_secs.saturating_mul(units));
+    if let Some(next) = current.checked_add(extension) {
+        *current = next;
+    }
+}
+
+fn sync_guard_and_extend(
+    config: &DispatcherConfig,
+    board: &mut Board,
+    budget_deadline: &mut Option<Instant>,
+) -> Result<bool, OrchestrationError> {
+    let completed = sync_completion_guard(config, board)?;
+    apply_budget_extensions(config, budget_deadline);
+    Ok(completed)
+}
+
+fn initial_budget_deadline(config: &DispatcherConfig, run_started: Instant) -> Option<Instant> {
+    config
+        .time_budget_secs
+        .and_then(|budget| run_started.checked_add(Duration::from_secs(budget)))
+}
+
+fn remaining_budget_from(budget_deadline: Option<Instant>) -> Option<Duration> {
+    budget_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()))
+}
+
 fn try_complete(
     config: &DispatcherConfig,
     board: &mut Board,
@@ -187,7 +226,7 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
     executor: &E,
     config: &DispatcherConfig,
     board: &mut Board,
-    run_started: Instant,
+    budget_deadline: Option<Instant>,
 ) -> Result<TaskRecord, OrchestrationError> {
     let kind = TaskKind::Bootstrap;
     let prompt = prompts::bootstrap_prompt(board);
@@ -196,7 +235,7 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
         &board.project_id,
         kind,
         prompt,
-        dispatch_timeout(config, run_started, kind),
+        dispatch_timeout(config, budget_deadline, kind),
         conclude_timeout(config, kind),
         config.bootstrap_provider.as_deref(),
     )
@@ -240,7 +279,7 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
     executor: &E,
     config: &DispatcherConfig,
     board: &mut Board,
-    run_started: Instant,
+    budget_deadline: Option<Instant>,
     skeptic_mode: bool,
 ) -> Result<(TaskRecord, bool), OrchestrationError> {
     let kind = TaskKind::Reason;
@@ -251,13 +290,13 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
         &board.project_id,
         kind,
         prompt.clone(),
-        dispatch_timeout(config, run_started, kind),
+        dispatch_timeout(config, budget_deadline, kind),
         conclude_timeout(config, kind),
         config.reason_provider.as_deref(),
     )
     .await;
     if result.as_ref().is_err_and(is_task_timeout) {
-        let retry_timeout = dispatch_timeout(config, run_started, kind);
+        let retry_timeout = dispatch_timeout(config, budget_deadline, kind);
         if retry_timeout.is_some_and(|timeout| timeout >= Duration::from_secs(5)) {
             tracing::warn!("reason timed out; retrying once in a fresh session");
             let (retry_result, retry_elapsed_ms) = call_executor(
@@ -434,6 +473,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
     board: &mut Board,
 ) -> Result<RunReport, OrchestrationError> {
     let run_started = Instant::now();
+    let mut deadline = initial_budget_deadline(config, run_started);
     let mut tasks: Vec<TaskRecord> = Vec::new();
     let resuming = board.revision > 1;
     let mut last_reason_revision: Option<u64> =
@@ -448,12 +488,10 @@ pub async fn run<E: TaskExecutor + ?Sized>(
     let mut explores = ExplorePool::new(executor, config);
 
     let stop_reason = loop {
-        if sync_completion_guard(config, board)? {
+        if sync_guard_and_extend(config, board, &mut deadline)? {
             break StopReason::Completed;
         }
-        let budget_exhausted = config
-            .time_budget_secs
-            .is_some_and(|budget| run_started.elapsed().as_secs() >= budget);
+        let budget_exhausted = deadline.is_some_and(|deadline| Instant::now() >= deadline);
         let iterations_exhausted = iterations >= config.max_iterations;
         if explores.is_empty() {
             if budget_exhausted {
@@ -471,8 +509,8 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                 iterations += 1;
                 bootstrap_attempted = true;
                 announce_bootstrap(config, board, tasks.len(), run_started);
-                let record = execute_bootstrap(executor, config, board, run_started).await?;
-                let _ = sync_completion_guard(config, board)?;
+                let record = execute_bootstrap(executor, config, board, deadline).await?;
+                let _ = sync_guard_and_extend(config, board, &mut deadline)?;
                 log_task_finished(config, board, &record, tasks.len() + 1, run_started);
                 tasks.push(record);
                 continue;
@@ -483,7 +521,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                 let skeptic_mode = consecutive_futile_explores >= skeptic_threshold;
                 announce_reason(config, board, tasks.len(), run_started);
                 let (record, re_reason) =
-                    execute_reason(executor, config, board, run_started, skeptic_mode).await?;
+                    execute_reason(executor, config, board, deadline, skeptic_mode).await?;
                 if skeptic_mode {
                     consecutive_futile_explores = 0;
                 }
@@ -498,7 +536,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         }
         let stale_claims = explores.is_empty() && has_claimed_intent(board);
         if !budget_exhausted && !iterations_exhausted && (!fact_since_reason || stale_claims) {
-            explores.fill(board, &mut iterations, tasks.len(), run_started)?;
+            explores.fill(board, &mut iterations, tasks.len(), run_started, deadline)?;
         }
         let Some((intent_id, result, elapsed_ms)) = explores.next().await else {
             if budget_exhausted {
@@ -511,7 +549,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         };
         let facts_before = board.facts.len();
         let record = apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
-        let _ = sync_completion_guard(config, board)?;
+        let _ = sync_guard_and_extend(config, board, &mut deadline)?;
         let produced_fact = board.facts.len() > facts_before;
         if produced_fact {
             fact_since_reason = true;
@@ -519,7 +557,8 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         } else {
             consecutive_futile_explores = consecutive_futile_explores.saturating_add(1);
         }
-        explores.adapt(produced_fact, &mut futile_rounds, run_started.elapsed());
+        let remaining_budget = remaining_budget_from(deadline);
+        explores.adapt(produced_fact, &mut futile_rounds, remaining_budget);
         log_task_finished(config, board, &record, tasks.len() + 1, run_started);
         tasks.push(record);
     };
@@ -537,13 +576,14 @@ pub async fn run<E: TaskExecutor + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
-    fn cairn_task_timeout_defaults_are_per_kind_and_reason_has_no_conclude() {
+    fn task_timeout_defaults_are_per_kind_and_reason_has_no_conclude() {
         let cfg = DispatcherConfig::default();
-        assert_eq!(task_timeout_secs(&cfg, TaskKind::Bootstrap), Some(120));
+        assert_eq!(task_timeout_secs(&cfg, TaskKind::Bootstrap), Some(180));
         assert_eq!(task_timeout_secs(&cfg, TaskKind::Reason), Some(120));
-        assert_eq!(task_timeout_secs(&cfg, TaskKind::Explore), Some(600));
+        assert_eq!(task_timeout_secs(&cfg, TaskKind::Explore), Some(420));
         assert_eq!(
             conclude_timeout(&cfg, TaskKind::Bootstrap),
             Some(Duration::from_secs(30))
@@ -553,5 +593,35 @@ mod tests {
             conclude_timeout(&cfg, TaskKind::Explore),
             Some(Duration::from_secs(120))
         );
+    }
+
+    #[derive(Debug)]
+    struct ExtensionGuard(std::sync::atomic::AtomicU64);
+
+    impl crate::CompletionGuard for ExtensionGuard {
+        fn drain_budget_extensions(&self) -> u64 {
+            self.0.swap(0, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn verified_progress_extends_the_deadline_by_the_configured_amount() {
+        let guard = Arc::new(ExtensionGuard(std::sync::atomic::AtomicU64::new(2)));
+        let cfg = DispatcherConfig {
+            time_budget_secs: Some(900),
+            time_budget_extension_secs: Some(900),
+            completion_guard: Some(Arc::clone(&guard) as Arc<dyn crate::CompletionGuard>),
+            ..DispatcherConfig::default()
+        };
+        let before = Instant::now() + Duration::from_secs(100);
+        let mut deadline = Some(before);
+        apply_budget_extensions(&cfg, &mut deadline);
+        assert_eq!(
+            deadline.expect("deadline").duration_since(before),
+            Duration::from_secs(1800)
+        );
+        let extended = deadline;
+        apply_budget_extensions(&cfg, &mut deadline);
+        assert_eq!(deadline, extended, "extension units must be drained once");
     }
 }

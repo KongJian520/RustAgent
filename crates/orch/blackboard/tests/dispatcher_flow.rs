@@ -54,6 +54,7 @@ fn config() -> DispatcherConfig {
         max_iterations: 16,
         max_intents_per_reason: 3,
         time_budget_secs: None,
+        time_budget_extension_secs: None,
         bootstrap_timeout_secs: Some(120),
         bootstrap_conclude_timeout_secs: Some(30),
         reason_timeout_secs: Some(120),

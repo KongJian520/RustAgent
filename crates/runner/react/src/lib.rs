@@ -530,6 +530,20 @@ fn assemble_tool_calls(
     tool_calls
 }
 
+fn invalid_tool_arguments_message(arguments: &serde_json::Value) -> Option<String> {
+    let object = arguments.as_object()?;
+    if object.len() != 1 {
+        return None;
+    }
+    let raw = object.get("_raw")?.as_str()?;
+    let preview: String = raw.chars().take(240).collect();
+    let suffix = if raw.chars().count() > 240 { "…" } else { "" };
+    Some(format!(
+        "model emitted invalid JSON for tool arguments (raw fragment: `{preview}{suffix}`); \
+         re-emit the tool call with one valid JSON object"
+    ))
+}
+
 async fn stream_from_provider(
     agent: &AgentContext,
     model: &dyn ModelProvider,
@@ -688,30 +702,8 @@ async fn execute_tool_calls(
                     })
                     .await?;
 
-                let output = if let Some(tool) = resolved_tool {
-                    let sink = Arc::new(BusOutputSink {
-                        agent: agent.clone(),
-                        call_id: inv.call_id.clone(),
-                    });
-                    let exec_ctx = ToolExecContext {
-                        session_id: agent.session_id,
-                        agent_id: agent.agent_id,
-                        workspace: Arc::clone(&workspace),
-                        cancel: agent.scope.cancel_token(),
-                        output_sink: Some(sink),
-                    };
-                    match tool.execute(inv.clone(), exec_ctx).await {
-                        Ok(out) => out,
-                        Err(ProtocolError::Cancelled) => ToolOutput {
-                            status: ToolStatus::Cancelled,
-                            content: "tool execution cancelled".into(),
-                            artifact_path: None,
-                        },
-                        Err(err) => ToolOutput::error(err.to_string()),
-                    }
-                } else {
-                    ToolOutput::error(format!("tool `{}` is not mounted in this scope", inv.tool))
-                };
+                let output =
+                    execute_single_tool(agent, resolved_tool, inv.clone(), &workspace).await;
 
                 tracker
                     .record_durable(HarnessEvent::ToolCallFinished {
@@ -748,6 +740,40 @@ async fn execute_tool_calls(
     }
 
     Ok(results)
+}
+
+async fn execute_single_tool(
+    agent: &AgentContext,
+    resolved_tool: Option<Arc<dyn Tool>>,
+    inv: ToolInvocation,
+    workspace: &Arc<dyn WorkspaceView>,
+) -> ToolOutput {
+    if let Some(message) = invalid_tool_arguments_message(&inv.arguments) {
+        return ToolOutput::error(message);
+    }
+    let Some(tool) = resolved_tool else {
+        return ToolOutput::error(format!("tool `{}` is not mounted in this scope", inv.tool));
+    };
+    let sink = Arc::new(BusOutputSink {
+        agent: agent.clone(),
+        call_id: inv.call_id.clone(),
+    });
+    let exec_ctx = ToolExecContext {
+        session_id: agent.session_id,
+        agent_id: agent.agent_id,
+        workspace: Arc::clone(workspace),
+        cancel: agent.scope.cancel_token(),
+        output_sink: Some(sink),
+    };
+    match tool.execute(inv, exec_ctx).await {
+        Ok(out) => out,
+        Err(ProtocolError::Cancelled) => ToolOutput {
+            status: ToolStatus::Cancelled,
+            content: "tool execution cancelled".into(),
+            artifact_path: None,
+        },
+        Err(err) => ToolOutput::error(err.to_string()),
+    }
 }
 
 async fn execute_parallel_tool_calls(
@@ -806,6 +832,7 @@ async fn execute_parallel_tool_calls(
                 return Box::pin(async move { output }) as BoxFuture<'static, ToolOutput>;
             }
             let invocation = invocation.clone();
+            let invalid_arguments = invalid_tool_arguments_message(&invocation.arguments);
             let tool = Arc::clone(tool);
             let workspace = Arc::clone(workspace);
             let sink = Arc::new(BusOutputSink {
@@ -816,6 +843,9 @@ async fn execute_parallel_tool_calls(
             let session_id = agent.session_id;
             let agent_id = agent.agent_id;
             Box::pin(async move {
+                if let Some(message) = invalid_arguments {
+                    return ToolOutput::error(message);
+                }
                 let ctx = ToolExecContext {
                     session_id,
                     agent_id,
@@ -1056,5 +1086,14 @@ max_steps_per_turn = 8
 
         kernel.shutdown(ReloadMode::Immediate).await;
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn invalid_json_tool_arguments_produce_a_clear_error_message() {
+        let broken = serde_json::json!({"_raw": "{\"path\": "});
+        let message = invalid_tool_arguments_message(&broken).expect("invalid marker");
+        assert!(message.contains("invalid JSON"), "{message}");
+        assert!(message.contains("valid JSON object"), "{message}");
+        assert!(invalid_tool_arguments_message(&serde_json::json!({"path": "x"})).is_none());
     }
 }

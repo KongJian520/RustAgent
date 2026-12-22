@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     bash curl wget git jq less vim file unzip zip xz-utils \
-    procps psmisc iproute2 dnsutils openssl sqlite3 \
+    procps psmisc iproute2 dnsutils iputils-ping openssl sqlite3 \
     nmap sqlmap ffuf feroxbuster gobuster hydra smbclient \
     binwalk p7zip-full gdb strace binutils tcpdump patchelf \
     qemu-user checksec netcat-openbsd \

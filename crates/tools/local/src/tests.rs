@@ -256,6 +256,48 @@ async fn exec_command_cwd_stdin_boundary_and_shell_rejection() {
 }
 
 #[tokio::test]
+async fn exec_command_rejects_common_program_misuse_with_hints() {
+    let root = temp_root("exec-hints");
+    let (ws, settings) = harness(&root);
+    let exec = ExecCommandTool::new(Arc::new(settings));
+
+    let timeout_hint = exec
+        .execute(
+            invocation(
+                "exec_command",
+                json!({"program": "timeout", "args": ["-c", "print(1)"]}),
+            ),
+            context(Arc::clone(&ws)),
+        )
+        .await
+        .expect("timeout hint");
+    assert_eq!(timeout_hint.status, ToolStatus::Error);
+    assert!(
+        timeout_hint.content.contains("timeout_secs"),
+        "{}",
+        timeout_hint.content
+    );
+
+    let self_program = exec
+        .execute(
+            invocation(
+                "exec_command",
+                json!({"program": "exec_command", "args": ["ls"]}),
+            ),
+            context(Arc::clone(&ws)),
+        )
+        .await
+        .expect("self-program hint");
+    assert_eq!(self_program.status, ToolStatus::Error);
+    assert!(
+        self_program.content.contains("not the tool name"),
+        "{}",
+        self_program.content
+    );
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}
+
+#[tokio::test]
 async fn exec_command_timeout_kills_grandchildren_in_process_group() {
     let root = temp_root("exec-timeout");
     let (ws, settings) = harness(&root);

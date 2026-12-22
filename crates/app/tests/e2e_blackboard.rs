@@ -341,6 +341,7 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         max_iterations: 12,
         max_intents_per_reason: 3,
         time_budget_secs: Some(60),
+        time_budget_extension_secs: None,
         bootstrap_timeout_secs: Some(120),
         bootstrap_conclude_timeout_secs: Some(30),
         reason_timeout_secs: Some(120),
