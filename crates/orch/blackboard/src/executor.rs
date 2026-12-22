@@ -16,8 +16,10 @@ use harness_protocol::{
     ToolOutput, ToolRegistry, TurnId, TurnInput, TurnOutcome,
 };
 
-use crate::parse::{parse_bootstrap, parse_explore};
+use crate::parse::{parse_bootstrap, parse_explore, parse_reason};
 use crate::{TaskExecutor, TaskKind, TaskRequest};
+
+const REASON_REPAIR_TIMEOUT: Duration = Duration::from_secs(20);
 
 const CONCLUDE_PROMPT: &str = "You have reached the time limit for this task and must stop doing further work.\n\
 Do NOT call any tools; tool use is disabled for this phase.\n\
@@ -50,17 +52,17 @@ fn validate_task_output(kind: TaskKind, raw: &str) -> Result<(), String> {
     match kind {
         TaskKind::Bootstrap => parse_bootstrap(raw).map(|_| ()),
         TaskKind::Explore => parse_explore(raw).map(|_| ()),
-        // Reason repair is intentionally not done here; reason has no conclude budget.
-        TaskKind::Reason => Ok(()),
+        TaskKind::Reason => parse_reason(raw).map(|_| ()),
     }
 }
 
 fn parse_repair_prompt(kind: TaskKind, error: &str) -> String {
     format!(
-        "Your previous output could not be parsed ({error}). Do NOT call any tools. \n\
+        "Your previous output could not be parsed ({error}). Do NOT call any tools.\n\
          Return ONLY a single valid JSON object matching the {kind} output contract.\n\
-         Explore: {{\"fact\":{{\"description\":\"...\"}}}} or {{\"abandon\":true,\"reason\":\"...\"}}.\n\
-         Bootstrap: {{\"fact\":...}} / {{\"complete\":...}} / no-op. No commentary or markdown fences."
+         Explore: {{\"fact\":{{\"description\":\"...\"}}}} or {{\"abandon\":true,\"reason\":\"...\"}} (optional \"retract\").\n\
+         Reason: {{\"intents\":[{{\"from\":[\"f1\"],\"description\":\"...\"}}]}} or {{\"complete\":...}} or {{\"retract\":[...]}} or {{}}.\n\
+         Bootstrap: {{\"fact\":...}} / {{\"complete\":...}} / {{\"noop\":true}}. No commentary or markdown fences."
     )
 }
 
@@ -197,6 +199,23 @@ impl TaskExecutor for RunnerTaskExecutor {
                 worker_scope.dispose().await;
                 return Err(err);
             }
+            if request.kind == TaskKind::Reason {
+                let deny_tools = fn_interceptor::<BeforeToolHook, _>(|_invocation| {
+                    Box::pin(async {
+                        Ok(InterceptOutcome::ShortCircuit(ToolOutput::denied(
+                            "Tool use is disabled during REASON. Read the board snapshot and \
+                             return the required JSON object directly.",
+                        )))
+                    })
+                });
+                if let Err(err) =
+                    worker_scope.intercept::<BeforeToolHook>(Priority::HIGH, Arc::new(deny_tools))
+                {
+                    worker_scope.cancel_token().cancel();
+                    worker_scope.dispose().await;
+                    return Err(ProtocolError::from(err));
+                }
+            }
             let context = AgentContext {
                 session_id: SessionId::new(),
                 agent_id: AgentId::new(),
@@ -293,7 +312,11 @@ impl RunnerTaskExecutor {
     ) -> Result<String, ProtocolError> {
         let repair_timeout = conclude_timeout
             .map(|timeout| timeout.min(Duration::from_secs(30)))
-            .filter(|timeout| !timeout.is_zero());
+            .filter(|timeout| !timeout.is_zero())
+            .or(match kind {
+                TaskKind::Reason => Some(REASON_REPAIR_TIMEOUT),
+                TaskKind::Bootstrap | TaskKind::Explore => None,
+            });
         match outcome {
             TurnOutcome::Completed(summary) => {
                 let text = summary.final_text;
