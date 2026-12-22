@@ -34,22 +34,8 @@ const PLAYBOOK_BINARY_KEYWORDS: &[&str] = &[
 ];
 
 const PLAYBOOK_WEB_KEYWORDS: &[&str] = &[
-    "http://",
-    "https://",
-    "web",
-    "api",
-    "login",
-    "cookie",
-    "jwt",
-    "sqli",
-    "xss",
-    "ssrf",
-    "ssti",
-    "endpoint",
-    "nginx",
-    "apache",
-    "flask",
-    "php",
+    "http://", "https://", "web", "api", "login", "cookie", "jwt", "sqli", "xss", "ssrf", "ssti",
+    "endpoint", "nginx", "apache", "flask", "php",
 ];
 
 const PLAYBOOK_LATERAL_KEYWORDS: &[&str] = &[
@@ -258,11 +244,7 @@ pub fn reason_prompt(board: &Board, max_intents: usize) -> String {
 /// Renders the graph-reasoning prompt, optionally appending a skeptic-review directive when
 /// recent exploration rounds have stalled.
 #[must_use]
-pub fn reason_prompt_with_skeptic(
-    board: &Board,
-    max_intents: usize,
-    skeptic_mode: bool,
-) -> String {
+pub fn reason_prompt_with_skeptic(board: &Board, max_intents: usize, skeptic_mode: bool) -> String {
     let mut rendered = REASON_TEMPLATE
         .replace("{max_intents}", &max_intents.to_string())
         .replace("{graph}", &render_graph(board));
@@ -344,6 +326,6 @@ mod tests {
         assert!(multi_hints.contains("Privilege Escalation / Lateral Movement"));
 
         let generic = Board::new("p-gen", "local workspace", "summarize notes");
-        assert!(detect_playbook_hints(&generic).is_empty());
+        assert_eq!(detect_playbook_hints(&generic), "");
     }
 }

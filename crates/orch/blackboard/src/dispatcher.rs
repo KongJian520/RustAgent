@@ -392,6 +392,36 @@ fn has_claimed_intent(board: &Board) -> bool {
         .any(|intent| intent.status == crate::IntentStatus::Claimed)
 }
 
+fn announce_bootstrap(
+    config: &DispatcherConfig,
+    board: &Board,
+    task_count: usize,
+    run_started: Instant,
+) {
+    announce_dispatch(
+        config,
+        board,
+        &DispatchChoice::Bootstrap,
+        task_count,
+        run_started,
+    );
+}
+
+fn announce_reason(
+    config: &DispatcherConfig,
+    board: &Board,
+    task_count: usize,
+    run_started: Instant,
+) {
+    announce_dispatch(
+        config,
+        board,
+        &DispatchChoice::Reason,
+        task_count,
+        run_started,
+    );
+}
+
 /// Runs the blackboard loop against `executor` until completion, stall, or a limit is hit.
 ///
 /// # Errors
@@ -440,13 +470,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             if !bootstrap_attempted && board.intents.is_empty() {
                 iterations += 1;
                 bootstrap_attempted = true;
-                announce_dispatch(
-                    config,
-                    board,
-                    &DispatchChoice::Bootstrap,
-                    tasks.len(),
-                    run_started,
-                );
+                announce_bootstrap(config, board, tasks.len(), run_started);
                 let record = execute_bootstrap(executor, config, board, run_started).await?;
                 let _ = sync_completion_guard(config, board)?;
                 log_task_finished(config, board, &record, tasks.len() + 1, run_started);
@@ -457,13 +481,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                 iterations += 1;
                 let skeptic_threshold = config.escalate_after_futile_rounds.max(2);
                 let skeptic_mode = consecutive_futile_explores >= skeptic_threshold;
-                announce_dispatch(
-                    config,
-                    board,
-                    &DispatchChoice::Reason,
-                    tasks.len(),
-                    run_started,
-                );
+                announce_reason(config, board, tasks.len(), run_started);
                 let (record, re_reason) =
                     execute_reason(executor, config, board, run_started, skeptic_mode).await?;
                 if skeptic_mode {

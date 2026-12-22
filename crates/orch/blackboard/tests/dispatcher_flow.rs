@@ -421,12 +421,19 @@ impl TaskExecutor for GatedStreamingExecutor {
                 .to_owned();
             self.started.lock().expect("started").push(intent.clone());
             match intent.as_str() {
-                "i1" => Ok(r#"{"fact":{"description":"fast branch i1","evidence":["probe i1"]}}"#.into()),
+                "i1" => Ok(
+                    r#"{"fact":{"description":"fast branch i1","evidence":["probe i1"]}}"#.into(),
+                ),
                 "i2" => {
                     self.release_i2.notified().await;
-                    Ok(r#"{"fact":{"description":"slow branch i2","evidence":["probe i2"]}}"#.into())
+                    Ok(
+                        r#"{"fact":{"description":"slow branch i2","evidence":["probe i2"]}}"#
+                            .into(),
+                    )
                 }
-                "i3" => Ok(r#"{"fact":{"description":"refill branch i3","evidence":["probe i3"]}}"#.into()),
+                "i3" => Ok(
+                    r#"{"fact":{"description":"refill branch i3","evidence":["probe i3"]}}"#.into(),
+                ),
                 other => panic!("unexpected intent {other}"),
             }
         })
@@ -541,9 +548,14 @@ impl TaskExecutor for GatedAbandonExecutor {
                 "i1" => Ok(r#"{"abandon":true,"reason":"dead end"}"#.into()),
                 "i2" => {
                     self.release_i2.notified().await;
-                    Ok(r#"{"fact":{"description":"slow branch i2","evidence":["probe i2"]}}"#.into())
+                    Ok(
+                        r#"{"fact":{"description":"slow branch i2","evidence":["probe i2"]}}"#
+                            .into(),
+                    )
                 }
-                "i3" => Ok(r#"{"fact":{"description":"refill branch i3","evidence":["probe i3"]}}"#.into()),
+                "i3" => Ok(
+                    r#"{"fact":{"description":"refill branch i3","evidence":["probe i3"]}}"#.into(),
+                ),
                 other => panic!("unexpected intent {other}"),
             }
         })
@@ -678,13 +690,20 @@ async fn completion_guard_rejects_premature_complete_and_short_circuits_when_quo
     let report = run(&executor, &partial_cfg, &mut board).await.expect("run");
     assert_eq!(report.stop_reason, StopReason::MaxIterations);
     assert!(board.completion.is_none());
-    assert!(board.facts.iter().any(|f| f.description == "Verified goal 1/2"));
+    assert!(
+        board
+            .facts
+            .iter()
+            .any(|f| f.description == "Verified goal 1/2")
+    );
     assert!(board.hints.iter().any(|h| h.content.contains("1/2")));
 
     // Now external state reaches 2/2 -> next run short-circuits immediately without calling executor.
     guard.hits.store(2, std::sync::atomic::Ordering::SeqCst);
     let empty_exec = ScriptedExecutor::new(Vec::new());
-    let final_report = run(&empty_exec, &cfg, &mut board).await.expect("short-circuit");
+    let final_report = run(&empty_exec, &cfg, &mut board)
+        .await
+        .expect("short-circuit");
     assert_eq!(final_report.stop_reason, StopReason::Completed);
     assert!(final_report.tasks.is_empty());
     assert!(board.completion.is_some());

@@ -731,10 +731,21 @@ impl TsecBenchDriver {
             return Err(DriverError::Cancelled);
         };
 
+        self.save_solve_snapshots(code, &stem, &report, &board_path)?;
+        Ok(SolveOk { report, board_path })
+    }
+
+    fn save_solve_snapshots(
+        &self,
+        code: &str,
+        stem: &str,
+        report: &RunReport,
+        board_path: &Path,
+    ) -> Result<(), DriverError> {
         std::fs::create_dir_all(&self.config.state_dir)?;
-        save_board(&board_path, &report.board)?;
+        save_board(board_path, &report.board)?;
         let report_path = self.config.state_dir.join(format!("{stem}.report.json"));
-        std::fs::write(&report_path, serde_json::to_vec_pretty(&report)?)?;
+        std::fs::write(&report_path, serde_json::to_vec_pretty(report)?)?;
         tracing::info!(
             unique_code = code,
             board = %board_path.display(),
@@ -742,7 +753,7 @@ impl TsecBenchDriver {
             stop = ?report.stop_reason,
             "saved challenge snapshots"
         );
-        Ok(SolveOk { report, board_path })
+        Ok(())
     }
 }
 

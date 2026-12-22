@@ -344,7 +344,7 @@ mod tests {
         let facts = guard.drain_external_facts();
         assert_eq!(facts.len(), 1);
         assert!(facts[0].0.contains("1/3"));
-        assert!(guard.drain_external_facts().is_empty());
+        assert_eq!(guard.drain_external_facts().len(), 0);
         assert!(guard.short_circuit_completion().is_none());
         assert!(matches!(
             guard.validate_completion(&board),

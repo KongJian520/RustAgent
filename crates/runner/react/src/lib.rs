@@ -14,10 +14,9 @@ use harness_protocol::{
     AfterModelHook, AfterToolHook, AgentContext, AgentRunner, BeforeModelHook, BeforeToolHook,
     ChatMessage, ChatRequest, ConcurrencyClass, ContextAssembler, ContextSection,
     ContextSectionKind, EventLogStore, FinishReason, HarnessEvent, MessageRole, ModelDelta,
-    ModelProvider, ModelResponse, OutputSink, ProtocolError, StateStore, StepId, TokenUsage, Tool,
-    ToolCallId, ToolCallRequest, ToolExecContext, ToolInvocation, ToolMutability, ToolOutput,
-    ToolRegistry, ToolResultContext, ToolStatus, TurnInput, TurnOutcome, TurnSummary,
-    WorkspaceView,
+    ModelProvider, ModelResponse, ProtocolError, StateStore, StepId, TokenUsage, Tool, ToolCallId,
+    ToolCallRequest, ToolExecContext, ToolInvocation, ToolMutability, ToolOutput, ToolRegistry,
+    ToolResultContext, ToolStatus, TurnInput, TurnOutcome, TurnSummary, WorkspaceView,
 };
 
 use events::{
@@ -913,7 +912,7 @@ mod tests {
 
     use harness_context::ContextPlugin;
     use harness_kernel::{Kernel, PluginCatalog, ProfileDocument, ReloadMode};
-    use harness_protocol::{AgentId, SessionId, TurnId};
+    use harness_protocol::{AgentId, EventEnvelope, SessionId, TurnId};
     use harness_provider::DemoModelPlugin;
     use harness_storage_jsonl::JsonlStoragePlugin;
     use harness_storage_sqlite::SqliteStoragePlugin;

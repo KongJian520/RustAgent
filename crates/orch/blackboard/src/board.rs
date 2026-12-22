@@ -207,7 +207,6 @@ impl Board {
                 status: FactStatus::Active,
                 retired_reason: None,
                 superseded_by: None,
-            tags: Vec::new(),
                 tags: Vec::new(),
             }],
             intents: Vec::new(),
@@ -303,6 +302,7 @@ impl Board {
             status: FactStatus::Active,
             retired_reason: None,
             superseded_by: None,
+            tags: Vec::new(),
         };
         self.next_fact += 1;
         self.facts.push(fact.clone());
