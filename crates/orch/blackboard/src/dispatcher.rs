@@ -225,24 +225,27 @@ fn sync_completion_guard(
     Ok((board.completion.is_some(), added_facts))
 }
 
+fn extend_budget_deadline(budget_deadline: &mut Option<Instant>, secs: u64) {
+    if secs == 0 {
+        return;
+    }
+    let Some(current) = budget_deadline.as_mut() else {
+        return;
+    };
+    if let Some(extended) = current.checked_add(Duration::from_secs(secs)) {
+        *current = extended;
+    }
+}
+
 fn apply_budget_extensions(config: &DispatcherConfig, budget_deadline: &mut Option<Instant>) {
     let Some(guard) = &config.completion_guard else {
         return;
     };
     let units = guard.drain_budget_extensions();
-    if units == 0 {
-        return;
+    if let Some(extension_secs) = config.time_budget_extension_secs {
+        extend_budget_deadline(budget_deadline, extension_secs.saturating_mul(units));
     }
-    let Some(extension_secs) = config.time_budget_extension_secs else {
-        return;
-    };
-    let Some(current) = budget_deadline.as_mut() else {
-        return;
-    };
-    let extension = Duration::from_secs(extension_secs.saturating_mul(units));
-    if let Some(next) = current.checked_add(extension) {
-        *current = next;
-    }
+    extend_budget_deadline(budget_deadline, guard.drain_budget_extension_secs());
 }
 
 fn sync_guard_and_extend(
@@ -263,6 +266,72 @@ fn initial_budget_deadline(config: &DispatcherConfig, run_started: Instant) -> O
 
 fn remaining_budget_from(budget_deadline: Option<Instant>) -> Option<Duration> {
     budget_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()))
+}
+
+fn should_fetch_hint(config: &DispatcherConfig, state: &LoopState) -> bool {
+    if state.hint_attempted || config.hint_provider.is_none() {
+        return false;
+    }
+    let stagnant = state.consecutive_futile_explores >= config.escalate_after_futile_rounds.max(2);
+    let low_budget = match (
+        config.time_budget_secs,
+        remaining_budget_from(state.deadline),
+    ) {
+        (Some(initial), Some(remaining)) => remaining <= Duration::from_secs(initial / 3),
+        _ => false,
+    };
+    stagnant || low_budget
+}
+
+async fn fetch_hint_once(config: &DispatcherConfig, board: &Board, state: &mut LoopState) {
+    if !should_fetch_hint(config, state) {
+        return;
+    }
+    let Some(provider) = &config.hint_provider else {
+        return;
+    };
+    state.hint_attempted = true;
+    match provider.fetch_hint(&board.project_id).await {
+        Ok(hint) => {
+            let available = hint.as_deref().is_some_and(|text| !text.trim().is_empty());
+            if let Some(guard) = &config.completion_guard {
+                guard.accept_hint(hint);
+            }
+            if available {
+                tracing::info!(
+                    project = %board.project_id,
+                    "harness fetched the official hint for the challenge"
+                );
+            } else {
+                tracing::info!(
+                    project = %board.project_id,
+                    "official hint requested by harness but not available"
+                );
+            }
+        }
+        Err(err) => tracing::warn!(
+            project = %board.project_id,
+            error = %err,
+            "harness failed to fetch the official hint"
+        ),
+    }
+}
+
+async fn maybe_fetch_hint_and_sync(
+    config: &DispatcherConfig,
+    board: &mut Board,
+    state: &mut LoopState,
+) -> Result<bool, OrchestrationError> {
+    let within_budget = state.deadline.is_none_or(|dl| Instant::now() < dl);
+    if !within_budget || !should_fetch_hint(config, state) {
+        return Ok(false);
+    }
+    fetch_hint_once(config, board, state).await;
+    let (completed, hint_added) = sync_guard_and_extend(config, board, &mut state.deadline)?;
+    if hint_added > 0 {
+        state.fact_since_reason = true;
+    }
+    Ok(completed)
 }
 
 fn try_complete(
@@ -565,6 +634,7 @@ struct LoopState {
     consecutive_futile_explores: u32,
     consecutive_transient_errors: u32,
     fact_since_reason: bool,
+    hint_attempted: bool,
 }
 
 impl LoopState {
@@ -587,6 +657,7 @@ impl LoopState {
             consecutive_futile_explores: 0,
             consecutive_transient_errors: 0,
             fact_since_reason: false,
+            hint_attempted: false,
         }
     }
 }
@@ -694,6 +765,9 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         }
         if external_added > 0 {
             state.fact_since_reason = true;
+        }
+        if maybe_fetch_hint_and_sync(config, board, &mut state).await? {
+            break StopReason::Completed;
         }
         let budget_exhausted = state.deadline.is_some_and(|dl| Instant::now() >= dl);
         let iterations_exhausted = state.iterations >= config.max_iterations;
@@ -855,5 +929,122 @@ mod tests {
         let extended = deadline;
         apply_budget_extensions(&cfg, &mut deadline);
         assert_eq!(deadline, extended, "extension units must be drained once");
+    }
+
+    #[derive(Debug)]
+    struct FixedExtensionGuard(std::sync::atomic::AtomicU64);
+
+    impl crate::CompletionGuard for FixedExtensionGuard {
+        fn drain_budget_extension_secs(&self) -> u64 {
+            self.0.swap(0, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn fixed_budget_extension_secs_add_directly_to_the_deadline() {
+        let guard = Arc::new(FixedExtensionGuard(std::sync::atomic::AtomicU64::new(300)));
+        let cfg = DispatcherConfig {
+            time_budget_secs: Some(900),
+            time_budget_extension_secs: Some(900),
+            completion_guard: Some(Arc::clone(&guard) as Arc<dyn crate::CompletionGuard>),
+            ..DispatcherConfig::default()
+        };
+        let before = Instant::now() + Duration::from_secs(100);
+        let mut deadline = Some(before);
+        apply_budget_extensions(&cfg, &mut deadline);
+        assert_eq!(
+            deadline.expect("deadline").duration_since(before),
+            Duration::from_secs(300)
+        );
+        let extended = deadline;
+        apply_budget_extensions(&cfg, &mut deadline);
+        assert_eq!(
+            deadline, extended,
+            "fixed extension seconds must be drained once"
+        );
+    }
+
+    #[derive(Debug, Default)]
+    struct HintRecordingGuard {
+        hint: std::sync::Mutex<Option<String>>,
+        pending_secs: std::sync::atomic::AtomicU64,
+    }
+
+    impl crate::CompletionGuard for HintRecordingGuard {
+        fn accept_hint(&self, hint: Option<String>) {
+            if let Some(text) = hint.filter(|text| !text.trim().is_empty()) {
+                *self.hint.lock().expect("hint lock") = Some(text);
+                self.pending_secs
+                    .store(300, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        fn drain_budget_extension_secs(&self) -> u64 {
+            self.pending_secs
+                .swap(0, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct CountingHintProvider {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::HintProvider for CountingHintProvider {
+        fn fetch_hint(
+            &self,
+            _project_id: &str,
+        ) -> harness_kernel::BoxFuture<'_, Result<Option<String>, ProtocolError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(Some("check the configuration endpoint".into()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn harness_fetches_hint_once_when_stalled_or_low_on_budget() {
+        let guard = Arc::new(HintRecordingGuard::default());
+        let provider = Arc::new(CountingHintProvider::default());
+        let cfg = DispatcherConfig {
+            time_budget_secs: Some(900),
+            time_budget_extension_secs: Some(900),
+            hint_provider: Some(provider.clone()),
+            completion_guard: Some(guard.clone()),
+            ..DispatcherConfig::default()
+        };
+        let mut board = Board::new("tsecbench:demo", "origin", "goal");
+        let mut state = LoopState::new(&cfg, &board);
+
+        fetch_hint_once(&cfg, &board, &mut state).await;
+        assert_eq!(
+            provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a fresh challenge with plenty of budget must not fetch a hint"
+        );
+
+        let before = Instant::now() + Duration::from_secs(200);
+        state.deadline = Some(before);
+        fetch_hint_once(&cfg, &board, &mut state).await;
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            guard.hint.lock().expect("hint lock").as_deref(),
+            Some("check the configuration endpoint")
+        );
+        let (completed, _) =
+            sync_guard_and_extend(&cfg, &mut board, &mut state.deadline).expect("sync");
+        assert!(!completed);
+        assert_eq!(
+            state.deadline.expect("deadline").duration_since(before),
+            Duration::from_secs(300),
+            "a successful harness hint extends the deadline by the guard's fixed seconds"
+        );
+
+        fetch_hint_once(&cfg, &board, &mut state).await;
+        assert_eq!(
+            provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the harness must request at most one hint per dispatcher run"
+        );
     }
 }

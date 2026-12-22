@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use harness_orch_blackboard::{
-    Board, CompletionGuard, DispatcherConfig, OrchestrationError, Orchestrator, RunReport,
-    load_board, save_board,
+    Board, CompletionGuard, DispatcherConfig, HintProvider, OrchestrationError, Orchestrator,
+    RunReport, load_board, save_board,
 };
 use harness_protocol::{ToolRegistry, now_unix_ms};
 use thiserror::Error;
@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::client::{Challenge, CloseResult, StartResult, TSecBenchClient, TSecError};
 use crate::summary::{ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary, read_non_empty_env};
 use crate::tool::{
-    ChallengeFlagGuard, FlagProgressRegistry, GET_HINT_TOOL, GetHintTool, SUBMIT_FLAG_TOOL,
+    ChallengeFlagGuard, FlagProgressRegistry, PlatformHintProvider, SUBMIT_FLAG_TOOL,
     SubmitFlagTool,
 };
 
@@ -136,6 +136,7 @@ struct SolveOk {
     budget_secs: Option<u64>,
     budget_extensions: u64,
     hint_used: bool,
+    hint_budget_extension_secs: u64,
 }
 
 /// Sequential `TSecBench` local-mode driver over a blackboard executor.
@@ -183,6 +184,14 @@ fn safe_file_stem(code: &str) -> String {
             }
         })
         .collect()
+}
+
+fn board_has_official_hint(board: &Board) -> bool {
+    board.facts.iter().any(|fact| {
+        fact.evidence
+            .iter()
+            .any(|item| item.starts_with("get_hint unique_code="))
+    })
 }
 
 fn append_error(slot: &mut Option<String>, message: String) {
@@ -277,9 +286,9 @@ fn build_challenge_origin(
 ) -> String {
     let code = &challenge.unique_code;
     let hint_instruction = if hints_enabled {
-        " A `get_hint` tool is also available if you are stuck: call it with the same \
-         `unique_code`; viewing a hint reduces this challenge's score, so use it only when \
-         necessary."
+        " If progress stalls, the harness may automatically fetch the official hint for this \
+         challenge; viewing a hint reduces this challenge's score, so hints are requested only \
+         when needed."
     } else {
         ""
     };
@@ -308,8 +317,8 @@ fn build_challenge_origin(
 }
 
 impl TsecBenchDriver {
-    /// Creates a driver. `registry`, when supplied, receives the temporary `submit_flag` and
-    /// (from `hint_from_round` onward) `get_hint` tools for the duration of the run.
+    /// Creates a driver. `registry`, when supplied, receives the temporary `submit_flag` tool
+    /// for the duration of the run. Official hints are fetched by the harness itself.
     #[must_use]
     pub fn new(
         client: TSecBenchClient,
@@ -337,7 +346,6 @@ impl TsecBenchDriver {
             return Ok(false);
         };
         registry.unregister(SUBMIT_FLAG_TOOL);
-        registry.unregister(GET_HINT_TOOL);
         registry
             .register(Arc::new(
                 SubmitFlagTool::for_any_challenge(self.client.clone())
@@ -347,26 +355,9 @@ impl TsecBenchDriver {
         Ok(true)
     }
 
-    fn set_hint_tool_enabled(&self, enabled: bool) -> Result<(), DriverError> {
-        let Some(registry) = &self.registry else {
-            return Ok(());
-        };
-        registry.unregister(GET_HINT_TOOL);
-        if enabled {
-            registry
-                .register(Arc::new(
-                    GetHintTool::for_any_challenge(self.client.clone())
-                        .with_progress(self.progress.clone()),
-                ))
-                .map_err(|err| DriverError::Orchestration(OrchestrationError::Protocol(err)))?;
-        }
-        Ok(())
-    }
-
     fn unregister_run_tools(&self) {
         if let Some(registry) = &self.registry {
             registry.unregister(SUBMIT_FLAG_TOOL);
-            registry.unregister(GET_HINT_TOOL);
         }
     }
 
@@ -485,9 +476,6 @@ impl TsecBenchDriver {
             }
             round += 1;
             let hints_enabled = self.hints_enabled_for_round(round);
-            if tools_registered {
-                self.set_hint_tool_enabled(hints_enabled)?;
-            }
             tracing::info!(
                 round,
                 hints_enabled,
@@ -662,7 +650,11 @@ impl TsecBenchDriver {
                 outcome.tasks_run = solve.report.tasks.len();
                 outcome.telemetry = Some(
                     ChallengeTelemetry::from_report(&solve.report, solve.budget_secs)
-                        .with_budget_and_hint(solve.budget_extensions, solve.hint_used),
+                        .with_budget_and_hint(
+                            solve.budget_extensions,
+                            solve.hint_used,
+                            solve.hint_budget_extension_secs,
+                        ),
                 );
                 outcome.board_path = Some(solve.board_path);
             }
@@ -718,6 +710,7 @@ impl TsecBenchDriver {
         stem: &str,
         challenge_workspace: PathBuf,
         completion_guard: Option<Arc<dyn CompletionGuard>>,
+        hint_provider: Option<Arc<dyn HintProvider>>,
     ) -> DispatcherConfig {
         DispatcherConfig {
             bootstrap_enabled: self.config.bootstrap_enabled,
@@ -725,6 +718,7 @@ impl TsecBenchDriver {
             max_intents_per_reason: self.config.max_intents_per_reason,
             time_budget_secs: self.config.challenge_time_budget_secs,
             time_budget_extension_secs: self.config.challenge_time_budget_secs,
+            hint_provider,
             bootstrap_timeout_secs: self.config.bootstrap_timeout_secs,
             bootstrap_conclude_timeout_secs: self.config.bootstrap_conclude_timeout_secs,
             reason_timeout_secs: self.config.reason_timeout_secs,
@@ -767,8 +761,18 @@ impl TsecBenchDriver {
         let completion_guard = active_guard
             .as_ref()
             .map(ActiveProgressGuard::completion_guard);
-        let dispatcher_config =
-            self.build_dispatcher_config(&stem, challenge_workspace, completion_guard);
+        let hint_provider: Option<Arc<dyn HintProvider>> =
+            if hints_enabled && !board_has_official_hint(&board) {
+                Some(Arc::new(PlatformHintProvider::new(self.client.clone())))
+            } else {
+                None
+            };
+        let dispatcher_config = self.build_dispatcher_config(
+            &stem,
+            challenge_workspace,
+            completion_guard,
+            hint_provider,
+        );
         let report = {
             let future = self.orchestrator.run(&mut board, &dispatcher_config);
             tokio::pin!(future);
@@ -797,6 +801,9 @@ impl TsecBenchDriver {
         let hint_used = active_guard
             .as_ref()
             .is_some_and(|active| active.guard.hint_used());
+        let hint_budget_extension_secs = active_guard
+            .as_ref()
+            .map_or(0, |active| active.guard.hint_extension_secs_granted());
         self.save_solve_snapshots(code, &stem, &report, &board_path)?;
         Ok(SolveOk {
             report,
@@ -804,6 +811,7 @@ impl TsecBenchDriver {
             budget_secs: self.config.challenge_time_budget_secs,
             budget_extensions,
             hint_used,
+            hint_budget_extension_secs,
         })
     }
 
@@ -883,5 +891,20 @@ mod tests {
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].tasks_run, 5);
         assert!(outcomes[0].error.is_none());
+    }
+
+    #[test]
+    fn official_hint_fact_on_board_is_detected_for_resume() {
+        let mut board = Board::new("tsecbench:demo", "origin", "goal");
+        assert!(!board_has_official_hint(&board));
+        board
+            .add_fact(
+                "Official hint for `demo`: check the config endpoint",
+                vec!["get_hint unique_code=demo".into()],
+                vec!["f1".into()],
+                "system",
+            )
+            .expect("add hint fact");
+        assert!(board_has_official_hint(&board));
     }
 }

@@ -15,6 +15,6 @@ pub use summary::{
     ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary, save_summary, scale_challenge_budget,
 };
 pub use tool::{
-    ChallengeFlagGuard, FlagProgressRegistry, GET_HINT_TOOL, GetHintTool, SUBMIT_FLAG_TOOL,
-    SubmitFlagTool,
+    ChallengeFlagGuard, FlagProgressRegistry, HINT_BUDGET_EXTENSION_SECS, PlatformHintProvider,
+    SUBMIT_FLAG_TOOL, SubmitFlagTool,
 };

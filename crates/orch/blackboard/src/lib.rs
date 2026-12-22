@@ -21,9 +21,9 @@ pub use board::{Board, Completion, Fact, FactStatus, Hint, Intent, IntentStatus,
 pub use dispatcher::run;
 pub use executor::RunnerTaskExecutor;
 pub use orchestration::{
-    CompletionGuard, CompletionVerdict, DispatcherConfig, ExternalFact, OrchestrationError,
-    Orchestrator, RunReport, StopReason, TaskExecutor, TaskRecord, TaskRequest, load_board,
-    save_board,
+    CompletionGuard, CompletionVerdict, DispatcherConfig, ExternalFact, HintProvider,
+    OrchestrationError, Orchestrator, RunReport, StopReason, TaskExecutor, TaskRecord, TaskRequest,
+    load_board, save_board,
 };
 pub use parse::{
     BootstrapOutcome, CompletionDraft, ExploreOutcome, FactDraft, IntentDraft, ReasonOutcome,

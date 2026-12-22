@@ -109,6 +109,30 @@ pub trait CompletionGuard: Send + Sync + std::fmt::Debug + 'static {
     fn drain_budget_extensions(&self) -> u64 {
         0
     }
+
+    /// Drains fixed extra seconds to add to the dispatcher deadline since the last call.
+    ///
+    /// Unlike [`Self::drain_budget_extensions`], this does not depend on
+    /// [`DispatcherConfig::time_budget_extension_secs`]; it is used for
+    /// domain-specific bonuses such as time granted for retrieving an official hint.
+    fn drain_budget_extension_secs(&self) -> u64 {
+        0
+    }
+
+    /// Records an official hint fetched by the harness on behalf of this project.
+    ///
+    /// Implementations may cache the hint, publish it to the board as an external fact,
+    /// broadcast it to in-flight workers, and grant a budget extension.
+    fn accept_hint(&self, _hint: Option<String>) {}
+}
+
+/// Fetches an optional official hint for a project on behalf of the dispatcher.
+///
+/// Hints are acquired by the harness (single owner) rather than by worker tool calls so
+/// concurrent workers cannot issue duplicate requests.
+pub trait HintProvider: Send + Sync + std::fmt::Debug + 'static {
+    /// Returns the official hint text, or `None` when no hint is available.
+    fn fetch_hint(&self, project_id: &str) -> BoxFuture<'_, Result<Option<String>, ProtocolError>>;
 }
 
 /// Executes one worker task and returns its final textual answer (expected to be JSON).
@@ -134,6 +158,12 @@ pub struct DispatcherConfig {
     /// The initial deadline is `time_budget_secs`; this field lets a verified
     /// milestone (for example a newly accepted flag) earn additional time.
     pub time_budget_extension_secs: Option<u64>,
+    /// Optional harness-owned hint provider.
+    ///
+    /// When set, the dispatcher may fetch one official hint per run when progress stalls or
+    /// the remaining budget is low, hand it to the completion guard via
+    /// [`CompletionGuard::accept_hint`], and re-sync facts and budget extensions.
+    pub hint_provider: Option<Arc<dyn HintProvider>>,
     /// Per-task timeout for bootstrap (default: 180s). None/0 disables.
     pub bootstrap_timeout_secs: Option<u64>,
     /// Conclude-phase timeout after a bootstrap timeout (Cairn default: 30s).
@@ -179,6 +209,7 @@ impl Default for DispatcherConfig {
             max_intents_per_reason: 3,
             time_budget_secs: None,
             time_budget_extension_secs: None,
+            hint_provider: None,
             bootstrap_timeout_secs: Some(180),
             bootstrap_conclude_timeout_secs: Some(30),
             reason_timeout_secs: Some(120),

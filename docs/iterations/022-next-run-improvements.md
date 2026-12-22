@@ -31,10 +31,20 @@
   - spawn 返回 `PermissionDenied` 时提示先 `chmod +x` 本地脚本/二进制。
 - ReAct runner：模型输出非法 JSON 参数（`_raw` 包装）时，不再让各工具报晦涩的
   `unknown field _raw`，而是统一返回“invalid JSON for tool arguments”并附上原片段。
-- 新增 `get_hint` 工具（与 `submit_flag` 一样在全轮期间共享注册、结束后注销）：
-  worker 可凭 `unique_code` 调用平台 hint 接口；工具与 challenge prompt 都明确说明查看
-  hint 会按平台比例扣分、仅卡住时使用；通关题目请求 hint 时返回平台错误，不改变
-  CompletionGuard / budget 记账。
+- hint 改由 **Harness/Dispatcher 统一获取**，不再向 worker 暴露 `get_hint` 工具：
+  - `harness-orch-blackboard` 新增 `HintProvider` trait 与 `CompletionGuard::accept_hint`；
+    `DispatcherConfig` 新增 `hint_provider`。
+  - `TSecBenchDriver` 仅在当前轮次允许 hint、且黑板中尚无官方 hint 事实时，向 Dispatcher
+    注入 `PlatformHintProvider`（调用 `GET /openapi/v1/challenges/hint`）。
+  - Dispatcher 在连续无新事实的 explore 达到 `max(escalate_after_futile_rounds, 2)` 次，
+    或剩余预算 ≤ 初始预算 1/3 时，由 Harness 单点请求一次官方 hint（每次 attempt 至多一次），
+    避免多个 worker 并发调用导致平台收到重复 hint 请求。
+  - 成功拿到非空 hint 后，经 `ChallengeFlagGuard::accept_hint` → `record_hint` 写入
+    `hint`-tagged 外部事实并广播 live clue，同时固定延长 300 秒（`HINT_BUDGET_EXTENSION_SECS`）；
+    无提示/失败不续时。`summary` 的 telemetry 新增 `hint_budget_extension_secs` 并计入
+    `effective_budget_secs`。
+  - 跨轮/重启通过黑板上已有的官方 hint 事实（evidence 以 `get_hint unique_code=` 开头）判断，
+    已有 hint 时不再重复请求平台。
 - 下一轮容器运行参数（运行者侧，非镜像内容）增加
   `--cap-add NET_ADMIN --cap-add NET_RAW`，使 nmap 的文件 capability 可执行、ping 可用。
 
