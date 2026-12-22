@@ -3,23 +3,28 @@
 //! Resolves capabilities dynamically from the calling agent's [`Scope`] so child scopes can
 //! override models, tools, or workspaces without modifying global state.
 
+mod events;
+mod plugin;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness_kernel::{
-    BoxFuture, InterceptOutcome, KernelError, Plugin, PluginId, PluginManifest, Scope, SlotName,
-};
+use harness_kernel::{BoxFuture, InterceptOutcome};
 use harness_protocol::{
     AfterModelHook, AfterToolHook, AgentContext, AgentRunner, BeforeModelHook, BeforeToolHook,
     ChatMessage, ChatRequest, ConcurrencyClass, ContextAssembler, ContextSection,
-    ContextSectionKind, EventEnvelope, EventId, EventLogStore, FinishReason, HarnessEvent,
-    MessageRole, ModelDelta, ModelProvider, ModelResponse, OutputSink, OutputStream, ProtocolError,
-    SessionMeta, StateStore, StepId, TokenUsage, Tool, ToolCallId, ToolCallRequest,
-    ToolExecContext, ToolInvocation, ToolMutability, ToolOutput, ToolRegistry, ToolResultContext,
-    ToolStatus, TurnInput, TurnOutcome, TurnSummary, WorkspaceAccess, WorkspaceView, capability,
-    now_unix_ms,
+    ContextSectionKind, EventLogStore, FinishReason, HarnessEvent, MessageRole, ModelDelta,
+    ModelProvider, ModelResponse, OutputSink, ProtocolError, StateStore, StepId, TokenUsage, Tool,
+    ToolCallId, ToolCallRequest, ToolExecContext, ToolInvocation, ToolMutability, ToolOutput,
+    ToolRegistry, ToolResultContext, ToolStatus, TurnInput, TurnOutcome, TurnSummary,
+    WorkspaceView,
 };
+
+use events::{
+    BusOutputSink, EventTracker, accumulate_usage, ensure_session_indexed, update_session_head,
+};
+use plugin::FallbackWorkspace;
+pub use plugin::ReactRunnerPlugin;
 use serde::Deserialize;
 use tokio_stream::StreamExt;
 
@@ -877,185 +882,6 @@ async fn finish_parallel_tool_calls(
     Ok(results)
 }
 
-struct BusOutputSink {
-    agent: AgentContext,
-    call_id: ToolCallId,
-}
-
-impl OutputSink for BusOutputSink {
-    fn emit(&self, stream: OutputStream, chunk: String) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            self.agent.scope.bus().publish(EventEnvelope {
-                event_id: EventId::new(),
-                parent_id: None,
-                seq: 0,
-                timestamp_ms: now_unix_ms(),
-                session_id: Some(self.agent.session_id),
-                agent_id: Some(self.agent.agent_id),
-                scope_id: self.agent.scope.id(),
-                payload: HarnessEvent::ToolOutputChunk {
-                    call_id: self.call_id.clone(),
-                    stream,
-                    chunk,
-                },
-            });
-        })
-    }
-}
-
-struct EventTracker {
-    agent: AgentContext,
-    event_log: Option<Arc<dyn EventLogStore>>,
-    last_event_id: Option<EventId>,
-    next_seq: u64,
-    initial_history: Vec<ChatMessage>,
-}
-
-impl EventTracker {
-    async fn load(
-        agent: &AgentContext,
-        event_log: Option<Arc<dyn EventLogStore>>,
-    ) -> Result<Self, ProtocolError> {
-        let mut last_event_id = None;
-        let mut next_seq = 1_u64;
-        let mut initial_history = Vec::new();
-
-        if let Some(store) = &event_log {
-            let existing = store.read_session(agent.session_id).await?;
-            for record in existing {
-                last_event_id = Some(record.event_id);
-                next_seq = next_seq.max(record.seq.saturating_add(1));
-                if let HarnessEvent::MessageRecorded { message, .. } = record.payload {
-                    initial_history.push(message);
-                }
-            }
-        }
-
-        Ok(Self {
-            agent: agent.clone(),
-            event_log,
-            last_event_id,
-            next_seq,
-            initial_history,
-        })
-    }
-
-    fn take_initial_history(&mut self) -> Vec<ChatMessage> {
-        std::mem::take(&mut self.initial_history)
-    }
-
-    fn last_event_id(&self) -> Option<EventId> {
-        self.last_event_id
-    }
-
-    async fn record_durable(&mut self, payload: HarnessEvent) -> Result<EventId, ProtocolError> {
-        let event_id = EventId::new();
-        let envelope = EventEnvelope {
-            event_id,
-            parent_id: self.last_event_id,
-            seq: self.next_seq,
-            timestamp_ms: now_unix_ms(),
-            session_id: Some(self.agent.session_id),
-            agent_id: Some(self.agent.agent_id),
-            scope_id: self.agent.scope.id(),
-            payload,
-        };
-        if let Some(store) = &self.event_log {
-            store.append(&envelope).await?;
-        }
-        harness_protocol::audit::record_audit_envelope(&envelope);
-        self.agent.scope.bus().publish(envelope);
-        self.last_event_id = Some(event_id);
-        self.next_seq = self.next_seq.saturating_add(1);
-        Ok(event_id)
-    }
-
-    fn emit_ephemeral(&self, payload: HarnessEvent) {
-        self.agent.scope.bus().publish(EventEnvelope {
-            event_id: EventId::new(),
-            parent_id: self.last_event_id,
-            seq: 0,
-            timestamp_ms: now_unix_ms(),
-            session_id: Some(self.agent.session_id),
-            agent_id: Some(self.agent.agent_id),
-            scope_id: self.agent.scope.id(),
-            payload,
-        });
-    }
-}
-
-async fn ensure_session_indexed(
-    state_store: Option<&dyn StateStore>,
-    session_id: harness_protocol::SessionId,
-    prompt: &str,
-) -> Result<(), ProtocolError> {
-    let Some(store) = state_store else {
-        return Ok(());
-    };
-    let now = now_unix_ms();
-    match store.get_session(session_id).await? {
-        Some(mut existing) => {
-            if existing.title == "New Session" || existing.title.trim().is_empty() {
-                existing.title = derive_session_title(prompt);
-            }
-            existing.updated_at_ms = now;
-            store.upsert_session(&existing).await?;
-        }
-        None => {
-            store
-                .upsert_session(&SessionMeta {
-                    session_id,
-                    title: derive_session_title(prompt),
-                    head_event_id: None,
-                    created_at_ms: now,
-                    updated_at_ms: now,
-                })
-                .await?;
-        }
-    }
-    Ok(())
-}
-
-async fn update_session_head(
-    state_store: Option<&dyn StateStore>,
-    session_id: harness_protocol::SessionId,
-    head_event_id: Option<EventId>,
-) -> Result<(), ProtocolError> {
-    let Some(store) = state_store else {
-        return Ok(());
-    };
-    if let Some(mut meta) = store.get_session(session_id).await? {
-        meta.head_event_id = head_event_id;
-        meta.updated_at_ms = now_unix_ms();
-        store.upsert_session(&meta).await?;
-    }
-    Ok(())
-}
-
-fn derive_session_title(prompt: &str) -> String {
-    let first_line = prompt.lines().next().unwrap_or("").trim();
-    if first_line.is_empty() {
-        return "New Session".into();
-    }
-    let truncated: String = first_line.chars().take(48).collect();
-    if first_line.chars().count() > 48 {
-        format!("{truncated}…")
-    } else {
-        truncated
-    }
-}
-
-fn accumulate_usage(total: &mut TokenUsage, step: TokenUsage) {
-    total.prompt_tokens = total.prompt_tokens.saturating_add(step.prompt_tokens);
-    total.cached_prompt_tokens = total
-        .cached_prompt_tokens
-        .saturating_add(step.cached_prompt_tokens);
-    total.completion_tokens = total
-        .completion_tokens
-        .saturating_add(step.completion_tokens);
-    total.reasoning_tokens = total.reasoning_tokens.saturating_add(step.reasoning_tokens);
-}
-
 fn build_fallback_request(
     sections: Vec<ContextSection>,
     history: Vec<ChatMessage>,
@@ -1081,106 +907,10 @@ fn build_fallback_request(
     }
 }
 
-struct FallbackWorkspace {
-    root: PathBuf,
-}
-
-impl FallbackWorkspace {
-    fn current_dir() -> Self {
-        let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        Self { root }
-    }
-}
-
-impl WorkspaceView for FallbackWorkspace {
-    fn root(&self) -> &Path {
-        &self.root
-    }
-
-    fn access(&self) -> WorkspaceAccess {
-        WorkspaceAccess::ReadOnly
-    }
-
-    fn resolve_path(&self, candidate: &Path) -> Result<PathBuf, ProtocolError> {
-        harness_protocol::resolve_lexical_in_root(&self.root, candidate)
-    }
-}
-
-fn parse_optional_slot(raw: Option<&str>) -> Result<Option<SlotName>, KernelError> {
-    match raw {
-        None | Some("" | "default") => Ok(None),
-        Some(custom) => Ok(Some(SlotName::try_new(custom)?)),
-    }
-}
-
-/// Kernel plugin mounting [`ReactRunner`] under [`capability::AGENT_RUNNER`].
-#[derive(Debug, Default)]
-pub struct ReactRunnerPlugin;
-
-impl ReactRunnerPlugin {
-    /// Returns the validated [`PluginId`] for this plugin.
-    #[must_use]
-    pub fn plugin_id() -> PluginId {
-        PluginId::from_static(PLUGIN_ID)
-    }
-}
-
-impl Plugin for ReactRunnerPlugin {
-    fn manifest(&self, config: &toml::Table) -> Result<PluginManifest, KernelError> {
-        let id = Self::plugin_id();
-        let cfg: ReactRunnerConfig =
-            toml::Value::Table(config.clone())
-                .try_into()
-                .map_err(|source| KernelError::InvalidPluginConfig {
-                    plugin_id: id.clone(),
-                    source,
-                })?;
-        let slot = parse_optional_slot(cfg.slot.as_deref())?;
-        let cap = match slot {
-            Some(name) => capability::named(capability::AGENT_RUNNER, name),
-            None => capability::key(capability::AGENT_RUNNER),
-        };
-        Ok(PluginManifest::new(id)
-            .provides(cap)
-            .requires(capability::key(capability::MODEL_PROVIDER))
-            .optional(capability::key(capability::EVENT_LOG_STORE))
-            .optional(capability::key(capability::STATE_STORE))
-            .optional(capability::key(capability::CONTEXT_ASSEMBLER))
-            .optional(capability::key(capability::TOOL_REGISTRY)))
-    }
-
-    fn mount<'a>(
-        &'a self,
-        scope: &'a Scope,
-        config: &'a toml::Table,
-    ) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            let id = Self::plugin_id();
-            let cfg: ReactRunnerConfig =
-                toml::Value::Table(config.clone())
-                    .try_into()
-                    .map_err(|source| KernelError::InvalidPluginConfig {
-                        plugin_id: id,
-                        source,
-                    })?;
-            let slot = parse_optional_slot(cfg.slot.as_deref())?;
-            tracing::info!(
-                max_steps_per_turn = cfg.max_steps_per_turn,
-                slot = ?slot,
-                "mounted runner.react"
-            );
-            let runner = Arc::new(ReactRunner::new(cfg));
-            match slot {
-                Some(name) => scope.provide_named::<dyn AgentRunner>(name, runner)?,
-                None => scope.provide::<dyn AgentRunner>(runner)?,
-            }
-            Ok(())
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use harness_context::ContextPlugin;
     use harness_kernel::{Kernel, PluginCatalog, ProfileDocument, ReloadMode};
     use harness_protocol::{AgentId, SessionId, TurnId};
