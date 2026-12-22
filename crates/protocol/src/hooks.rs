@@ -2,10 +2,24 @@
 
 use harness_kernel::HookPoint;
 
-use crate::context::{CompactionOutcome, CompactionRequest};
+use crate::context::{CompactionOutcome, CompactionRequest, ContextAssembleRequest};
 use crate::error::ProtocolError;
 use crate::model::{ChatRequest, ModelResponse};
 use crate::tool::{ToolInvocation, ToolOutput};
+
+/// Intercepts a [`ContextAssembleRequest`] before sections are sorted, budgeted, and compacted.
+///
+/// Plugins (such as skills, project rules, or memory) attach here to contribute
+/// [`crate::ContextSection`] entries (e.g. [`crate::ContextSectionKind::WorkspaceRules`])
+/// so they participate in cache-stable ordering and token budgeting.
+#[derive(Debug, Clone, Copy)]
+pub struct BeforeAssembleHook;
+
+impl HookPoint for BeforeAssembleHook {
+    type Payload = ContextAssembleRequest;
+    type ShortCircuit = ContextAssembleRequest;
+    type Error = ProtocolError;
+}
 
 /// Intercepts a [`ChatRequest`] right before dispatching it to a [`crate::ModelProvider`].
 ///

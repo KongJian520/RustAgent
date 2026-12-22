@@ -31,11 +31,40 @@ const PLAYBOOK_BINARY_KEYWORDS: &[&str] = &[
     "libc",
     "overflow",
     "netcat",
+    "二进制",
+    "逆向",
+    "反编译",
+    "溢出",
+    "授权引擎",
+    "嵌入式",
 ];
 
 const PLAYBOOK_WEB_KEYWORDS: &[&str] = &[
-    "http://", "https://", "web", "api", "login", "cookie", "jwt", "sqli", "xss", "ssrf", "ssti",
-    "endpoint", "nginx", "apache", "flask", "php",
+    "http://",
+    "https://",
+    "web",
+    "api",
+    "login",
+    "cookie",
+    "jwt",
+    "sqli",
+    "xss",
+    "ssrf",
+    "ssti",
+    "endpoint",
+    "nginx",
+    "apache",
+    "flask",
+    "php",
+    "网页",
+    "门户",
+    "管理后台",
+    "审批系统",
+    "文档",
+    "报表",
+    "接口",
+    "登录",
+    "上传",
 ];
 
 const PLAYBOOK_LATERAL_KEYWORDS: &[&str] = &[
@@ -55,6 +84,16 @@ const PLAYBOOK_LATERAL_KEYWORDS: &[&str] = &[
     "ldap",
     "privesc",
     "privilege",
+    "内网",
+    "横向",
+    "跳板",
+    "渗透",
+    "提权",
+    "权限",
+    "多层防线",
+    "防火墙",
+    "资产探测",
+    "vpn",
 ];
 
 fn matches_any_keyword(haystack: &str, keywords: &[&str]) -> bool {
@@ -97,6 +136,10 @@ fn detect_playbook_hints(board: &Board) -> String {
     out
 }
 
+fn is_hint_tag(tag: &str) -> bool {
+    matches!(tag, "hint" | "clue")
+}
+
 fn is_cred_tag(tag: &str) -> bool {
     matches!(
         tag,
@@ -121,39 +164,7 @@ fn write_pinned_section(out: &mut String, title: &str, facts: &[&Fact]) {
     }
 }
 
-/// Renders the board as a compact Markdown snapshot for model consumption.
-#[must_use]
-pub fn render_graph(board: &Board) -> String {
-    let mut out = String::new();
-    let _ = writeln!(out, "- project_id: {}", board.project_id);
-    let _ = writeln!(out, "- revision: {}", board.revision);
-    let _ = writeln!(out, "\n## Origin\n{}", board.origin.trim());
-    let _ = writeln!(out, "\n## Goal\n{}", board.goal.trim());
-
-    let active_facts: Vec<&Fact> = board
-        .facts
-        .iter()
-        .filter(|fact| fact.status == FactStatus::Active)
-        .collect();
-    let retired_facts: Vec<&Fact> = board
-        .facts
-        .iter()
-        .filter(|fact| fact.status == FactStatus::Retired)
-        .collect();
-
-    let pinned_creds: Vec<&Fact> = active_facts
-        .iter()
-        .copied()
-        .filter(|fact| fact.tags.iter().any(|tag| is_cred_tag(tag)))
-        .collect();
-    let pinned_assets: Vec<&Fact> = active_facts
-        .iter()
-        .copied()
-        .filter(|fact| fact.tags.iter().any(|tag| is_asset_tag(tag)))
-        .collect();
-    write_pinned_section(&mut out, "Pinned credentials & access", &pinned_creds);
-    write_pinned_section(&mut out, "Pinned assets & endpoints", &pinned_assets);
-
+fn write_facts_section(out: &mut String, active_facts: &[&Fact], retired_facts: &[&Fact]) {
     let _ = writeln!(out, "\n## Confirmed facts ({}):", active_facts.len());
     for fact in active_facts {
         let _ = write!(out, "- [{}] {}", fact.id, fact.description);
@@ -186,7 +197,9 @@ pub fn render_graph(board: &Board) -> String {
             let _ = writeln!(out);
         }
     }
+}
 
+fn write_intents_and_hints(out: &mut String, board: &Board) {
     let _ = writeln!(out, "\n## Intents ({}):", board.intents.len());
     if board.intents.is_empty() {
         let _ = writeln!(out, "(none yet)");
@@ -224,6 +237,48 @@ pub fn render_graph(board: &Board) -> String {
     for hint in &board.hints {
         let _ = writeln!(out, "- [{}] ({}) {}", hint.id, hint.creator, hint.content);
     }
+}
+
+/// Renders the board as a compact Markdown snapshot for model consumption.
+#[must_use]
+pub fn render_graph(board: &Board) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "- project_id: {}", board.project_id);
+    let _ = writeln!(out, "- revision: {}", board.revision);
+    let _ = writeln!(out, "\n## Origin\n{}", board.origin.trim());
+    let _ = writeln!(out, "\n## Goal\n{}", board.goal.trim());
+
+    let active_facts: Vec<&Fact> = board
+        .facts
+        .iter()
+        .filter(|fact| fact.status == FactStatus::Active)
+        .collect();
+    let retired_facts: Vec<&Fact> = board
+        .facts
+        .iter()
+        .filter(|fact| fact.status == FactStatus::Retired)
+        .collect();
+
+    let pinned_hints: Vec<&Fact> = active_facts
+        .iter()
+        .copied()
+        .filter(|fact| fact.tags.iter().any(|tag| is_hint_tag(tag)))
+        .collect();
+    let pinned_creds: Vec<&Fact> = active_facts
+        .iter()
+        .copied()
+        .filter(|fact| fact.tags.iter().any(|tag| is_cred_tag(tag)))
+        .collect();
+    let pinned_assets: Vec<&Fact> = active_facts
+        .iter()
+        .copied()
+        .filter(|fact| fact.tags.iter().any(|tag| is_asset_tag(tag)))
+        .collect();
+    write_pinned_section(&mut out, "Pinned official hints & clues", &pinned_hints);
+    write_pinned_section(&mut out, "Pinned credentials & access", &pinned_creds);
+    write_pinned_section(&mut out, "Pinned assets & endpoints", &pinned_assets);
+    write_facts_section(&mut out, &active_facts, &retired_facts);
+    write_intents_and_hints(&mut out, board);
     out
 }
 
@@ -276,7 +331,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_graph_pins_credentials_and_assets_above_confirmed_facts() {
+    fn render_graph_pins_hints_credentials_and_assets_above_confirmed_facts() {
         let mut board = Board::new("p1", "origin", "goal");
         let f2 = board
             .add_fact(
@@ -296,10 +351,21 @@ mod tests {
             )
             .expect("f3");
         board.tag_fact(&f3.id, vec!["asset".into()]);
+        let f4 = board
+            .add_fact(
+                "Official hint: check /admin/common/",
+                vec!["get_hint".into()],
+                vec!["f1".into()],
+                "system",
+            )
+            .expect("f4");
+        board.tag_fact(&f4.id, vec!["hint".into()]);
 
         let rendered = render_graph(&board);
+        assert!(rendered.contains("## Pinned official hints & clues (1):"));
         assert!(rendered.contains("## Pinned credentials & access (1):"));
         assert!(rendered.contains("## Pinned assets & endpoints (1):"));
+        assert!(rendered.contains("[tags: hint]"));
         assert!(rendered.contains("[tags: cred]"));
         assert!(rendered.contains("[tags: asset]"));
     }
@@ -324,6 +390,15 @@ mod tests {
         let multi_hints = detect_playbook_hints(&multi_board);
         assert!(multi_hints.contains("Binary / Reverse / Pwn"));
         assert!(multi_hints.contains("Privilege Escalation / Lateral Movement"));
+
+        let zh_board = Board::new(
+            "p-zh",
+            "某企业内网渗透，存在跳板机与逆向授权引擎",
+            "获取全部 flag",
+        );
+        let zh_hints = detect_playbook_hints(&zh_board);
+        assert!(zh_hints.contains("Binary / Reverse / Pwn"));
+        assert!(zh_hints.contains("Privilege Escalation / Lateral Movement"));
 
         let generic = Board::new("p-gen", "local workspace", "summarize notes");
         assert_eq!(detect_playbook_hints(&generic), "");

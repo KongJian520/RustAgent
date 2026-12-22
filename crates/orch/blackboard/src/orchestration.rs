@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_kernel::BoxFuture;
+use tokio::sync::watch;
 
 use crate::board::{Board, TaskKind};
 use harness_protocol::ProtocolError;
@@ -18,6 +19,30 @@ pub enum OrchestrationError {
     /// A protocol-level failure escaped from a plugin boundary.
     #[error(transparent)]
     Protocol(#[from] ProtocolError),
+}
+
+/// External verified fact fed into the board by a [`CompletionGuard`] (for example,
+/// an accepted flag milestone or a retrieved official hint).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalFact {
+    /// Confirmed finding text.
+    pub description: String,
+    /// Supporting evidence strings.
+    pub evidence: Vec<String>,
+    /// Optional semantic tags (e.g. `flag`, `hint`).
+    pub tags: Vec<String>,
+}
+
+impl ExternalFact {
+    /// Creates an external fact with optional semantic tags.
+    #[must_use]
+    pub fn new(description: impl Into<String>, evidence: Vec<String>, tags: Vec<String>) -> Self {
+        Self {
+            description: description.into(),
+            evidence,
+            tags,
+        }
+    }
 }
 
 /// A request sent to a [`TaskExecutor`].
@@ -36,6 +61,9 @@ pub struct TaskRequest {
     pub conclude_timeout: Option<Duration>,
     /// Optional named model-provider slot to use for this task (e.g. `flash` or `pro`).
     pub provider: Option<String>,
+    /// Optional live clue broadcast channel so in-flight workers receive new blackboard
+    /// clues (such as newly acquired hints or flag milestones) on their next tool call.
+    pub live_clues: Option<watch::Receiver<Vec<String>>>,
 }
 
 /// Decision returned by a [`CompletionGuard`] when validating a worker's completion claim.
@@ -52,9 +80,15 @@ pub enum CompletionVerdict {
 /// Keeps domain-specific success rules (such as benchmark flag quotas) outside the generic
 /// blackboard orchestrator.
 pub trait CompletionGuard: Send + Sync + std::fmt::Debug + 'static {
-    /// Drains newly verified external facts `(description, evidence)` to append to the board.
-    fn drain_external_facts(&self) -> Vec<(String, Vec<String>)> {
+    /// Drains newly verified external facts to append to the board.
+    fn drain_external_facts(&self) -> Vec<ExternalFact> {
         Vec::new()
+    }
+
+    /// Returns an optional live clue broadcast receiver so running workers can observe
+    /// newly added hints or milestones before their current task ends.
+    fn live_clue_receiver(&self) -> Option<watch::Receiver<Vec<String>>> {
+        None
     }
 
     /// Returns `Some(summary)` when external state already proves the goal is satisfied and

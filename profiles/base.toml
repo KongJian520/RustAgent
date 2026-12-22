@@ -1,4 +1,4 @@
-# Base profile: core storage, context, OpenAI-compatible model adapter, and default ReAct runner.
+# Base profile: core storage, context, skills, OpenAI-compatible model adapter, and default ReAct runner.
 
 [plugins."storage.jsonl"]
 enabled = true
@@ -12,6 +12,10 @@ db_path = ".harness/state.db"
 enabled = true
 max_context_tokens = 64000
 compaction_threshold_ratio = 0.8
+
+[plugins."skills"]
+enabled = true
+dirs = ["skills"]
 
 [plugins."provider.openai"]
 enabled = true

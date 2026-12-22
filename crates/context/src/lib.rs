@@ -6,9 +6,9 @@ use harness_kernel::{
     BoxFuture, InterceptOutcome, KernelError, Plugin, PluginId, PluginManifest, Scope,
 };
 use harness_protocol::{
-    ChatMessage, ChatRequest, CompactionRequest, ContextAssembler, ContextBudget, ContextSection,
-    EventEnvelope, EventId, HarnessEvent, MessageRole, OnCompactionHook, ProtocolError, SessionId,
-    ToolSpec, capability, now_unix_ms,
+    BeforeAssembleHook, ChatMessage, ChatRequest, CompactionRequest, ContextAssembleRequest,
+    ContextAssembler, ContextBudget, ContextSection, EventEnvelope, EventId, HarnessEvent,
+    MessageRole, OnCompactionHook, ProtocolError, SessionId, ToolSpec, capability, now_unix_ms,
 };
 use serde::Deserialize;
 
@@ -62,7 +62,7 @@ impl Default for ContextConfig {
 }
 
 /// Default implementation of [`ContextAssembler`] with cache-stable section ordering and
-/// `OnCompactionHook` integration.
+/// `BeforeAssembleHook` / `OnCompactionHook` integration.
 #[derive(Debug)]
 pub struct DefaultContextAssembler {
     config: ContextConfig,
@@ -87,111 +87,143 @@ impl DefaultContextAssembler {
         let threshold = (self.config.max_context_tokens as f64 * ratio) as u64;
         threshold.max(1)
     }
+
+    fn build_system_message(&self, mut sections: Vec<ContextSection>) -> ChatMessage {
+        // Order sections by (kind, label) to keep the prompt-cache prefix stable.
+        sections.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.label.cmp(&b.label)));
+
+        let mut system_blocks = Vec::new();
+        for section in sections {
+            if !section.content.trim().is_empty() {
+                system_blocks.push(section.content);
+            }
+        }
+        if system_blocks.is_empty() {
+            system_blocks.push(self.config.default_system_prompt.clone());
+        }
+        ChatMessage::system(system_blocks.join("\n\n"))
+    }
+
+    async fn compact_history_if_needed(
+        &self,
+        session_id: SessionId,
+        system_message: &ChatMessage,
+        history: &mut Vec<ChatMessage>,
+        tool_tokens: u64,
+        mut estimated: u64,
+    ) -> Result<u64, ProtocolError> {
+        let trigger = self.compaction_trigger_tokens();
+        // Observation masking first: replace old tool outputs that already have a
+        // full artifact on disk with a tiny pointer. No extra model call, and the
+        // last `keep_recent_messages` tool outputs stay intact.
+        if estimated > trigger {
+            mask_old_tool_outputs(history, self.config.keep_recent_messages);
+            estimated = estimate_total_tokens(system_message, history, tool_tokens);
+        }
+        let mut split_at = history
+            .len()
+            .saturating_sub(self.config.keep_recent_messages);
+        while split_at > 0 && history[split_at].role == MessageRole::Tool {
+            split_at -= 1;
+        }
+        if estimated <= trigger || split_at == 0 || split_at >= history.len() {
+            return Ok(estimated);
+        }
+
+        let tokens_before = estimated;
+        let budget = ContextBudget {
+            estimated_tokens: estimated,
+            max_tokens: self.config.max_context_tokens,
+            message_count: history.len() + 1,
+        };
+        let older: Vec<ChatMessage> = history.drain(..split_at).collect();
+        let req = CompactionRequest {
+            session_id,
+            messages: older,
+            budget,
+        };
+
+        let (mut summary_msg, folded_count, checkpoint_event_id) = match self
+            .scope
+            .interceptors()
+            .run::<OnCompactionHook>(req)
+            .await?
+        {
+            InterceptOutcome::ShortCircuit(outcome) => (
+                outcome.summary_message,
+                outcome.folded_count,
+                outcome.checkpoint_event_id,
+            ),
+            InterceptOutcome::Continue(req) => {
+                let folded = req.messages.len();
+                let summary = fallback_summarize(&req.messages);
+                (summary, folded, None)
+            }
+        };
+        // Never insert a second `system` message in the middle of history: several
+        // OpenAI-compatible gateways reject non-leading system roles. The compacted
+        // summary is a synthetic user message (the dynamic system section stays at 0).
+        if summary_msg.role == MessageRole::System {
+            summary_msg.role = MessageRole::User;
+        }
+        history.insert(0, summary_msg);
+        estimated = estimate_total_tokens(system_message, history, tool_tokens);
+
+        self.scope.bus().publish(EventEnvelope {
+            event_id: EventId::new(),
+            parent_id: None,
+            seq: 0,
+            timestamp_ms: now_unix_ms(),
+            session_id: Some(session_id),
+            agent_id: None,
+            scope_id: self.scope.id(),
+            payload: HarnessEvent::ContextCompacted {
+                folded_records: folded_count,
+                checkpoint_event_id,
+            },
+        });
+        audit_compaction(self, session_id, folded_count, tokens_before, history.len());
+        Ok(estimated)
+    }
 }
 
 impl ContextAssembler for DefaultContextAssembler {
     fn assemble(
         &self,
         session_id: SessionId,
-        mut sections: Vec<ContextSection>,
-        mut history: Vec<ChatMessage>,
+        sections: Vec<ContextSection>,
+        history: Vec<ChatMessage>,
         tools: Vec<ToolSpec>,
     ) -> BoxFuture<'_, Result<(ChatRequest, ContextBudget), ProtocolError>> {
         Box::pin(async move {
-            // Order sections by (kind, label) to keep the prompt-cache prefix stable.
-            sections.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.label.cmp(&b.label)));
-
-            let mut system_blocks = Vec::new();
-            if sections.is_empty() {
-                system_blocks.push(self.config.default_system_prompt.clone());
-            } else {
-                for section in sections {
-                    if !section.content.trim().is_empty() {
-                        system_blocks.push(section.content);
-                    }
-                }
-            }
-
-            let system_message = ChatMessage::system(system_blocks.join("\n\n"));
-            let tool_tokens = estimate_tools_tokens(&tools);
-            let mut estimated = estimate_message_tokens(&system_message)
-                + history.iter().map(estimate_message_tokens).sum::<u64>()
-                + tool_tokens;
-
-            let trigger = self.compaction_trigger_tokens();
-            // Observation masking first: replace old tool outputs that already have a
-            // full artifact on disk with a tiny pointer. No extra model call, and the
-            // last `keep_recent_messages` tool outputs stay intact.
-            if estimated > trigger {
-                mask_old_tool_outputs(&mut history, self.config.keep_recent_messages);
-                estimated = estimate_message_tokens(&system_message)
-                    + history.iter().map(estimate_message_tokens).sum::<u64>()
-                    + tool_tokens;
-            }
-            let mut split_at = history
-                .len()
-                .saturating_sub(self.config.keep_recent_messages);
-            while split_at > 0 && history[split_at].role == MessageRole::Tool {
-                split_at -= 1;
-            }
-            if estimated > trigger && split_at > 0 && split_at < history.len() {
-                let tokens_before = estimated;
-                let budget = ContextBudget {
-                    estimated_tokens: estimated,
-                    max_tokens: self.config.max_context_tokens,
-                    message_count: history.len() + 1,
-                };
-                let older: Vec<ChatMessage> = history.drain(..split_at).collect();
-
-                let req = CompactionRequest {
+            let assembled = match self
+                .scope
+                .interceptors()
+                .run::<BeforeAssembleHook>(ContextAssembleRequest {
                     session_id,
-                    messages: older,
-                    budget,
-                };
+                    sections,
+                    history,
+                    tools,
+                })
+                .await?
+            {
+                InterceptOutcome::Continue(req) | InterceptOutcome::ShortCircuit(req) => req,
+            };
+            let mut history = assembled.history;
+            let tools = assembled.tools;
 
-                let (mut summary_msg, folded_count, checkpoint_event_id) = match self
-                    .scope
-                    .interceptors()
-                    .run::<OnCompactionHook>(req)
-                    .await?
-                {
-                    InterceptOutcome::ShortCircuit(outcome) => (
-                        outcome.summary_message,
-                        outcome.folded_count,
-                        outcome.checkpoint_event_id,
-                    ),
-                    InterceptOutcome::Continue(req) => {
-                        let folded = req.messages.len();
-                        let summary = fallback_summarize(&req.messages);
-                        (summary, folded, None)
-                    }
-                };
-                // Never insert a second `system` message in the middle of history: several
-                // OpenAI-compatible gateways reject non-leading system roles. The compacted
-                // summary is a synthetic user message (the dynamic system section stays at 0).
-                if summary_msg.role == MessageRole::System {
-                    summary_msg.role = MessageRole::User;
-                }
-                history.insert(0, summary_msg);
-                estimated = estimate_message_tokens(&system_message)
-                    + history.iter().map(estimate_message_tokens).sum::<u64>()
-                    + tool_tokens;
-
-                self.scope.bus().publish(EventEnvelope {
-                    event_id: EventId::new(),
-                    parent_id: None,
-                    seq: 0,
-                    timestamp_ms: now_unix_ms(),
-                    session_id: Some(session_id),
-                    agent_id: None,
-                    scope_id: self.scope.id(),
-                    payload: HarnessEvent::ContextCompacted {
-                        folded_records: folded_count,
-                        checkpoint_event_id,
-                    },
-                });
-                audit_compaction(self, session_id, folded_count, tokens_before, history.len());
-            }
+            let system_message = self.build_system_message(assembled.sections);
+            let tool_tokens = estimate_tools_tokens(&tools);
+            let estimated = estimate_total_tokens(&system_message, &history, tool_tokens);
+            let estimated = self
+                .compact_history_if_needed(
+                    session_id,
+                    &system_message,
+                    &mut history,
+                    tool_tokens,
+                    estimated,
+                )
+                .await?;
 
             let mut messages = Vec::with_capacity(history.len() + 1);
             messages.push(system_message);
@@ -215,6 +247,16 @@ impl ContextAssembler for DefaultContextAssembler {
             Ok((request, budget))
         })
     }
+}
+
+fn estimate_total_tokens(
+    system_message: &ChatMessage,
+    history: &[ChatMessage],
+    tool_tokens: u64,
+) -> u64 {
+    estimate_message_tokens(system_message)
+        + history.iter().map(estimate_message_tokens).sum::<u64>()
+        + tool_tokens
 }
 
 fn audit_compaction(
@@ -354,6 +396,7 @@ impl Plugin for ContextPlugin {
 
 #[cfg(test)]
 mod tests {
+    use harness_kernel::{Priority, fn_interceptor};
     use harness_protocol::ContextSectionKind;
 
     use super::*;
@@ -399,6 +442,54 @@ mod tests {
         assert_eq!(req.messages.len(), 4);
         assert!(req.messages[1].content.contains("Compacted summary of 4"));
         assert_eq!(budget.message_count, 4);
+    }
+
+    #[tokio::test]
+    async fn before_assemble_hook_injects_workspace_rules_between_static_and_dynamic() {
+        let root = Scope::root("test-hook");
+        let context_scope = root.fork("context").expect("child scope");
+        let plugin_scope = root.fork("skills").expect("plugin scope");
+
+        plugin_scope
+            .intercept_global::<BeforeAssembleHook>(
+                Priority::NORMAL,
+                Arc::new(fn_interceptor::<BeforeAssembleHook, _>(|mut req| {
+                    Box::pin(async move {
+                        req.sections.push(ContextSection {
+                            kind: ContextSectionKind::WorkspaceRules,
+                            label: "skills.catalog".into(),
+                            content: "SKILLS_CATALOG".into(),
+                        });
+                        Ok(InterceptOutcome::Continue(req))
+                    })
+                })),
+            )
+            .expect("register hook");
+
+        let assembler = DefaultContextAssembler::new(context_scope, ContextConfig::default());
+        let sections = vec![
+            ContextSection {
+                kind: ContextSectionKind::DynamicState,
+                label: "agent.role".into(),
+                content: "DYNAMIC_ROLE".into(),
+            },
+            ContextSection {
+                kind: ContextSectionKind::StaticSystem,
+                label: "runner.system".into(),
+                content: "STATIC_SYSTEM".into(),
+            },
+        ];
+
+        let (req, budget) = assembler
+            .assemble(SessionId::new(), sections, Vec::new(), Vec::new())
+            .await
+            .expect("assemble");
+
+        assert_eq!(
+            req.messages[0].content,
+            "STATIC_SYSTEM\n\nSKILLS_CATALOG\n\nDYNAMIC_ROLE"
+        );
+        assert!(budget.estimated_tokens > 0);
     }
 
     #[tokio::test]

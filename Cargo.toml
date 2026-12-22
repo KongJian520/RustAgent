@@ -7,6 +7,7 @@ members = [
     "crates/storage/sqlite",
     "crates/provider",
     "crates/context",
+    "crates/skills",
     "crates/tools/local",
     "crates/tools/security-cli",
     "crates/policy",
@@ -29,6 +30,7 @@ harness-storage-jsonl = { path = "crates/storage/jsonl" }
 harness-storage-sqlite = { path = "crates/storage/sqlite" }
 harness-provider = { path = "crates/provider" }
 harness-context = { path = "crates/context" }
+harness-skills = { path = "crates/skills" }
 harness-tools-local = { path = "crates/tools/local" }
 harness-tools-security-cli = { path = "crates/tools/security-cli" }
 harness-policy = { path = "crates/policy" }

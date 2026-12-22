@@ -10,6 +10,7 @@ use harness_orch_blackboard::BlackboardPlugin;
 use harness_policy::PolicyPlugin;
 use harness_provider::{DemoModelPlugin, OpenAiModelPlugin};
 use harness_runner_react::ReactRunnerPlugin;
+use harness_skills::SkillsPlugin;
 use harness_storage_jsonl::{JsonlAuditSink, JsonlStoragePlugin};
 use harness_storage_sqlite::SqliteStoragePlugin;
 use harness_tools_local::LocalToolsPlugin;
@@ -46,6 +47,7 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
         Box::new(SqliteStoragePlugin)
     })?;
     catalog.register_fn(ContextPlugin::plugin_id(), || Box::new(ContextPlugin))?;
+    catalog.register_fn(SkillsPlugin::plugin_id(), || Box::new(SkillsPlugin))?;
     catalog.register_fn(LocalToolsPlugin::plugin_id(), || Box::new(LocalToolsPlugin))?;
     catalog.register_fn(SecurityCliToolsPlugin::plugin_id(), || {
         Box::new(SecurityCliToolsPlugin)

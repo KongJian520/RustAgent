@@ -3,6 +3,8 @@
 //! The board is the single source of truth shared by dispatcher and workers. It is a pure
 //! data structure; persistence and scheduling live in higher layers.
 
+use std::cmp::Reverse;
+
 use serde::{Deserialize, Serialize};
 
 use harness_protocol::now_unix_ms;
@@ -55,7 +57,7 @@ pub struct Fact {
     /// Fact identifier that superseded this one, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
-    /// Optional lightweight semantic tags (e.g. `cred`, `asset`, `vuln`, `flag`).
+    /// Optional lightweight semantic tags (e.g. `cred`, `asset`, `vuln`, `flag`, `hint`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
@@ -182,6 +184,34 @@ pub struct Board {
     next_hint: u64,
 }
 
+fn fact_numeric_id(id: &str) -> u64 {
+    id.strip_prefix('f')
+        .and_then(|rest| rest.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn fact_priority_tier(fact: &Fact) -> u8 {
+    if fact.status != FactStatus::Active {
+        return 0;
+    }
+    if fact
+        .tags
+        .iter()
+        .any(|tag| matches!(tag.as_str(), "hint" | "clue"))
+    {
+        return 3;
+    }
+    if fact.creator == "system"
+        || fact
+            .tags
+            .iter()
+            .any(|tag| matches!(tag.as_str(), "cred" | "flag" | "vuln"))
+    {
+        return 2;
+    }
+    1
+}
+
 impl Board {
     /// Creates a board seeded with the origin fact `f1`.
     #[must_use]
@@ -262,12 +292,35 @@ impl Board {
             .collect()
     }
 
-    /// Returns the first unclaimed intent, if any.
+    fn intent_priority_key(&self, index: usize, intent: &Intent) -> (u8, u64, Reverse<usize>) {
+        let mut max_tier = 0u8;
+        let mut max_fact_num = 0u64;
+        for fact_id in &intent.from {
+            if let Some(fact) = self.fact(fact_id) {
+                let tier = fact_priority_tier(fact);
+                max_tier = max_tier.max(tier);
+                if fact.status == FactStatus::Active {
+                    max_fact_num = max_fact_num.max(fact_numeric_id(&fact.id));
+                }
+            }
+        }
+        (max_tier, max_fact_num, Reverse(index))
+    }
+
+    /// Returns the highest-priority unclaimed intent, if any.
+    ///
+    /// Ordering prefers intents derived from active `hint`/`clue` facts (tier 3),
+    /// then `system`-created or `cred`/`flag`/`vuln`-tagged facts (tier 2),
+    /// then regular active facts (tier 1), and finally retired/missing facts (tier 0).
+    /// Ties break by the newest referenced active fact id (`fN`), then earliest creation order.
     #[must_use]
     pub fn next_open_intent(&self) -> Option<&Intent> {
         self.intents
             .iter()
-            .find(|intent| intent.status == IntentStatus::Open)
+            .enumerate()
+            .filter(|(_, intent)| intent.status == IntentStatus::Open)
+            .max_by_key(|(index, intent)| self.intent_priority_key(*index, intent))
+            .map(|(_, intent)| intent)
     }
 
     /// Adds a confirmed fact, returning the created record.
@@ -457,6 +510,37 @@ impl Board {
         let claimed = intent.clone();
         self.touch();
         Ok(claimed)
+    }
+
+    /// Releases a claimed intent back to [`IntentStatus::Open`] without abandoning it.
+    ///
+    /// Used when a worker hits a transient upstream failure (e.g. HTTP 503/429) so the
+    /// direction stays intact for retry or resume. Returns `Ok(false)` if the intent is
+    /// not currently claimed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the intent does not exist or is leased by another worker.
+    pub fn release_intent(&mut self, intent_id: &str, worker: &str) -> Result<bool, String> {
+        let Some(intent) = self
+            .intents
+            .iter_mut()
+            .find(|intent| intent.id == intent_id)
+        else {
+            return Err(format!("intent `{intent_id}` does not exist"));
+        };
+        if intent.status != IntentStatus::Claimed {
+            return Ok(false);
+        }
+        if intent.worker.as_deref() != Some(worker) {
+            return Err(format!("intent `{intent_id}` is leased by another worker"));
+        }
+        intent.status = IntentStatus::Open;
+        intent.worker = None;
+        intent.claimed_at_ms = None;
+        intent.lease_expires_at_ms = None;
+        self.touch();
+        Ok(true)
     }
 
     /// Returns expired claimed intents to the open pool. Returns released intent ids.
@@ -690,5 +774,100 @@ mod tests {
         assert_eq!(fact.status, FactStatus::Active);
         assert!(fact.retired_reason.is_none());
         assert!(fact.superseded_by.is_none());
+    }
+
+    #[test]
+    fn release_intent_returns_claimed_intent_to_open() {
+        let mut board = Board::new("p1", "origin", "goal");
+        let i1 = board
+            .add_intent(vec!["f1".into()], "check endpoint", "w")
+            .expect("i1");
+        board
+            .claim_intent(&i1.id, "worker-a", 100, 60_000)
+            .expect("claim");
+        let rev_after_claim = board.revision;
+
+        assert!(board.release_intent(&i1.id, "worker-b").is_err());
+        assert!(board.release_intent("i99", "worker-a").is_err());
+
+        let released = board.release_intent(&i1.id, "worker-a").expect("release");
+        assert!(released);
+        assert!(board.revision > rev_after_claim);
+        let intent = board.intent(&i1.id).expect("intent still present");
+        assert_eq!(intent.status, IntentStatus::Open);
+        assert!(intent.worker.is_none());
+        assert!(intent.claimed_at_ms.is_none());
+        assert!(intent.lease_expires_at_ms.is_none());
+
+        assert!(!board.release_intent(&i1.id, "worker-a").expect("noop"));
+    }
+
+    #[test]
+    fn next_open_intent_prefers_hint_then_system_or_tagged_then_newer_facts() {
+        let mut board = Board::new("p1", "origin", "goal");
+        let f2 = board
+            .add_fact("regular finding", vec!["e".into()], vec!["f1".into()], "w")
+            .expect("f2");
+        let f3 = board
+            .add_fact("newer regular", vec!["e".into()], vec!["f2".into()], "w")
+            .expect("f3");
+        let f4 = board
+            .add_fact(
+                "flag milestone",
+                vec!["e".into()],
+                vec!["f1".into()],
+                "system",
+            )
+            .expect("f4");
+        let f5 = board
+            .add_fact(
+                "official hint",
+                vec!["e".into()],
+                vec!["f1".into()],
+                "system",
+            )
+            .expect("f5");
+        board.tag_fact(&f5.id, vec!["hint".into()]);
+
+        let i1 = board
+            .add_intent(vec!["f1".into()], "old origin intent", "w")
+            .expect("i1");
+        let i2 = board
+            .add_intent(vec![f2.id.clone()], "older regular intent", "w")
+            .expect("i2");
+        let i3 = board
+            .add_intent(vec![f3.id.clone()], "newer regular intent", "w")
+            .expect("i3");
+        let i4 = board
+            .add_intent(vec![f4.id.clone()], "system milestone intent", "w")
+            .expect("i4");
+        let i5 = board
+            .add_intent(vec![f5.id.clone()], "hint intent", "w")
+            .expect("i5");
+
+        assert_eq!(
+            board.next_open_intent().map(|i| i.id.as_str()),
+            Some(i5.id.as_str())
+        );
+        board.claim_intent(&i5.id, "w", 1, 1000).expect("claim i5");
+        assert_eq!(
+            board.next_open_intent().map(|i| i.id.as_str()),
+            Some(i4.id.as_str())
+        );
+        board.claim_intent(&i4.id, "w", 1, 1000).expect("claim i4");
+        assert_eq!(
+            board.next_open_intent().map(|i| i.id.as_str()),
+            Some(i3.id.as_str())
+        );
+        board.claim_intent(&i3.id, "w", 1, 1000).expect("claim i3");
+        assert_eq!(
+            board.next_open_intent().map(|i| i.id.as_str()),
+            Some(i2.id.as_str())
+        );
+        board.claim_intent(&i2.id, "w", 1, 1000).expect("claim i2");
+        assert_eq!(
+            board.next_open_intent().map(|i| i.id.as_str()),
+            Some(i1.id.as_str())
+        );
     }
 }

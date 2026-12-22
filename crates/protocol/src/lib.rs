@@ -34,6 +34,8 @@ pub mod capability {
     pub const POLICY_GATE: &str = "harness.policy.gate";
     /// Interface key for [`crate::ContextAssembler`].
     pub const CONTEXT_ASSEMBLER: &str = "harness.context.assembler";
+    /// Interface key for the skills registry capability.
+    pub const SKILL_REGISTRY: &str = "harness.skills.registry";
     /// Interface key for [`crate::AgentRunner`].
     pub const AGENT_RUNNER: &str = "harness.agent.runner";
     /// Interface key for [`crate::AgentDirectory`].
@@ -68,14 +70,14 @@ pub use audit::{
     record_audit_envelope,
 };
 pub use context::{
-    CompactionOutcome, CompactionRequest, ContextAssembler, ContextBudget, ContextSection,
-    ContextSectionKind,
+    CompactionOutcome, CompactionRequest, ContextAssembleRequest, ContextAssembler, ContextBudget,
+    ContextSection, ContextSectionKind,
 };
 pub use error::ProtocolError;
 pub use event::{EventEnvelope, HarnessEvent, now_unix_ms};
 pub use hooks::{
-    AfterModelHook, AfterToolHook, BeforeModelHook, BeforeToolHook, OnCompactionHook,
-    ToolResultContext,
+    AfterModelHook, AfterToolHook, BeforeAssembleHook, BeforeModelHook, BeforeToolHook,
+    OnCompactionHook, ToolResultContext,
 };
 pub use id::{AgentId, ApprovalId, EventId, SessionId, StepId, TaskId, ToolCallId, TurnId};
 pub use model::{
@@ -98,4 +100,5 @@ const _: () = {
     assert_send_sync::<ToolInvocation>();
     assert_send_sync::<AgentContext>();
     assert_send_sync::<ToolExecContext>();
+    assert_send_sync::<ContextAssembleRequest>();
 };

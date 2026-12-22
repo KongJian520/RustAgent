@@ -38,6 +38,7 @@ dependencies = [
  "harness-protocol",
  "harness-provider",
  "harness-runner-react",
+ "harness-skills",
  "harness-storage-jsonl",
  "harness-storage-sqlite",
  "harness-tools-local",
@@ -612,6 +613,24 @@ dependencies = [
  "tokio-stream",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "harness-skills"
+version = "0.1.0"
+dependencies = [
+ "harness-context",
+ "harness-kernel",
+ "harness-protocol",
+ "harness-tools-local",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -11,6 +11,15 @@ pub struct ChallengeTelemetry {
     /// Initial per-challenge budget in seconds before any verified-flag extensions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_secs: Option<u64>,
+    /// Number of verified-flag budget extension units granted during this run.
+    #[serde(default)]
+    pub budget_extensions: u64,
+    /// Effective per-challenge budget in seconds after verified-flag extensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_budget_secs: Option<u64>,
+    /// Whether a non-empty official hint was fetched during this run.
+    #[serde(default)]
+    pub hint_used: bool,
     /// Number of `Reason` tasks dispatched.
     pub reason_tasks: usize,
     /// Number of `Explore` tasks dispatched.
@@ -68,6 +77,9 @@ impl ChallengeTelemetry {
             .count();
         Self {
             budget_secs,
+            budget_extensions: 0,
+            effective_budget_secs: budget_secs,
+            hint_used: false,
             reason_tasks,
             explore_tasks,
             failed_tasks,
@@ -76,6 +88,17 @@ impl ChallengeTelemetry {
             intents_concluded,
             intents_abandoned,
         }
+    }
+
+    /// Attaches verified-flag budget extension counts and hint usage.
+    #[must_use]
+    pub fn with_budget_and_hint(mut self, budget_extensions: u64, hint_used: bool) -> Self {
+        self.budget_extensions = budget_extensions;
+        self.effective_budget_secs = self
+            .budget_secs
+            .map(|base| base.saturating_add(base.saturating_mul(budget_extensions)));
+        self.hint_used = hint_used;
+        self
     }
 }
 
@@ -229,8 +252,12 @@ mod tests {
                 },
             ],
         };
-        let telemetry = ChallengeTelemetry::from_report(&report, Some(1800));
+        let telemetry =
+            ChallengeTelemetry::from_report(&report, Some(1800)).with_budget_and_hint(2, true);
         assert_eq!(telemetry.budget_secs, Some(1800));
+        assert_eq!(telemetry.budget_extensions, 2);
+        assert_eq!(telemetry.effective_budget_secs, Some(5400));
+        assert!(telemetry.hint_used);
         assert_eq!(telemetry.reason_tasks, 1);
         assert_eq!(telemetry.explore_tasks, 1);
         assert_eq!(telemetry.failed_tasks, 1);

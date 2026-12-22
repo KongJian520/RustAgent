@@ -8,8 +8,8 @@ use tokio::sync::Notify;
 
 use harness_kernel::BoxFuture;
 use harness_orch_blackboard::{
-    Board, CompletionGuard, CompletionVerdict, DispatcherConfig, IntentStatus, StopReason,
-    TaskExecutor, TaskKind, TaskRequest, load_board, run, save_board,
+    Board, CompletionGuard, CompletionVerdict, DispatcherConfig, ExternalFact, IntentStatus,
+    StopReason, TaskExecutor, TaskKind, TaskRequest, load_board, run, save_board,
 };
 use harness_protocol::ProtocolError;
 
@@ -635,11 +635,11 @@ async fn streaming_explore_still_refills_after_abandon_while_other_explore_is_in
 #[derive(Debug)]
 struct QuotaGuard {
     hits: std::sync::atomic::AtomicUsize,
-    external_facts: Mutex<Vec<(String, Vec<String>)>>,
+    external_facts: Mutex<Vec<ExternalFact>>,
 }
 
 impl CompletionGuard for QuotaGuard {
-    fn drain_external_facts(&self) -> Vec<(String, Vec<String>)> {
+    fn drain_external_facts(&self) -> Vec<ExternalFact> {
         std::mem::take(&mut *self.external_facts.lock().expect("facts"))
     }
 
@@ -662,9 +662,10 @@ impl CompletionGuard for QuotaGuard {
 async fn completion_guard_rejects_premature_complete_and_short_circuits_when_quota_met() {
     let guard = Arc::new(QuotaGuard {
         hits: std::sync::atomic::AtomicUsize::new(1),
-        external_facts: Mutex::new(vec![(
-            "Verified goal 1/2".to_owned(),
+        external_facts: Mutex::new(vec![ExternalFact::new(
+            "Verified goal 1/2",
             vec!["submit_flag".to_owned()],
+            vec!["flag".to_owned()],
         )]),
     });
     let mut board = Board::new("proj-guard", "origin", "reach 2 goals");
@@ -708,4 +709,38 @@ async fn completion_guard_rejects_premature_complete_and_short_circuits_when_quo
     assert_eq!(final_report.stop_reason, StopReason::Completed);
     assert!(final_report.tasks.is_empty());
     assert!(board.completion.is_some());
+}
+
+struct TransientErrorExecutor;
+
+impl TaskExecutor for TransientErrorExecutor {
+    fn execute(&self, _request: TaskRequest) -> BoxFuture<'_, Result<String, ProtocolError>> {
+        Box::pin(async {
+            Err(ProtocolError::Tool {
+                tool: "provider".into(),
+                call_id: None,
+                message: "HTTP 503 Service Unavailable: no_healthy_account".into(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn transient_provider_errors_release_intent_and_stop_cleanly() {
+    let mut board = Board::new("proj-503", "origin", "goal");
+    board
+        .add_intent(vec!["f1".into()], "keep me open on 503", "tester")
+        .expect("intent");
+    let mut cfg = config();
+    cfg.bootstrap_enabled = false;
+    let executor = TransientErrorExecutor;
+
+    let report = run(&executor, &cfg, &mut board).await.expect("run");
+    assert_eq!(report.stop_reason, StopReason::NoProgress);
+    assert_eq!(report.tasks.len(), 3);
+    assert_eq!(
+        report.board.intent("i1").expect("i1").status,
+        IntentStatus::Open,
+        "transient upstream errors must not abandon open intents"
+    );
 }

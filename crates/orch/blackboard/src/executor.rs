@@ -8,13 +8,16 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, SlotName, fn_interceptor};
 use harness_protocol::{
-    AgentContext, AgentId, AgentRunner, BeforeToolHook, ModelProvider, ProtocolError, SessionId,
-    ToolOutput, ToolRegistry, TurnId, TurnInput, TurnOutcome, record_audit,
+    AfterToolHook, AgentContext, AgentId, AgentRunner, BeforeToolHook, ModelProvider,
+    ProtocolError, SessionId, ToolOutput, ToolRegistry, ToolResultContext, TurnId, TurnInput,
+    TurnOutcome, record_audit,
 };
+use tokio::sync::watch;
 
 use crate::parse::{parse_bootstrap, parse_explore, parse_reason};
 use crate::provenance::EvidenceObserver;
@@ -49,10 +52,32 @@ fn timed_out(limit: Duration) -> ProtocolError {
     }
 }
 
+fn is_empty_explore_object(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let candidate = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|rest| rest.trim().strip_suffix("```"))
+        .map_or(trimmed, str::trim);
+    serde_json::from_str::<serde_json::Value>(candidate)
+        .ok()
+        .and_then(|value| value.as_object().map(serde_json::Map::is_empty))
+        .unwrap_or(false)
+}
+
 fn validate_task_output(kind: TaskKind, raw: &str) -> Result<(), String> {
     match kind {
         TaskKind::Bootstrap => parse_bootstrap(raw).map(|_| ()),
-        TaskKind::Explore => parse_explore(raw).map(|_| ()),
+        TaskKind::Explore => {
+            if is_empty_explore_object(raw) {
+                return Err(
+                    "empty JSON object {} is not a valid explore result; return a confirmed fact \
+                     or {\"abandon\":true,\"reason\":\"...\"}"
+                        .into(),
+                );
+            }
+            parse_explore(raw).map(|_| ())
+        }
         TaskKind::Reason => parse_reason(raw).map(|_| ()),
     }
 }
@@ -88,6 +113,43 @@ fn emit_provenance_audit(
     }
 }
 
+fn install_clue_broadcast(
+    scope: &Scope,
+    rx: watch::Receiver<Vec<String>>,
+) -> Result<(), ProtocolError> {
+    let seen = Arc::new(AtomicUsize::new(rx.borrow().len()));
+    let interceptor = fn_interceptor::<AfterToolHook, _>(move |mut ctx: ToolResultContext| {
+        let rx = rx.clone();
+        let seen = Arc::clone(&seen);
+        Box::pin(async move {
+            let new_clues: Vec<String> = {
+                let latest = rx.borrow();
+                let prev = seen.load(Ordering::Relaxed);
+                if latest.len() > prev {
+                    seen.store(latest.len(), Ordering::Relaxed);
+                    latest[prev..].to_vec()
+                } else {
+                    Vec::new()
+                }
+            };
+            if !new_clues.is_empty() {
+                tracing::info!(
+                    tool = %ctx.invocation.tool,
+                    count = new_clues.len(),
+                    "broadcast new blackboard clue into in-flight worker"
+                );
+                ctx.output.content.push_str("\n\n[new blackboard clue] ");
+                ctx.output.content.push_str(&new_clues.join(" | "));
+            }
+            Ok(InterceptOutcome::Continue(ctx))
+        })
+    });
+    scope
+        .intercept::<AfterToolHook>(Priority::NORMAL, Arc::new(interceptor))
+        .map(|_| ())
+        .map_err(ProtocolError::from)
+}
+
 fn parse_repair_prompt(kind: TaskKind, error: &str) -> String {
     format!(
         "Your previous output could not be accepted ({error}). Do NOT call any tools.\n\
@@ -104,6 +166,11 @@ struct OutcomeMeta<'a> {
     observer: Option<&'a EvidenceObserver>,
     conclude_timeout: Option<Duration>,
     provider: Option<&'a str>,
+}
+
+enum TurnRun {
+    Completed(TurnOutcome),
+    Concluded(String),
 }
 
 /// Executes tasks with the kernel's configured [`AgentRunner`] (typically `runner.react`).
@@ -153,6 +220,7 @@ impl RunnerTaskExecutor {
     fn configure_worker_hooks(
         scope: &Scope,
         kind: TaskKind,
+        live_clues: Option<watch::Receiver<Vec<String>>>,
     ) -> Result<Option<EvidenceObserver>, ProtocolError> {
         match kind {
             TaskKind::Reason => {
@@ -171,6 +239,9 @@ impl RunnerTaskExecutor {
             }
             TaskKind::Bootstrap | TaskKind::Explore => {
                 crate::loop_breaker::install(scope)?;
+                if let Some(rx) = live_clues {
+                    install_clue_broadcast(scope, rx)?;
+                }
                 let observer = EvidenceObserver::install(scope)?;
                 Ok(Some(observer))
             }
@@ -244,6 +315,62 @@ impl RunnerTaskExecutor {
             }),
         }
     }
+
+    async fn run_turn_with_timeout(
+        &self,
+        worker_scope: &Scope,
+        context: &AgentContext,
+        turn: TurnInput,
+        timeout: Option<Duration>,
+        meta: &OutcomeMeta<'_>,
+    ) -> Result<TurnRun, ProtocolError> {
+        let outcome = if let Some(limit) = timeout {
+            if let Ok(outcome) =
+                tokio::time::timeout(limit, self.runner.run_turn(context, turn)).await
+            {
+                outcome
+            } else {
+                worker_scope.cancel_token().cancel();
+                worker_scope.dispose().await;
+                let Some(conclude_timeout) = meta.conclude_timeout else {
+                    return Err(timed_out(limit));
+                };
+                tracing::warn!(
+                    task_kind = %meta.kind,
+                    "worker task hit its time limit; attempting same-session conclude phase"
+                );
+                let summary = self
+                    .finish_same_session(
+                        context.session_id,
+                        context.agent_id,
+                        meta.kind,
+                        meta.provider,
+                        conclude_timeout,
+                        CONCLUDE_PROMPT.to_owned(),
+                    )
+                    .await
+                    .inspect(|summary| {
+                        tracing::info!(
+                            task_kind = %meta.kind,
+                            chars = summary.len(),
+                            "conclude phase returned a result"
+                        );
+                    })
+                    .inspect_err(|err| {
+                        tracing::warn!(
+                            task_kind = %meta.kind,
+                            error = %err,
+                            "conclude phase failed"
+                        );
+                    })?;
+                return Ok(TurnRun::Concluded(summary));
+            }
+        } else {
+            self.runner.run_turn(context, turn).await
+        };
+        worker_scope.dispose().await;
+        outcome.map(TurnRun::Completed)
+    }
 }
 
 impl TaskExecutor for RunnerTaskExecutor {
@@ -266,7 +393,11 @@ impl TaskExecutor for RunnerTaskExecutor {
                 worker_scope.dispose().await;
                 return Err(err);
             }
-            let observer = match Self::configure_worker_hooks(&worker_scope, request.kind) {
+            let observer = match Self::configure_worker_hooks(
+                &worker_scope,
+                request.kind,
+                request.live_clues.clone(),
+            ) {
                 Ok(observer) => observer,
                 Err(err) => {
                     worker_scope.cancel_token().cancel();
@@ -290,57 +421,6 @@ impl TaskExecutor for RunnerTaskExecutor {
                 prompt: request.prompt,
                 metadata,
             };
-            let outcome = if let Some(limit) = request.timeout {
-                if let Ok(outcome) =
-                    tokio::time::timeout(limit, self.runner.run_turn(&context, turn)).await
-                {
-                    outcome
-                } else {
-                    // Stop model/tool work started inside this worker scope and clean it up.
-                    worker_scope.cancel_token().cancel();
-                    worker_scope.dispose().await;
-                    let Some(conclude_timeout) = request.conclude_timeout else {
-                        return Err(timed_out(limit));
-                    };
-                    tracing::warn!(
-                        task_kind = %request.kind,
-                        "worker task hit its time limit; attempting same-session conclude phase"
-                    );
-                    // Same session_id => the runner reloads the full prior transcript from
-                    // the JSONL event log, while this fresh scope blocks all tool calls.
-                    return match self
-                        .finish_same_session(
-                            context.session_id,
-                            context.agent_id,
-                            request.kind,
-                            provider.as_deref(),
-                            conclude_timeout,
-                            CONCLUDE_PROMPT.to_owned(),
-                        )
-                        .await
-                    {
-                        Ok(summary) => {
-                            tracing::info!(
-                                task_kind = %request.kind,
-                                chars = summary.len(),
-                                "conclude phase returned a result"
-                            );
-                            Ok(summary)
-                        }
-                        Err(err) => {
-                            tracing::warn!(
-                                task_kind = %request.kind,
-                                error = %err,
-                                "conclude phase failed"
-                            );
-                            Err(err)
-                        }
-                    };
-                }
-            } else {
-                self.runner.run_turn(&context, turn).await
-            };
-            worker_scope.dispose().await;
             let meta = OutcomeMeta {
                 kind: request.kind,
                 prompt: &prompt_snapshot,
@@ -348,8 +428,15 @@ impl TaskExecutor for RunnerTaskExecutor {
                 conclude_timeout: request.conclude_timeout,
                 provider: provider.as_deref(),
             };
-            let outcome = outcome?;
-            self.normalize_outcome(&context, &meta, outcome).await
+            match self
+                .run_turn_with_timeout(&worker_scope, &context, turn, request.timeout, &meta)
+                .await?
+            {
+                TurnRun::Concluded(summary) => Ok(summary),
+                TurnRun::Completed(outcome) => {
+                    self.normalize_outcome(&context, &meta, outcome).await
+                }
+            }
         })
     }
 }
@@ -453,5 +540,22 @@ impl RunnerTaskExecutor {
                 message: format!("unexpected turn outcome: {other:?}"),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_explore_object_triggers_validation_repair() {
+        assert!(validate_task_output(TaskKind::Explore, "{}").is_err());
+        assert!(validate_task_output(TaskKind::Explore, "  { } \n").is_err());
+        assert!(validate_task_output(TaskKind::Explore, "```json\n{}\n```").is_err());
+        assert!(
+            validate_task_output(TaskKind::Explore, r#"{"abandon":true,"reason":"dead end"}"#)
+                .is_ok()
+        );
+        assert!(validate_task_output(TaskKind::Reason, "{}").is_ok());
     }
 }

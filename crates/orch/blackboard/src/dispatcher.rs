@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use harness_protocol::{ProtocolError, now_unix_ms};
+use tokio::sync::watch;
 
 use crate::parse::{
     BootstrapOutcome, CompletionDraft, ExploreOutcome, ReasonOutcome, RetractDraft,
@@ -20,6 +21,8 @@ use crate::{
     Board, CompletionVerdict, DispatcherConfig, OrchestrationError, RunReport, StopReason,
     TaskExecutor, TaskKind, TaskRecord, TaskRequest,
 };
+
+const MAX_CONSECUTIVE_TRANSIENT_ERRORS: u32 = 3;
 
 fn task_timeout_secs(config: &DispatcherConfig, kind: TaskKind) -> Option<u64> {
     let raw = match kind {
@@ -54,6 +57,60 @@ pub(crate) fn conclude_timeout(config: &DispatcherConfig, kind: TaskKind) -> Opt
     raw.filter(|secs| *secs > 0).map(Duration::from_secs)
 }
 
+pub(crate) fn is_transient_provider_error(err: &ProtocolError) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    [
+        "http 503",
+        "no_healthy_account",
+        "all accounts are temporarily unavailable",
+        "http 429",
+        "rate limit",
+        "overloaded",
+        "temporarily unavailable",
+        "http 502",
+        "http 504",
+    ]
+    .iter()
+    .any(|needle| msg.contains(needle))
+}
+
+fn transient_backoff(consecutive: u32) -> Duration {
+    let secs = match consecutive {
+        0 | 1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    Duration::from_secs(secs.min(5))
+}
+
+async fn handle_transient_error(consecutive: &mut u32, transient: bool) -> bool {
+    if !transient {
+        *consecutive = 0;
+        return false;
+    }
+    *consecutive = consecutive.saturating_add(1);
+    if *consecutive >= MAX_CONSECUTIVE_TRANSIENT_ERRORS {
+        tracing::warn!(
+            consecutive_transient_errors = *consecutive,
+            "stopping after repeated transient provider errors; open intents preserved for resume"
+        );
+        return true;
+    }
+    tokio::time::sleep(transient_backoff(*consecutive)).await;
+    false
+}
+
+fn live_clues_for(config: &DispatcherConfig) -> Option<watch::Receiver<Vec<String>>> {
+    config
+        .completion_guard
+        .as_ref()
+        .and_then(|guard| guard.live_clue_receiver())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal dispatcher helper matching TaskRequest fields"
+)]
 pub(crate) async fn call_executor<E: TaskExecutor + ?Sized>(
     executor: &E,
     project_id: &str,
@@ -62,6 +119,7 @@ pub(crate) async fn call_executor<E: TaskExecutor + ?Sized>(
     timeout: Option<Duration>,
     conclude_timeout: Option<Duration>,
     provider: Option<&str>,
+    live_clues: Option<watch::Receiver<Vec<String>>>,
 ) -> (Result<String, ProtocolError>, u64) {
     let started = Instant::now();
     let request = TaskRequest {
@@ -71,6 +129,7 @@ pub(crate) async fn call_executor<E: TaskExecutor + ?Sized>(
         timeout,
         conclude_timeout,
         provider: provider.map(str::to_owned),
+        live_clues,
     };
     let result = if let Some(limit) = timeout {
         // Give the executor its task budget plus its declared conclude budget and a small
@@ -137,13 +196,22 @@ fn apply_retracts(
 fn sync_completion_guard(
     config: &DispatcherConfig,
     board: &mut Board,
-) -> Result<bool, OrchestrationError> {
+) -> Result<(bool, usize), OrchestrationError> {
     let Some(guard) = &config.completion_guard else {
-        return Ok(board.completion.is_some());
+        return Ok((board.completion.is_some(), 0));
     };
-    for (description, evidence) in guard.drain_external_facts() {
-        if let Err(err) = board.add_fact(description, evidence, vec!["f1".into()], "system") {
-            tracing::warn!(error = %err, "ignored invalid external fact from completion guard");
+    let mut added_facts = 0usize;
+    for ext in guard.drain_external_facts() {
+        match board.add_fact(ext.description, ext.evidence, vec!["f1".into()], "system") {
+            Ok(created) => {
+                if !ext.tags.is_empty() {
+                    board.tag_fact(&created.id, ext.tags);
+                }
+                added_facts += 1;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "ignored invalid external fact from completion guard");
+            }
         }
     }
     if board.completion.is_none()
@@ -152,9 +220,9 @@ fn sync_completion_guard(
         board
             .complete(vec!["f1".into()], summary, "system")
             .map_err(OrchestrationError::Board)?;
-        return Ok(true);
+        return Ok((true, added_facts));
     }
-    Ok(board.completion.is_some())
+    Ok((board.completion.is_some(), added_facts))
 }
 
 fn apply_budget_extensions(config: &DispatcherConfig, budget_deadline: &mut Option<Instant>) {
@@ -181,10 +249,10 @@ fn sync_guard_and_extend(
     config: &DispatcherConfig,
     board: &mut Board,
     budget_deadline: &mut Option<Instant>,
-) -> Result<bool, OrchestrationError> {
-    let completed = sync_completion_guard(config, board)?;
+) -> Result<(bool, usize), OrchestrationError> {
+    let synced = sync_completion_guard(config, board)?;
     apply_budget_extensions(config, budget_deadline);
-    Ok(completed)
+    Ok(synced)
 }
 
 fn initial_budget_deadline(config: &DispatcherConfig, run_started: Instant) -> Option<Instant> {
@@ -203,7 +271,8 @@ fn try_complete(
     completion: CompletionDraft,
     record: &mut TaskRecord,
 ) -> Result<bool, OrchestrationError> {
-    if sync_completion_guard(config, board)? {
+    let (completed, _) = sync_completion_guard(config, board)?;
+    if completed {
         record.ok = true;
         return Ok(false);
     }
@@ -227,7 +296,7 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
     config: &DispatcherConfig,
     board: &mut Board,
     budget_deadline: Option<Instant>,
-) -> Result<TaskRecord, OrchestrationError> {
+) -> Result<(TaskRecord, bool), OrchestrationError> {
     let kind = TaskKind::Bootstrap;
     let prompt = prompts::bootstrap_prompt(board);
     let (result, elapsed_ms) = call_executor(
@@ -238,11 +307,16 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
         dispatch_timeout(config, budget_deadline, kind),
         conclude_timeout(config, kind),
         config.bootstrap_provider.as_deref(),
+        live_clues_for(config),
     )
     .await;
     let mut record = empty_record(kind, None, elapsed_ms);
+    let mut transient = false;
     match result {
-        Err(err) => record.error = Some(err.to_string()),
+        Err(err) => {
+            transient = is_transient_provider_error(&err);
+            record.error = Some(err.to_string());
+        }
         Ok(raw) => {
             record.raw_output = Some(raw.clone());
             match parse_bootstrap(&raw) {
@@ -268,7 +342,7 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
             }
         }
     }
-    Ok(record)
+    Ok((record, transient))
 }
 
 fn is_task_timeout(err: &ProtocolError) -> bool {
@@ -281,7 +355,7 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
     board: &mut Board,
     budget_deadline: Option<Instant>,
     skeptic_mode: bool,
-) -> Result<(TaskRecord, bool), OrchestrationError> {
+) -> Result<(TaskRecord, bool, bool), OrchestrationError> {
     let kind = TaskKind::Reason;
     let prompt =
         prompts::reason_prompt_with_skeptic(board, config.max_intents_per_reason, skeptic_mode);
@@ -293,6 +367,7 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
         dispatch_timeout(config, budget_deadline, kind),
         conclude_timeout(config, kind),
         config.reason_provider.as_deref(),
+        None,
     )
     .await;
     if result.as_ref().is_err_and(is_task_timeout) {
@@ -307,6 +382,7 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
                 retry_timeout,
                 conclude_timeout(config, kind),
                 config.reason_provider.as_deref(),
+                None,
             )
             .await;
             result = retry_result;
@@ -315,8 +391,12 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
     }
     let mut record = empty_record(kind, None, elapsed_ms);
     let mut re_reason = false;
+    let mut transient = false;
     match result {
-        Err(err) => record.error = Some(err.to_string()),
+        Err(err) => {
+            transient = is_transient_provider_error(&err);
+            record.error = Some(err.to_string());
+        }
         Ok(raw) => {
             record.raw_output = Some(raw.clone());
             match parse_reason(&raw) {
@@ -355,7 +435,7 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
             }
         }
     }
-    Ok((record, re_reason))
+    Ok((record, re_reason, transient))
 }
 
 fn apply_explore_outcome(
@@ -364,9 +444,22 @@ fn apply_explore_outcome(
     intent_id: &str,
     result: Result<String, ProtocolError>,
     elapsed_ms: u64,
-) -> Result<TaskRecord, OrchestrationError> {
+) -> Result<(TaskRecord, bool), OrchestrationError> {
     let mut record = empty_record(TaskKind::Explore, Some(intent_id.to_owned()), elapsed_ms);
+    let mut transient = false;
     match result {
+        Err(err) if is_transient_provider_error(&err) => {
+            transient = true;
+            record.error = Some(err.to_string());
+            let _ = board
+                .release_intent(intent_id, &config.worker_name)
+                .map_err(OrchestrationError::Board)?;
+            tracing::warn!(
+                intent_id,
+                error = %err,
+                "released intent back to open after transient provider error"
+            );
+        }
         Err(err) => {
             record.error = Some(err.to_string());
             board
@@ -421,7 +514,7 @@ fn apply_explore_outcome(
             }
         }
     }
-    Ok(record)
+    Ok((record, transient))
 }
 
 fn has_claimed_intent(board: &Board) -> bool {
@@ -461,6 +554,123 @@ fn announce_reason(
     );
 }
 
+struct LoopState {
+    run_started: Instant,
+    deadline: Option<Instant>,
+    tasks: Vec<TaskRecord>,
+    last_reason_revision: Option<u64>,
+    bootstrap_attempted: bool,
+    iterations: usize,
+    futile_rounds: u32,
+    consecutive_futile_explores: u32,
+    consecutive_transient_errors: u32,
+    fact_since_reason: bool,
+}
+
+impl LoopState {
+    fn new(config: &DispatcherConfig, board: &Board) -> Self {
+        let run_started = Instant::now();
+        let resuming = board.revision > 1;
+        let last_reason_revision =
+            (resuming && board.next_open_intent().is_some()).then_some(board.revision);
+        let bootstrap_attempted = !config.bootstrap_enabled
+            || (resuming
+                && (board.facts.len() > 1 || !board.intents.is_empty() || !board.hints.is_empty()));
+        Self {
+            run_started,
+            deadline: initial_budget_deadline(config, run_started),
+            tasks: Vec::new(),
+            last_reason_revision,
+            bootstrap_attempted,
+            iterations: 0,
+            futile_rounds: 0,
+            consecutive_futile_explores: 0,
+            consecutive_transient_errors: 0,
+            fact_since_reason: false,
+        }
+    }
+}
+
+enum IdleStep {
+    Continue,
+    Stop(StopReason),
+    ProceedToExplore,
+}
+
+async fn step_when_idle<E: TaskExecutor + ?Sized>(
+    executor: &E,
+    config: &DispatcherConfig,
+    board: &mut Board,
+    state: &mut LoopState,
+    budget_exhausted: bool,
+    iterations_exhausted: bool,
+) -> Result<IdleStep, OrchestrationError> {
+    if budget_exhausted {
+        return Ok(IdleStep::Stop(StopReason::TimeBudget));
+    }
+    if iterations_exhausted {
+        return Ok(IdleStep::Stop(StopReason::MaxIterations));
+    }
+    let released = board.reclaim_expired(now_unix_ms());
+    if !released.is_empty() {
+        tracing::warn!(?released, "reclaimed expired intent leases");
+    }
+    let any_claimed = has_claimed_intent(board);
+    if !state.bootstrap_attempted && board.intents.is_empty() {
+        state.iterations += 1;
+        state.bootstrap_attempted = true;
+        announce_bootstrap(config, board, state.tasks.len(), state.run_started);
+        let (record, transient) =
+            execute_bootstrap(executor, config, board, state.deadline).await?;
+        let (_, ext_added) = sync_guard_and_extend(config, board, &mut state.deadline)?;
+        if ext_added > 0 {
+            state.fact_since_reason = true;
+        }
+        log_task_finished(
+            config,
+            board,
+            &record,
+            state.tasks.len() + 1,
+            state.run_started,
+        );
+        state.tasks.push(record);
+        if handle_transient_error(&mut state.consecutive_transient_errors, transient).await {
+            return Ok(IdleStep::Stop(StopReason::NoProgress));
+        }
+        return Ok(IdleStep::Continue);
+    }
+    if (state.last_reason_revision != Some(board.revision) || state.fact_since_reason)
+        && !any_claimed
+    {
+        state.iterations += 1;
+        let skeptic_threshold = config.escalate_after_futile_rounds.max(2);
+        let skeptic_mode = state.consecutive_futile_explores >= skeptic_threshold;
+        announce_reason(config, board, state.tasks.len(), state.run_started);
+        let (record, re_reason, transient) =
+            execute_reason(executor, config, board, state.deadline, skeptic_mode).await?;
+        if skeptic_mode && !transient {
+            state.consecutive_futile_explores = 0;
+        }
+        if !re_reason && !transient {
+            state.last_reason_revision = Some(board.revision);
+            state.fact_since_reason = false;
+        }
+        log_task_finished(
+            config,
+            board,
+            &record,
+            state.tasks.len() + 1,
+            state.run_started,
+        );
+        state.tasks.push(record);
+        if handle_transient_error(&mut state.consecutive_transient_errors, transient).await {
+            return Ok(IdleStep::Stop(StopReason::NoProgress));
+        }
+        return Ok(IdleStep::Continue);
+    }
+    Ok(IdleStep::ProceedToExplore)
+}
+
 /// Runs the blackboard loop against `executor` until completion, stall, or a limit is hit.
 ///
 /// # Errors
@@ -472,71 +682,48 @@ pub async fn run<E: TaskExecutor + ?Sized>(
     config: &DispatcherConfig,
     board: &mut Board,
 ) -> Result<RunReport, OrchestrationError> {
-    let run_started = Instant::now();
-    let mut deadline = initial_budget_deadline(config, run_started);
-    let mut tasks: Vec<TaskRecord> = Vec::new();
-    let resuming = board.revision > 1;
-    let mut last_reason_revision: Option<u64> =
-        (resuming && board.next_open_intent().is_some()).then_some(board.revision);
-    let mut bootstrap_attempted = !config.bootstrap_enabled
-        || (resuming
-            && (board.facts.len() > 1 || !board.intents.is_empty() || !board.hints.is_empty()));
-    let mut iterations = 0usize;
-    let mut futile_rounds = 0u32;
-    let mut consecutive_futile_explores = 0u32;
-    let mut fact_since_reason = false;
+    let mut state = LoopState::new(config, board);
+    let live_clues = live_clues_for(config);
     let mut explores = ExplorePool::new(executor, config);
 
     let stop_reason = loop {
-        if sync_guard_and_extend(config, board, &mut deadline)? {
+        let (completed, external_added) =
+            sync_guard_and_extend(config, board, &mut state.deadline)?;
+        if completed {
             break StopReason::Completed;
         }
-        let budget_exhausted = deadline.is_some_and(|deadline| Instant::now() >= deadline);
-        let iterations_exhausted = iterations >= config.max_iterations;
+        if external_added > 0 {
+            state.fact_since_reason = true;
+        }
+        let budget_exhausted = state.deadline.is_some_and(|dl| Instant::now() >= dl);
+        let iterations_exhausted = state.iterations >= config.max_iterations;
         if explores.is_empty() {
-            if budget_exhausted {
-                break StopReason::TimeBudget;
-            }
-            if iterations_exhausted {
-                break StopReason::MaxIterations;
-            }
-            let released = board.reclaim_expired(now_unix_ms());
-            if !released.is_empty() {
-                tracing::warn!(?released, "reclaimed expired intent leases");
-            }
-            let any_claimed = has_claimed_intent(board);
-            if !bootstrap_attempted && board.intents.is_empty() {
-                iterations += 1;
-                bootstrap_attempted = true;
-                announce_bootstrap(config, board, tasks.len(), run_started);
-                let record = execute_bootstrap(executor, config, board, deadline).await?;
-                let _ = sync_guard_and_extend(config, board, &mut deadline)?;
-                log_task_finished(config, board, &record, tasks.len() + 1, run_started);
-                tasks.push(record);
-                continue;
-            }
-            if last_reason_revision != Some(board.revision) && !any_claimed {
-                iterations += 1;
-                let skeptic_threshold = config.escalate_after_futile_rounds.max(2);
-                let skeptic_mode = consecutive_futile_explores >= skeptic_threshold;
-                announce_reason(config, board, tasks.len(), run_started);
-                let (record, re_reason) =
-                    execute_reason(executor, config, board, deadline, skeptic_mode).await?;
-                if skeptic_mode {
-                    consecutive_futile_explores = 0;
-                }
-                if !re_reason {
-                    last_reason_revision = Some(board.revision);
-                }
-                fact_since_reason = false;
-                log_task_finished(config, board, &record, tasks.len() + 1, run_started);
-                tasks.push(record);
-                continue;
+            match step_when_idle(
+                executor,
+                config,
+                board,
+                &mut state,
+                budget_exhausted,
+                iterations_exhausted,
+            )
+            .await?
+            {
+                IdleStep::Continue => continue,
+                IdleStep::Stop(reason) => break reason,
+                IdleStep::ProceedToExplore => {}
             }
         }
         let stale_claims = explores.is_empty() && has_claimed_intent(board);
-        if !budget_exhausted && !iterations_exhausted && (!fact_since_reason || stale_claims) {
-            explores.fill(board, &mut iterations, tasks.len(), run_started, deadline)?;
+        if !budget_exhausted && !iterations_exhausted && (!state.fact_since_reason || stale_claims)
+        {
+            explores.fill(
+                board,
+                &mut state.iterations,
+                state.tasks.len(),
+                state.run_started,
+                state.deadline,
+                live_clues.as_ref(),
+            )?;
         }
         let Some((intent_id, result, elapsed_ms)) = explores.next().await else {
             if budget_exhausted {
@@ -548,28 +735,49 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             break StopReason::NoProgress;
         };
         let facts_before = board.facts.len();
-        let record = apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
-        let _ = sync_guard_and_extend(config, board, &mut deadline)?;
+        let (record, transient) =
+            apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
+        let (_, ext_added) = sync_guard_and_extend(config, board, &mut state.deadline)?;
         let produced_fact = board.facts.len() > facts_before;
-        if produced_fact {
-            fact_since_reason = true;
-            consecutive_futile_explores = 0;
-        } else {
-            consecutive_futile_explores = consecutive_futile_explores.saturating_add(1);
+        if produced_fact || ext_added > 0 {
+            state.fact_since_reason = true;
         }
-        let remaining_budget = remaining_budget_from(deadline);
-        explores.adapt(produced_fact, &mut futile_rounds, remaining_budget);
-        log_task_finished(config, board, &record, tasks.len() + 1, run_started);
-        tasks.push(record);
+        if !transient {
+            if produced_fact {
+                state.consecutive_futile_explores = 0;
+            } else {
+                state.consecutive_futile_explores =
+                    state.consecutive_futile_explores.saturating_add(1);
+            }
+            let remaining = remaining_budget_from(state.deadline);
+            explores.adapt(produced_fact, &mut state.futile_rounds, remaining);
+        }
+        log_task_finished(
+            config,
+            board,
+            &record,
+            state.tasks.len() + 1,
+            state.run_started,
+        );
+        state.tasks.push(record);
+        if handle_transient_error(&mut state.consecutive_transient_errors, transient).await {
+            break StopReason::NoProgress;
+        }
     };
 
-    announce_stop(config, board, stop_reason, tasks.len(), run_started);
+    announce_stop(
+        config,
+        board,
+        stop_reason,
+        state.tasks.len(),
+        state.run_started,
+    );
 
     Ok(RunReport {
         board: board.clone(),
-        tasks,
+        tasks: state.tasks,
         stop_reason,
-        elapsed_ms: u64::try_from(run_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        elapsed_ms: u64::try_from(state.run_started.elapsed().as_millis()).unwrap_or(u64::MAX),
     })
 }
 
@@ -593,6 +801,30 @@ mod tests {
             conclude_timeout(&cfg, TaskKind::Explore),
             Some(Duration::from_secs(120))
         );
+    }
+
+    #[test]
+    fn detects_transient_provider_errors() {
+        let err = ProtocolError::Tool {
+            tool: "model".into(),
+            call_id: None,
+            message: "HTTP 503 Service Unavailable: no_healthy_account".into(),
+        };
+        assert!(is_transient_provider_error(&err));
+
+        let err_429 = ProtocolError::Tool {
+            tool: "model".into(),
+            call_id: None,
+            message: "HTTP 429 rate limit exceeded".into(),
+        };
+        assert!(is_transient_provider_error(&err_429));
+
+        let permanent = ProtocolError::Tool {
+            tool: "model".into(),
+            call_id: None,
+            message: "invalid schema in tool call".into(),
+        };
+        assert!(!is_transient_provider_error(&permanent));
     }
 
     #[derive(Debug)]

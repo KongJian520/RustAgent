@@ -1,16 +1,17 @@
-//! `submit_flag` tool: lets a worker submit a candidate flag to `TSecBench` and see the verdict.
+//! `submit_flag` and `get_hint` tools backed by `TSecBench` API responses and blackboard progress.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use harness_kernel::BoxFuture;
-use harness_orch_blackboard::{Board, CompletionGuard, CompletionVerdict};
+use harness_orch_blackboard::{Board, CompletionGuard, CompletionVerdict, ExternalFact};
 use harness_protocol::{
     ConcurrencyClass, ProtocolError, Tool, ToolExecContext, ToolInvocation, ToolMutability,
     ToolOutput, ToolSpec, ToolStatus,
 };
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::watch;
 
 use crate::client::{SubmitResult, TSecBenchClient};
 
@@ -19,23 +20,47 @@ pub const SUBMIT_FLAG_TOOL: &str = "submit_flag";
 /// Name of the tool for requesting the platform hint for a challenge.
 pub const GET_HINT_TOOL: &str = "get_hint";
 
+/// Cached outcome of a `get_hint` API call for one challenge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CachedHint {
+    /// Platform returned a non-empty official hint.
+    Available(String),
+    /// Platform reported no hint is available for this challenge.
+    Unavailable,
+}
+
+impl CachedHint {
+    fn as_deref(&self) -> Option<&str> {
+        match self {
+            Self::Available(text) => Some(text.as_str()),
+            Self::Unavailable => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ChallengeFlagState {
     expected_flags: i64,
     correct_flags: i64,
-    pending_facts: Vec<(String, Vec<String>)>,
+    pending_facts: Vec<ExternalFact>,
     pending_extensions: u64,
+    extensions_granted: u64,
+    cached_hint: Option<CachedHint>,
+    hint_used: bool,
+    clues: Vec<String>,
 }
 
-/// Per-challenge [`CompletionGuard`] backed by verified `submit_flag` responses.
+/// Per-challenge [`CompletionGuard`] backed by verified `submit_flag` and `get_hint` responses.
 ///
-/// Automatically feeds verified flag acceptances onto the blackboard, short-circuits the
-/// dispatcher once all flags are accepted, and blocks premature completion claims while
-/// flags remain unsubmitted.
+/// Automatically feeds verified flag acceptances and retrieved official hints onto the
+/// blackboard, broadcasts live clues to in-flight workers, short-circuits the dispatcher
+/// once all flags are accepted, and blocks premature completion claims while flags remain
+/// unsubmitted.
 #[derive(Debug)]
 pub struct ChallengeFlagGuard {
     unique_code: String,
     state: Mutex<ChallengeFlagState>,
+    clue_tx: watch::Sender<Vec<String>>,
 }
 
 impl ChallengeFlagGuard {
@@ -46,6 +71,7 @@ impl ChallengeFlagGuard {
     ) -> Self {
         let expected_flags = expected_flags.max(0);
         let correct_flags = initial_correct_flags.clamp(0, expected_flags);
+        let (clue_tx, _) = watch::channel(Vec::new());
         Self {
             unique_code: unique_code.into(),
             state: Mutex::new(ChallengeFlagState {
@@ -53,8 +79,22 @@ impl ChallengeFlagGuard {
                 correct_flags,
                 pending_facts: Vec::new(),
                 pending_extensions: 0,
+                extensions_granted: 0,
+                cached_hint: None,
+                hint_used: false,
+                clues: Vec::new(),
             }),
+            clue_tx,
         }
+    }
+
+    fn publish_clue(
+        state: &mut ChallengeFlagState,
+        clue_tx: &watch::Sender<Vec<String>>,
+        clue: String,
+    ) {
+        state.clues.push(clue);
+        let _ = clue_tx.send(state.clues.clone());
     }
 
     /// Records a verified `submit_flag` acceptance for this challenge.
@@ -71,9 +111,9 @@ impl ChallengeFlagGuard {
         state.correct_flags = next_correct;
         let newly_credited = next_correct.saturating_sub(previous_correct);
         if newly_credited > 0 {
-            state.pending_extensions = state
-                .pending_extensions
-                .saturating_add(u64::try_from(newly_credited).unwrap_or(u64::MAX));
+            let units = u64::try_from(newly_credited).unwrap_or(u64::MAX);
+            state.pending_extensions = state.pending_extensions.saturating_add(units);
+            state.extensions_granted = state.extensions_granted.saturating_add(units);
         }
         if progressed {
             let total = state.expected_flags.max(result.total_flag_count);
@@ -88,17 +128,77 @@ impl ChallengeFlagGuard {
                 "submit_flag unique_code={} matched_flag_index={idx} correct=true",
                 self.unique_code
             )];
-            state.pending_facts.push((description, evidence));
+            state.pending_facts.push(ExternalFact::new(
+                description.clone(),
+                evidence,
+                vec!["flag".into()],
+            ));
+            Self::publish_clue(&mut state, &self.clue_tx, description);
         }
+    }
+
+    /// Returns the cached hint response if `get_hint` was already called for this challenge.
+    #[must_use]
+    pub fn cached_hint(&self) -> Option<CachedHint> {
+        self.state.lock().ok().and_then(|s| s.cached_hint.clone())
+    }
+
+    /// Records the result of a `get_hint` API call, writing non-empty hints to the board
+    /// as a pinned `hint`-tagged fact and broadcasting them to in-flight workers.
+    pub fn record_hint(&self, hint: Option<String>) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.cached_hint.is_some() {
+            return;
+        }
+        let cached = match hint
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+        {
+            Some(text) => {
+                state.hint_used = true;
+                let description = format!("Official hint for `{}`: {text}", self.unique_code);
+                let evidence = vec![format!("get_hint unique_code={}", self.unique_code)];
+                state.pending_facts.push(ExternalFact::new(
+                    description.clone(),
+                    evidence,
+                    vec!["hint".into()],
+                ));
+                Self::publish_clue(&mut state, &self.clue_tx, description);
+                CachedHint::Available(text)
+            }
+            None => CachedHint::Unavailable,
+        };
+        state.cached_hint = Some(cached);
+    }
+
+    /// Total number of verified-flag budget extension units granted during this challenge.
+    #[must_use]
+    pub fn extensions_granted(&self) -> u64 {
+        self.state
+            .lock()
+            .ok()
+            .map_or(0, |state| state.extensions_granted)
+    }
+
+    /// Whether a non-empty official hint was fetched during this challenge.
+    #[must_use]
+    pub fn hint_used(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.hint_used)
     }
 }
 
 impl CompletionGuard for ChallengeFlagGuard {
-    fn drain_external_facts(&self) -> Vec<(String, Vec<String>)> {
+    fn drain_external_facts(&self) -> Vec<ExternalFact> {
         let Ok(mut state) = self.state.lock() else {
             return Vec::new();
         };
         std::mem::take(&mut state.pending_facts)
+    }
+
+    fn live_clue_receiver(&self) -> Option<watch::Receiver<Vec<String>>> {
+        Some(self.clue_tx.subscribe())
     }
 
     fn short_circuit_completion(&self) -> Option<String> {
@@ -181,6 +281,29 @@ impl FlagProgressRegistry {
             .and_then(|map| map.get(unique_code).cloned());
         if let Some(guard) = guard {
             guard.record_accepted(result);
+        }
+    }
+
+    /// Returns the cached hint response for `unique_code`, if already fetched.
+    #[must_use]
+    pub fn cached_hint(&self, unique_code: &str) -> Option<CachedHint> {
+        let guard = self
+            .guards
+            .lock()
+            .ok()
+            .and_then(|map| map.get(unique_code).cloned())?;
+        guard.cached_hint()
+    }
+
+    /// Records the result of a `get_hint` call on the active guard for `unique_code`, if any.
+    pub fn record_hint(&self, unique_code: &str, hint: Option<String>) {
+        let guard = self
+            .guards
+            .lock()
+            .ok()
+            .and_then(|map| map.get(unique_code).cloned());
+        if let Some(guard) = guard {
+            guard.record_hint(hint);
         }
     }
 }
@@ -345,12 +468,14 @@ impl Tool for SubmitFlagTool {
 
 /// Tool that requests the official hint for a `TSecBench` challenge.
 ///
-/// The platform deducts a fraction of the challenge score when a hint is viewed; the
-/// challenge prompt tells the worker to prefer solving without hints.
+/// The platform deducts a fraction of the challenge score when a hint is viewed; when
+/// attached to a [`FlagProgressRegistry`], fetched hints are cached per challenge, written
+/// directly to the blackboard as `hint`-tagged facts, and broadcast to in-flight workers.
 #[derive(Clone)]
 pub struct GetHintTool {
     client: TSecBenchClient,
     unique_code: Option<String>,
+    progress: Option<FlagProgressRegistry>,
 }
 
 impl GetHintTool {
@@ -360,6 +485,7 @@ impl GetHintTool {
         Self {
             client,
             unique_code: Some(unique_code.into()),
+            progress: None,
         }
     }
 
@@ -369,7 +495,30 @@ impl GetHintTool {
         Self {
             client,
             unique_code: None,
+            progress: None,
         }
+    }
+
+    /// Attaches a [`FlagProgressRegistry`] so fetched hints are cached, written to the
+    /// board as `hint`-tagged facts, and broadcast to running workers.
+    #[must_use]
+    pub fn with_progress(mut self, progress: FlagProgressRegistry) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+}
+
+fn format_hint_output(unique_code: &str, hint: Option<&str>, from_cache: bool) -> ToolOutput {
+    match hint.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) if from_cache => {
+            ToolOutput::ok(format!("hint for `{unique_code}` (cached):\n{text}"))
+        }
+        Some(text) => ToolOutput::ok(format!(
+            "hint for `{unique_code}`:\n{text}\n(viewing this hint reduced the challenge score; recorded on blackboard)"
+        )),
+        None => ToolOutput::ok(format!(
+            "no hint is available for challenge `{unique_code}`"
+        )),
     }
 }
 
@@ -445,16 +594,22 @@ impl Tool for GetHintTool {
                     }
                 },
             };
+            if let Some(progress) = &self.progress
+                && let Some(cached) = progress.cached_hint(&unique_code)
+            {
+                return Ok(format_hint_output(&unique_code, cached.as_deref(), true));
+            }
             match self.client.get_hint(&unique_code).await {
-                Ok(result) => match result.hint {
-                    Some(hint) if !hint.trim().is_empty() => Ok(ToolOutput::ok(format!(
-                        "hint for `{unique_code}`:\n{}\n(viewing this hint reduced the challenge score)",
-                        hint.trim()
-                    ))),
-                    _ => Ok(ToolOutput::ok(format!(
-                        "no hint is available for challenge `{unique_code}`"
-                    ))),
-                },
+                Ok(result) => {
+                    if let Some(progress) = &self.progress {
+                        progress.record_hint(&unique_code, result.hint.clone());
+                    }
+                    Ok(format_hint_output(
+                        &unique_code,
+                        result.hint.as_deref(),
+                        false,
+                    ))
+                }
                 Err(err) => Ok(ToolOutput::error(format!("get_hint failed: {err}"))),
             }
         })
@@ -492,9 +647,11 @@ mod tests {
         );
         let facts = guard.drain_external_facts();
         assert_eq!(facts.len(), 1);
-        assert!(facts[0].0.contains("1/3"));
+        assert!(facts[0].description.contains("1/3"));
+        assert_eq!(facts[0].tags, vec!["flag".to_owned()]);
         assert_eq!(guard.drain_budget_extensions(), 1);
         assert_eq!(guard.drain_budget_extensions(), 0);
+        assert_eq!(guard.extensions_granted(), 1);
         assert_eq!(guard.drain_external_facts().len(), 0);
         assert!(guard.short_circuit_completion().is_none());
         assert!(matches!(
@@ -519,8 +676,38 @@ mod tests {
                 .is_some_and(|summary| summary.contains("3/3"))
         );
         assert_eq!(guard.drain_budget_extensions(), 2);
+        assert_eq!(guard.extensions_granted(), 3);
         assert_eq!(guard.validate_completion(&board), CompletionVerdict::Allow);
         registry.unregister("b-01");
+    }
+
+    #[test]
+    fn flag_progress_guard_records_caches_and_broadcasts_hints() {
+        let registry = FlagProgressRegistry::default();
+        let guard = registry.register("a-05", 1, 0);
+        let rx = guard.live_clue_receiver().expect("watch receiver");
+        assert_eq!(rx.borrow().len(), 0);
+        assert!(!guard.hint_used());
+
+        registry.record_hint("a-05", Some("Check the config endpoint.".into()));
+        assert!(guard.hint_used());
+        assert_eq!(
+            registry.cached_hint("a-05"),
+            Some(CachedHint::Available(
+                "Check the config endpoint.".to_owned()
+            ))
+        );
+        let facts = guard.drain_external_facts();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].tags, vec!["hint".to_owned()]);
+        assert!(facts[0].description.contains("Check the config endpoint."));
+        assert_eq!(rx.borrow().len(), 1);
+
+        // Recording a second hint is ignored because the first is cached.
+        registry.record_hint("a-05", Some("ignored".into()));
+        assert_eq!(guard.drain_external_facts().len(), 0);
+        assert_eq!(rx.borrow().len(), 1);
+        registry.unregister("a-05");
     }
 
     #[test]

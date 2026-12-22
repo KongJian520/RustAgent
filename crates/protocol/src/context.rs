@@ -34,6 +34,19 @@ pub struct ContextSection {
     pub content: String,
 }
 
+/// Payload passed through [`crate::BeforeAssembleHook`] prior to section sorting and budgeting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextAssembleRequest {
+    /// Owning session identifier.
+    pub session_id: SessionId,
+    /// Prompt sections to be sorted by `(kind, label)` into the leading system message.
+    pub sections: Vec<ContextSection>,
+    /// Conversation history messages and tool observations.
+    pub history: Vec<ChatMessage>,
+    /// Tool specifications visible in this model request.
+    pub tools: Vec<ToolSpec>,
+}
+
 /// Budget telemetry snapshot for UI inspection and compaction triggers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextBudget {

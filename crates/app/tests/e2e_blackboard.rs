@@ -468,6 +468,7 @@ async fn runner_task_executor_cancels_and_cleans_up_a_hung_worker() {
             timeout: Some(std::time::Duration::from_millis(400)),
             conclude_timeout: Some(std::time::Duration::from_secs(5)),
             provider: None,
+            live_clues: None,
         })
         .await;
     let elapsed = started.elapsed();

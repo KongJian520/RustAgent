@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use harness_protocol::{ProtocolError, now_unix_ms};
+use tokio::sync::watch;
 
 use crate::dispatcher::{call_executor, conclude_timeout, dispatch_timeout};
 use crate::prompts;
@@ -41,6 +42,7 @@ fn dispatch_explore<'a, E: TaskExecutor + ?Sized>(
     intent_id: String,
     prompt: String,
     timeout: Option<Duration>,
+    live_clues: Option<watch::Receiver<Vec<String>>>,
 ) -> ExploreFuture<'a> {
     let project_id = project_id.to_owned();
     let provider = config.explore_provider.clone();
@@ -53,6 +55,7 @@ fn dispatch_explore<'a, E: TaskExecutor + ?Sized>(
             timeout,
             conclude_timeout(config, TaskKind::Explore),
             provider.as_deref(),
+            live_clues,
         )
         .await;
         (intent_id, result, elapsed_ms)
@@ -149,6 +152,7 @@ impl<'a, E: TaskExecutor + ?Sized> ExplorePool<'a, E> {
         tasks_done: usize,
         run_started: Instant,
         budget_deadline: Option<Instant>,
+        live_clues: Option<&watch::Receiver<Vec<String>>>,
     ) -> Result<(), OrchestrationError> {
         while self.in_flight.len() < self.concurrency && *iterations < self.config.max_iterations {
             let Some((intent_id, prompt)) = claim_next_explore(board, self.config)? else {
@@ -170,6 +174,7 @@ impl<'a, E: TaskExecutor + ?Sized> ExplorePool<'a, E> {
                 intent_id,
                 prompt,
                 timeout,
+                live_clues.cloned(),
             );
             self.in_flight.push(future);
         }

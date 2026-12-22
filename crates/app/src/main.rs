@@ -8,9 +8,10 @@ use ai_harness::{boot_kernel, init_builtin_audit};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use harness_bench_tsecbench::{TSecBenchClient, TsecBenchConfig, TsecBenchDriver, save_summary};
-use harness_kernel::{ProfileDocument, ReloadMode};
+use harness_kernel::{PluginConfigEntry, ProfileDocument, ReloadMode};
 use harness_orch_blackboard::Orchestrator;
 use harness_protocol::ToolRegistry;
+use harness_skills::SkillsPlugin;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
@@ -36,6 +37,9 @@ struct TsecArgs {
     /// Layer a TOML profile (repeatable)
     #[arg(short = 'p', long = "profile", value_name = "PATH")]
     profiles: Vec<PathBuf>,
+    /// Directory containing `<skill>/SKILL.md` definitions (repeatable; overrides profile dirs)
+    #[arg(long = "skills-dir", value_name = "DIR")]
+    skills_dirs: Vec<PathBuf>,
     /// Snapshot directory (default .harness/tsecbench)
     #[arg(long, value_name = "DIR")]
     state_dir: Option<PathBuf>,
@@ -96,6 +100,9 @@ struct TsecArgs {
     /// Max quick-pass rounds; failed challenges re-enter the queue each round (default: unlimited)
     #[arg(long, value_name = "N")]
     max_rounds: Option<usize>,
+    /// First round (1-indexed) to enable `get_hint` (default 2; 0 disables)
+    #[arg(long, value_name = "N")]
+    hint_from_round: Option<usize>,
     /// Skip the initial direct-solve task
     #[arg(long)]
     no_bootstrap: bool,
@@ -114,13 +121,40 @@ fn init_tracing() {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
+fn apply_skills_dir_override(profile: &mut ProfileDocument, dirs: &[PathBuf]) {
+    if dirs.is_empty() {
+        return;
+    }
+    let mut settings = toml::Table::new();
+    settings.insert(
+        "dirs".into(),
+        toml::Value::Array(
+            dirs.iter()
+                .map(|dir| toml::Value::String(dir.display().to_string()))
+                .collect(),
+        ),
+    );
+    let mut overlay = ProfileDocument::new();
+    overlay.insert(
+        SkillsPlugin::plugin_id(),
+        PluginConfigEntry::with_settings(settings),
+    );
+    *profile = profile.merge(&overlay);
+}
+
 fn tsec_config_from_args(opts: &TsecArgs, state_dir: PathBuf) -> TsecBenchConfig {
+    let hint_from_round = match opts.hint_from_round {
+        Some(0) => None,
+        Some(round) => Some(round),
+        None => Some(2),
+    };
     TsecBenchConfig {
         state_dir,
         bootstrap_enabled: !opts.no_bootstrap,
         max_iterations: opts.max_iterations.unwrap_or(40),
         resume: !opts.no_resume,
         max_rounds: opts.max_rounds,
+        hint_from_round,
         challenge_time_budget_secs: opts.challenge_time_budget,
         bootstrap_timeout_secs: opts.bootstrap_timeout.or(Some(180)),
         bootstrap_conclude_timeout_secs: opts.bootstrap_conclude_timeout.or(Some(30)),
@@ -144,7 +178,7 @@ fn tsec_config_from_args(opts: &TsecArgs, state_dir: PathBuf) -> TsecBenchConfig
 }
 
 async fn run_tsecbench(opts: TsecArgs) -> Result<()> {
-    let profile = if opts.profiles.is_empty() {
+    let mut profile = if opts.profiles.is_empty() {
         let layers = [
             PathBuf::from("profiles/base.toml"),
             PathBuf::from("profiles/local-coding.toml"),
@@ -162,6 +196,7 @@ async fn run_tsecbench(opts: TsecArgs) -> Result<()> {
     } else {
         ProfileDocument::load_layers(&opts.profiles).context("failed to load specified profiles")?
     };
+    apply_skills_dir_override(&mut profile, &opts.skills_dirs);
 
     let kernel = boot_kernel(profile)
         .await
