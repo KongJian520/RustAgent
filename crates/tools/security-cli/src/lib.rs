@@ -52,18 +52,15 @@ fn binary_in_path(binary: &str) -> bool {
         return false;
     };
     std::env::split_paths(&path_var).any(|dir| {
-        let direct = dir.join(binary);
-        if is_executable_file(&direct) {
-            return true;
-        }
+        let direct = is_executable_file(&dir.join(binary));
         #[cfg(windows)]
         {
-            let with_exe = dir.join(format!("{binary}.exe"));
-            if is_executable_file(&with_exe) {
-                return true;
-            }
+            direct || is_executable_file(&dir.join(format!("{binary}.exe")))
         }
-        false
+        #[cfg(not(windows))]
+        {
+            direct
+        }
     })
 }
 

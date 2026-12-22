@@ -186,19 +186,30 @@ mod tests {
     fn telemetry_counts_facts_intents_and_tasks_from_report() {
         let mut board = Board::new("p1", "origin", "goal");
         let f2 = board
-            .add_fact("temp hypothesis", vec!["cmd".into()], vec!["f1".into()], "w")
+            .add_fact(
+                "temp hypothesis",
+                vec!["cmd".into()],
+                vec!["f1".into()],
+                "w",
+            )
             .expect("f2");
         board
             .retire_fact(&f2.id, "disproven", None)
             .expect("retire f2");
         let i1 = board
-            .add_intent("try a", vec!["f1".into()], "w")
+            .add_intent(vec!["f1".into()], "try a", "w")
             .expect("i1");
-        board.abandon_intent(&i1.id, "dead end").expect("abandon");
+        board
+            .claim_intent(&i1.id, "w", 1, 60_000)
+            .expect("claim i1");
+        board
+            .abandon_intent(&i1.id, "w", "dead end")
+            .expect("abandon");
 
         let report = RunReport {
             board,
             stop_reason: StopReason::NoProgress,
+            elapsed_ms: 0,
             tasks: vec![
                 TaskRecord {
                     kind: TaskKind::Reason,

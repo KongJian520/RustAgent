@@ -87,10 +87,11 @@ impl ManagedSession {
         self.stdin.take();
         let _ = Box::into_pin(self.child.kill()).await;
         let _ = Box::into_pin(self.child.wait()).await;
+        let output = self.drain_output();
         for handle in self.readers {
             handle.abort();
         }
-        self.drain_output()
+        output
     }
 }
 

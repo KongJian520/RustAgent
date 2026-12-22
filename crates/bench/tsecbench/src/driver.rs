@@ -651,10 +651,8 @@ impl TsecBenchDriver {
         } else {
             (None, None)
         };
-        let budget_secs = scale_challenge_budget(
-            self.config.challenge_time_budget_secs,
-            challenge.flag_count,
-        );
+        let budget_secs =
+            scale_challenge_budget(self.config.challenge_time_budget_secs, challenge.flag_count);
         let dispatcher_config = DispatcherConfig {
             bootstrap_enabled: self.config.bootstrap_enabled,
             max_iterations: self.config.max_iterations,
