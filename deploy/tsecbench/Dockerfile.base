@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     qemu-user checksec netcat-openbsd \
     ghidra \
     nodejs npm \
-    python3 python3-pip python3-requests python3-pwntools python3-cryptodome \
+    python3 python3-pip python3-requests python3-pwntools python3-pycryptodome \
     && (apt-get install -y --no-install-recommends ltrace || true) \
     && npm install -g pnpm \
     && if [ -x /usr/share/ghidra/support/analyzeHeadless ]; then \

@@ -1,31 +1,21 @@
-# syntax=docker/dockerfile:1.7
 ARG BASE_IMAGE=tsecbench-base:v1
+
+# bookworm glibc (2.36) < kali-rolling glibc (2.40+)，原生向下兼容，无需 musl
 FROM rust:1-bookworm AS build
-ARG TARGETARCH
-
-# rusqlite bundled 需要 C 编译器配合 musl-gcc
-RUN apt-get update && apt-get install -y --no-install-recommends musl-tools gcc \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN case "$TARGETARCH" in \
-    amd64) echo "x86_64-unknown-linux-musl" > /tmp/rust_target ;; \
-    arm64) echo "aarch64-unknown-linux-musl" > /tmp/rust_target ;; \
-    *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
-    esac \
-    && rustup target add "$(cat /tmp/rust_target)"
-
 WORKDIR /src
+
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+
+ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse \
+    CARGO_SOURCE_CRATES_IO_REPLACE_WITH=cernet \
+    CARGO_SOURCE_CERNET_REGISTRY="sparse+https://mirrors.cernet.edu.cn/crates.io-index/"
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
-    TARGET="$(cat /tmp/rust_target)" && \
-    CC_TARGET="$(echo "$TARGET" | tr '-' '_')" && \
-    export "CC_${CC_TARGET}=musl-gcc" && \
-    cargo build --release --locked --target "$TARGET" -p ai-harness --bin ai-harness && \
-    cp "/src/target/${TARGET}/release/ai-harness" /ai-harness
+    cargo build --release --locked -p ai-harness --bin ai-harness \
+    && cp /src/target/release/ai-harness /ai-harness
 
 # ---------- runtime stage ----------
 FROM ${BASE_IMAGE}
