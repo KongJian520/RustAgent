@@ -67,9 +67,9 @@ fn detect_playbook_hints(board: &Board) -> String {
     if matches_any_keyword(&context, PLAYBOOK_BINARY_KEYWORDS) {
         sections.push(
             "- **Binary / Reverse / Pwn**: Run `file`, `checksec`, `strings`, and `nm`/`objdump` \
-             first to map protections and symbols; use `session_start`/`session_send`/`session_read` \
-             for interactive `gdb` or remote TCP services; verify offsets and addresses empirically \
-             before claiming exploitation.",
+             first to map protections and symbols; keep interactive `gdb` or remote TCP sessions \
+             stateful when the available tools support it; verify offsets and addresses \
+             empirically before claiming exploitation.",
         );
     }
     if matches_any_keyword(&context, PLAYBOOK_WEB_KEYWORDS) {
@@ -84,7 +84,7 @@ fn detect_playbook_hints(board: &Board) -> String {
             "- **Privilege Escalation / Lateral Movement**: Enumerate current user/groups, \
              `sudo -l`, SUID/capabilities, cron jobs, env vars, and internal interfaces; tag \
              confirmed credentials with `\"cred\"` and newly discovered hosts/ports with `\"asset\"`; \
-             use `session_start` for stateful shells or SSH hops.",
+             keep stateful shells or SSH hops alive when suitable tools are available.",
         );
     }
     if sections.is_empty() {
