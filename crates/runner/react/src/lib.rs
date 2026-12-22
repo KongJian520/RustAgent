@@ -1102,27 +1102,7 @@ impl WorkspaceView for FallbackWorkspace {
     }
 
     fn resolve_path(&self, candidate: &Path) -> Result<PathBuf, ProtocolError> {
-        let joined = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            self.root.join(candidate)
-        };
-        let mut normalized = PathBuf::new();
-        for component in joined.components() {
-            match component {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    normalized.pop();
-                }
-                other => normalized.push(other.as_os_str()),
-            }
-        }
-        if !normalized.starts_with(&self.root) {
-            return Err(ProtocolError::WorkspaceBoundary {
-                path: candidate.display().to_string(),
-            });
-        }
-        Ok(normalized)
+        harness_protocol::resolve_lexical_in_root(&self.root, candidate)
     }
 }
 

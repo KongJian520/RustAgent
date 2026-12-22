@@ -1,6 +1,6 @@
 //! Canonical workspace boundary enforcement for local tools.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use harness_protocol::{ProtocolError, WorkspaceAccess, WorkspaceView};
 
@@ -36,17 +36,7 @@ impl LocalWorkspace {
     /// Collapses `.` and `..` components without touching the filesystem.
     #[must_use]
     pub fn normalize_lexically(path: &Path) -> PathBuf {
-        let mut out = PathBuf::new();
-        for component in path.components() {
-            match component {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    out.pop();
-                }
-                other => out.push(other.as_os_str()),
-            }
-        }
-        out
+        harness_protocol::normalize_lexically(path)
     }
 
     fn boundary(candidate: &Path) -> ProtocolError {

@@ -87,6 +87,7 @@ pub use storage::{EventLogStore, SessionMeta, StateStore};
 pub use tool::{
     ConcurrencyClass, OutputSink, OutputStream, Tool, ToolExecContext, ToolFilter, ToolInvocation,
     ToolMutability, ToolOutput, ToolRegistry, ToolSpec, ToolStatus, WorkspaceAccess, WorkspaceView,
+    normalize_lexically, resolve_lexical_in_root,
 };
 
 const _: () = {

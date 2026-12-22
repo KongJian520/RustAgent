@@ -1,6 +1,6 @@
 //! Kernel plugin exposing the blackboard dispatcher as the protocol [`Orchestrator`] capability.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
@@ -61,28 +61,7 @@ impl WorkspaceView for ChallengeWorkspace {
     }
 
     fn resolve_path(&self, candidate: &Path) -> Result<PathBuf, ProtocolError> {
-        let joined = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            self.root.join(candidate)
-        };
-        let mut normalized = PathBuf::new();
-        for component in joined.components() {
-            match component {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    normalized.pop();
-                }
-                other => normalized.push(other.as_os_str()),
-            }
-        }
-        if normalized.starts_with(&self.root) {
-            Ok(normalized)
-        } else {
-            Err(ProtocolError::WorkspaceBoundary {
-                path: candidate.display().to_string(),
-            })
-        }
+        harness_protocol::resolve_lexical_in_root(&self.root, candidate)
     }
 }
 

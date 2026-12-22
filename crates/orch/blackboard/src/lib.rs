@@ -11,7 +11,9 @@ mod executor;
 mod orchestration;
 mod parse;
 mod plugin;
+mod pool;
 mod prompts;
+mod status;
 
 pub use board::{Board, Completion, Fact, FactStatus, Hint, Intent, IntentStatus, TaskKind};
 pub use dispatcher::run;

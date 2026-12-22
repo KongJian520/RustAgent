@@ -1,7 +1,7 @@
 //! Tool contracts, workspace boundary view, streaming output sinks, and tool filtering.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use harness_kernel::BoxFuture;
@@ -169,6 +169,43 @@ pub trait WorkspaceView: Send + Sync + 'static {
     ///
     /// Returns [`ProtocolError::WorkspaceBoundary`] if the resolved path escapes the root.
     fn resolve_path(&self, candidate: &Path) -> Result<PathBuf, ProtocolError>;
+}
+
+/// Collapses `.` and `..` path components lexically without touching the filesystem.
+#[must_use]
+pub fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Resolves `candidate` against `root` lexically and ensures the result stays within `root`.
+///
+/// # Errors
+///
+/// Returns [`ProtocolError::WorkspaceBoundary`] if the normalized path escapes `root`.
+pub fn resolve_lexical_in_root(root: &Path, candidate: &Path) -> Result<PathBuf, ProtocolError> {
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        root.join(candidate)
+    };
+    let normalized = normalize_lexically(&joined);
+    if normalized.starts_with(root) {
+        Ok(normalized)
+    } else {
+        Err(ProtocolError::WorkspaceBoundary {
+            path: candidate.display().to_string(),
+        })
+    }
 }
 
 /// Execution context supplied to [`Tool::execute`].
