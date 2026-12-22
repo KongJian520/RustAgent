@@ -1,4 +1,7 @@
 ARG BASE_IMAGE=tsecbench-base:v1
+# Optional build provenance. Pass --build-arg GIT_SHA=$(git rev-parse HEAD);
+# an unset/empty value is filtered out by TSecBenchSummary and serialized as null.
+ARG GIT_SHA=
 
 # bookworm glibc (2.36) < kali-rolling glibc (2.40+)，原生向下兼容，无需 musl
 FROM rust:1-bookworm AS build
@@ -19,6 +22,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # ---------- runtime stage ----------
 FROM ${BASE_IMAGE}
+ARG GIT_SHA
+LABEL org.opencontainers.image.revision="${GIT_SHA}"
+ENV GIT_SHA="${GIT_SHA}"
 
 COPY --from=build /ai-harness /usr/local/bin/ai-harness
 
