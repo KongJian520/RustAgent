@@ -5,6 +5,7 @@ pub mod audit;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
 use harness_protocol::{
@@ -19,6 +20,8 @@ pub use audit::JsonlAuditSink;
 
 /// Canonical plugin identifier for the JSONL event log store.
 pub const PLUGIN_ID: &str = "storage.jsonl";
+
+const MAX_CACHED_SESSION_LOCKS: usize = 64;
 
 fn default_data_dir() -> PathBuf {
     PathBuf::from(".harness/sessions")
@@ -44,6 +47,7 @@ impl Default for JsonlStorageConfig {
 #[derive(Debug)]
 pub struct JsonlEventLogStore {
     data_dir: PathBuf,
+    dir_ready: AtomicBool,
     write_locks: std::sync::Mutex<HashMap<SessionId, Arc<Mutex<()>>>>,
 }
 
@@ -53,6 +57,7 @@ impl JsonlEventLogStore {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
+            dir_ready: AtomicBool::new(false),
             write_locks: std::sync::Mutex::new(HashMap::new()),
         }
     }
@@ -65,6 +70,34 @@ impl JsonlEventLogStore {
 
     fn session_file(&self, session_id: SessionId) -> PathBuf {
         self.data_dir.join(format!("{session_id}.jsonl"))
+    }
+
+    fn acquire_session_lock(&self, session_id: SessionId) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .write_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if locks.len() >= MAX_CACHED_SESSION_LOCKS {
+            locks.retain(|id, lock| *id == session_id || Arc::strong_count(lock) > 1);
+        }
+        Arc::clone(
+            locks
+                .entry(session_id)
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    async fn ensure_data_dir(&self) -> Result<(), ProtocolError> {
+        if self.dir_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.data_dir)
+            .await
+            .map_err(|err| ProtocolError::Storage {
+                message: format!("failed to create session directory: {err}"),
+            })?;
+        self.dir_ready.store(true, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -82,23 +115,9 @@ impl EventLogStore for JsonlEventLogStore {
             })?;
             line.push('\n');
 
-            let lock = {
-                let mut locks = self
-                    .write_locks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                Arc::clone(
-                    locks
-                        .entry(session_id)
-                        .or_insert_with(|| Arc::new(Mutex::new(()))),
-                )
-            };
+            let lock = self.acquire_session_lock(session_id);
             let _guard = lock.lock().await;
-            fs::create_dir_all(&self.data_dir)
-                .await
-                .map_err(|err| ProtocolError::Storage {
-                    message: format!("failed to create session directory: {err}"),
-                })?;
+            self.ensure_data_dir().await?;
 
             let path = self.session_file(session_id);
             let mut file = OpenOptions::new()
@@ -310,6 +329,27 @@ mod tests {
         let ids: Vec<EventId> = branch_b.into_iter().map(|e| e.event_id).collect();
         assert_eq!(ids, vec![e1.event_id, e2b.event_id, e3b.event_id]);
 
+        let _ = fs::remove_dir_all(&tmp).await;
+    }
+
+    #[tokio::test]
+    async fn write_lock_map_evicts_idle_sessions() {
+        let tmp = std::env::temp_dir().join(format!("harness-jsonl-evict-{}", SessionId::new()));
+        let store = JsonlEventLogStore::new(&tmp);
+        for idx in 0..80_u64 {
+            let sid = SessionId::new();
+            let evt = make_event(sid, None, idx, "ping");
+            store.append(&evt).await.expect("append");
+        }
+        let cached = store
+            .write_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        assert!(
+            cached <= MAX_CACHED_SESSION_LOCKS,
+            "expected bounded session lock map, got {cached}"
+        );
         let _ = fs::remove_dir_all(&tmp).await;
     }
 }

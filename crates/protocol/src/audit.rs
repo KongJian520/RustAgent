@@ -2,8 +2,8 @@
 //!
 //! Auditing is a core harness concern rather than an optional plugin: the binary installs a
 //! process-wide [`AuditSink`] unconditionally, and every layer records actions through
-//! [`record_audit`]. Records are intentionally simple append-only JSON objects for now; there
-//! is no hash chain/signature because only the harness (not the model) can write the trail.
+//! [`record_audit`]. Sensitive credential keys and inline bearer/API tokens are redacted
+//! automatically before records reach the sink.
 
 use std::sync::{Arc, OnceLock};
 
@@ -12,6 +12,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{EventEnvelope, now_unix_ms};
 use crate::id::{AgentId, SessionId};
+
+const REDACTED: &str = "[REDACTED]";
+const SENSITIVE_KEYS: &[&str] = &[
+    "api_key",
+    "apikey",
+    "authorization",
+    "password",
+    "passwd",
+    "secret",
+    "access_token",
+    "refresh_token",
+    "private_key",
+];
 
 /// One structured audit record emitted by the harness.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +85,75 @@ pub fn audit_sink_installed() -> bool {
     AUDIT_SINK.get().is_some()
 }
 
+fn is_sensitive_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    SENSITIVE_KEYS.iter().any(|needle| lower.contains(needle))
+}
+
+fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+' | b'/' | b'=')
+}
+
+fn redact_prefixed_tokens(input: &str, prefix: &str, min_token_len: usize) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    let bytes = input.as_bytes();
+    while cursor < input.len() {
+        let lower_slice = input[cursor..].to_ascii_lowercase();
+        let Some(rel) = lower_slice.find(prefix) else {
+            out.push_str(&input[cursor..]);
+            break;
+        };
+        let match_start = cursor + rel;
+        let token_start = match_start + prefix.len();
+        let mut token_end = token_start;
+        while token_end < bytes.len() && is_token_byte(bytes[token_end]) {
+            token_end += 1;
+        }
+        if token_end - token_start >= min_token_len {
+            out.push_str(&input[cursor..token_start]);
+            out.push_str(REDACTED);
+            cursor = token_end;
+        } else {
+            out.push_str(&input[cursor..token_start]);
+            cursor = token_start;
+        }
+    }
+    out
+}
+
+fn redact_string(text: &str) -> String {
+    let pass1 = redact_prefixed_tokens(text, "bearer ", 8);
+    redact_prefixed_tokens(&pass1, "sk-", 12)
+}
+
+/// Recursively redacts sensitive credential fields and inline bearer/API tokens from `value`.
+pub fn redact_audit_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            let redacted = redact_string(text);
+            if redacted != *text {
+                *text = redacted;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_audit_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                if is_sensitive_key(key) {
+                    *entry = serde_json::Value::String(REDACTED.to_owned());
+                } else {
+                    redact_audit_value(entry);
+                }
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+    }
+}
+
 /// Records one structured audit action. A no-op when the binary did not install a sink
 /// (e.g. unit tests of isolated crates).
 pub fn record_audit(
@@ -79,11 +161,12 @@ pub fn record_audit(
     session_id: Option<SessionId>,
     agent_id: Option<AgentId>,
     scope_id: Option<ScopeId>,
-    data: serde_json::Value,
+    mut data: serde_json::Value,
 ) {
     let Some(sink) = AUDIT_SINK.get() else {
         return;
     };
+    redact_audit_value(&mut data);
     let record = AuditRecord {
         timestamp_ms: now_unix_ms(),
         kind: kind.to_owned(),
@@ -131,5 +214,29 @@ mod tests {
         let value = serde_json::to_value(&record).expect("serialize");
         assert_eq!(value["kind"], "tool.call_started");
         assert!(value.get("session_id").is_none());
+    }
+
+    #[test]
+    fn redact_audit_value_scrubs_sensitive_keys_and_inline_tokens() {
+        let mut payload = serde_json::json!({
+            "tool": "exec_command",
+            "api_key": "raw-secret-key",
+            "nested": {
+                "Authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+                "cmd": "curl -H 'Authorization: Bearer abcdef1234567890' https://api.example",
+                "note": "key sk-1234567890abcdef1234 leaked",
+                "safe": "flag{demo-123}"
+            }
+        });
+        redact_audit_value(&mut payload);
+        assert_eq!(payload["tool"], "exec_command");
+        assert_eq!(payload["api_key"], REDACTED);
+        assert_eq!(payload["nested"]["Authorization"], REDACTED);
+        assert_eq!(
+            payload["nested"]["cmd"],
+            "curl -H 'Authorization: Bearer [REDACTED]' https://api.example"
+        );
+        assert_eq!(payload["nested"]["note"], "key sk-[REDACTED] leaked");
+        assert_eq!(payload["nested"]["safe"], "flag{demo-123}");
     }
 }
