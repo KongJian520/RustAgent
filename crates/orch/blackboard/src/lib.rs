@@ -13,7 +13,7 @@ mod parse;
 mod plugin;
 mod prompts;
 
-pub use board::{Board, Completion, Fact, Hint, Intent, IntentStatus, TaskKind};
+pub use board::{Board, Completion, Fact, FactStatus, Hint, Intent, IntentStatus, TaskKind};
 pub use dispatcher::run;
 pub use executor::RunnerTaskExecutor;
 pub use orchestration::{
@@ -22,7 +22,9 @@ pub use orchestration::{
 };
 pub use parse::{
     BootstrapOutcome, CompletionDraft, ExploreOutcome, FactDraft, IntentDraft, ReasonOutcome,
-    extract_json, parse_bootstrap, parse_explore, parse_reason,
+    RetractDraft, extract_json, parse_bootstrap, parse_explore, parse_reason,
 };
 pub use plugin::{BlackboardPlugin, PLUGIN_ID};
-pub use prompts::{bootstrap_prompt, explore_prompt, reason_prompt, render_graph};
+pub use prompts::{
+    bootstrap_prompt, explore_prompt, reason_prompt, reason_prompt_with_skeptic, render_graph,
+};

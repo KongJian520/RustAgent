@@ -5,11 +5,17 @@
 
 use std::fmt::Write as _;
 
-use crate::{Board, IntentStatus};
+use crate::{Board, FactStatus, IntentStatus};
 
 const BOOTSTRAP_TEMPLATE: &str = include_str!("../prompts/bootstrap.md");
 const REASON_TEMPLATE: &str = include_str!("../prompts/reason.md");
 const EXPLORE_TEMPLATE: &str = include_str!("../prompts/explore.md");
+
+const SKEPTIC_REVIEW_ADDENDUM: &str = "\n\n# Skeptic review (stalled progress)\n\
+Multiple recent explorations failed to produce new confirmed facts. Before proposing new intents:\n\
+1. Audit every active Confirmed fact (except f1) for weak, indirect, or contradictory evidence.\n\
+2. Check whether any abandoned intent contradicts an earlier assumption recorded as a fact.\n\
+3. If any fact looks unverified, hallucinated, or disproven, include it in `retract` so future workers stop building on a false premise, then open fresh intents from reliable facts.";
 
 /// Renders the board as a compact Markdown snapshot for model consumption.
 #[must_use]
@@ -20,8 +26,19 @@ pub fn render_graph(board: &Board) -> String {
     let _ = writeln!(out, "\n## Origin\n{}", board.origin.trim());
     let _ = writeln!(out, "\n## Goal\n{}", board.goal.trim());
 
-    let _ = writeln!(out, "\n## Confirmed facts ({}):", board.facts.len());
-    for fact in &board.facts {
+    let active_facts: Vec<_> = board
+        .facts
+        .iter()
+        .filter(|fact| fact.status == FactStatus::Active)
+        .collect();
+    let retired_facts: Vec<_> = board
+        .facts
+        .iter()
+        .filter(|fact| fact.status == FactStatus::Retired)
+        .collect();
+
+    let _ = writeln!(out, "\n## Confirmed facts ({}):", active_facts.len());
+    for fact in active_facts {
         let _ = write!(out, "- [{}] {}", fact.id, fact.description);
         if let Some(intent) = &fact.from_intent {
             let _ = write!(out, " (from intent {intent})");
@@ -29,6 +46,24 @@ pub fn render_graph(board: &Board) -> String {
         let _ = writeln!(out);
         if !fact.evidence.is_empty() {
             let _ = writeln!(out, "  evidence: {}", fact.evidence.join(" | "));
+        }
+    }
+
+    if !retired_facts.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n## Retired / Disproven facts ({}):",
+            retired_facts.len()
+        );
+        for fact in retired_facts {
+            let _ = write!(out, "- [{}] (retired) {}", fact.id, fact.description);
+            if let Some(reason) = &fact.retired_reason {
+                let _ = write!(out, " — reason: {reason}");
+            }
+            if let Some(sup) = &fact.superseded_by {
+                let _ = write!(out, " (superseded by {sup})");
+            }
+            let _ = writeln!(out);
         }
     }
 
@@ -81,9 +116,24 @@ pub fn bootstrap_prompt(board: &Board) -> String {
 /// Renders the graph-reasoning prompt.
 #[must_use]
 pub fn reason_prompt(board: &Board, max_intents: usize) -> String {
-    REASON_TEMPLATE
+    reason_prompt_with_skeptic(board, max_intents, false)
+}
+
+/// Renders the graph-reasoning prompt, optionally appending a skeptic-review directive when
+/// recent exploration rounds have stalled.
+#[must_use]
+pub fn reason_prompt_with_skeptic(
+    board: &Board,
+    max_intents: usize,
+    skeptic_mode: bool,
+) -> String {
+    let mut rendered = REASON_TEMPLATE
         .replace("{max_intents}", &max_intents.to_string())
-        .replace("{graph}", &render_graph(board))
+        .replace("{graph}", &render_graph(board));
+    if skeptic_mode {
+        rendered.push_str(SKEPTIC_REVIEW_ADDENDUM);
+    }
+    rendered
 }
 
 /// Renders the single-intent exploration prompt.

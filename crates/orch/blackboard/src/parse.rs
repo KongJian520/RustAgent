@@ -29,6 +29,15 @@ pub struct IntentDraft {
     pub description: String,
 }
 
+/// Validated request to retire/retract a previously recorded fact that was disproven.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetractDraft {
+    /// Fact identifier to retire (e.g. `f2`).
+    pub id: String,
+    /// Concrete counter-evidence or reason why the fact is no longer valid.
+    pub reason: String,
+}
+
 /// Outcome of a `bootstrap` task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BootstrapOutcome {
@@ -45,8 +54,15 @@ pub enum BootstrapOutcome {
 pub enum ReasonOutcome {
     /// The goal is satisfied.
     Complete(CompletionDraft),
-    /// New directions to explore.
-    Intents(Vec<IntentDraft>),
+    /// New directions to explore, optionally retracting disproven facts first.
+    Intents {
+        /// Facts to retire before opening the new intents.
+        retract: Vec<RetractDraft>,
+        /// New exploration directions.
+        intents: Vec<IntentDraft>,
+    },
+    /// Retract disproven facts without opening new intents yet.
+    Retract(Vec<RetractDraft>),
     /// No new direction needed.
     Noop,
 }
@@ -54,12 +70,19 @@ pub enum ReasonOutcome {
 /// Outcome of an `explore` task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExploreOutcome {
-    /// The intent produced a confirmed finding.
-    Fact(FactDraft),
+    /// The intent produced a confirmed finding (optionally retracting disproven facts).
+    Fact {
+        /// New confirmed finding.
+        fact: FactDraft,
+        /// Earlier facts disproven during this exploration.
+        retract: Vec<RetractDraft>,
+    },
     /// The direction was exhausted without a usable result.
     Abandon {
         /// Why the worker gave up.
         reason: String,
+        /// Earlier facts disproven during this exploration.
+        retract: Vec<RetractDraft>,
     },
 }
 
@@ -112,7 +135,7 @@ fn find_json_object(text: &str) -> Option<Value> {
 }
 
 fn has_contract_key(value: &Value) -> bool {
-    ["fact", "abandon", "complete", "intents", "noop"]
+    ["fact", "abandon", "complete", "intents", "noop", "retract"]
         .iter()
         .any(|key| value.get(key).is_some())
 }
@@ -189,6 +212,29 @@ fn parse_intent(value: &Value) -> Result<IntentDraft, String> {
     })
 }
 
+fn parse_retracts(value: &Value) -> Result<Vec<RetractDraft>, String> {
+    let Some(raw) = value.get("retract") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let array = raw
+        .as_array()
+        .ok_or_else(|| "`retract` must be an array of objects".to_owned())?;
+    let mut out = Vec::with_capacity(array.len());
+    for item in array {
+        if !item.is_object() {
+            return Err("each `retract` entry must be an object".into());
+        }
+        out.push(RetractDraft {
+            id: required_string(item, "id")?,
+            reason: required_string(item, "reason")?,
+        });
+    }
+    Ok(out)
+}
+
 /// Parses the output of a `bootstrap` task.
 ///
 /// # Errors
@@ -223,6 +269,7 @@ pub fn parse_bootstrap(raw: &str) -> Result<BootstrapOutcome, String> {
 /// Returns a message when the output is not one of the documented shapes.
 pub fn parse_reason(raw: &str) -> Result<ReasonOutcome, String> {
     let value = extract_json(raw)?;
+    let retract = parse_retracts(&value)?;
     if let Some(complete) = value.get("complete") {
         if complete.is_null() {
             return Err("`complete` must be an object".into());
@@ -231,26 +278,40 @@ pub fn parse_reason(raw: &str) -> Result<ReasonOutcome, String> {
     }
     if let Some(intents) = value.get("intents") {
         if intents.is_null() {
-            return Ok(ReasonOutcome::Noop);
+            return Ok(if retract.is_empty() {
+                ReasonOutcome::Noop
+            } else {
+                ReasonOutcome::Retract(retract)
+            });
         }
         let array = intents
             .as_array()
             .ok_or_else(|| "`intents` must be an array".to_owned())?;
         if array.is_empty() {
-            return Ok(ReasonOutcome::Noop);
+            return Ok(if retract.is_empty() {
+                ReasonOutcome::Noop
+            } else {
+                ReasonOutcome::Retract(retract)
+            });
         }
         let mut drafts = Vec::with_capacity(array.len());
         for item in array {
             drafts.push(parse_intent(item)?);
         }
-        return Ok(ReasonOutcome::Intents(drafts));
+        return Ok(ReasonOutcome::Intents {
+            retract,
+            intents: drafts,
+        });
+    }
+    if !retract.is_empty() {
+        return Ok(ReasonOutcome::Retract(retract));
     }
     if value.get("noop").and_then(Value::as_bool) == Some(true)
         || value.as_object().is_some_and(serde_json::Map::is_empty)
     {
         return Ok(ReasonOutcome::Noop);
     }
-    Err("reason output must contain `complete`, `intents`, or be an empty object".into())
+    Err("reason output must contain `complete`, `intents`, `retract`, or be an empty object".into())
 }
 
 /// Parses the output of an `explore` task.
@@ -260,25 +321,36 @@ pub fn parse_reason(raw: &str) -> Result<ReasonOutcome, String> {
 /// Returns a message when the output is not one of the documented shapes.
 pub fn parse_explore(raw: &str) -> Result<ExploreOutcome, String> {
     let value = extract_json(raw)?;
+    let retract = parse_retracts(&value)?;
     if let Some(fact) = value.get("fact") {
         if fact.is_null() {
             return Err("`fact` must be an object".into());
         }
-        return Ok(ExploreOutcome::Fact(parse_fact(fact)?));
+        return Ok(ExploreOutcome::Fact {
+            fact: parse_fact(fact)?,
+            retract,
+        });
     }
     if value.get("abandon").and_then(Value::as_bool) == Some(true) {
         let reason = value
             .get("reason")
             .and_then(Value::as_str)
             .map_or_else(|| "abandoned by worker".to_owned(), str::to_owned);
-        return Ok(ExploreOutcome::Abandon { reason });
+        return Ok(ExploreOutcome::Abandon { reason, retract });
+    }
+    if !retract.is_empty() {
+        return Ok(ExploreOutcome::Abandon {
+            reason: "retracted disproven fact(s)".into(),
+            retract,
+        });
     }
     if value.as_object().is_some_and(serde_json::Map::is_empty) {
         return Ok(ExploreOutcome::Abandon {
             reason: "worker returned an empty result".into(),
+            retract: Vec::new(),
         });
     }
-    Err("explore output must contain `fact` or `abandon`".into())
+    Err("explore output must contain `fact`, `abandon`, or `retract`".into())
 }
 
 #[cfg(test)]
@@ -324,7 +396,10 @@ mod tests {
             parse_reason(r#"{"intents": [{"from": ["f1"], "description": "probe web server"}]}"#)
                 .expect("reason");
         match reason {
-            ReasonOutcome::Intents(items) => assert_eq!(items.len(), 1),
+            ReasonOutcome::Intents { retract, intents } => {
+                assert!(retract.is_empty());
+                assert_eq!(intents.len(), 1);
+            }
             other => panic!("unexpected: {other:?}"),
         }
 
@@ -332,9 +407,43 @@ mod tests {
         assert_eq!(
             explore,
             ExploreOutcome::Abandon {
-                reason: "dead end".into()
+                reason: "dead end".into(),
+                retract: Vec::new(),
             }
         );
         assert!(parse_reason(r#"{"complete": {"from": [], "description": "x"}}"#).is_err());
+    }
+
+    #[test]
+    fn parses_retract_in_reason_and_explore() {
+        let reason = parse_reason(
+            r#"{"retract": [{"id": "f2", "reason": "false positive"}], "intents": [{"from": ["f1"], "description": "try ssh"}]}"#,
+        )
+        .expect("reason with retract");
+        match reason {
+            ReasonOutcome::Intents { retract, intents } => {
+                assert_eq!(retract.len(), 1);
+                assert_eq!(retract[0].id, "f2");
+                assert_eq!(intents.len(), 1);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let retract_only =
+            parse_reason(r#"{"retract": [{"id": "f3", "reason": "stale"}]}"#).expect("retract only");
+        assert!(matches!(retract_only, ReasonOutcome::Retract(items) if items.len() == 1));
+
+        let explore = parse_explore(
+            r#"{"abandon": true, "reason": "404", "retract": [{"id": "f2", "reason": "endpoint missing"}]}"#,
+        )
+        .expect("explore abandon with retract");
+        match explore {
+            ExploreOutcome::Abandon { reason, retract } => {
+                assert_eq!(reason, "404");
+                assert_eq!(retract.len(), 1);
+                assert_eq!(retract[0].id, "f2");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 }

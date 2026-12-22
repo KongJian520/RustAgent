@@ -19,7 +19,8 @@ use crate::{
 use serde::Serialize;
 
 use crate::parse::{
-    BootstrapOutcome, ExploreOutcome, ReasonOutcome, parse_bootstrap, parse_explore, parse_reason,
+    BootstrapOutcome, ExploreOutcome, ReasonOutcome, RetractDraft, parse_bootstrap, parse_explore,
+    parse_reason,
 };
 use crate::prompts;
 
@@ -171,6 +172,32 @@ fn empty_record(kind: TaskKind, intent_id: Option<String>, elapsed_ms: u64) -> T
     }
 }
 
+fn apply_retracts(
+    board: &mut Board,
+    retracts: &[RetractDraft],
+    superseded_by: Option<&str>,
+) -> (usize, Vec<String>) {
+    let mut retired = 0usize;
+    let mut rejected = Vec::new();
+    for draft in retracts {
+        match board.retire_fact(&draft.id, &draft.reason, superseded_by.map(str::to_owned)) {
+            Ok(true) => {
+                retired += 1;
+                tracing::info!(
+                    project = %board.project_id,
+                    fact_id = %draft.id,
+                    superseded_by = superseded_by.unwrap_or("-"),
+                    reason = %draft.reason,
+                    "retired disproven blackboard fact"
+                );
+            }
+            Ok(false) => {}
+            Err(err) => rejected.push(err),
+        }
+    }
+    (retired, rejected)
+}
+
 async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
     executor: &E,
     config: &DispatcherConfig,
@@ -229,9 +256,11 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
     config: &DispatcherConfig,
     board: &mut Board,
     run_started: Instant,
-) -> Result<TaskRecord, OrchestrationError> {
+    skeptic_mode: bool,
+) -> Result<(TaskRecord, bool), OrchestrationError> {
     let kind = TaskKind::Reason;
-    let prompt = prompts::reason_prompt(board, config.max_intents_per_reason);
+    let prompt =
+        prompts::reason_prompt_with_skeptic(board, config.max_intents_per_reason, skeptic_mode);
     let (mut result, mut elapsed_ms) = call_executor(
         executor,
         &board.project_id,
@@ -261,6 +290,7 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
         }
     }
     let mut record = empty_record(kind, None, elapsed_ms);
+    let mut re_reason = false;
     match result {
         Err(err) => record.error = Some(err.to_string()),
         Ok(raw) => {
@@ -272,10 +302,10 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
                         .map_err(OrchestrationError::Board)?;
                     record.ok = true;
                 }
-                Ok(ReasonOutcome::Intents(drafts)) => {
+                Ok(ReasonOutcome::Intents { retract, intents }) => {
+                    let (_, mut rejected) = apply_retracts(board, &retract, None);
                     let mut added = 0usize;
-                    let mut rejected = Vec::new();
-                    for draft in drafts {
+                    for draft in intents {
                         if added >= config.max_intents_per_reason {
                             break;
                         }
@@ -286,8 +316,16 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
                         }
                     }
                     if !rejected.is_empty() {
-                        record.error = Some(format!("rejected intents: {}", rejected.join("; ")));
+                        record.error = Some(format!("rejected updates: {}", rejected.join("; ")));
                     }
+                    record.ok = true;
+                }
+                Ok(ReasonOutcome::Retract(retract)) => {
+                    let (retired, rejected) = apply_retracts(board, &retract, None);
+                    if !rejected.is_empty() {
+                        record.error = Some(format!("rejected retracts: {}", rejected.join("; ")));
+                    }
+                    re_reason = retired > 0 && board.next_open_intent().is_none();
                     record.ok = true;
                 }
                 Ok(ReasonOutcome::Noop) => record.ok = true,
@@ -295,7 +333,7 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
             }
         }
     }
-    Ok(record)
+    Ok((record, re_reason))
 }
 
 type ExploreCompletion = (String, Result<String, ProtocolError>, u64);
@@ -367,8 +405,8 @@ fn apply_explore_outcome(
         Ok(raw) => {
             record.raw_output = Some(raw.clone());
             match parse_explore(&raw) {
-                Ok(ExploreOutcome::Fact(fact)) => {
-                    board
+                Ok(ExploreOutcome::Fact { fact, retract }) => {
+                    let created = board
                         .conclude_intent(
                             intent_id,
                             &config.worker_name,
@@ -376,12 +414,20 @@ fn apply_explore_outcome(
                             fact.evidence,
                         )
                         .map_err(OrchestrationError::Board)?;
+                    let (_, rejected) = apply_retracts(board, &retract, Some(&created.id));
+                    if !rejected.is_empty() {
+                        record.error = Some(format!("rejected retracts: {}", rejected.join("; ")));
+                    }
                     record.ok = true;
                 }
-                Ok(ExploreOutcome::Abandon { reason }) => {
+                Ok(ExploreOutcome::Abandon { reason, retract }) => {
                     board
                         .abandon_intent(intent_id, &config.worker_name, &reason)
                         .map_err(OrchestrationError::Board)?;
+                    let (_, rejected) = apply_retracts(board, &retract, None);
+                    if !rejected.is_empty() {
+                        record.error = Some(format!("rejected retracts: {}", rejected.join("; ")));
+                    }
                     record.ok = true;
                 }
                 Err(err) => {
@@ -680,6 +726,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             && (board.facts.len() > 1 || !board.intents.is_empty() || !board.hints.is_empty()));
     let mut iterations = 0usize;
     let mut futile_rounds = 0u32;
+    let mut consecutive_futile_explores = 0u32;
     // Set only when an explore actually produces a new Fact (not when an intent is merely
     // claimed, because claim_intent also bumps board.revision). While true, stop refilling
     // the explore pool and let in-flight explores drain so Reason can use the fresh fact.
@@ -720,11 +767,19 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             }
             if last_reason_revision != Some(board.revision) && !any_claimed {
                 iterations += 1;
+                let skeptic_threshold = config.escalate_after_futile_rounds.max(2);
+                let skeptic_mode = consecutive_futile_explores >= skeptic_threshold;
                 announce_dispatch(config, board, &Choice::Reason, tasks.len(), run_started);
-                let record = execute_reason(executor, config, board, run_started).await?;
-                // Mark the post-mutation revision as reasoned so newly added intents are
-                // explored before reasoning runs again.
-                last_reason_revision = Some(board.revision);
+                let (record, re_reason) =
+                    execute_reason(executor, config, board, run_started, skeptic_mode).await?;
+                if skeptic_mode {
+                    consecutive_futile_explores = 0;
+                }
+                if !re_reason {
+                    // Mark the post-mutation revision as reasoned so newly added intents are
+                    // explored before reasoning runs again.
+                    last_reason_revision = Some(board.revision);
+                }
                 fact_since_reason = false;
                 log_task_finished(config, board, &record, tasks.len() + 1, run_started);
                 tasks.push(record);
@@ -756,6 +811,9 @@ pub async fn run<E: TaskExecutor + ?Sized>(
         let produced_fact = board.facts.len() > facts_before;
         if produced_fact {
             fact_since_reason = true;
+            consecutive_futile_explores = 0;
+        } else {
+            consecutive_futile_explores = consecutive_futile_explores.saturating_add(1);
         }
         explores.adapt(produced_fact, &mut futile_rounds, run_started.elapsed());
         log_task_finished(config, board, &record, tasks.len() + 1, run_started);

@@ -7,6 +7,21 @@ use serde::{Deserialize, Serialize};
 
 use harness_protocol::now_unix_ms;
 
+/// Lifecycle of a [`Fact`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactStatus {
+    /// Active confirmed finding.
+    #[default]
+    Active,
+    /// Retracted or disproven finding kept for auditability and to prevent re-exploration.
+    Retired,
+}
+
+fn is_active_fact(status: &FactStatus) -> bool {
+    *status == FactStatus::Active
+}
+
 /// A confirmed, objective finding written to the board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fact {
@@ -27,6 +42,15 @@ pub struct Fact {
     pub creator: String,
     /// Creation timestamp in Unix epoch milliseconds.
     pub created_at_ms: i64,
+    /// Current validity state (defaults to [`FactStatus::Active`] for legacy snapshots).
+    #[serde(default, skip_serializing_if = "is_active_fact")]
+    pub status: FactStatus,
+    /// Reason this fact was retired, if retracted or disproven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_reason: Option<String>,
+    /// Fact identifier that superseded this one, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
 }
 
 /// Declared exploration direction, not yet a confirmed result.
@@ -173,6 +197,9 @@ impl Board {
                 from_facts: Vec::new(),
                 creator: "origin".into(),
                 created_at_ms: now,
+                status: FactStatus::Active,
+                retired_reason: None,
+                superseded_by: None,
             }],
             intents: Vec::new(),
             hints: Vec::new(),
@@ -192,6 +219,24 @@ impl Board {
     #[must_use]
     pub fn fact(&self, id: &str) -> Option<&Fact> {
         self.facts.iter().find(|fact| fact.id == id)
+    }
+
+    /// Returns active (non-retired) facts in creation order.
+    #[must_use]
+    pub fn active_facts(&self) -> Vec<&Fact> {
+        self.facts
+            .iter()
+            .filter(|fact| fact.status == FactStatus::Active)
+            .collect()
+    }
+
+    /// Returns retired/disproven facts in creation order.
+    #[must_use]
+    pub fn retired_facts(&self) -> Vec<&Fact> {
+        self.facts
+            .iter()
+            .filter(|fact| fact.status == FactStatus::Retired)
+            .collect()
     }
 
     /// Returns the intent with `id`, if present.
@@ -246,11 +291,54 @@ impl Board {
             from_facts,
             creator: creator.to_owned(),
             created_at_ms: now_unix_ms(),
+            status: FactStatus::Active,
+            retired_reason: None,
+            superseded_by: None,
         };
         self.next_fact += 1;
         self.facts.push(fact.clone());
         self.touch();
         Ok(fact)
+    }
+
+    /// Marks an existing fact as retired/disproven while preserving it for auditability.
+    ///
+    /// The origin fact (`f1`) cannot be retired. Retiring an already-retired fact is a no-op
+    /// and returns `Ok(false)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when `fact_id` is `"f1"`, does not exist, `reason` is empty, or
+    /// `superseded_by` references a nonexistent fact.
+    pub fn retire_fact(
+        &mut self,
+        fact_id: &str,
+        reason: impl Into<String>,
+        superseded_by: Option<String>,
+    ) -> Result<bool, String> {
+        if fact_id == "f1" {
+            return Err("origin fact `f1` cannot be retired".into());
+        }
+        let reason = reason.into().trim().to_owned();
+        if reason.is_empty() {
+            return Err("retire reason must not be empty".into());
+        }
+        if let Some(ref sup) = superseded_by
+            && self.fact(sup).is_none()
+        {
+            return Err(format!("superseding fact `{sup}` does not exist"));
+        }
+        let Some(fact) = self.facts.iter_mut().find(|fact| fact.id == fact_id) else {
+            return Err(format!("fact `{fact_id}` does not exist"));
+        };
+        if fact.status == FactStatus::Retired {
+            return Ok(false);
+        }
+        fact.status = FactStatus::Retired;
+        fact.retired_reason = Some(reason);
+        fact.superseded_by = superseded_by;
+        self.touch();
+        Ok(true)
     }
 
     /// Declares a new exploration intent over one or more existing facts.
@@ -490,5 +578,63 @@ impl Board {
         self.hints.push(hint.clone());
         self.touch();
         Ok(hint)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retire_fact_marks_fact_retired_and_protects_origin() {
+        let mut board = Board::new("p1", "origin", "goal");
+        let f2 = board
+            .add_fact("suspected sqli on /login", vec!["curl".into()], vec!["f1".into()], "w")
+            .expect("f2");
+        let f3 = board
+            .add_fact("login uses parameterized queries", vec!["src".into()], vec!["f1".into()], "w")
+            .expect("f3");
+        let rev_before = board.revision;
+
+        assert!(board.retire_fact("f1", "cannot retire origin", None).is_err());
+        assert!(board.retire_fact("f99", "missing", None).is_err());
+        assert!(board.retire_fact(&f2.id, "   ", None).is_err());
+        assert!(board.retire_fact(&f2.id, "bad sup", Some("f99".into())).is_err());
+
+        let changed = board
+            .retire_fact(&f2.id, "disproven by source inspection", Some(f3.id.clone()))
+            .expect("retire");
+        assert!(changed);
+        assert!(board.revision > rev_before);
+        assert_eq!(board.active_facts().len(), 2);
+        assert_eq!(board.retired_facts().len(), 1);
+        let retired = board.fact(&f2.id).expect("f2 still present");
+        assert_eq!(retired.status, FactStatus::Retired);
+        assert_eq!(
+            retired.retired_reason.as_deref(),
+            Some("disproven by source inspection")
+        );
+        assert_eq!(retired.superseded_by.as_deref(), Some(f3.id.as_str()));
+
+        let second = board
+            .retire_fact(&f2.id, "already retired", None)
+            .expect("idempotent");
+        assert!(!second);
+    }
+
+    #[test]
+    fn legacy_fact_json_defaults_to_active() {
+        let raw = r#"{
+            "id": "f2",
+            "description": "port 80 open",
+            "evidence": ["nmap"],
+            "from_facts": ["f1"],
+            "creator": "worker",
+            "created_at_ms": 12345
+        }"#;
+        let fact: Fact = serde_json::from_str(raw).expect("deserialize legacy fact");
+        assert_eq!(fact.status, FactStatus::Active);
+        assert!(fact.retired_reason.is_none());
+        assert!(fact.superseded_by.is_none());
     }
 }
