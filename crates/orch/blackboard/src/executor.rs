@@ -110,19 +110,24 @@ impl RunnerTaskExecutor {
         Ok(())
     }
 
-    fn block_reason_tools(scope: &Scope) -> Result<(), ProtocolError> {
-        let deny_tools = fn_interceptor::<BeforeToolHook, _>(|_invocation| {
-            Box::pin(async {
-                Ok(InterceptOutcome::ShortCircuit(ToolOutput::denied(
-                    "Tool use is disabled during REASON. Read the board snapshot and \
-                     return the required JSON object directly.",
-                )))
-            })
-        });
-        scope
-            .intercept::<BeforeToolHook>(Priority::HIGH, Arc::new(deny_tools))
-            .map(|_| ())
-            .map_err(ProtocolError::from)
+    fn configure_worker_hooks(scope: &Scope, kind: TaskKind) -> Result<(), ProtocolError> {
+        match kind {
+            TaskKind::Reason => {
+                let deny_tools = fn_interceptor::<BeforeToolHook, _>(|_invocation| {
+                    Box::pin(async {
+                        Ok(InterceptOutcome::ShortCircuit(ToolOutput::denied(
+                            "Tool use is disabled during REASON. Read the board snapshot and \
+                             return the required JSON object directly.",
+                        )))
+                    })
+                });
+                scope
+                    .intercept::<BeforeToolHook>(Priority::HIGH, Arc::new(deny_tools))
+                    .map(|_| ())
+                    .map_err(ProtocolError::from)
+            }
+            TaskKind::Bootstrap | TaskKind::Explore => crate::loop_breaker::install(scope),
+        }
     }
 
     /// Runs a short same-session turn with tools blocked to force a JSON conclusion.
@@ -214,9 +219,7 @@ impl TaskExecutor for RunnerTaskExecutor {
                 worker_scope.dispose().await;
                 return Err(err);
             }
-            if request.kind == TaskKind::Reason
-                && let Err(err) = Self::block_reason_tools(&worker_scope)
-            {
+            if let Err(err) = Self::configure_worker_hooks(&worker_scope, request.kind) {
                 worker_scope.cancel_token().cancel();
                 worker_scope.dispose().await;
                 return Err(err);

@@ -8,6 +8,7 @@
 mod board;
 mod dispatcher;
 mod executor;
+mod loop_breaker;
 mod orchestration;
 mod parse;
 mod plugin;
