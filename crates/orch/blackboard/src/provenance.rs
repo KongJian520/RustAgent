@@ -229,10 +229,11 @@ mod tests {
         assert!(warnings[0].detail.contains("flag{invented_999}"));
 
         let verified = r#"{"fact":{"description":"found flag{real_value_123}","evidence":["cat /flag => flag{real_value_123}"]}}"#;
-        assert!(
+        assert_eq!(
             observer
                 .inspect_output(TaskKind::Explore, "find the flag", verified)
-                .is_empty()
+                .len(),
+            0
         );
     }
 
@@ -243,22 +244,24 @@ mod tests {
 
         let from_prompt =
             r#"{"fact":{"description":"verified tsec{known_from_board}","evidence":["echo ok"]}}"#;
-        assert!(
+        assert_eq!(
             observer
                 .inspect_output(
                     TaskKind::Explore,
                     "existing board mentions tsec{known_from_board}",
                     from_prompt,
                 )
-                .is_empty()
+                .len(),
+            0
         );
 
         let placeholder =
             r#"{"fact":{"description":"format looks like flag{...}","evidence":["echo ok"]}}"#;
-        assert!(
+        assert_eq!(
             observer
                 .inspect_output(TaskKind::Explore, "prompt", placeholder)
-                .is_empty()
+                .len(),
+            0
         );
     }
 }

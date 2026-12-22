@@ -535,7 +535,11 @@ impl Tool for SessionReadTool {
                 Err(err) => return Ok(ToolOutput::error(format!("invalid arguments: {err}"))),
             };
             let wait_ms = args.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
-            match self.manager.read(&args.session_id, wait_ms, &ctx.cancel).await {
+            match self
+                .manager
+                .read(&args.session_id, wait_ms, &ctx.cancel)
+                .await
+            {
                 Ok((output, exit_code)) => {
                     let body = format_session_body(&args.session_id, exit_code, &output);
                     let ns = artifact_namespace(ctx.workspace.root());

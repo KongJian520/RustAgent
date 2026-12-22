@@ -393,7 +393,13 @@ impl RunnerTaskExecutor {
                         .await
                     {
                         Ok(repaired) => {
-                            emit_provenance_audit(context, kind, meta.prompt, &repaired, meta.observer);
+                            emit_provenance_audit(
+                                context,
+                                kind,
+                                meta.prompt,
+                                &repaired,
+                                meta.observer,
+                            );
                             return Ok(repaired);
                         }
                         Err(err) => tracing::warn!(
