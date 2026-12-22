@@ -661,7 +661,10 @@ impl TsecBenchDriver {
             bootstrap_enabled: self.config.bootstrap_enabled,
             max_iterations: self.config.max_iterations,
             max_intents_per_reason: self.config.max_intents_per_reason,
-            time_budget_secs: self.config.challenge_time_budget_secs,
+            time_budget_secs: scale_challenge_budget(
+                self.config.challenge_time_budget_secs,
+                challenge.flag_count,
+            ),
             bootstrap_timeout_secs: self.config.bootstrap_timeout_secs,
             bootstrap_conclude_timeout_secs: self.config.bootstrap_conclude_timeout_secs,
             reason_timeout_secs: self.config.reason_timeout_secs,
@@ -727,4 +730,33 @@ pub fn save_summary(state_dir: &Path, summary: &TsecBenchSummary) -> std::io::Re
     let bytes = serde_json::to_vec_pretty(summary).map_err(std::io::Error::other)?;
     std::fs::write(&path, bytes)?;
     Ok(path)
+}
+
+/// Scales a per-challenge wall-clock budget for multi-flag challenges.
+///
+/// Each additional flag beyond the first adds 50% of the base budget, capped at +200%
+/// (3x base for 5+ flags: e.g. 900s -> 1800s for 3 flags, 2700s for 5 flags).
+#[must_use]
+pub fn scale_challenge_budget(base_secs: Option<u64>, flag_count: i64) -> Option<u64> {
+    let base = base_secs?;
+    let extra_flags = u64::try_from(flag_count.saturating_sub(1))
+        .unwrap_or(0)
+        .min(4);
+    Some(base.saturating_add(extra_flags.saturating_mul(base / 2)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scale_challenge_budget;
+
+    #[test]
+    fn scales_budget_for_multi_flag_challenges_with_cap() {
+        assert_eq!(scale_challenge_budget(None, 5), None);
+        assert_eq!(scale_challenge_budget(Some(900), 0), Some(900));
+        assert_eq!(scale_challenge_budget(Some(900), 1), Some(900));
+        assert_eq!(scale_challenge_budget(Some(900), 2), Some(1350));
+        assert_eq!(scale_challenge_budget(Some(900), 3), Some(1800));
+        assert_eq!(scale_challenge_budget(Some(900), 5), Some(2700));
+        assert_eq!(scale_challenge_budget(Some(900), 9), Some(2700));
+    }
 }

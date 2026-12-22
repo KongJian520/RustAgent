@@ -23,7 +23,7 @@ unattended_ask_action = "allow"
 
 [plugins."runner.react"]
 enabled = true
-max_steps_per_turn = 30
+max_steps_per_turn = 45
 token_budget = 200000
 system_prompt = """Preinstalled offline tooling (reuse, do not download again):
 - SecLists curated wordlists: /usr/share/seclists (Discovery/Web-Content and Passwords/Common-Credentials)
