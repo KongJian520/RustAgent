@@ -9,6 +9,46 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
+const PYTHON: &str = if cfg!(windows) { "py" } else { "python3" };
+
+fn python_args(script: &str) -> Vec<String> {
+    let mut args: Vec<String> = if cfg!(windows) {
+        vec!["-3".into()]
+    } else {
+        Vec::new()
+    };
+    args.push("-c".into());
+    args.push(script.into());
+    args
+}
+
+fn process_alive(pid: &str) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(
+            std::process::Command::new("kill")
+                .arg("-0")
+                .arg(pid)
+                .status(),
+            Ok(status) if status.success()
+        )
+    }
+    #[cfg(windows)]
+    {
+        let filter = format!("PID eq {pid}");
+        std::process::Command::new("tasklist")
+            .args(["/FI", &filter, "/NH", "/FO", "CSV"])
+            .output()
+            .is_ok_and(|output| {
+                String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+                    line.split(',')
+                        .nth(1)
+                        .is_some_and(|column| column.trim_matches('"').trim() == pid)
+                })
+            })
+    }
+}
+
 fn temp_root(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -120,7 +160,11 @@ async fn write_read_edit_list_search_roundtrip() {
         )
         .await
         .expect("search");
-    assert!(found.content.contains("src/a.txt:2"), "{}", found.content);
+    assert!(
+        found.content.replace('\\', "/").contains("src/a.txt:2"),
+        "{}",
+        found.content
+    );
 
     assert!(matches!(
         ws.resolve_path(Path::new("../escape.txt")),
@@ -134,19 +178,19 @@ async fn exec_command_passes_argv_literally_and_defaults_to_workspace_cwd() {
     let root = temp_root("exec-argv");
     let (ws, settings) = harness(&root);
     let exec = ExecCommandTool::new(Arc::new(settings));
+    let mut args = python_args("import os, sys; print(os.getcwd()); print('|'.join(sys.argv[1:]))");
+    args.extend([
+        "a; touch pwned".into(),
+        "$(echo pwned)".into(),
+        "x y".into(),
+    ]);
     let out = exec
         .execute(
             invocation(
                 "exec_command",
                 json!({
-                    "program": "python3",
-                    "args": [
-                        "-c",
-                        "import os, sys; print(os.getcwd()); print('|'.join(sys.argv[1:]))",
-                        "a; touch pwned",
-                        "$(echo pwned)",
-                        "x y"
-                    ]
+                    "program": PYTHON,
+                    "args": args
                 }),
             ),
             context(Arc::clone(&ws)),
@@ -154,11 +198,11 @@ async fn exec_command_passes_argv_literally_and_defaults_to_workspace_cwd() {
         .await
         .expect("exec");
     assert_eq!(out.status, ToolStatus::Success, "{}", out.content);
-    assert!(
-        out.content.contains(&ws.root().display().to_string()),
-        "{}",
-        out.content
-    );
+    let canonical_root = ws.root().display().to_string();
+    let expected_root = canonical_root
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&canonical_root);
+    assert!(out.content.contains(expected_root), "{}", out.content);
     assert!(
         out.content.contains("a; touch pwned|$(echo pwned)|x y"),
         "{}",
@@ -182,7 +226,7 @@ async fn exec_command_cwd_stdin_boundary_and_shell_rejection() {
         .execute(
             invocation(
                 "exec_command",
-                json!({"program": "python3", "args": ["-c", "import os; print(os.getcwd())"], "cwd": "sub"}),
+                json!({"program": PYTHON, "args": python_args("import os; print(os.getcwd())"), "cwd": "sub"}),
             ),
             context(Arc::clone(&ws)),
         )
@@ -201,7 +245,7 @@ async fn exec_command_cwd_stdin_boundary_and_shell_rejection() {
         .execute(
             invocation(
                 "exec_command",
-                json!({"program": "python3", "args": ["-c", "import sys; print(sys.stdin.read())"], "stdin": "hello stdin\n"}),
+                json!({"program": PYTHON, "args": python_args("import sys; print(sys.stdin.read())"), "stdin": "hello stdin\n"}),
             ),
             context(Arc::clone(&ws)),
         )
@@ -223,7 +267,7 @@ async fn exec_command_cwd_stdin_boundary_and_shell_rejection() {
         .execute(
             invocation(
                 "exec_command",
-                json!({"program": "python3", "args": ["-c", "print(1)"], "cwd": "../"}),
+                json!({"program": PYTHON, "args": python_args("print(1)"), "cwd": "../"}),
             ),
             context(Arc::clone(&ws)),
         )
@@ -308,8 +352,8 @@ async fn exec_command_timeout_kills_grandchildren_in_process_group() {
             invocation(
                 "exec_command",
                 json!({
-                    "program": "python3",
-                    "args": ["-c", "import subprocess,time; child=subprocess.Popen(['sleep','30']); open('grandchild.pid','w').write(str(child.pid)); time.sleep(30)"],
+                    "program": PYTHON,
+                    "args": python_args("import subprocess,sys,time; child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)']); open('grandchild.pid','w').write(str(child.pid)); time.sleep(30)"),
                     "timeout_secs": 1
                 }),
             ),
@@ -328,13 +372,7 @@ async fn exec_command_timeout_kills_grandchildren_in_process_group() {
         .expect("pid file")
         .trim()
         .to_owned();
-    let alive = matches!(
-        std::process::Command::new("kill")
-            .arg("-0")
-            .arg(&pid)
-            .status(),
-        Ok(status) if status.success()
-    );
+    let alive = process_alive(&pid);
     assert!(
         !alive,
         "grandchild sleep process {pid} survived process-group timeout kill"
@@ -346,6 +384,9 @@ async fn exec_command_timeout_kills_grandchildren_in_process_group() {
 async fn read_artifact_reads_paged_ranges_and_rejects_escape() {
     let root = temp_root("artifact-reader");
     let (ws, settings) = harness(&root);
+    let outside = temp_root("artifact-outside");
+    let outside_file = outside.join("secret.log");
+    std::fs::write(&outside_file, "outside the namespace").expect("outside artifact");
     let artifact = settings
         .artifacts_dir
         .join(crate::settings::artifact_namespace(ws.root()))
@@ -377,7 +418,10 @@ async fn read_artifact_reads_paged_ranges_and_rejects_escape() {
     assert!(first.content.contains("eof: false"), "{}", first.content);
     let escaped = tool
         .execute(
-            invocation("read_artifact", json!({"artifact": "/etc/passwd"})),
+            invocation(
+                "read_artifact",
+                json!({"artifact": outside_file.display().to_string()}),
+            ),
             context(Arc::clone(&ws)),
         )
         .await
@@ -391,6 +435,7 @@ async fn read_artifact_reads_paged_ranges_and_rejects_escape() {
         escaped.content
     );
     std::fs::remove_dir_all(&root).expect("cleanup");
+    std::fs::remove_dir_all(&outside).expect("cleanup outside");
 }
 
 #[tokio::test]

@@ -147,7 +147,7 @@ impl ExecCommandTool {
         #[cfg(unix)]
         wrapped.wrap(ProcessGroup::leader());
         #[cfg(windows)]
-        wrapped.wrap(JobObject::new());
+        wrapped.wrap(JobObject);
         wrapped.wrap(KillOnDrop);
 
         let mut child = match wrapped.spawn() {

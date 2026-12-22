@@ -18,6 +18,23 @@ use harness_protocol::{
 use harness_provider::DemoModelPlugin;
 use tokio_util::sync::CancellationToken;
 
+const PYTHON: &str = if cfg!(windows) { "py" } else { "python3" };
+
+fn python_args(script: &str) -> Vec<String> {
+    let mut args: Vec<String> = if cfg!(windows) {
+        vec!["-3".into()]
+    } else {
+        Vec::new()
+    };
+    args.push("-c".into());
+    args.push(script.into());
+    args
+}
+
+fn toml_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 #[derive(Clone, Debug)]
 enum ScriptStep {
     Call {
@@ -150,6 +167,9 @@ impl TestEnv {
     }
 
     fn profile(&self, policy_path: &Path) -> String {
+        let root = toml_path(&self.root);
+        let workspace = toml_path(&self.workspace);
+        let policy = toml_path(policy_path);
         format!(
             r#"
 [plugins."storage.jsonl"]
@@ -180,10 +200,7 @@ unattended_ask_action = "deny"
 [plugins."runner.react"]
 enabled = true
 max_steps_per_turn = 8
-"#,
-            root = self.root.display(),
-            workspace = self.workspace.display(),
-            policy = policy_path.display(),
+"#
         )
     }
 }
@@ -286,8 +303,8 @@ async fn scripted_model_executes_real_shell_tool_and_returns_observation() {
         ScriptStep::Call {
             name: "exec_command".into(),
             arguments: serde_json::json!({
-                "program": "python3",
-                "args": ["-c", "from pathlib import Path; Path('proof.txt').write_text('hello-from-tool\\n'); print('hello-from-tool')"]
+                "program": PYTHON,
+                "args": python_args("from pathlib import Path; Path('proof.txt').write_text('hello-from-tool\\n'); print('hello-from-tool')")
             }),
         },
         ScriptStep::Finish("The tool ran successfully.".into()),
@@ -375,7 +392,7 @@ reason = "destructive shell command blocked by policy"
 [[rules]]
 id = "allow-safe-dev-commands"
 tool = "exec_command"
-command_prefix = ["echo safe-"]
+command_prefix = ["cargo --version"]
 action = "allow"
 "#;
     let model = ScriptedModel::new(vec![
@@ -385,7 +402,7 @@ action = "allow"
         },
         ScriptStep::Call {
             name: "exec_command".into(),
-            arguments: serde_json::json!({"program": "echo", "args": ["safe-ok"]}),
+            arguments: serde_json::json!({"program": "cargo", "args": ["--version"]}),
         },
         ScriptStep::Call {
             name: "exec_command".into(),
@@ -423,7 +440,7 @@ action = "allow"
             "expected policy denial, got: {}",
             tool_messages[0].content
         );
-        assert!(tool_messages[1].content.contains("safe-ok"));
+        assert!(tool_messages[1].content.contains("cargo"));
         assert!(tool_messages[1].content.contains("exit_code: 0"));
         // Unmatched command hits default_action = ask -> denied because unattended.
         assert!(tool_messages[2].content.contains("approval required"));
@@ -441,7 +458,7 @@ async fn builtin_audit_records_model_tool_and_policy_block_events() {
     let model = ScriptedModel::new(vec![
         ScriptStep::Call {
             name: "exec_command".into(),
-            arguments: serde_json::json!({"program": "python3", "args": ["-c", "print('audited')"]}),
+            arguments: serde_json::json!({"program": PYTHON, "args": python_args("print('audited')")}),
         },
         ScriptStep::Finish("audit turn done".into()),
     ]);

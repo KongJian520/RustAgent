@@ -21,6 +21,23 @@ use tokio_util::sync::CancellationToken;
 
 static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
+const PYTHON: &str = if cfg!(windows) { "py" } else { "python3" };
+
+fn python_args(script: &str) -> Vec<String> {
+    let mut args: Vec<String> = if cfg!(windows) {
+        vec!["-3".into()]
+    } else {
+        Vec::new()
+    };
+    args.push("-c".into());
+    args.push(script.into());
+    args
+}
+
+fn toml_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 #[derive(Default)]
 struct BoardModelState {
     reason_calls: u32,
@@ -146,8 +163,8 @@ impl ModelProvider for BoardModel {
                 (Some(TaskKind::Bootstrap), false) => tool_call_stream(
                     "exec_command",
                     &serde_json::json!({
-                        "program": "python3",
-                        "args": ["-c", "from pathlib import Path; Path('flag.txt').write_text('flag{demo-flag-42}\\n'); print('flag{demo-flag-42}')"]
+                        "program": PYTHON,
+                        "args": python_args("from pathlib import Path; Path('flag.txt').write_text('flag{demo-flag-42}\\n'); print('flag{demo-flag-42}')")
                     }),
                 ),
                 (Some(TaskKind::Bootstrap), true) => text_stream(
@@ -278,6 +295,9 @@ async fn boot_board_kernel(env: &TempEnv, model: std::sync::Arc<BoardModel>) -> 
 
     let policy_path = env.root.join("policy.toml");
     std::fs::write(&policy_path, "default_action = \"allow\"\n").expect("policy");
+    let root = toml_path(&env.root);
+    let workspace = toml_path(&env.workspace);
+    let policy = toml_path(&policy_path);
     let profile = format!(
         r#"
 [plugins."storage.jsonl"]
@@ -307,10 +327,7 @@ unattended_ask_action = "deny"
 [plugins."runner.react"]
 enabled = true
 max_steps_per_turn = 6
-"#,
-        root = env.root.display(),
-        workspace = env.workspace.display(),
-        policy = policy_path.display()
+"#
     );
     let profile = harness_kernel::ProfileDocument::from_toml_str(&profile).expect("profile");
     let kernel = Kernel::new(catalog);

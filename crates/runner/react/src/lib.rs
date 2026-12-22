@@ -974,15 +974,17 @@ mod tests {
             .expect("reg react");
 
         let kernel = Kernel::new(catalog);
+        let sessions = tmp.join("sessions").to_string_lossy().replace('\\', "/");
+        let state_db = tmp.join("state.db").to_string_lossy().replace('\\', "/");
         let profile = ProfileDocument::from_toml_str(&format!(
             r#"
 [plugins."storage.jsonl"]
 enabled = true
-data_dir = "{}"
+data_dir = "{sessions}"
 
 [plugins."storage.sqlite"]
 enabled = true
-db_path = "{}"
+db_path = "{state_db}"
 
 [plugins."context.default"]
 enabled = true
@@ -994,9 +996,7 @@ chunk_delay_ms = 0
 [plugins."runner.react"]
 enabled = true
 max_steps_per_turn = 8
-"#,
-            tmp.join("sessions").display(),
-            tmp.join("state.db").display()
+"#
         ))
         .expect("parse profile");
 

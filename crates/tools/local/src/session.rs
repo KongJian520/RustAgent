@@ -207,7 +207,7 @@ impl SessionManager {
         #[cfg(unix)]
         wrapped.wrap(ProcessGroup::leader());
         #[cfg(windows)]
-        wrapped.wrap(JobObject::new());
+        wrapped.wrap(JobObject);
         wrapped.wrap(KillOnDrop);
 
         let mut child = wrapped
@@ -697,21 +697,38 @@ impl Tool for SessionCloseTool {
 mod tests {
     use super::*;
 
+    const ECHO_SCRIPT: &str = "import sys\nfor line in sys.stdin:\n    sys.stdout.write('echo:' + line)\n    sys.stdout.flush()\n";
+
+    fn echo_command() -> (&'static str, Vec<String>) {
+        if cfg!(windows) {
+            (
+                "py",
+                vec!["-3".into(), "-u".into(), "-c".into(), ECHO_SCRIPT.into()],
+            )
+        } else {
+            (
+                "python3",
+                vec!["-u".into(), "-c".into(), ECHO_SCRIPT.into()],
+            )
+        }
+    }
+
     #[tokio::test]
     async fn session_lifecycle_start_send_read_close_and_cleanup() {
         let manager = SessionManager::new();
         let owner = SessionId::new();
         let cwd = std::env::temp_dir();
         let cancel = CancellationToken::new();
+        let (program, args) = echo_command();
         let (id, _, exit_code) = manager
-            .start(owner, "cat", &[], &cwd, 50, &cancel)
+            .start(owner, program, &args, &cwd, 100, &cancel)
             .await
             .ok()
-            .expect("start cat");
+            .expect("start echo process");
         assert!(exit_code.is_none());
 
         let (out, exit_code) = manager
-            .send(owner, &id, "hello interactive", true, 100, &cancel)
+            .send(owner, &id, "hello interactive", true, 400, &cancel)
             .await
             .ok()
             .expect("send");
@@ -722,7 +739,7 @@ mod tests {
         assert!(manager.read(owner, &id, 0, &cancel).await.is_err());
 
         let (id2, _, _) = manager
-            .start(owner, "cat", &[], &cwd, 20, &cancel)
+            .start(owner, program, &args, &cwd, 100, &cancel)
             .await
             .ok()
             .expect("start 2");
@@ -737,12 +754,13 @@ mod tests {
         let owner_b = SessionId::new();
         let cwd = std::env::temp_dir();
         let cancel = CancellationToken::new();
+        let (program, args) = echo_command();
 
         let (id, _, _) = manager
-            .start(owner_a, "cat", &[], &cwd, 20, &cancel)
+            .start(owner_a, program, &args, &cwd, 100, &cancel)
             .await
             .ok()
-            .expect("start cat");
+            .expect("start echo process");
 
         assert!(manager.read(owner_b, &id, 0, &cancel).await.is_err());
         assert!(
@@ -762,16 +780,17 @@ mod tests {
         let owner = SessionId::new();
         let cwd = std::env::temp_dir();
         let cancel = CancellationToken::new();
+        let (program, args) = echo_command();
 
         let (id, _, _) = manager
-            .start(owner, "cat", &[], &cwd, 20, &cancel)
+            .start(owner, program, &args, &cwd, 100, &cancel)
             .await
             .ok()
-            .expect("start cat");
+            .expect("start echo process");
 
         cancel.cancel();
         let probe_cancel = CancellationToken::new();
-        for _ in 0..40 {
+        for _ in 0..80 {
             if manager.read(owner, &id, 0, &probe_cancel).await.is_err() {
                 return;
             }
