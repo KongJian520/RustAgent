@@ -18,6 +18,7 @@ pub enum FactStatus {
     Retired,
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_active_fact(status: &FactStatus) -> bool {
     *status == FactStatus::Active
 }
