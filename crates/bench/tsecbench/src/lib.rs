@@ -4,12 +4,14 @@
 
 mod client;
 mod driver;
+mod summary;
 mod tool;
 
 pub use client::{
     Challenge, CloseResult, HintResult, StartResult, SubmitResult, TSecBenchClient, TSecError,
 };
-pub use driver::{
-    ChallengeOutcome, DriverError, TsecBenchConfig, TsecBenchDriver, TsecBenchSummary, save_summary,
+pub use driver::{DriverError, TsecBenchConfig, TsecBenchDriver};
+pub use summary::{
+    ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary, save_summary, scale_challenge_budget,
 };
 pub use tool::{ChallengeFlagGuard, FlagProgressRegistry, SUBMIT_FLAG_TOOL, SubmitFlagTool};

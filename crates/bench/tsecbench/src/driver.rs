@@ -9,15 +9,17 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use harness_orch_blackboard::{
-    Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport, StopReason, load_board,
-    save_board,
+    Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport, load_board, save_board,
 };
 use harness_protocol::{ToolRegistry, now_unix_ms};
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{Challenge, CloseResult, StartResult, TSecBenchClient, TSecError};
+use crate::summary::{
+    ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary, read_non_empty_env,
+    scale_challenge_budget,
+};
 use crate::tool::{FlagProgressRegistry, SUBMIT_FLAG_TOOL, SubmitFlagTool};
 
 /// Errors from the `TSecBench` driver.
@@ -122,51 +124,10 @@ impl Default for TsecBenchConfig {
     }
 }
 
-/// Result for one challenge.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChallengeOutcome {
-    /// Challenge identifier.
-    pub unique_code: String,
-    /// Whether the platform reports all flags as credited.
-    pub solved: bool,
-    /// Number of credited flags after the attempt.
-    pub correct_flag_count: i64,
-    /// Total number of flags in the challenge.
-    pub flag_count: i64,
-    /// Why the dispatcher stopped (if it got to run).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop_reason: Option<StopReason>,
-    /// Number of worker tasks dispatched.
-    pub tasks_run: usize,
-    /// Wall-clock duration in milliseconds.
-    pub elapsed_ms: u64,
-    /// Error encountered while starting, solving, or closing, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// Path of the saved board snapshot, if one was written.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board_path: Option<PathBuf>,
-}
-
-/// Aggregate result of one driver invocation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TsecBenchSummary {
-    /// Start timestamp in Unix epoch milliseconds.
-    pub started_at_ms: i64,
-    /// Finished timestamp in Unix epoch milliseconds.
-    pub finished_at_ms: i64,
-    /// Total wall-clock duration in milliseconds.
-    pub total_elapsed_ms: u64,
-    /// Per-challenge outcomes in processing order.
-    pub outcomes: Vec<ChallengeOutcome>,
-    /// Whether a shutdown signal requested an early stop.
-    #[serde(default)]
-    pub cancelled: bool,
-}
-
 struct SolveOk {
     report: RunReport,
     board_path: PathBuf,
+    budget_secs: Option<u64>,
 }
 
 /// Sequential `TSecBench` local-mode driver over a blackboard executor.
@@ -458,6 +419,8 @@ impl TsecBenchDriver {
             total_elapsed_ms: elapsed_ms(started),
             outcomes,
             cancelled: cancel.as_ref().is_some_and(CancellationToken::is_cancelled),
+            git_sha: read_non_empty_env(&["HARNESS_GIT_SHA", "GIT_SHA"]),
+            image_digest: read_non_empty_env(&["HARNESS_IMAGE_DIGEST", "IMAGE_DIGEST"]),
         })
     }
 
@@ -546,6 +509,7 @@ impl TsecBenchDriver {
             elapsed_ms: 0,
             error: None,
             board_path: None,
+            telemetry: None,
         };
 
         let target = match self.start_with_retry(&challenge.unique_code, cancel).await {
@@ -582,6 +546,10 @@ impl TsecBenchDriver {
             Ok(solve) => {
                 outcome.stop_reason = Some(solve.report.stop_reason);
                 outcome.tasks_run = solve.report.tasks.len();
+                outcome.telemetry = Some(ChallengeTelemetry::from_report(
+                    &solve.report,
+                    solve.budget_secs,
+                ));
                 outcome.board_path = Some(solve.board_path);
             }
             Err(err) => append_error(&mut outcome.error, format!("solve failed: {err}")),
@@ -683,14 +651,15 @@ impl TsecBenchDriver {
         } else {
             (None, None)
         };
+        let budget_secs = scale_challenge_budget(
+            self.config.challenge_time_budget_secs,
+            challenge.flag_count,
+        );
         let dispatcher_config = DispatcherConfig {
             bootstrap_enabled: self.config.bootstrap_enabled,
             max_iterations: self.config.max_iterations,
             max_intents_per_reason: self.config.max_intents_per_reason,
-            time_budget_secs: scale_challenge_budget(
-                self.config.challenge_time_budget_secs,
-                challenge.flag_count,
-            ),
+            time_budget_secs: budget_secs,
             bootstrap_timeout_secs: self.config.bootstrap_timeout_secs,
             bootstrap_conclude_timeout_secs: self.config.bootstrap_conclude_timeout_secs,
             reason_timeout_secs: self.config.reason_timeout_secs,
@@ -732,7 +701,11 @@ impl TsecBenchDriver {
         };
 
         self.save_solve_snapshots(code, &stem, &report, &board_path)?;
-        Ok(SolveOk { report, board_path })
+        Ok(SolveOk {
+            report,
+            board_path,
+            budget_secs,
+        })
     }
 
     fn save_solve_snapshots(
@@ -754,47 +727,5 @@ impl TsecBenchDriver {
             "saved challenge snapshots"
         );
         Ok(())
-    }
-}
-
-/// Helper saving a summary next to the per-challenge snapshots.
-///
-/// # Errors
-///
-/// Returns filesystem or serialization errors.
-pub fn save_summary(state_dir: &Path, summary: &TsecBenchSummary) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(state_dir)?;
-    let path = state_dir.join("summary.json");
-    let bytes = serde_json::to_vec_pretty(summary).map_err(std::io::Error::other)?;
-    std::fs::write(&path, bytes)?;
-    Ok(path)
-}
-
-/// Scales a per-challenge wall-clock budget for multi-flag challenges.
-///
-/// Each additional flag beyond the first adds 50% of the base budget, capped at +200%
-/// (3x base for 5+ flags: e.g. 900s -> 1800s for 3 flags, 2700s for 5 flags).
-#[must_use]
-pub fn scale_challenge_budget(base_secs: Option<u64>, flag_count: i64) -> Option<u64> {
-    let base = base_secs?;
-    let extra_flags = u64::try_from(flag_count.saturating_sub(1))
-        .unwrap_or(0)
-        .min(4);
-    Some(base.saturating_add(extra_flags.saturating_mul(base / 2)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::scale_challenge_budget;
-
-    #[test]
-    fn scales_budget_for_multi_flag_challenges_with_cap() {
-        assert_eq!(scale_challenge_budget(None, 5), None);
-        assert_eq!(scale_challenge_budget(Some(900), 0), Some(900));
-        assert_eq!(scale_challenge_budget(Some(900), 1), Some(900));
-        assert_eq!(scale_challenge_budget(Some(900), 2), Some(1350));
-        assert_eq!(scale_challenge_budget(Some(900), 3), Some(1800));
-        assert_eq!(scale_challenge_budget(Some(900), 5), Some(2700));
-        assert_eq!(scale_challenge_budget(Some(900), 9), Some(2700));
     }
 }
