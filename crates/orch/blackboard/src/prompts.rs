@@ -122,11 +122,7 @@ pub fn reason_prompt(board: &Board, max_intents: usize) -> String {
 /// Renders the graph-reasoning prompt, optionally appending a skeptic-review directive when
 /// recent exploration rounds have stalled.
 #[must_use]
-pub fn reason_prompt_with_skeptic(
-    board: &Board,
-    max_intents: usize,
-    skeptic_mode: bool,
-) -> String {
+pub fn reason_prompt_with_skeptic(board: &Board, max_intents: usize, skeptic_mode: bool) -> String {
     let mut rendered = REASON_TEMPLATE
         .replace("{max_intents}", &max_intents.to_string())
         .replace("{graph}", &render_graph(board));
