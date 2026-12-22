@@ -211,7 +211,7 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
                     let _ = try_complete(config, board, completion, &mut record)?;
                 }
                 Ok(BootstrapOutcome::Fact(fact)) => {
-                    board
+                    let created = board
                         .add_fact(
                             fact.description,
                             fact.evidence,
@@ -219,6 +219,9 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
                             &config.worker_name,
                         )
                         .map_err(OrchestrationError::Board)?;
+                    if !fact.tags.is_empty() {
+                        board.tag_fact(&created.id, fact.tags);
+                    }
                     record.ok = true;
                 }
                 Ok(BootstrapOutcome::Noop) => record.ok = true,
@@ -347,6 +350,9 @@ fn apply_explore_outcome(
                             fact.evidence,
                         )
                         .map_err(OrchestrationError::Board)?;
+                    if !fact.tags.is_empty() {
+                        board.tag_fact(&created.id, fact.tags);
+                    }
                     let (_, rejected) = apply_retracts(board, &retract, Some(&created.id));
                     if !rejected.is_empty() {
                         record.error = Some(format!("rejected retracts: {}", rejected.join("; ")));

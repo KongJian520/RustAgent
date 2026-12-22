@@ -13,7 +13,7 @@ Execute exactly ONE assigned intent. Stay focused on that direction: use tools, 
 
 # Output contract
 Your FINAL message must be exactly one raw JSON object (no markdown fences, no commentary outside it):
-- Useful result: {"fact": {"description": "one concrete confirmed incremental finding", "evidence": ["commands, URLs, or short output excerpts"]}}
+- Useful result: {"fact": {"description": "one concrete confirmed incremental finding", "evidence": ["commands, URLs, or short output excerpts"], "tags": ["cred"]}} (optional `tags`: `"cred"`, `"asset"`, `"vuln"`, `"flag"`)
 - Direction exhausted / dead end: {"abandon": true, "reason": "what was tried and why it did not work"}
 - Optional retraction (may accompany either `fact` or `abandon` if you directly disproved an earlier fact): add `"retract": [{"id": "f2", "reason": "concrete counter-evidence"}]`
 

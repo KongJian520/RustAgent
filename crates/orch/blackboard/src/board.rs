@@ -55,6 +55,9 @@ pub struct Fact {
     /// Fact identifier that superseded this one, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
+    /// Optional lightweight semantic tags (e.g. `cred`, `asset`, `vuln`, `flag`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Declared exploration direction, not yet a confirmed result.
@@ -204,6 +207,8 @@ impl Board {
                 status: FactStatus::Active,
                 retired_reason: None,
                 superseded_by: None,
+            tags: Vec::new(),
+                tags: Vec::new(),
             }],
             intents: Vec::new(),
             hints: Vec::new(),
@@ -303,6 +308,29 @@ impl Board {
         self.facts.push(fact.clone());
         self.touch();
         Ok(fact)
+    }
+
+    /// Attaches normalized, deduplicated semantic tags (e.g. `cred`, `asset`, `vuln`) to an
+    /// existing fact so prompt renderers can pin high-value state.
+    pub fn tag_fact(&mut self, fact_id: &str, tags: Vec<String>) {
+        let mut normalized = Vec::new();
+        for raw in tags {
+            let tag = raw.trim().to_ascii_lowercase();
+            if !tag.is_empty() && !normalized.contains(&tag) {
+                normalized.push(tag);
+            }
+        }
+        if normalized.is_empty() {
+            return;
+        }
+        if let Some(fact) = self.facts.iter_mut().find(|fact| fact.id == fact_id) {
+            for tag in normalized {
+                if !fact.tags.contains(&tag) {
+                    fact.tags.push(tag);
+                }
+            }
+            self.touch();
+        }
     }
 
     /// Marks an existing fact as retired/disproven while preserving it for auditability.

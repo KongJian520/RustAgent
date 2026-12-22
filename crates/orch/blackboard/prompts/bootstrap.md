@@ -9,7 +9,7 @@ This is the first attempt on a new project. Try to reach the goal directly, or d
 # Output contract
 When you are finished, your FINAL message must be exactly one raw JSON object (no markdown fences, no commentary outside the JSON):
 - Goal satisfied: {"complete": {"from": ["f1"], "description": "why the cited facts satisfy the goal"}}
-- Made a durable finding: {"fact": {"description": "one concrete confirmed finding, not a plan", "evidence": ["commands, URLs, or short output excerpts"]}}
+- Made a durable finding: {"fact": {"description": "one concrete confirmed finding, not a plan", "evidence": ["commands, URLs, or short output excerpts"], "tags": ["asset"]}} (optional `tags`: `"cred"`, `"asset"`, `"vuln"`, `"flag"`)
 - Nothing useful: {"noop": true}
 
 Rules:

@@ -18,6 +18,8 @@ pub struct FactDraft {
     pub description: String,
     /// Supporting evidence references.
     pub evidence: Vec<String>,
+    /// Optional lightweight semantic tags (e.g. `cred`, `asset`, `vuln`, `flag`).
+    pub tags: Vec<String>,
 }
 
 /// Validated exploration direction proposed by a reason task.
@@ -200,9 +202,17 @@ fn parse_fact(value: &Value) -> Result<FactDraft, String> {
     if evidence.is_empty() {
         return Err("`fact.evidence` must contain at least one non-empty evidence item".into());
     }
+    let mut tags = Vec::new();
+    for raw in optional_string_array(value, "tags")? {
+        let tag = raw.trim().to_ascii_lowercase();
+        if !tag.is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
     Ok(FactDraft {
         description: required_string(value, "description")?,
         evidence,
+        tags,
     })
 }
 
