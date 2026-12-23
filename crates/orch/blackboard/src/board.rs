@@ -109,6 +109,23 @@ pub struct Intent {
     pub plan_item_id: Option<String>,
 }
 
+/// Optional plan scheduling metadata attached when an intent is created.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntentPlanSpec {
+    /// Execution lane; intents without a lane are not subject to per-lane WIP limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
+    /// Intent ids or plan item ids that must be concluded before this intent is claimable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    /// Opaque active wait condition. The intent is not claimable while this is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
+    /// Optional linked generic plan item identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_item_id: Option<String>,
+}
+
 /// Lifecycle of an [`Intent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -335,6 +352,61 @@ impl Board {
             .map(|(_, intent)| intent)
     }
 
+    /// Returns whether a dependency refers to a concluded intent or linked plan item.
+    #[must_use]
+    pub fn dependency_concluded(&self, dependency: &str) -> bool {
+        self.intents.iter().any(|intent| {
+            (intent.id == dependency || intent.plan_item_id.as_deref() == Some(dependency))
+                && intent.status == IntentStatus::Concluded
+        })
+    }
+
+    /// Returns whether all dependencies of `after` have concluded successfully.
+    #[must_use]
+    pub fn dependencies_satisfied(&self, after: &[String]) -> bool {
+        after
+            .iter()
+            .all(|dependency| self.dependency_concluded(dependency))
+    }
+
+    fn lane_wip_full(&self, lane: Option<&str>, max_per_lane: usize) -> bool {
+        let Some(lane) = lane else {
+            return false;
+        };
+        max_per_lane > 0
+            && self
+                .intents
+                .iter()
+                .filter(|intent| {
+                    intent.status == IntentStatus::Claimed && intent.lane.as_deref() == Some(lane)
+                })
+                .count()
+                >= max_per_lane
+    }
+
+    /// Returns whether an intent is currently claimable under dependency, wait, and lane limits.
+    #[must_use]
+    pub fn intent_claimable(&self, intent: &Intent, max_per_lane: usize) -> bool {
+        intent.status == IntentStatus::Open
+            && intent.waiting_on.is_none()
+            && self.dependencies_satisfied(&intent.after)
+            && !self.lane_wip_full(intent.lane.as_deref(), max_per_lane)
+    }
+
+    /// Returns the highest-priority open intent that is claimable right now.
+    ///
+    /// Intents with an unmet `after` dependency, an active `waiting_on` condition, or a
+    /// saturated lane WIP count are skipped. `max_per_lane == 0` disables the lane limit.
+    #[must_use]
+    pub fn next_claimable_intent(&self, max_per_lane: usize) -> Option<&Intent> {
+        self.intents
+            .iter()
+            .enumerate()
+            .filter(|(_, intent)| self.intent_claimable(intent, max_per_lane))
+            .max_by_key(|(index, intent)| self.intent_priority_key(*index, intent))
+            .map(|(_, intent)| intent)
+    }
+
     /// Adds a confirmed fact, returning the created record.
     ///
     /// # Errors
@@ -449,6 +521,22 @@ impl Board {
         description: impl Into<String>,
         creator: &str,
     ) -> Result<Intent, String> {
+        self.add_intent_with_plan(from, description, creator, IntentPlanSpec::default())
+    }
+
+    /// Declares a new exploration intent with optional plan/lane metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for invalid facts/descriptions, duplicate intents, unknown
+    /// dependencies, or duplicate plan item identifiers.
+    pub fn add_intent_with_plan(
+        &mut self,
+        from: Vec<String>,
+        description: impl Into<String>,
+        creator: &str,
+        mut plan: IntentPlanSpec,
+    ) -> Result<Intent, String> {
         let description = description.into().trim().to_owned();
         if description.is_empty() {
             return Err("intent description must not be empty".into());
@@ -468,6 +556,33 @@ impl Board {
         {
             return Err("duplicate intent ignored".into());
         }
+        plan.lane = plan
+            .lane
+            .map(|lane| lane.trim().to_owned())
+            .filter(|lane| !lane.is_empty());
+        plan.waiting_on = plan
+            .waiting_on
+            .map(|wait| wait.trim().to_owned())
+            .filter(|wait| !wait.is_empty());
+        plan.plan_item_id = plan
+            .plan_item_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        if let Some(plan_item_id) = &plan.plan_item_id
+            && self
+                .intents
+                .iter()
+                .any(|intent| intent.plan_item_id.as_deref() == Some(plan_item_id.as_str()))
+        {
+            return Err(format!("duplicate plan item identifier `{plan_item_id}`"));
+        }
+        for dependency in &plan.after {
+            if !self.intents.iter().any(|intent| {
+                intent.id == *dependency || intent.plan_item_id.as_deref() == Some(dependency)
+            }) {
+                return Err(format!("dependency `{dependency}` does not exist"));
+            }
+        }
         let intent = Intent {
             id: format!("i{}", self.next_intent),
             from,
@@ -481,10 +596,10 @@ impl Board {
             concluded_at_ms: None,
             conclusion_fact: None,
             conclusion_note: None,
-            lane: None,
-            after: Vec::new(),
-            waiting_on: None,
-            plan_item_id: None,
+            lane: plan.lane,
+            after: plan.after,
+            waiting_on: plan.waiting_on,
+            plan_item_id: plan.plan_item_id,
         };
         self.next_intent += 1;
         self.intents.push(intent.clone());
@@ -504,19 +619,53 @@ impl Board {
         now_ms: i64,
         lease_ms: u64,
     ) -> Result<Intent, String> {
-        let Some(intent) = self
+        self.claim_intent_with_limit(intent_id, worker, now_ms, lease_ms, 0)
+    }
+
+    /// Like [`Self::claim_intent`], additionally enforcing a per-lane in-progress
+    /// (`Claimed`) limit. `max_per_lane == 0` disables the lane limit for legacy callers.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the intent is missing, not open, waiting, dependent on an
+    /// inconclusive intent, or its lane is already saturated.
+    pub fn claim_intent_with_limit(
+        &mut self,
+        intent_id: &str,
+        worker: &str,
+        now_ms: i64,
+        lease_ms: u64,
+        max_per_lane: usize,
+    ) -> Result<Intent, String> {
+        let index = self
             .intents
-            .iter_mut()
-            .find(|intent| intent.id == intent_id)
-        else {
-            return Err(format!("intent `{intent_id}` does not exist"));
-        };
+            .iter()
+            .position(|intent| intent.id == intent_id)
+            .ok_or_else(|| format!("intent `{intent_id}` does not exist"))?;
+        let intent = &self.intents[index];
         if intent.status != IntentStatus::Open {
             return Err(format!(
                 "intent `{intent_id}` is not open (status: {:?})",
                 intent.status
             ));
         }
+        if let Some(waiting) = intent.waiting_on.as_deref() {
+            return Err(format!("intent `{intent_id}` is waiting on: {waiting}"));
+        }
+        if !self.dependencies_satisfied(&intent.after) {
+            return Err(format!(
+                "intent `{intent_id}` has unmet dependencies: {:?}",
+                intent.after
+            ));
+        }
+        if self.lane_wip_full(intent.lane.as_deref(), max_per_lane) {
+            return Err(format!(
+                "intent `{intent_id}` blocked by lane WIP limit {} for lane `{}`",
+                max_per_lane,
+                intent.lane.as_deref().unwrap_or_default()
+            ));
+        }
+        let intent = &mut self.intents[index];
         let lease_ms = i64::try_from(lease_ms).unwrap_or(i64::MAX);
         let lease_expires_at_ms = now_ms.saturating_add(lease_ms);
         intent.status = IntentStatus::Claimed;
@@ -526,6 +675,26 @@ impl Board {
         let claimed = intent.clone();
         self.touch();
         Ok(claimed)
+    }
+
+    /// Clears an active wait condition, making the intent claimable again if dependencies hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the intent does not exist.
+    pub fn clear_intent_waiting(&mut self, intent_id: &str) -> Result<bool, String> {
+        let Some(intent) = self
+            .intents
+            .iter_mut()
+            .find(|intent| intent.id == intent_id)
+        else {
+            return Err(format!("intent `{intent_id}` does not exist"));
+        };
+        let changed = intent.waiting_on.take().is_some();
+        if changed {
+            self.touch();
+        }
+        Ok(changed)
     }
 
     /// Releases a claimed intent back to [`IntentStatus::Open`] without abandoning it.
@@ -902,5 +1071,99 @@ mod tests {
         assert!(intent.after.is_empty(), "legacy intent has no dependencies");
         assert_eq!(intent.waiting_on, None);
         assert_eq!(intent.plan_item_id, None);
+    }
+
+    #[test]
+    fn plan_metadata_gates_claiming_by_dependencies_wait_and_lane_wip() {
+        let mut board = Board::new("p", "origin", "goal");
+        let from = vec!["f1".to_owned()];
+        let a1 = board
+            .add_intent_with_plan(
+                from.clone(),
+                "lane-a first",
+                "w",
+                IntentPlanSpec {
+                    lane: Some("a".into()),
+                    ..IntentPlanSpec::default()
+                },
+            )
+            .expect("a1");
+        let a2 = board
+            .add_intent_with_plan(
+                from.clone(),
+                "lane-a second",
+                "w",
+                IntentPlanSpec {
+                    lane: Some("a".into()),
+                    ..IntentPlanSpec::default()
+                },
+            )
+            .expect("a2");
+        let b1 = board
+            .add_intent_with_plan(
+                from.clone(),
+                "lane-b first",
+                "w",
+                IntentPlanSpec {
+                    lane: Some("b".into()),
+                    ..IntentPlanSpec::default()
+                },
+            )
+            .expect("b1");
+        let dependent = board
+            .add_intent_with_plan(
+                from.clone(),
+                "dependent",
+                "w",
+                IntentPlanSpec {
+                    after: vec![a1.id.clone()],
+                    ..IntentPlanSpec::default()
+                },
+            )
+            .expect("dependent");
+        let waiting = board
+            .add_intent_with_plan(
+                from,
+                "waiting",
+                "w",
+                IntentPlanSpec {
+                    waiting_on: Some("job:job_123".into()),
+                    ..IntentPlanSpec::default()
+                },
+            )
+            .expect("waiting");
+
+        assert!(board.next_claimable_intent(1).is_some());
+        assert!(board.claim_intent(&dependent.id, "w", 1, 100).is_err());
+        assert!(board.claim_intent(&waiting.id, "w", 1, 100).is_err());
+        assert!(board.clear_intent_waiting(&waiting.id).expect("clear wait"));
+        assert_eq!(
+            board
+                .claim_intent(&waiting.id, "w", 1, 100)
+                .expect("claim waiting")
+                .id,
+            waiting.id
+        );
+
+        board
+            .claim_intent_with_limit(&a1.id, "w", 1, 1_000, 1)
+            .expect("claim a1");
+        assert!(!board.intent_claimable(&a2, 1));
+        assert!(board.intent_claimable(&b1, 1));
+        assert_eq!(
+            board
+                .next_claimable_intent(1)
+                .map(|intent| intent.id.clone()),
+            Some(b1.id.clone())
+        );
+        assert!(
+            board.claim_intent(&dependent.id, "w", 2, 100).is_err(),
+            "a claimed dependency is not concluded"
+        );
+        board
+            .conclude_intent(&a1.id, "w", "confirmed", vec!["probe".into()])
+            .expect("conclude a1");
+        assert!(board.dependencies_satisfied(std::slice::from_ref(&a1.id)));
+        assert!(board.claim_intent(&dependent.id, "w", 3, 100).is_ok());
     }
 }

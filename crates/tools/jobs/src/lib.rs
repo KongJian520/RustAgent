@@ -17,8 +17,8 @@ use std::time::Duration;
 use harness_kernel::BoxFuture;
 use harness_protocol::{
     Clock, ConcurrencyClass, ControlMessage, ControlPriority, ControlSource, EffectClass, JobId,
-    ProtocolError, SessionId, SessionInbox, SystemClock, Tool, ToolExecContext, ToolInvocation,
-    ToolMutability, ToolOutput, ToolSpec, event_kind, record_audit,
+    ProtocolError, SessionId, SessionInbox, StateStore, SystemClock, Tool, ToolExecContext,
+    ToolInvocation, ToolMutability, ToolOutput, ToolSpec, event_kind, record_audit,
 };
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -127,6 +127,51 @@ struct ManagedJob {
     done: Arc<Notify>,
 }
 
+#[derive(Clone)]
+struct JobPersistence {
+    store: Arc<dyn StateStore>,
+    namespace: String,
+    key: String,
+}
+
+impl std::fmt::Debug for JobPersistence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobPersistence")
+            .field("namespace", &self.namespace)
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+fn persist_jobs_snapshot(
+    jobs: &Arc<Mutex<BTreeMap<JobId, ManagedJob>>>,
+    persistence: &Arc<Mutex<Option<JobPersistence>>>,
+) {
+    let persistence = persistence
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let Some(persistence) = persistence else {
+        return;
+    };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let records: Vec<JobRecord> = {
+        let guard = jobs.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.values().map(|entry| entry.record.clone()).collect()
+    };
+    let Ok(json) = serde_json::to_string(&records) else {
+        return;
+    };
+    handle.spawn(async move {
+        let _ = persistence
+            .store
+            .save_runtime_state(&persistence.namespace, &persistence.key, &json)
+            .await;
+    });
+}
+
 struct CompletionContext {
     jobs: Arc<Mutex<BTreeMap<JobId, ManagedJob>>>,
     clock: Arc<dyn Clock>,
@@ -134,6 +179,7 @@ struct CompletionContext {
     on_complete: Option<JobCompletionCallback>,
     max_inline: usize,
     artifact_dir: Option<PathBuf>,
+    persistence: Arc<Mutex<Option<JobPersistence>>>,
 }
 
 impl CompletionContext {
@@ -164,6 +210,7 @@ impl CompletionContext {
             }
         };
 
+        persist_jobs_snapshot(&self.jobs, &self.persistence);
         done.notify_waiters();
 
         if let Some(rec) = final_record {
@@ -210,6 +257,7 @@ pub struct JobManager {
     jobs: Arc<Mutex<BTreeMap<JobId, ManagedJob>>>,
     inbox: Option<Arc<SessionInbox>>,
     on_complete: Option<JobCompletionCallback>,
+    persistence: Arc<Mutex<Option<JobPersistence>>>,
 }
 
 impl std::fmt::Debug for JobManager {
@@ -230,6 +278,7 @@ impl JobManager {
             jobs: Arc::new(Mutex::new(BTreeMap::new())),
             inbox: None,
             on_complete: None,
+            persistence: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -251,6 +300,102 @@ impl JobManager {
     pub fn with_on_complete(mut self, callback: JobCompletionCallback) -> Self {
         self.on_complete = Some(callback);
         self
+    }
+
+    /// Enables best-effort persistence of job records in a [`StateStore`].
+    #[must_use]
+    pub fn with_state_store(
+        self,
+        store: Arc<dyn StateStore>,
+        namespace: impl Into<String>,
+        key: impl Into<String>,
+    ) -> Self {
+        *self
+            .persistence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(JobPersistence {
+            store,
+            namespace: namespace.into(),
+            key: key.into(),
+        });
+        self
+    }
+
+    /// Restores persisted records; non-terminal jobs are marked [`JobStatus::Lost`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error when the stored JSON cannot be read or decoded.
+    pub async fn restore_from_state_store(&self, now_ms: i64) -> Result<usize, ProtocolError> {
+        let persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(persistence) = persistence else {
+            return Ok(0);
+        };
+        let Some(raw) = persistence
+            .store
+            .load_runtime_state(&persistence.namespace, &persistence.key)
+            .await?
+        else {
+            return Ok(0);
+        };
+        let mut records: Vec<JobRecord> =
+            serde_json::from_str(&raw).map_err(|err| ProtocolError::Storage {
+                message: format!("invalid persisted job snapshot: {err}"),
+            })?;
+        let now = self.clock.now_unix_ms().max(now_ms);
+        let mut restored = 0usize;
+        {
+            let mut guard = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+            for mut record in records.drain(..) {
+                if !record.status.is_terminal() {
+                    record.status = JobStatus::Lost;
+                    record.finished_at_ms = Some(now);
+                }
+                restored += 1;
+                let id = record.id;
+                guard.insert(
+                    id,
+                    ManagedJob {
+                        record,
+                        cancel: CancellationToken::new(),
+                        done: Arc::new(Notify::new()),
+                    },
+                );
+            }
+        }
+        persist_jobs_snapshot(&self.jobs, &self.persistence);
+        Ok(restored)
+    }
+
+    /// Persists the current job-record snapshot immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns a serialization or storage error when the snapshot cannot be written.
+    pub async fn flush_persistence(&self) -> Result<(), ProtocolError> {
+        let persistence = self
+            .persistence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(persistence) = persistence else {
+            return Ok(());
+        };
+        let records: Vec<JobRecord> = {
+            let guard = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.values().map(|entry| entry.record.clone()).collect()
+        };
+        let json = serde_json::to_string(&records).map_err(|err| ProtocolError::Storage {
+            message: format!("failed to serialize job snapshot: {err}"),
+        })?;
+        persistence
+            .store
+            .save_runtime_state(&persistence.namespace, &persistence.key, &json)
+            .await
     }
 
     /// Starts a new background job with direct argv execution (no shell).
@@ -315,6 +460,7 @@ impl JobManager {
                 },
             );
         }
+        persist_jobs_snapshot(&self.jobs, &self.persistence);
 
         record_audit(
             event_kind::JOB_STARTED,
@@ -331,6 +477,7 @@ impl JobManager {
             on_complete: self.on_complete.clone(),
             max_inline: self.config.max_inline_output_bytes.max(128),
             artifact_dir: self.config.artifact_dir.clone(),
+            persistence: Arc::clone(&self.persistence),
         };
         let max_inline = completion.max_inline;
 
@@ -465,16 +612,22 @@ impl JobManager {
     #[must_use]
     pub fn mark_running_as_lost(&self) -> usize {
         let now = self.clock.now_unix_ms();
-        let mut guard = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut count = 0usize;
-        for entry in guard.values_mut() {
-            if !entry.record.status.is_terminal() {
-                entry.record.status = JobStatus::Lost;
-                entry.record.finished_at_ms = Some(now);
-                entry.cancel.cancel();
-                entry.done.notify_waiters();
-                count += 1;
+        let count = {
+            let mut guard = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut count = 0usize;
+            for entry in guard.values_mut() {
+                if !entry.record.status.is_terminal() {
+                    entry.record.status = JobStatus::Lost;
+                    entry.record.finished_at_ms = Some(now);
+                    entry.cancel.cancel();
+                    entry.done.notify_waiters();
+                    count += 1;
+                }
             }
+            count
+        };
+        if count > 0 {
+            persist_jobs_snapshot(&self.jobs, &self.persistence);
         }
         count
     }
@@ -863,9 +1016,67 @@ impl Tool for JobCancelTool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use harness_protocol::SessionMeta;
+
     use super::*;
+
+    #[derive(Default)]
+    struct MemoryStateStore {
+        values: Mutex<HashMap<(String, String), String>>,
+    }
+
+    impl StateStore for MemoryStateStore {
+        fn upsert_session<'a>(
+            &'a self,
+            _meta: &'a SessionMeta,
+        ) -> BoxFuture<'a, Result<(), ProtocolError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn get_session(
+            &self,
+            _session_id: SessionId,
+        ) -> BoxFuture<'_, Result<Option<SessionMeta>, ProtocolError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionMeta>, ProtocolError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn load_runtime_state<'a>(
+            &'a self,
+            namespace: &'a str,
+            key: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, ProtocolError>> {
+            let value = self
+                .values
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&(namespace.to_owned(), key.to_owned()))
+                .cloned();
+            Box::pin(async move { Ok(value) })
+        }
+
+        fn save_runtime_state<'a>(
+            &'a self,
+            namespace: &'a str,
+            key: &'a str,
+            value: &'a str,
+        ) -> BoxFuture<'a, Result<(), ProtocolError>> {
+            let value = value.to_owned();
+            Box::pin(async move {
+                self.values
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert((namespace.to_owned(), key.to_owned()), value);
+                Ok(())
+            })
+        }
+    }
 
     fn echo_cmd() -> (String, Vec<String>) {
         #[cfg(windows)]
@@ -965,5 +1176,41 @@ mod tests {
         assert_eq!(lost, 1);
         let after = manager.status(&rec.id).expect("status");
         assert_eq!(after.status, JobStatus::Lost);
+    }
+
+    #[tokio::test]
+    async fn jobs_snapshot_roundtrips_through_state_store() {
+        let store = Arc::new(MemoryStateStore::default());
+        let manager = JobManager::with_defaults().with_state_store(
+            Arc::clone(&store) as Arc<dyn StateStore>,
+            "test",
+            "jobs",
+        );
+        let (cmd, args) = echo_cmd();
+        let rec = manager
+            .start(
+                SessionId::new(),
+                cmd,
+                args,
+                std::env::temp_dir(),
+                Some(5_000),
+                &CancellationToken::new(),
+            )
+            .expect("start");
+        let finished = manager.wait(&rec.id, 5_000).await.expect("wait");
+        assert_eq!(finished.status, JobStatus::Completed);
+        manager.flush_persistence().await.expect("flush jobs");
+
+        let restored = JobManager::with_defaults().with_state_store(store, "test", "jobs");
+        assert_eq!(
+            restored
+                .restore_from_state_store(i64::MAX)
+                .await
+                .expect("restore"),
+            1
+        );
+        let record = restored.status(&rec.id).expect("restored status");
+        assert_eq!(record.status, JobStatus::Completed);
+        assert!(record.bounded_output.contains("hello-job"));
     }
 }

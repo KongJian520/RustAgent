@@ -39,3 +39,6 @@ enabled = false
 
 [plugins."app.capabilities"]
 enabled = false
+
+[plugins."context.model_compactor"]
+enabled = false

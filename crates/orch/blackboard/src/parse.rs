@@ -29,6 +29,14 @@ pub struct IntentDraft {
     pub from: Vec<String>,
     /// What to explore.
     pub description: String,
+    /// Optional execution lane for plan metadata.
+    pub lane: Option<String>,
+    /// Optional upstream intent/plan dependencies.
+    pub after: Vec<String>,
+    /// Optional active wait condition description.
+    pub waiting_on: Option<String>,
+    /// Optional linked plan item identifier.
+    pub plan_item_id: Option<String>,
 }
 
 /// Validated request to retire/retract a previously recorded fact that was disproven.
@@ -176,6 +184,17 @@ fn optional_string_array(value: &Value, field: &str) -> Result<Vec<String>, Stri
     }
 }
 
+fn optional_string(value: &Value, field: &str) -> Result<Option<String>, String> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+        }
+        Some(_) => Err(format!("`{field}` must be a string when present")),
+    }
+}
+
 fn parse_completion(value: &Value) -> Result<CompletionDraft, String> {
     if !value.is_object() {
         return Err("`complete` must be an object".into());
@@ -224,9 +243,20 @@ fn parse_intent(value: &Value) -> Result<IntentDraft, String> {
     if from.is_empty() {
         return Err("an intent must cite at least one source fact in `from`".into());
     }
+    let mut after = Vec::new();
+    for dependency in optional_string_array(value, "after")? {
+        let dependency = dependency.trim();
+        if !dependency.is_empty() && !after.iter().any(|item| item == dependency) {
+            after.push(dependency.to_owned());
+        }
+    }
     Ok(IntentDraft {
         from,
         description: required_string(value, "description")?,
+        lane: optional_string(value, "lane")?,
+        after,
+        waiting_on: optional_string(value, "waiting_on")?,
+        plan_item_id: optional_string(value, "plan_item_id")?,
     })
 }
 

@@ -11,10 +11,13 @@ use harness_goal::{
     AcceptanceCriterion, BoundedContinuationPolicy, ContinuationPolicy, GoalSpec, GoalTracker,
     VerificationLevel,
 };
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
-use harness_plan::{InMemoryPlanStore, PlanConfig, PlanReadTool, PlanUpdateTool};
+use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Priority, Scope};
+use harness_plan::{
+    InMemoryPlanStore, PlanConfig, PlanContextInterceptor, PlanReadTool, PlanUpdateTool,
+};
 use harness_protocol::{
-    GoalId, SessionInbox, SystemClock, Tool, ToolRegistry, WorkspaceView, capability,
+    BeforeAssembleHook, GoalId, SessionInbox, StateStore, SystemClock, Tool, ToolRegistry,
+    WorkspaceView, capability, now_unix_ms,
 };
 use harness_tools_jobs::{JobConfig, JobManager, job_tools};
 use harness_tools_workbench::{ScriptStore, WorkbenchConfig, WorkbenchRunTool};
@@ -192,6 +195,7 @@ fn mount_effect_guard(
 
 fn mount_plan_tools(
     plugin_id: &PluginId,
+    scope: &Scope,
     registry: &Arc<dyn ToolRegistry>,
 ) -> Result<(), KernelError> {
     let store = Arc::new(InMemoryPlanStore::new(PlanConfig::default()));
@@ -203,15 +207,21 @@ fn mount_plan_tools(
     register_tool(
         plugin_id,
         registry,
-        Arc::new(PlanUpdateTool::with_system_clock(store)),
-    )
+        Arc::new(PlanUpdateTool::with_system_clock(Arc::clone(&store))),
+    )?;
+    let interceptor = Arc::new(PlanContextInterceptor::new(store, Arc::new(SystemClock)));
+    scope
+        .intercept_global::<BeforeAssembleHook>(Priority::NORMAL, interceptor)
+        .map_err(|err| KernelError::mount_failed(plugin_id.clone(), err))?;
+    Ok(())
 }
 
-fn mount_job_tools(
+async fn mount_job_tools(
     plugin_id: &PluginId,
     registry: &Arc<dyn ToolRegistry>,
     workspace_root: &Path,
     inbox: Option<&Arc<SessionInbox>>,
+    state_store: Option<&Arc<dyn StateStore>>,
 ) -> Result<(), KernelError> {
     let config = JobConfig {
         artifact_dir: Some(workspace_root.join(".harness/job-artifacts")),
@@ -220,6 +230,12 @@ fn mount_job_tools(
     let mut manager = JobManager::new(config, Arc::new(SystemClock));
     if let Some(inbox) = inbox {
         manager = manager.with_inbox(Arc::clone(inbox));
+    }
+    if let Some(store) = state_store {
+        manager = manager.with_state_store(Arc::clone(store), "runtime", "jobs");
+        if let Err(err) = manager.restore_from_state_store(now_unix_ms()).await {
+            tracing::warn!(error = %err, "failed to restore persisted jobs; starting empty");
+        }
     }
     let manager = Arc::new(manager);
     for tool in job_tools(manager) {
@@ -259,6 +275,9 @@ impl Plugin for RuntimeCapabilitiesPlugin {
         if cfg.needs_tool_registry() {
             manifest = manifest.requires(capability::key(capability::TOOL_REGISTRY));
         }
+        if cfg.inbox || cfg.jobs {
+            manifest = manifest.optional(capability::key(capability::STATE_STORE));
+        }
         Ok(manifest)
     }
 
@@ -270,6 +289,7 @@ impl Plugin for RuntimeCapabilitiesPlugin {
         Box::pin(async move {
             let plugin_id = Self::plugin_id();
             let cfg = Self::parse_config(config)?;
+            let state_store = scope.resolve::<dyn StateStore>();
             let workspace_root = scope.resolve::<dyn WorkspaceView>().map_or_else(
                 || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
                 |view| view.root().to_path_buf(),
@@ -277,6 +297,12 @@ impl Plugin for RuntimeCapabilitiesPlugin {
 
             let inbox = if cfg.inbox {
                 let inbox = Arc::new(SessionInbox::default());
+                if let Some(store) = &state_store {
+                    inbox.attach_persistence(Arc::clone(store), "runtime", "session_inbox");
+                    if let Err(err) = inbox.restore_persisted(now_unix_ms()).await {
+                        tracing::warn!(error = %err, "failed to restore persisted inbox; starting empty");
+                    }
+                }
                 scope
                     .provide::<SessionInbox>(Arc::clone(&inbox))
                     .map_err(|err| KernelError::mount_failed(plugin_id.clone(), err))?;
@@ -296,10 +322,17 @@ impl Plugin for RuntimeCapabilitiesPlugin {
                     .resolve::<dyn ToolRegistry>()
                     .ok_or_else(|| mount_error(&plugin_id, "tools.local must be mounted"))?;
                 if cfg.plan {
-                    mount_plan_tools(&plugin_id, &registry)?;
+                    mount_plan_tools(&plugin_id, scope, &registry)?;
                 }
                 if cfg.jobs {
-                    mount_job_tools(&plugin_id, &registry, &workspace_root, inbox.as_ref())?;
+                    mount_job_tools(
+                        &plugin_id,
+                        &registry,
+                        &workspace_root,
+                        inbox.as_ref(),
+                        state_store.as_ref(),
+                    )
+                    .await?;
                 }
                 if cfg.workbench {
                     mount_workbench(&plugin_id, &registry, &workspace_root, &cfg)?;

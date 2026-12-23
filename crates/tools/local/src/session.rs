@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use harness_kernel::BoxFuture;
+use harness_protocol::sha256::domain_separated_sha256_hex;
 use harness_protocol::{
-    ConcurrencyClass, ProtocolError, SessionId, Tool, ToolExecContext, ToolInvocation,
+    ConcurrencyClass, EffectClass, ProtocolError, SessionId, Tool, ToolExecContext, ToolInvocation,
     ToolMutability, ToolOutput, ToolSpec, ToolStatus,
 };
 #[cfg(windows)]
@@ -418,6 +419,38 @@ impl Tool for SessionStartTool {
         }
     }
 
+    fn effect_class(&self) -> EffectClass {
+        EffectClass::SideEffecting
+    }
+
+    fn idempotency_key(&self, inv: &ToolInvocation) -> Option<String> {
+        let session = inv.session_id.to_string();
+        let args = inv
+            .arguments
+            .get("args")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let program = inv
+            .arguments
+            .get("program")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let mut parts: Vec<&[u8]> = vec![session.as_bytes(), program.as_bytes()];
+        for arg in &args {
+            parts.push(arg.as_bytes());
+        }
+        Some(domain_separated_sha256_hex(
+            "harness.session_start.v1",
+            &parts,
+        ))
+    }
+
     fn execute(
         &self,
         call: ToolInvocation,
@@ -515,6 +548,28 @@ impl Tool for SessionSendTool {
             mutability: ToolMutability::ExecutesProcess,
             concurrency: ConcurrencyClass::Serial,
         }
+    }
+
+    fn effect_class(&self) -> EffectClass {
+        EffectClass::SideEffecting
+    }
+
+    fn idempotency_key(&self, inv: &ToolInvocation) -> Option<String> {
+        let session = inv.session_id.to_string();
+        let target = inv
+            .arguments
+            .get("session_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let input = inv
+            .arguments
+            .get("input")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        Some(domain_separated_sha256_hex(
+            "harness.session_send.v1",
+            &[session.as_bytes(), target.as_bytes(), input.as_bytes()],
+        ))
     }
 
     fn execute(

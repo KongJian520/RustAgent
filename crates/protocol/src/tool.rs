@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use harness_kernel::BoxFuture;
+use harness_kernel::{BoxFuture, InterceptorRegistry};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -296,6 +296,11 @@ pub struct ToolExecContext {
     pub cancel: CancellationToken,
     /// Optional live output sink for streaming chunks to the event bus / Web UI.
     pub output_sink: Option<Arc<dyn OutputSink>>,
+    /// Optional interceptor registry of the calling agent scope.
+    ///
+    /// Nested tool dispatchers (such as the workbench bridge) use this to run the same
+    /// before/after hook pipeline as a direct runner tool call.
+    pub interceptors: Option<InterceptorRegistry>,
 }
 
 impl std::fmt::Debug for ToolExecContext {

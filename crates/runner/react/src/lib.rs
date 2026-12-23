@@ -917,6 +917,7 @@ async fn execute_single_tool(
         workspace: Arc::clone(workspace),
         cancel: agent.scope.cancel_token(),
         output_sink: Some(sink),
+        interceptors: Some(agent.scope.interceptors()),
     };
     let res = if let Some(guard) = agent.scope.resolve::<EffectGuard>() {
         guard.execute_guarded(tool.as_ref(), inv, exec_ctx).await
@@ -1001,6 +1002,7 @@ async fn execute_parallel_tool_calls(
                 call_id: invocation.call_id.clone(),
             });
             let cancel = agent.scope.cancel_token();
+            let interceptors = Some(agent.scope.interceptors());
             let session_id = agent.session_id;
             let agent_id = agent.agent_id;
             Box::pin(async move {
@@ -1013,6 +1015,7 @@ async fn execute_parallel_tool_calls(
                     workspace,
                     cancel,
                     output_sink: Some(sink),
+                    interceptors,
                 };
                 let res = if let Some(g) = guard {
                     g.execute_guarded(tool.as_ref(), invocation, ctx).await

@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use harness_goal::GoalTracker;
 use harness_kernel::BoxFuture;
+use harness_protocol::{ProtocolError, SessionInbox};
 use tokio::sync::watch;
 
 use crate::board::{Board, TaskKind};
-use harness_protocol::ProtocolError;
 
 /// Errors that abort an orchestration run.
 #[derive(Debug, thiserror::Error)]
@@ -189,6 +190,10 @@ pub struct DispatcherConfig {
     pub explore_provider: Option<String>,
     /// Lease duration for a claimed intent.
     pub intent_lease_ms: u64,
+    /// Maximum concurrently claimed intents within one explicitly labeled lane.
+    ///
+    /// Legacy intents without a lane are unrestricted. Zero disables the lane limit.
+    pub max_in_progress_per_lane: usize,
     /// Worker label recorded on claims, facts and completions.
     pub worker_name: String,
     /// Optional path where a live JSON status snapshot is rewritten at task boundaries.
@@ -199,6 +204,11 @@ pub struct DispatcherConfig {
     pub workspace_root: Option<PathBuf>,
     /// Optional domain-specific completion guard and external progress feed.
     pub completion_guard: Option<Arc<dyn CompletionGuard>>,
+    /// Optional generic goal tracker bridged from board facts, guard progress, and clues.
+    pub goal_tracker: Option<Arc<GoalTracker>>,
+    /// Optional generic inbox that receives control notices for guard progress, clues,
+    /// and completion rejections.
+    pub inbox: Option<Arc<SessionInbox>>,
 }
 
 impl Default for DispatcherConfig {
@@ -222,10 +232,13 @@ impl Default for DispatcherConfig {
             reason_provider: None,
             explore_provider: None,
             intent_lease_ms: 5 * 60 * 1000,
+            max_in_progress_per_lane: 1,
             worker_name: "blackboard-worker".into(),
             status_file: None,
             workspace_root: None,
             completion_guard: None,
+            goal_tracker: None,
+            inbox: None,
         }
     }
 }

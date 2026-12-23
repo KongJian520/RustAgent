@@ -372,10 +372,13 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         reason_provider: None,
         explore_provider: None,
         intent_lease_ms: 30_000,
+        max_in_progress_per_lane: 1,
         worker_name: "e2e-worker".into(),
         status_file: None,
         workspace_root: None,
         completion_guard: None,
+        goal_tracker: None,
+        inbox: None,
     };
 
     let report = run(&executor, &cfg, &mut board).await.expect("dispatch");

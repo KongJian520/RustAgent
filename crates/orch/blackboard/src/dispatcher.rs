@@ -7,7 +7,10 @@
 
 use std::time::{Duration, Instant};
 
-use harness_protocol::{ProtocolError, now_unix_ms};
+use harness_goal::{ProgressKind, ProgressUpdate};
+use harness_protocol::{
+    ControlMessage, ControlPriority, ControlSource, ProtocolError, SessionId, now_unix_ms,
+};
 use tokio::sync::watch;
 
 use crate::parse::{
@@ -18,8 +21,8 @@ use crate::pool::ExplorePool;
 use crate::prompts;
 use crate::status::{DispatchChoice, announce_dispatch, announce_stop, log_task_finished};
 use crate::{
-    Board, CompletionVerdict, DispatcherConfig, OrchestrationError, RunReport, StopReason,
-    TaskExecutor, TaskKind, TaskRecord, TaskRequest,
+    Board, CompletionVerdict, DispatcherConfig, IntentPlanSpec, OrchestrationError, RunReport,
+    StopReason, TaskExecutor, TaskKind, TaskRecord, TaskRequest,
 };
 
 const MAX_CONSECUTIVE_TRANSIENT_ERRORS: u32 = 3;
@@ -105,6 +108,63 @@ fn live_clues_for(config: &DispatcherConfig) -> Option<watch::Receiver<Vec<Strin
         .completion_guard
         .as_ref()
         .and_then(|guard| guard.live_clue_receiver())
+}
+
+fn record_goal_event(config: &DispatcherConfig, kind: ProgressKind, evidence: impl Into<String>) {
+    let Some(tracker) = &config.goal_tracker else {
+        return;
+    };
+    let update = ProgressUpdate {
+        goal_id: tracker.goal().id,
+        criterion_id: None,
+        kind,
+        evidence: evidence.into(),
+    };
+    tracker.record_progress(&[update], SessionId::new(), None);
+}
+
+fn notify_control(
+    config: &DispatcherConfig,
+    source: ControlSource,
+    priority: ControlPriority,
+    content: impl Into<String>,
+    dedupe_key: &str,
+) {
+    if let Some(inbox) = &config.inbox {
+        inbox.enqueue(
+            ControlMessage::new(source, priority, content, now_unix_ms())
+                .with_dedupe_key(dedupe_key.to_owned()),
+        );
+    }
+}
+
+fn bridge_live_clues(
+    config: &DispatcherConfig,
+    receiver: &mut Option<watch::Receiver<Vec<String>>>,
+    seen: &mut usize,
+) {
+    let Some(receiver) = receiver else {
+        return;
+    };
+    if !receiver.has_changed().unwrap_or(false) {
+        return;
+    }
+    let clues = receiver.borrow_and_update().clone();
+    for (index, clue) in clues.iter().enumerate().skip(*seen) {
+        record_goal_event(
+            config,
+            ProgressKind::Advanced,
+            format!("Live progress clue: {clue}"),
+        );
+        notify_control(
+            config,
+            ControlSource::Background,
+            ControlPriority::High,
+            clue.clone(),
+            &format!("blackboard:clue:{index}"),
+        );
+    }
+    *seen = clues.len();
 }
 
 #[expect(
@@ -213,6 +273,22 @@ fn sync_completion_guard(
                 tracing::warn!(error = %err, "ignored invalid external fact from completion guard");
             }
         }
+    }
+    if added_facts > 0 {
+        record_goal_event(
+            config,
+            ProgressKind::Advanced,
+            format!("{added_facts} externally verified progress fact(s) accepted"),
+        );
+        notify_control(
+            config,
+            ControlSource::Background,
+            ControlPriority::High,
+            format!(
+                "Completion guard recorded {added_facts} new externally verified fact(s). Re-read the graph and goal progress."
+            ),
+            "blackboard:external-progress",
+        );
     }
     if board.completion.is_none()
         && let Some(summary) = guard.short_circuit_completion()
@@ -349,6 +425,18 @@ fn try_complete(
         && let CompletionVerdict::Reject(reason) = guard.validate_completion(board)
     {
         let _ = board.add_hint(&reason, "system");
+        record_goal_event(
+            config,
+            ProgressKind::Stalled,
+            format!("Completion claim rejected: {reason}"),
+        );
+        notify_control(
+            config,
+            ControlSource::Orchestrator,
+            ControlPriority::High,
+            format!("Completion claim rejected: {reason}"),
+            "blackboard:completion-rejected",
+        );
         record.error = Some(format!("completion rejected: {reason}"));
         record.ok = true;
         return Ok(true);
@@ -480,7 +568,17 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
                         if added >= config.max_intents_per_reason {
                             break;
                         }
-                        match board.add_intent(draft.from, draft.description, &config.worker_name) {
+                        match board.add_intent_with_plan(
+                            draft.from,
+                            draft.description,
+                            &config.worker_name,
+                            IntentPlanSpec {
+                                lane: draft.lane,
+                                after: draft.after,
+                                waiting_on: draft.waiting_on,
+                                plan_item_id: draft.plan_item_id,
+                            },
+                        ) {
                             Ok(_) => added += 1,
                             Err(err) if err.contains("duplicate") => {}
                             Err(err) => rejected.push(err),
@@ -748,6 +846,10 @@ async fn step_when_idle<E: TaskExecutor + ?Sized>(
 ///
 /// Returns [`OrchestrationError::Board`] if a worker reports an applicability error such as
 /// citing a fact id that does not exist on the board.
+#[expect(
+    clippy::too_many_lines,
+    reason = "dispatcher main loop keeps state, budget, guard and progress bridging transitions in order"
+)]
 pub async fn run<E: TaskExecutor + ?Sized>(
     executor: &E,
     config: &DispatcherConfig,
@@ -755,9 +857,14 @@ pub async fn run<E: TaskExecutor + ?Sized>(
 ) -> Result<RunReport, OrchestrationError> {
     let mut state = LoopState::new(config, board);
     let live_clues = live_clues_for(config);
+    let mut clue_observer = live_clues.clone();
+    let mut seen_clues = clue_observer
+        .as_ref()
+        .map_or(0, |receiver| receiver.borrow().len());
     let mut explores = ExplorePool::new(executor, config);
 
     let stop_reason = loop {
+        bridge_live_clues(config, &mut clue_observer, &mut seen_clues);
         let (completed, external_added) =
             sync_guard_and_extend(config, board, &mut state.deadline)?;
         if completed {
@@ -813,6 +920,23 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
         let (_, ext_added) = sync_guard_and_extend(config, board, &mut state.deadline)?;
         let produced_fact = board.facts.len() > facts_before;
+        if produced_fact
+            && ext_added == 0
+            && let Some(fact) = board.facts.last()
+        {
+            record_goal_event(
+                config,
+                ProgressKind::Advanced,
+                format!("New confirmed board fact {}: {}", fact.id, fact.description),
+            );
+            notify_control(
+                config,
+                ControlSource::Background,
+                ControlPriority::Normal,
+                format!("New confirmed board fact {}: {}", fact.id, fact.description),
+                &format!("blackboard:fact:{}", fact.id),
+            );
+        }
         if produced_fact || ext_added > 0 {
             state.fact_since_reason = true;
         }
@@ -820,6 +944,11 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             if produced_fact {
                 state.consecutive_futile_explores = 0;
             } else {
+                record_goal_event(
+                    config,
+                    ProgressKind::Stalled,
+                    "An exploration attempt produced no new confirmed fact",
+                );
                 state.consecutive_futile_explores =
                     state.consecutive_futile_explores.saturating_add(1);
             }

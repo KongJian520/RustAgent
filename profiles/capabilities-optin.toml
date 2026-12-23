@@ -5,6 +5,9 @@
 # Every feature below is optional; remove or set blocks to `false` to narrow the mount.
 # `app.capabilities` requires tools.local because its optional tools register there.
 
+[plugins."context.model_compactor"]
+enabled = true
+
 [plugins."app.capabilities"]
 enabled = true
 inbox = true

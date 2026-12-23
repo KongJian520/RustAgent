@@ -260,6 +260,7 @@ fn tool_context(workspace: std::path::PathBuf) -> ToolExecContext {
         workspace: view,
         cancel: tokio_util::sync::CancellationToken::new(),
         output_sink: None,
+        interceptors: None,
     }
 }
 

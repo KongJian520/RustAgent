@@ -227,6 +227,18 @@ fn write_intents_and_hints(out: &mut String, board: &Board) {
         if let Some(note) = &intent.conclusion_note {
             let _ = write!(out, " — note: {note}");
         }
+        if let Some(lane) = &intent.lane {
+            let _ = write!(out, " [lane: {lane}]");
+        }
+        if !intent.after.is_empty() {
+            let _ = write!(out, " [after: {}]", intent.after.join(", "));
+        }
+        if let Some(waiting) = &intent.waiting_on {
+            let _ = write!(out, " [waiting_on: {waiting}]");
+        }
+        if let Some(plan_item_id) = &intent.plan_item_id {
+            let _ = write!(out, " [plan_item_id: {plan_item_id}]");
+        }
         let _ = writeln!(out);
     }
 

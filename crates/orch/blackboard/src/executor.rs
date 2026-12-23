@@ -14,8 +14,8 @@ use std::time::Duration;
 use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, SlotName, fn_interceptor};
 use harness_protocol::{
     AfterToolHook, AgentContext, AgentId, AgentRunner, BeforeToolHook, ModelProvider,
-    ProtocolError, SessionId, ToolOutput, ToolRegistry, ToolResultContext, TurnId, TurnInput,
-    TurnOutcome, record_audit,
+    ProtocolError, SessionId, ToolCapability, ToolOutput, ToolRegistry, ToolResultContext, TurnId,
+    TurnInput, TurnOutcome, record_audit,
 };
 use tokio::sync::watch;
 
@@ -380,9 +380,16 @@ impl TaskExecutor for RunnerTaskExecutor {
                 .scope
                 .fork(format!("blackboard:{}", request.kind))
                 .map_err(ProtocolError::from)?;
-            if let Some(base) = self.scope.resolve::<dyn ToolRegistry>()
-                && let Some(scoped) = base.scoped_view()
-            {
+            if let Some(base) = self.scope.resolve::<dyn ToolRegistry>() {
+                let scoped = if request.kind == TaskKind::Reason {
+                    let capability = ToolCapability::none();
+                    worker_scope
+                        .provide_local::<ToolCapability>(Arc::new(capability.clone()))
+                        .map_err(ProtocolError::from)?;
+                    base.filtered(capability.filter().clone())
+                } else {
+                    base.scoped_view().unwrap_or(base)
+                };
                 worker_scope
                     .provide_local::<dyn ToolRegistry>(scoped)
                     .map_err(ProtocolError::from)?;

@@ -30,6 +30,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-util",
  "harness-bench-tsecbench",
  "harness-context",
  "harness-effect",
@@ -587,6 +588,7 @@ name = "harness-orch-blackboard"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "harness-goal",
  "harness-kernel",
  "harness-protocol",
  "serde",

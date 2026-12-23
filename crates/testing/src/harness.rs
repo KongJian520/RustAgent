@@ -59,6 +59,7 @@ pub fn test_exec_context(workspace_root: &Path, cancel: CancellationToken) -> To
         workspace: Arc::new(workspace),
         cancel,
         output_sink: None,
+        interceptors: None,
     }
 }
 

@@ -1,10 +1,12 @@
 //! Generic dependency-aware plan engine with lanes, wait conditions, WIP caps, leases,
 //! cancellation history, and bounded future-work expansion (`WP2`).
 
+mod context;
 mod model;
 mod store;
 mod tools;
 
+pub use context::{PLAN_SUMMARY_LABEL, PlanContextInterceptor};
 pub use model::{
     CancelledPlanItem, FutureWorkGap, FutureWorkKind, FutureWorkNote, PlanConfig, PlanItem,
     PlanItemStatus, PlanState, WaitCondition,

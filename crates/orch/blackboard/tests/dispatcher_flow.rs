@@ -6,12 +6,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::Notify;
 
+use harness_goal::{
+    AcceptanceCriterion, BoundedContinuationPolicy, GoalSpec, GoalTracker, VerificationLevel,
+};
 use harness_kernel::BoxFuture;
 use harness_orch_blackboard::{
     Board, CompletionGuard, CompletionVerdict, DispatcherConfig, ExternalFact, IntentStatus,
     StopReason, TaskExecutor, TaskKind, TaskRequest, load_board, run, save_board,
 };
-use harness_protocol::ProtocolError;
+use harness_protocol::{GoalId, ProtocolError, SessionInbox};
 
 struct ScriptedExecutor {
     steps: Mutex<VecDeque<(TaskKind, String)>>,
@@ -68,10 +71,13 @@ fn config() -> DispatcherConfig {
         reason_provider: None,
         explore_provider: None,
         intent_lease_ms: 60_000,
+        max_in_progress_per_lane: 1,
         worker_name: "test-worker".into(),
         status_file: None,
         workspace_root: None,
         completion_guard: None,
+        goal_tracker: None,
+        inbox: None,
     }
 }
 
@@ -710,6 +716,61 @@ async fn completion_guard_rejects_premature_complete_and_short_circuits_when_quo
     assert_eq!(final_report.stop_reason, StopReason::Completed);
     assert!(final_report.tasks.is_empty());
     assert!(board.completion.is_some());
+}
+
+#[tokio::test]
+async fn completion_guard_progress_and_rejections_bridge_to_goal_tracker_and_inbox() {
+    let tracker = Arc::new(GoalTracker::with_system_clock(
+        GoalSpec {
+            id: GoalId::new(),
+            statement: "bridge test".into(),
+            acceptance: vec![AcceptanceCriterion {
+                id: "done".into(),
+                description: "completion verified".into(),
+                verification: VerificationLevel::Required,
+            }],
+        },
+        Arc::new(BoundedContinuationPolicy::default()),
+        None,
+    ));
+    let inbox = Arc::new(SessionInbox::new(16));
+    let guard = Arc::new(QuotaGuard {
+        hits: std::sync::atomic::AtomicUsize::new(1),
+        external_facts: Mutex::new(vec![ExternalFact::new(
+            "Verified goal 1/2",
+            vec!["submit_flag".to_owned()],
+            vec!["flag".to_owned()],
+        )]),
+    });
+    let mut board = Board::new("proj-guard-bridge", "origin", "reach 2 goals");
+    let cfg = DispatcherConfig {
+        bootstrap_enabled: false,
+        max_iterations: 1,
+        completion_guard: Some(Arc::clone(&guard) as Arc<dyn CompletionGuard>),
+        goal_tracker: Some(Arc::clone(&tracker)),
+        inbox: Some(Arc::clone(&inbox)),
+        ..config()
+    };
+    let executor = ScriptedExecutor::new(vec![(
+        TaskKind::Reason,
+        r#"{"complete":{"from":["f1"],"description":"premature claim"}}"#,
+    )]);
+    let report = run(&executor, &cfg, &mut board).await.expect("run");
+    assert_eq!(report.stop_reason, StopReason::MaxIterations);
+    let snapshot = tracker.snapshot();
+    assert!(
+        snapshot.last_advanced_at_ms.is_some(),
+        "external guard fact should count as goal progress"
+    );
+    assert!(
+        snapshot.consecutive_no_progress_turns >= 1,
+        "rejected completion should record stalled progress"
+    );
+    let notices = inbox.drain_ready(i64::MAX, 16);
+    assert!(notices.iter().any(|notice| {
+        notice.content.contains("Completion claim rejected")
+            || notice.content.contains("externally verified fact")
+    }));
 }
 
 struct TransientErrorExecutor;

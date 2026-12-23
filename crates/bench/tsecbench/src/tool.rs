@@ -8,9 +8,10 @@ use harness_kernel::BoxFuture;
 use harness_orch_blackboard::{
     Board, CompletionGuard, CompletionVerdict, ExternalFact, HintProvider,
 };
+use harness_protocol::sha256::domain_separated_sha256_hex;
 use harness_protocol::{
-    ConcurrencyClass, ProtocolError, Tool, ToolExecContext, ToolInvocation, ToolMutability,
-    ToolOutput, ToolSpec, ToolStatus,
+    ConcurrencyClass, EffectClass, ProtocolError, Tool, ToolExecContext, ToolInvocation,
+    ToolMutability, ToolOutput, ToolSpec, ToolStatus,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -413,6 +414,34 @@ impl Tool for SubmitFlagTool {
             mutability: ToolMutability::Network,
             concurrency: ConcurrencyClass::Serial,
         }
+    }
+
+    fn effect_class(&self) -> EffectClass {
+        EffectClass::SideEffecting
+    }
+
+    fn idempotency_key(&self, inv: &ToolInvocation) -> Option<String> {
+        let session = inv.session_id.to_string();
+        let unique_code = self
+            .unique_code
+            .clone()
+            .or_else(|| {
+                inv.arguments
+                    .get("unique_code")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_default();
+        let flag = inv
+            .arguments
+            .get("flag")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        Some(domain_separated_sha256_hex(
+            "harness.submit_flag.v1",
+            &[session.as_bytes(), unique_code.as_bytes(), flag.as_bytes()],
+        ))
     }
 
     fn execute(

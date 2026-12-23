@@ -211,6 +211,11 @@ async fn opt_in_profile_mounts_tools_and_runner_uses_goal_and_inbox() {
     assert!(requests[1].messages.iter().any(|message| {
         message.role == MessageRole::Tool && message.content.contains("Added plan item `step-one`")
     }));
+    assert!(
+        requests[1].messages[0].content.contains("Plan summary:")
+            && requests[1].messages[0].content.contains("step-one"),
+        "plan summary should be auto-injected into DynamicState"
+    );
     assert!(workspace.join("note.txt").exists());
     assert!(inbox.is_empty());
     assert!(
@@ -295,6 +300,52 @@ max_output_bytes = 1024
     );
 }
 
+#[tokio::test]
+async fn inbox_persists_through_sqlite_state_store_across_kernel_restart() {
+    let temp = TestTempDir::new("app-inbox-persist");
+    let db_path = temp.path().join("state.db");
+    let profile = format!(
+        r#"
+[plugins."storage.sqlite"]
+enabled = true
+db_path = "{}"
+
+[plugins."app.capabilities"]
+enabled = true
+inbox = true
+"#,
+        toml_path(&db_path)
+    );
+
+    let first = ai_harness::boot_kernel(ProfileDocument::from_toml_str(&profile).expect("parse"))
+        .await
+        .expect("boot first kernel");
+    let inbox = first
+        .root_scope()
+        .require::<SessionInbox>()
+        .expect("first inbox");
+    inbox.enqueue(ControlMessage::new(
+        ControlSource::Orchestrator,
+        ControlPriority::High,
+        "survive the restart",
+        now_unix_ms(),
+    ));
+    inbox.flush_persistence().await.expect("flush inbox");
+    first.root_scope().dispose().await;
+
+    let second = ai_harness::boot_kernel(ProfileDocument::from_toml_str(&profile).expect("parse"))
+        .await
+        .expect("boot second kernel");
+    let restored = second
+        .root_scope()
+        .require::<SessionInbox>()
+        .expect("restored inbox");
+    assert_eq!(restored.len(), 1);
+    let drained = restored.drain_ready(now_unix_ms(), 8);
+    assert_eq!(drained[0].content, "survive the restart");
+    second.root_scope().dispose().await;
+}
+
 #[test]
 fn default_profile_keeps_optional_plugins_disabled() {
     let profile = ProfileDocument::from_toml_str(include_str!("../../../profiles/base.toml"))
@@ -307,6 +358,10 @@ fn default_profile_keeps_optional_plugins_disabled() {
         (
             "app.capabilities",
             PluginId::from_static("app.capabilities"),
+        ),
+        (
+            "context.model_compactor",
+            PluginId::from_static("context.model_compactor"),
         ),
     ] {
         let entry = profile

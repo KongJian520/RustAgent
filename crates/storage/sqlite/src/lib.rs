@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::thread;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
-use harness_protocol::{EventId, ProtocolError, SessionId, SessionMeta, StateStore, capability};
+use harness_protocol::{
+    EventId, ProtocolError, SessionId, SessionMeta, StateStore, capability, now_unix_ms,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
@@ -46,6 +48,17 @@ enum DbCommand {
     },
     ListSessions {
         reply: oneshot::Sender<Result<Vec<SessionMeta>, ProtocolError>>,
+    },
+    LoadRuntimeState {
+        namespace: String,
+        key: String,
+        reply: oneshot::Sender<Result<Option<String>, ProtocolError>>,
+    },
+    SaveRuntimeState {
+        namespace: String,
+        key: String,
+        value: String,
+        reply: oneshot::Sender<Result<(), ProtocolError>>,
     },
     Shutdown,
 }
@@ -149,6 +162,43 @@ impl StateStore for SqliteStateStore {
         Box::pin(async move {
             self.dispatch(|reply| DbCommand::ListSessions { reply })
                 .await
+        })
+    }
+
+    fn load_runtime_state<'a>(
+        &'a self,
+        namespace: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, ProtocolError>> {
+        let namespace = namespace.to_owned();
+        let key = key.to_owned();
+        Box::pin(async move {
+            self.dispatch(|reply| DbCommand::LoadRuntimeState {
+                namespace,
+                key,
+                reply,
+            })
+            .await
+        })
+    }
+
+    fn save_runtime_state<'a>(
+        &'a self,
+        namespace: &'a str,
+        key: &'a str,
+        value: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProtocolError>> {
+        let namespace = namespace.to_owned();
+        let key = key.to_owned();
+        let value = value.to_owned();
+        Box::pin(async move {
+            self.dispatch(|reply| DbCommand::SaveRuntimeState {
+                namespace,
+                key,
+                value,
+                reply,
+            })
+            .await
         })
     }
 }
@@ -259,6 +309,14 @@ fn open_and_migrate(path: &Path) -> Result<Connection, ProtocolError> {
             message_json TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_mailbox_session ON mailbox_messages(session_id, id);
+
+        CREATE TABLE IF NOT EXISTS runtime_state (
+            namespace TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value TEXT NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (namespace, key)
+        );
         ",
     )
     .map_err(storage_err)?;
@@ -275,6 +333,40 @@ fn handle_command(conn: &Connection, cmd: DbCommand) {
         }
         DbCommand::ListSessions { reply } => {
             let _ = reply.send(exec_list_sessions(conn));
+        }
+        DbCommand::LoadRuntimeState {
+            namespace,
+            key,
+            reply,
+        } => {
+            let result = conn
+                .query_row(
+                    "SELECT value FROM runtime_state WHERE namespace = ?1 AND key = ?2",
+                    params![namespace, key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(storage_err);
+            let _ = reply.send(result);
+        }
+        DbCommand::SaveRuntimeState {
+            namespace,
+            key,
+            value,
+            reply,
+        } => {
+            let result = conn
+                .execute(
+                    "INSERT INTO runtime_state (namespace, key, value, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(namespace, key) DO UPDATE SET
+                         value = excluded.value,
+                         updated_at_ms = excluded.updated_at_ms",
+                    params![namespace, key, value, now_unix_ms()],
+                )
+                .map(|_| ())
+                .map_err(storage_err);
+            let _ = reply.send(result);
         }
         DbCommand::Shutdown => {}
     }
@@ -359,4 +451,57 @@ fn exec_list_sessions(conn: &Connection) -> Result<Vec<SessionMeta>, ProtocolErr
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage_err)?;
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn runtime_state_roundtrips_and_overwrites_by_namespace_and_key() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("harness-state-kv-{nanos}.db"));
+        let store = SqliteStateStore::open(&path).expect("open sqlite store");
+        assert_eq!(
+            store
+                .load_runtime_state("runtime", "inbox")
+                .await
+                .expect("missing lookup"),
+            None
+        );
+        store
+            .save_runtime_state("runtime", "inbox", "[{\"v\":1}]")
+            .await
+            .expect("save");
+        assert_eq!(
+            store
+                .load_runtime_state("runtime", "inbox")
+                .await
+                .expect("load"),
+            Some("[{\"v\":1}]".into())
+        );
+        store
+            .save_runtime_state("runtime", "inbox", "[]")
+            .await
+            .expect("overwrite");
+        assert_eq!(
+            store
+                .load_runtime_state("runtime", "inbox")
+                .await
+                .expect("load overwrite"),
+            Some("[]".into())
+        );
+        assert_eq!(
+            store
+                .load_runtime_state("other", "inbox")
+                .await
+                .expect("namespace isolation"),
+            None
+        );
+        store.shutdown().await;
+        let _ = std::fs::remove_file(path);
+    }
 }

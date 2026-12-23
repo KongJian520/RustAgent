@@ -3,8 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use harness_goal::GoalTracker;
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
-use harness_protocol::{AgentRunner, ProtocolError, WorkspaceAccess, WorkspaceView, capability};
+use harness_protocol::{
+    AgentRunner, ProtocolError, SessionInbox, WorkspaceAccess, WorkspaceView, capability,
+};
 
 use crate::{Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport};
 
@@ -92,7 +95,14 @@ impl Orchestrator for BlackboardOrchestrator {
                 None => (self.scope.clone(), false),
             };
             let executor = RunnerTaskExecutor::new(base_scope.clone(), Arc::clone(&self.runner));
-            let report = run(&executor, config, board).await;
+            let mut effective = config.clone();
+            if effective.goal_tracker.is_none() {
+                effective.goal_tracker = base_scope.resolve::<GoalTracker>();
+            }
+            if effective.inbox.is_none() {
+                effective.inbox = base_scope.resolve::<SessionInbox>();
+            }
+            let report = run(&executor, &effective, board).await;
             if owns_scope {
                 base_scope.dispose().await;
             }

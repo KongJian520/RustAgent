@@ -20,15 +20,19 @@ fn claim_next_explore(
     board: &mut Board,
     config: &DispatcherConfig,
 ) -> Result<Option<(String, String)>, OrchestrationError> {
-    let Some(intent_id) = board.next_open_intent().map(|intent| intent.id.clone()) else {
+    let Some(intent_id) = board
+        .next_claimable_intent(config.max_in_progress_per_lane)
+        .map(|intent| intent.id.clone())
+    else {
         return Ok(None);
     };
     let claimed = board
-        .claim_intent(
+        .claim_intent_with_limit(
             &intent_id,
             &config.worker_name,
             now_unix_ms(),
             config.intent_lease_ms,
+            config.max_in_progress_per_lane,
         )
         .map_err(OrchestrationError::Board)?;
     let prompt = prompts::explore_prompt(board, &claimed.id, &claimed.from, &claimed.description);

@@ -22,3 +22,4 @@ Rules:
 - An intent is a direction, not a full plan: state the hypothesis and what to find out.
 - Only claim completion when the cited confirmed facts genuinely prove the goal.
 - Keep intent descriptions concise and actionable.
+- Intents may carry optional plan metadata: `"lane": "name"`, `"after": ["i2"]` (earlier intent ids or linked plan item ids that must conclude first), `"waiting_on": "reason"` (do not claim until the condition is cleared), and `"plan_item_id": "stable-id"`. Use lanes to bound parallel work per direction; only cite earlier, existing dependencies.

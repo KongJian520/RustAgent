@@ -12,9 +12,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use harness_kernel::{InterceptOutcome, InterceptorRegistry};
 use harness_protocol::{
-    AgentId, ProtocolError, SessionId, ToolCallId, ToolExecContext, ToolInvocation, ToolRegistry,
-    WorkspaceView,
+    AfterToolHook, AgentId, BeforeToolHook, ProtocolError, SessionId, Tool, ToolCallId,
+    ToolExecContext, ToolInvocation, ToolOutput, ToolRegistry, ToolResultContext, WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -86,6 +87,7 @@ struct BridgeContext {
     calls: Arc<AtomicUsize>,
     limits: BridgeLimits,
     cancel: CancellationToken,
+    interceptors: Option<InterceptorRegistry>,
 }
 
 /// Active loopback bridge handle; call [`Self::shutdown`] once the script finishes.
@@ -137,6 +139,26 @@ pub async fn start_bridge(
     cancel: CancellationToken,
     limits: BridgeLimits,
 ) -> Result<BridgeHandle, ProtocolError> {
+    start_bridge_with_hooks(
+        registry, workspace, session_id, agent_id, cancel, limits, None,
+    )
+    .await
+}
+
+/// Starts a bridge that routes every tool subcall through the caller's hook registry.
+///
+/// # Errors
+///
+/// Returns [`ProtocolError::Tool`] if binding the loopback TCP listener fails.
+pub async fn start_bridge_with_hooks(
+    registry: Arc<dyn ToolRegistry>,
+    workspace: Arc<dyn WorkspaceView>,
+    session_id: SessionId,
+    agent_id: AgentId,
+    cancel: CancellationToken,
+    limits: BridgeLimits,
+    interceptors: Option<InterceptorRegistry>,
+) -> Result<BridgeHandle, ProtocolError> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|err| ProtocolError::Tool {
@@ -170,6 +192,7 @@ pub async fn start_bridge(
                         calls: Arc::clone(&calls),
                         limits,
                         cancel: loop_shutdown.child_token(),
+                        interceptors: interceptors.clone(),
                     };
                     tokio::spawn(async move {
                         handle_conn(stream, bctx).await;
@@ -273,9 +296,10 @@ async fn dispatch_request(raw_line: &str, bctx: &BridgeContext) -> BridgeRespons
         workspace: Arc::clone(&bctx.workspace),
         cancel: bctx.cancel.clone(),
         output_sink: None,
+        interceptors: bctx.interceptors.clone(),
     };
 
-    match tool.execute(inv, ctx).await {
+    match run_subcall(tool.as_ref(), inv, ctx, bctx.interceptors.as_ref()).await {
         Ok(out) => {
             let mut end = out.content.len().min(bctx.limits.max_subcall_output_bytes);
             while end > 0 && !out.content.is_char_boundary(end) {
@@ -294,5 +318,31 @@ async fn dispatch_request(raw_line: &str, bctx: &BridgeContext) -> BridgeRespons
             content: None,
             error: Some(err.to_string()),
         },
+    }
+}
+
+async fn run_subcall(
+    tool: &dyn Tool,
+    invocation: ToolInvocation,
+    ctx: ToolExecContext,
+    hooks: Option<&InterceptorRegistry>,
+) -> Result<ToolOutput, ProtocolError> {
+    let Some(hooks) = hooks else {
+        return tool.execute(invocation, ctx).await;
+    };
+    let audit_invocation = invocation.clone();
+    let raw = match hooks.run::<BeforeToolHook>(invocation).await? {
+        InterceptOutcome::ShortCircuit(output) => output,
+        InterceptOutcome::Continue(invocation) => tool.execute(invocation, ctx).await?,
+    };
+    match hooks
+        .run::<AfterToolHook>(ToolResultContext {
+            invocation: audit_invocation,
+            output: raw,
+        })
+        .await?
+    {
+        InterceptOutcome::Continue(ctx) => Ok(ctx.output),
+        InterceptOutcome::ShortCircuit(output) => Ok(output),
     }
 }

@@ -17,7 +17,9 @@ mod prompts;
 mod provenance;
 mod status;
 
-pub use board::{Board, Completion, Fact, FactStatus, Hint, Intent, IntentStatus, TaskKind};
+pub use board::{
+    Board, Completion, Fact, FactStatus, Hint, Intent, IntentPlanSpec, IntentStatus, TaskKind,
+};
 pub use dispatcher::run;
 pub use executor::RunnerTaskExecutor;
 pub use orchestration::{

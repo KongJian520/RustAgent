@@ -996,6 +996,7 @@ mod tests {
             workspace: Arc::new(DummyWorkspace(std::env::temp_dir())),
             cancel: CancellationToken::new(),
             output_sink: None,
+            interceptors: None,
         }
     }
 

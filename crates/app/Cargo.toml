@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+futures-util = { workspace = true }
 harness-context = { workspace = true }
 harness-effect = { workspace = true }
 harness-feedback = { workspace = true }

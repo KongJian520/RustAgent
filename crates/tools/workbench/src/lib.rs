@@ -21,7 +21,8 @@ use harness_kernel::BoxFuture;
 use harness_protocol::sha256::sha256_hex;
 use harness_protocol::{
     Clock, ConcurrencyClass, EffectClass, ProtocolError, SystemClock, Tool, ToolExecContext,
-    ToolInvocation, ToolMutability, ToolOutput, ToolRegistry, ToolSpec, event_kind, record_audit,
+    ToolInvocation, ToolMutability, ToolOutput, ToolRegistry, ToolSpec,
+    default_side_effect_idempotency_key, event_kind, record_audit,
 };
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -31,7 +32,7 @@ use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::bridge::{BridgeHandle, BridgeLimits, HARNESS_HOST_PY, start_bridge};
+use crate::bridge::{BridgeHandle, BridgeLimits, HARNESS_HOST_PY, start_bridge_with_hooks};
 
 /// Configuration governing [`WorkbenchRunTool`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,7 +357,7 @@ impl WorkbenchRunTool {
         };
         let shim_path = self.store.root.join("harness_host.py");
         let _ = std::fs::write(&shim_path, HARNESS_HOST_PY);
-        let handle = start_bridge(
+        let handle = start_bridge_with_hooks(
             Arc::clone(registry),
             Arc::clone(&ctx.workspace),
             call.session_id,
@@ -366,6 +367,7 @@ impl WorkbenchRunTool {
                 max_subcalls: self.config.max_subcalls,
                 max_subcall_output_bytes: self.config.max_subcall_output_bytes,
             },
+            ctx.interceptors.clone(),
         )
         .await?;
         Ok(Some(handle))
@@ -435,7 +437,11 @@ impl Tool for WorkbenchRunTool {
                     "interpreter": { "type": "string", "description": "Allowlisted interpreter (e.g. python3, node)." },
                     "code": { "type": "string", "description": "Script source; omit to re-run latest saved revision." },
                     "args": { "type": "array", "items": { "type": "string" } },
-                    "timeout_ms": { "type": "integer", "minimum": 100 }
+                    "timeout_ms": { "type": "integer", "minimum": 100 },
+                    "operation_id": {
+                        "type": "string",
+                        "description": "Optional caller-supplied business key for intentional repeated runs with identical arguments."
+                    }
                 },
                 "required": ["interpreter"]
             }),
@@ -445,7 +451,11 @@ impl Tool for WorkbenchRunTool {
     }
 
     fn effect_class(&self) -> EffectClass {
-        EffectClass::Idempotent
+        EffectClass::SideEffecting
+    }
+
+    fn idempotency_key(&self, inv: &ToolInvocation) -> Option<String> {
+        Some(default_side_effect_idempotency_key(inv))
     }
 
     fn execute(
@@ -593,14 +603,17 @@ fn spill_if_needed(
 
 #[cfg(test)]
 mod tests {
+    use harness_kernel::{InterceptOutcome, InterceptorRegistry, Priority, fn_interceptor};
     use harness_protocol::{
-        AgentId, SessionId, ToolCallId, ToolFilter, WorkspaceAccess, WorkspaceView,
+        AfterToolHook, AgentId, BeforeToolHook, SessionId, ToolCallId, ToolFilter,
+        ToolResultContext, WorkspaceAccess, WorkspaceView,
     };
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpStream;
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+    use crate::bridge::start_bridge;
 
     struct DummyWorkspace(PathBuf);
     impl WorkspaceView for DummyWorkspace {
@@ -739,6 +752,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bridge_subcalls_run_policy_before_hook_and_after_feedback_hook() {
+        let reg: Arc<dyn ToolRegistry> = Arc::new(SingleRegistry(Some(Arc::new(EchoTool))));
+        let ws: Arc<dyn WorkspaceView> = Arc::new(DummyWorkspace(std::env::temp_dir()));
+        let hooks = InterceptorRegistry::new();
+        let before = fn_interceptor::<BeforeToolHook, _>(|invocation| {
+            Box::pin(async move {
+                if invocation
+                    .arguments
+                    .get("blocked")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    Ok(InterceptOutcome::ShortCircuit(ToolOutput::denied(
+                        "blocked-by-bridge-policy",
+                    )))
+                } else {
+                    Ok(InterceptOutcome::Continue(invocation))
+                }
+            })
+        });
+        let _ = hooks.register::<BeforeToolHook>(Priority::HIGH, Arc::new(before));
+        let after = fn_interceptor::<AfterToolHook, _>(|mut ctx: ToolResultContext| {
+            Box::pin(async move {
+                ctx.output.content.push_str("[after-hook]");
+                Ok(InterceptOutcome::Continue(ctx))
+            })
+        });
+        let _ = hooks.register::<AfterToolHook>(Priority::NORMAL, Arc::new(after));
+        let handle = super::start_bridge_with_hooks(
+            reg,
+            ws,
+            SessionId::new(),
+            AgentId::new(),
+            CancellationToken::new(),
+            BridgeLimits {
+                max_subcalls: 4,
+                max_subcall_output_bytes: 1024,
+            },
+            Some(hooks),
+        )
+        .await
+        .expect("bridge");
+
+        let allowed = call(
+            handle.addr(),
+            serde_json::json!({ "token": handle.token(), "tool": "echo_sub", "arguments": {"x": 1} }),
+        )
+        .await;
+        assert_eq!(allowed["ok"], true);
+        let content = allowed["content"].as_str().expect("content");
+        assert!(content.starts_with("echo:"), "unexpected content {content}");
+        assert!(
+            content.ends_with("[after-hook]"),
+            "after hook missing: {content}"
+        );
+
+        let blocked = call(
+            handle.addr(),
+            serde_json::json!({ "token": handle.token(), "tool": "echo_sub", "arguments": {"blocked": true} }),
+        )
+        .await;
+        let blocked_content = blocked["content"].as_str().expect("blocked content");
+        assert!(blocked_content.contains("blocked-by-bridge-policy"));
+        assert!(blocked_content.ends_with("[after-hook]"));
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn execute_rejects_unallowlisted_interpreter_cleanly() {
         let dir = std::env::temp_dir().join(format!("wb-exec-{}", uuid::Uuid::new_v4()));
         let tool = WorkbenchRunTool::with_defaults(dir);
@@ -758,6 +840,7 @@ mod tests {
             workspace: Arc::new(DummyWorkspace(std::env::temp_dir())),
             cancel: CancellationToken::new(),
             output_sink: None,
+            interceptors: None,
         };
         let out = tool.execute(inv, ctx).await.expect("ok");
         assert!(out.content.contains("not in allowlist"));

@@ -60,6 +60,7 @@ fn test_exec_ctx(root: &Path) -> ToolExecContext {
         workspace: Arc::new(workspace),
         cancel: CancellationToken::new(),
         output_sink: None,
+        interceptors: None,
     }
 }
 

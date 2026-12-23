@@ -62,4 +62,19 @@ pub trait StateStore: Send + Sync + 'static {
 
     /// Lists all sessions ordered by most recently updated first.
     fn list_sessions(&self) -> BoxFuture<'_, Result<Vec<SessionMeta>, ProtocolError>>;
+
+    /// Loads a namespaced runtime-state JSON value for recovery after restart.
+    fn load_runtime_state<'a>(
+        &'a self,
+        namespace: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, ProtocolError>>;
+
+    /// Persists a namespaced runtime-state JSON value.
+    fn save_runtime_state<'a>(
+        &'a self,
+        namespace: &'a str,
+        key: &'a str,
+        value: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProtocolError>>;
 }
