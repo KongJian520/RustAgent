@@ -438,6 +438,18 @@ impl GoalTracker {
         self.snapshot().render_dynamic_state(&self.goal)
     }
 
+    /// Creates an isolated tracker with the same goal, continuation policy, verifier, and clock
+    /// but a fresh initial progress snapshot. Used to give concurrent challenges their own state.
+    #[must_use]
+    pub fn fork_fresh(&self) -> Self {
+        Self::new(
+            self.goal.clone(),
+            Arc::clone(&self.policy),
+            self.verifier.clone(),
+            Arc::clone(&self.clock),
+        )
+    }
+
     /// Explicitly waives a criterion (caller/policy only; never exposed to model tools).
     pub fn waive_criterion(&self, criterion_id: &str, reason: impl Into<String>) {
         let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);

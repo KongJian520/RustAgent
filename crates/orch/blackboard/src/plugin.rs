@@ -94,14 +94,39 @@ impl Orchestrator for BlackboardOrchestrator {
                 }
                 None => (self.scope.clone(), false),
             };
-            let executor = RunnerTaskExecutor::new(base_scope.clone(), Arc::clone(&self.runner));
             let mut effective = config.clone();
-            if effective.goal_tracker.is_none() {
-                effective.goal_tracker = base_scope.resolve::<GoalTracker>();
+            if owns_scope {
+                let goal = config.goal_tracker.clone().or_else(|| {
+                    base_scope
+                        .resolve::<GoalTracker>()
+                        .map(|template| Arc::new(template.fork_fresh()))
+                });
+                if let Some(goal) = goal {
+                    base_scope
+                        .provide_local::<GoalTracker>(Arc::clone(&goal))
+                        .map_err(ProtocolError::from)?;
+                    effective.goal_tracker = Some(goal);
+                }
+                let inbox = config.inbox.clone().or_else(|| {
+                    base_scope
+                        .resolve::<SessionInbox>()
+                        .map(|_| Arc::new(SessionInbox::default()))
+                });
+                if let Some(inbox) = inbox {
+                    base_scope
+                        .provide_local::<SessionInbox>(Arc::clone(&inbox))
+                        .map_err(ProtocolError::from)?;
+                    effective.inbox = Some(inbox);
+                }
+            } else {
+                if effective.goal_tracker.is_none() {
+                    effective.goal_tracker = base_scope.resolve::<GoalTracker>();
+                }
+                if effective.inbox.is_none() {
+                    effective.inbox = base_scope.resolve::<SessionInbox>();
+                }
             }
-            if effective.inbox.is_none() {
-                effective.inbox = base_scope.resolve::<SessionInbox>();
-            }
+            let executor = RunnerTaskExecutor::new(base_scope.clone(), Arc::clone(&self.runner));
             let report = run(&executor, &effective, board).await;
             if owns_scope {
                 base_scope.dispose().await;
@@ -132,5 +157,104 @@ impl Plugin for BlackboardPlugin {
             tracing::info!("mounted orch.blackboard");
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use harness_goal::{
+        AcceptanceCriterion, BoundedContinuationPolicy, GoalSpec, GoalTracker, VerificationLevel,
+    };
+    use harness_protocol::{
+        AgentContext, GoalId, SessionId, TokenUsage, TurnInput, TurnOutcome, TurnSummary,
+    };
+
+    use super::*;
+
+    struct InspectRunner {
+        global_goal: Arc<GoalTracker>,
+        global_inbox: Arc<SessionInbox>,
+        distinct_goal: AtomicBool,
+        distinct_inbox: AtomicBool,
+    }
+
+    impl AgentRunner for InspectRunner {
+        fn runner_kind(&self) -> &'static str {
+            "inspect"
+        }
+
+        fn run_turn<'a>(
+            &'a self,
+            agent: &'a AgentContext,
+            _input: TurnInput,
+        ) -> BoxFuture<'a, Result<TurnOutcome, ProtocolError>> {
+            Box::pin(async move {
+                if let Some(goal) = agent.scope.resolve::<GoalTracker>() {
+                    self.distinct_goal
+                        .store(!Arc::ptr_eq(&goal, &self.global_goal), Ordering::SeqCst);
+                }
+                if let Some(inbox) = agent.scope.resolve::<SessionInbox>() {
+                    self.distinct_inbox
+                        .store(!Arc::ptr_eq(&inbox, &self.global_inbox), Ordering::SeqCst);
+                }
+                Ok(TurnOutcome::Completed(TurnSummary {
+                    final_text: "{}".into(),
+                    steps_executed: 1,
+                    usage: TokenUsage::default(),
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_scoped_runs_take_isolated_goal_and_inbox_from_global_capabilities() {
+        let root = Scope::root("blackboard-isolation-test");
+        let global_goal = Arc::new(GoalTracker::with_system_clock(
+            GoalSpec {
+                id: GoalId::new(),
+                statement: "shared template".into(),
+                acceptance: vec![AcceptanceCriterion {
+                    id: "done".into(),
+                    description: "done".into(),
+                    verification: VerificationLevel::Required,
+                }],
+            },
+            Arc::new(BoundedContinuationPolicy::default()),
+            None,
+        ));
+        let global_inbox = Arc::new(SessionInbox::new(8));
+        root.provide::<GoalTracker>(Arc::clone(&global_goal))
+            .expect("global goal");
+        root.provide::<SessionInbox>(Arc::clone(&global_inbox))
+            .expect("global inbox");
+        let runner = Arc::new(InspectRunner {
+            global_goal,
+            global_inbox,
+            distinct_goal: AtomicBool::new(false),
+            distinct_inbox: AtomicBool::new(false),
+        });
+        let orchestrator = BlackboardOrchestrator {
+            scope: root.clone(),
+            runner: Arc::clone(&runner) as Arc<dyn AgentRunner>,
+        };
+        let workspace =
+            std::env::temp_dir().join(format!("blackboard-isolation-{}", SessionId::new()));
+        let mut board = Board::new("p", "origin", "goal");
+        let config = DispatcherConfig {
+            bootstrap_enabled: false,
+            max_iterations: 1,
+            workspace_root: Some(workspace.clone()),
+            ..DispatcherConfig::default()
+        };
+        orchestrator
+            .run(&mut board, &config)
+            .await
+            .expect("orchestrator run");
+        assert!(runner.distinct_goal.load(Ordering::SeqCst));
+        assert!(runner.distinct_inbox.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(workspace);
+        root.dispose().await;
     }
 }

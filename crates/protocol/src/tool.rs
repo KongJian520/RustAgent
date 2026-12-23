@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::ProtocolError;
 use crate::id::{AgentId, GoalId, SessionId, ToolCallId};
 use crate::sha256::{canonical_json_string, domain_separated_sha256_hex};
+use crate::storage::StateStore;
 
 /// Side-effect classification guiding scheduler concurrency and policy evaluation.
 #[non_exhaustive]
@@ -529,6 +530,46 @@ impl ToolCapability {
     #[must_use]
     pub const fn filter(&self) -> &ToolFilter {
         &self.filter
+    }
+
+    /// Persists this immutable capability ceiling under the session's runtime-state key.
+    ///
+    /// # Errors
+    ///
+    /// Returns a serialization or storage error when the snapshot cannot be written.
+    pub async fn save_snapshot(
+        &self,
+        store: &dyn StateStore,
+        session_id: SessionId,
+    ) -> Result<(), ProtocolError> {
+        let json = serde_json::to_string(self).map_err(|err| ProtocolError::Storage {
+            message: format!("failed to serialize tool capability snapshot: {err}"),
+        })?;
+        store
+            .save_runtime_state("tool_capability", &session_id.to_string(), &json)
+            .await
+    }
+
+    /// Loads a persisted capability ceiling for `session_id`, if one exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error when the stored JSON cannot be read or decoded.
+    pub async fn load_snapshot(
+        store: &dyn StateStore,
+        session_id: SessionId,
+    ) -> Result<Option<Self>, ProtocolError> {
+        let Some(raw) = store
+            .load_runtime_state("tool_capability", &session_id.to_string())
+            .await?
+        else {
+            return Ok(None);
+        };
+        serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|err| ProtocolError::Storage {
+                message: format!("invalid persisted tool capability snapshot: {err}"),
+            })
     }
 }
 

@@ -68,12 +68,17 @@
 - 新增回归覆盖：board gating、guard→goal/inbox bridge、bridge before/after hooks、
   plan DynamicState 注入、model compactor 单测、inbox SQLite 重启恢复、job snapshot roundtrip。
 
-## 仍未收口（显式记录）
+## 最后一轮补齐
 
-- `ToolCapability` 快照随 session/agent 持久化并在 resume/fork 恢复：当前没有统一的 session
-  resume 入口；本轮只实现了 worker scope 的即时 none/filtered capability 与 StateStore KV 基础，
-  尚未接出完整的 capability snapshot 恢复链路。
-- TSecBench 的 opt-in 通用能力回归目前由底层 dispatcher/runner 测试覆盖，尚未新增独立跑靶场的
-  专用回归用例；默认 TSecBench profile 仍不启用这些可选能力。
-- 具体工具的效果分类已覆盖文件/进程/会话/workbench/submit_flag 主路径；`cli_tools` 的每个
-  静态工具仍依赖默认 `ReadOnly/Pure` 或非只读 `SideEffecting` 规则，没有再逐个定义业务键。
+- **per-challenge capability 隔离**：`BlackboardOrchestrator` 对带 `workspace_root` 的运行
+  （TSecBench 每个挑战走此路径）从全局 `GoalTracker` 派生 `fork_fresh()` 的本地 tracker，
+  并创建本地 `SessionInbox`，通过 `provide_local` 覆盖全局共享模板；不同挑战不会共享进展/通知。
+  runner 继续从 worker scope 解析 `EffectGuard`。新增隔离回归测试。
+- **ToolCapability 快照持久化/恢复**：`ToolCapability::save_snapshot/load_snapshot` 存于
+  `StateStore` 的 `tool_capability/<session-id>` KV。runner 每回合启动时如存在持久化快照，
+  会与当前 scope 的 ceiling 取交集（只收窄、不放大），并替换为过滤后的 ToolRegistry；
+  新 session 首个回合会持久化其当前 ceiling。
+- **`cli_tools` 逐项显式效果分类**：`CliToolDef` 新增 `effect_class`。nmap/ffuf/gobuster/dirb/
+  whatweb/smbclient 枚举类显式 `Idempotent`；sqlmap、hydra、gdb_batch 显式 `SideEffecting`，
+  并在 `CliTool::idempotency_key` 以 session + 工具名 + normalized args 生成业务键。
+- 验证补充：per-challenge 隔离单测、TSecBench 既有 mock 套件、全量 workspace 测试。

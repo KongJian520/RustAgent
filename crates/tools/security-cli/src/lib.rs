@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
-use harness_protocol::{ToolMutability, capability};
+use harness_protocol::{EffectClass, ToolMutability, capability};
 use harness_tools_local::{CliTool, CliToolDef, LocalToolRegistry, ToolSettings};
 
 /// Canonical plugin identifier for the security CLI tool set.
@@ -105,6 +105,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "Nmap network and port scanner: host discovery, service/version detection, NSE scripts. Common flags: -Pn, -sV, -sC, -p-, --open, -T4, -oN - (stdout).",
             example: "[\"-Pn\", \"-sV\", \"-sC\", \"-p-\", \"TARGET\"]",
             mutability: ToolMutability::Network,
+            effect_class: EffectClass::Idempotent,
             default_timeout_secs: 300,
         },
         CliToolDef {
@@ -113,6 +114,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "sqlmap SQL-injection automation. Typical: -u URL --batch --dbs. Flags: --level=5 --risk=3, --cookie=COOKIE, --data=DATA, --technique=T, --tables, --dump, --os-shell.",
             example: "[\"-u\", \"http://TARGET/item?id=1\", \"--batch\", \"--dbs\"]",
             mutability: ToolMutability::Network,
+            effect_class: EffectClass::SideEffecting,
             default_timeout_secs: 300,
         },
         CliToolDef {
@@ -121,6 +123,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "ffuf fast web fuzzer. Put FUZZ in URL/headers/body, use -w wordlist; -mc match status codes, -fs filter size, -t threads, -H header. Prefer /usr/share/seclists/Discovery/Web-Content/common.txt (fallback: /usr/share/dirb/wordlists/common.txt).",
             example: "[\"-u\", \"http://TARGET/FUZZ\", \"-w\", \"/usr/share/seclists/Discovery/Web-Content/common.txt\", \"-mc\", \"200,301,302,403\"]",
             mutability: ToolMutability::Network,
+            effect_class: EffectClass::Idempotent,
             default_timeout_secs: 240,
         },
         CliToolDef {
@@ -129,6 +132,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "gobuster directory/DNS/vhost brute-forcer. Modes: dir, dns, vhost, fuzz. Flags: -u URL, -w WORDLIST (see /usr/share/seclists/Discovery/Web-Content or /usr/share/dirb/wordlists), -t threads, -x php,html, -k (ignore TLS errors).",
             example: "[\"dir\", \"-u\", \"http://TARGET/\", \"-w\", \"/usr/share/seclists/Discovery/Web-Content/common.txt\", \"-t\", \"30\", \"-x\", \"php,html\", \"-k\"]",
             mutability: ToolMutability::Network,
+            effect_class: EffectClass::Idempotent,
             default_timeout_secs: 240,
         },
         CliToolDef {
@@ -137,6 +141,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "dirb web content scanner with wordlists under /usr/share/seclists/Discovery/Web-Content or /usr/share/dirb/wordlists. Usage: dirb URL [wordlist] [options]; -S silent, -N no-case, -r no-recursion, -X extensions.",
             example: "[\"http://TARGET/\", \"/usr/share/seclists/Discovery/Web-Content/common.txt\", \"-S\"]",
             mutability: ToolMutability::Network,
+            effect_class: EffectClass::Idempotent,
             default_timeout_secs: 240,
         },
         CliToolDef {
@@ -145,6 +150,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "whatweb web technology fingerprinting. Usage: whatweb [OPTIONS] URL; -a level (1-4), -v verbose, --no-errors.",
             example: "[\"-a\", \"3\", \"http://TARGET/\"]",
             mutability: ToolMutability::Network,
+            effect_class: EffectClass::Idempotent,
             default_timeout_secs: 120,
         },
         CliToolDef {
@@ -153,6 +159,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "hydra network login brute-forcer. Usage: hydra [options] TARGET service; -l USER -P WORDLIST (see /usr/share/seclists/Passwords/Common-Credentials); supports http-post-form (\"path:user=^USER^&pass=^PASS^:F=error\"), http-get-form, ssh, ftp, telnet. Only use on authorized targets.",
             example: "[\"-l\", \"admin\", \"-P\", \"/usr/share/seclists/Passwords/Common-Credentials/10k-most-common.txt\", \"TARGET\", \"http-post-form\", \"/login:user=^USER^&pass=^PASS^:F=invalid\"]",
             mutability: ToolMutability::Network,
+            effect_class: EffectClass::SideEffecting,
             default_timeout_secs: 240,
         },
         CliToolDef {
@@ -161,6 +168,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "smbclient SMB/CIFS client: list shares with -L TARGET -N; connect with //TARGET/share -U user%pass then use ls/get/recurse/prompt OFF commands.",
             example: "[\"-L\", \"TARGET\", \"-N\"]",
             mutability: ToolMutability::Network,
+            effect_class: EffectClass::Idempotent,
             default_timeout_secs: 120,
         },
         CliToolDef {
@@ -169,6 +177,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "GNU gdb debugger in batch mode (non-interactive). Pass commands with -ex, e.g. -ex run -ex bt. For interactive debugging prefer session_start.",
             example: "[\"-q\", \"-batch\", \"-ex\", \"run\", \"-ex\", \"bt\", \"./chall\"]",
             mutability: ToolMutability::ExecutesProcess,
+            effect_class: EffectClass::SideEffecting,
             default_timeout_secs: 120,
         },
     ];

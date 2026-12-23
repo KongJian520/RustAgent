@@ -18,9 +18,9 @@ use harness_protocol::{
     ChatMessage, ChatRequest, ConcurrencyClass, ContextAssembler, ContextSection,
     ContextSectionKind, EventLogStore, FinishReason, HarnessEvent, MessageOrigin, MessageRole,
     ModelDelta, ModelProvider, ModelResponse, ProtocolError, SessionInbox, StateStore, StepId,
-    TokenUsage, Tool, ToolCallId, ToolCallRequest, ToolExecContext, ToolInvocation, ToolMutability,
-    ToolOutput, ToolProgressSignal, ToolRegistry, ToolResultContext, ToolStatus, TurnInput,
-    TurnOutcome, TurnSummary, WorkspaceView, event_kind, now_unix_ms, record_audit,
+    TokenUsage, Tool, ToolCallId, ToolCallRequest, ToolCapability, ToolExecContext, ToolInvocation,
+    ToolMutability, ToolOutput, ToolProgressSignal, ToolRegistry, ToolResultContext, ToolStatus,
+    TurnInput, TurnOutcome, TurnSummary, WorkspaceView, event_kind, now_unix_ms, record_audit,
 };
 
 use events::{
@@ -82,6 +82,34 @@ impl ReactRunner {
     }
 }
 
+async fn apply_capability_snapshot(
+    agent: &AgentContext,
+    store: Option<&dyn StateStore>,
+) -> Result<(), ProtocolError> {
+    let Some(store) = store else {
+        return Ok(());
+    };
+    let current = agent.scope.resolve::<ToolCapability>();
+    if let Some(persisted) = ToolCapability::load_snapshot(store, agent.session_id).await? {
+        let effective = current.as_ref().map_or(persisted.clone(), |current| {
+            ToolCapability::from_filter(current.filter().intersect(persisted.filter()))
+        });
+        if let Some(registry) = agent.scope.resolve::<dyn ToolRegistry>() {
+            agent
+                .scope
+                .provide_local::<dyn ToolRegistry>(registry.filtered(effective.filter().clone()))
+                .map_err(ProtocolError::from)?;
+        }
+        agent
+            .scope
+            .provide_local::<ToolCapability>(Arc::new(effective))
+            .map_err(ProtocolError::from)?;
+        return Ok(());
+    }
+    let current = current.unwrap_or_else(|| Arc::new(ToolCapability::unrestricted()));
+    current.save_snapshot(store, agent.session_id).await
+}
+
 impl AgentRunner for ReactRunner {
     fn runner_kind(&self) -> &'static str {
         "react"
@@ -96,6 +124,7 @@ impl AgentRunner for ReactRunner {
             let model = agent.scope.require::<dyn ModelProvider>()?;
             let event_log = agent.scope.resolve::<dyn EventLogStore>();
             let state_store = agent.scope.resolve::<dyn StateStore>();
+            apply_capability_snapshot(agent, state_store.as_deref()).await?;
             let mut tracker = EventTracker::load(agent, event_log).await?;
             let mut history = tracker.take_initial_history();
 

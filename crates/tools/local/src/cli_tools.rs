@@ -7,9 +7,10 @@
 use std::sync::Arc;
 
 use harness_kernel::BoxFuture;
+use harness_protocol::sha256::domain_separated_sha256_hex;
 use harness_protocol::{
-    ConcurrencyClass, ProtocolError, Tool, ToolExecContext, ToolInvocation, ToolMutability,
-    ToolOutput, ToolSpec,
+    ConcurrencyClass, EffectClass, ProtocolError, Tool, ToolExecContext, ToolInvocation,
+    ToolMutability, ToolOutput, ToolSpec,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -30,6 +31,9 @@ pub struct CliToolDef {
     pub example: &'static str,
     /// Side-effect classification.
     pub mutability: ToolMutability,
+    /// Effect-journal classification. Read-like scanners are explicitly idempotent;
+    /// attacks or process execution that can mutate external/local state are side-effecting.
+    pub effect_class: EffectClass,
     /// Default timeout in seconds when the call does not provide one.
     pub default_timeout_secs: u64,
 }
@@ -82,6 +86,33 @@ impl Tool for CliTool {
             mutability: self.def.mutability,
             concurrency: ConcurrencyClass::Serial,
         }
+    }
+
+    fn effect_class(&self) -> EffectClass {
+        self.def.effect_class
+    }
+
+    fn idempotency_key(&self, inv: &ToolInvocation) -> Option<String> {
+        if self.def.effect_class != EffectClass::SideEffecting {
+            return None;
+        }
+        let session = inv.session_id.to_string();
+        let args = inv
+            .arguments
+            .get("args")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut parts: Vec<&[u8]> = vec![session.as_bytes(), self.def.name.as_bytes()];
+        for arg in &args {
+            parts.push(arg.as_bytes());
+        }
+        Some(domain_separated_sha256_hex("harness.cli_tool.v1", &parts))
     }
 
     fn execute(
