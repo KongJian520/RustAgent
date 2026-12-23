@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use harness_kernel::BoxFuture;
-use harness_protocol::sha256::domain_separated_sha256_hex;
 use harness_protocol::{
     ConcurrencyClass, EffectClass, ProtocolError, Tool, ToolExecContext, ToolInvocation,
     ToolMutability, ToolOutput, ToolSpec, ToolStatus, WorkspaceAccess,
@@ -228,11 +227,7 @@ impl Tool for FsWriteTool {
     }
 
     fn effect_class(&self) -> EffectClass {
-        EffectClass::SideEffecting
-    }
-
-    fn idempotency_key(&self, inv: &ToolInvocation) -> Option<String> {
-        Some(Self::business_key(inv))
+        EffectClass::Idempotent
     }
 
     fn execute(
@@ -296,35 +291,6 @@ impl Tool for FsWriteTool {
     }
 }
 
-impl FsWriteTool {
-    fn business_key(inv: &ToolInvocation) -> String {
-        let path = inv
-            .arguments
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let content = inv
-            .arguments
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let append = inv
-            .arguments
-            .get("append")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        domain_separated_sha256_hex(
-            "harness.fs_write.v1",
-            &[
-                inv.session_id.to_string().as_bytes(),
-                path.as_bytes(),
-                if append { b"append" } else { b"overwrite" },
-                content.as_bytes(),
-            ],
-        )
-    }
-}
-
 // ---------------------------------------------------------------------------
 // fs_edit
 // ---------------------------------------------------------------------------
@@ -368,40 +334,7 @@ impl Tool for FsEditTool {
     }
 
     fn effect_class(&self) -> EffectClass {
-        EffectClass::SideEffecting
-    }
-
-    fn idempotency_key(&self, inv: &ToolInvocation) -> Option<String> {
-        let path = inv
-            .arguments
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let old_string = inv
-            .arguments
-            .get("old_string")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let new_string = inv
-            .arguments
-            .get("new_string")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let replace_all = inv
-            .arguments
-            .get("replace_all")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        Some(domain_separated_sha256_hex(
-            "harness.fs_edit.v1",
-            &[
-                inv.session_id.to_string().as_bytes(),
-                path.as_bytes(),
-                old_string.as_bytes(),
-                new_string.as_bytes(),
-                if replace_all { b"all" } else { b"first" },
-            ],
-        ))
+        EffectClass::Idempotent
     }
 
     fn execute(

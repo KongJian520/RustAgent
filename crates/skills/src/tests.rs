@@ -61,6 +61,8 @@ fn test_exec_ctx(root: &Path) -> ToolExecContext {
         cancel: CancellationToken::new(),
         output_sink: None,
         interceptors: None,
+        tool_registry: None,
+        tool_executor: None,
     }
 }
 

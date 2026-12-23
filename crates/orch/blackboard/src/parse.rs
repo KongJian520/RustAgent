@@ -73,6 +73,8 @@ pub enum ReasonOutcome {
     },
     /// Retract disproven facts without opening new intents yet.
     Retract(Vec<RetractDraft>),
+    /// Clear active wait conditions on existing open intents once prerequisites are met.
+    ClearWaiting(Vec<String>),
     /// No new direction needed.
     Noop,
 }
@@ -145,9 +147,17 @@ fn find_json_object(text: &str) -> Option<Value> {
 }
 
 fn has_contract_key(value: &Value) -> bool {
-    ["fact", "abandon", "complete", "intents", "noop", "retract"]
-        .iter()
-        .any(|key| value.get(key).is_some())
+    [
+        "fact",
+        "abandon",
+        "complete",
+        "intents",
+        "noop",
+        "retract",
+        "clear_waiting",
+    ]
+    .iter()
+    .any(|key| value.get(key).is_some())
 }
 
 fn required_string(value: &Value, field: &str) -> Result<String, String> {
@@ -350,6 +360,10 @@ pub fn parse_reason(raw: &str) -> Result<ReasonOutcome, String> {
             retract,
             intents: drafts,
         });
+    }
+    let clear_waiting = optional_string_array(&value, "clear_waiting")?;
+    if !clear_waiting.is_empty() {
+        return Ok(ReasonOutcome::ClearWaiting(clear_waiting));
     }
     if !retract.is_empty() {
         return Ok(ReasonOutcome::Retract(retract));

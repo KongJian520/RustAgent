@@ -442,8 +442,10 @@ impl GoalTracker {
     /// but a fresh initial progress snapshot. Used to give concurrent challenges their own state.
     #[must_use]
     pub fn fork_fresh(&self) -> Self {
+        let mut goal = self.goal.clone();
+        goal.id = GoalId::new();
         Self::new(
-            self.goal.clone(),
+            goal,
             Arc::clone(&self.policy),
             self.verifier.clone(),
             Arc::clone(&self.clock),

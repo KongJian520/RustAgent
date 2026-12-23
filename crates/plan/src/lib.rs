@@ -11,7 +11,7 @@ pub use model::{
     CancelledPlanItem, FutureWorkGap, FutureWorkKind, FutureWorkNote, PlanConfig, PlanItem,
     PlanItemStatus, PlanState, WaitCondition,
 };
-pub use store::{InMemoryPlanStore, PlanStore, SqlitePlanStore};
+pub use store::{InMemoryPlanStore, PlanStore, SessionPlanStore, SqlitePlanStore};
 pub use tools::{PLAN_READ, PLAN_UPDATE, PlanReadTool, PlanUpdateTool};
 
 #[cfg(test)]

@@ -177,7 +177,7 @@ fn cli_defs() -> Vec<CliToolDef> {
             description: "GNU gdb debugger in batch mode (non-interactive). Pass commands with -ex, e.g. -ex run -ex bt. For interactive debugging prefer session_start.",
             example: "[\"-q\", \"-batch\", \"-ex\", \"run\", \"-ex\", \"bt\", \"./chall\"]",
             mutability: ToolMutability::ExecutesProcess,
-            effect_class: EffectClass::SideEffecting,
+            effect_class: EffectClass::Idempotent,
             default_timeout_secs: 120,
         },
     ];

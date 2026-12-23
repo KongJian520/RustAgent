@@ -60,6 +60,8 @@ pub fn test_exec_context(workspace_root: &Path, cancel: CancellationToken) -> To
         cancel,
         output_sink: None,
         interceptors: None,
+        tool_registry: None,
+        tool_executor: None,
     }
 }
 

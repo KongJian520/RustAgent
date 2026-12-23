@@ -1,5 +1,6 @@
 //! Typed control message inbox for safe turn-boundary injection.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,8 @@ struct InboxPersistence {
     store: Arc<dyn StateStore>,
     namespace: String,
     key: String,
+    latest_seq: Arc<AtomicU64>,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for InboxPersistence {
@@ -152,6 +155,8 @@ impl SessionInbox {
             store,
             namespace: namespace.into(),
             key: key.into(),
+            latest_seq: Arc::new(AtomicU64::new(0)),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
         });
     }
 
@@ -199,6 +204,8 @@ impl SessionInbox {
         let Some(persistence) = persistence else {
             return Ok(());
         };
+        let _write_guard = persistence.write_lock.lock().await;
+        let _ = persistence.latest_seq.fetch_add(1, Ordering::SeqCst);
         let json = serde_json::to_string(&self.snapshot(now_unix_ms())).map_err(|err| {
             ProtocolError::Storage {
                 message: format!("failed to serialize session inbox snapshot: {err}"),
@@ -222,10 +229,15 @@ impl SessionInbox {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        let seq = persistence.latest_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let Ok(json) = serde_json::to_string(&self.snapshot(now_unix_ms())) else {
             return;
         };
         handle.spawn(async move {
+            let _write_guard = persistence.write_lock.lock().await;
+            if persistence.latest_seq.load(Ordering::SeqCst) != seq {
+                return;
+            }
             let _ = persistence
                 .store
                 .save_runtime_state(&persistence.namespace, &persistence.key, &json)

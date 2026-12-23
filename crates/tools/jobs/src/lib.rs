@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -132,6 +133,8 @@ struct JobPersistence {
     store: Arc<dyn StateStore>,
     namespace: String,
     key: String,
+    latest_seq: Arc<AtomicU64>,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for JobPersistence {
@@ -157,6 +160,7 @@ fn persist_jobs_snapshot(
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
+    let seq = persistence.latest_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let records: Vec<JobRecord> = {
         let guard = jobs.lock().unwrap_or_else(PoisonError::into_inner);
         guard.values().map(|entry| entry.record.clone()).collect()
@@ -165,6 +169,10 @@ fn persist_jobs_snapshot(
         return;
     };
     handle.spawn(async move {
+        let _write_guard = persistence.write_lock.lock().await;
+        if persistence.latest_seq.load(Ordering::SeqCst) != seq {
+            return;
+        }
         let _ = persistence
             .store
             .save_runtime_state(&persistence.namespace, &persistence.key, &json)
@@ -317,6 +325,8 @@ impl JobManager {
             store,
             namespace: namespace.into(),
             key: key.into(),
+            latest_seq: Arc::new(AtomicU64::new(0)),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
         });
         self
     }
@@ -385,6 +395,8 @@ impl JobManager {
         let Some(persistence) = persistence else {
             return Ok(());
         };
+        let _write_guard = persistence.write_lock.lock().await;
+        let _ = persistence.latest_seq.fetch_add(1, Ordering::SeqCst);
         let records: Vec<JobRecord> = {
             let guard = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
             guard.values().map(|entry| entry.record.clone()).collect()

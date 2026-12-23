@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_kernel::BoxFuture;
-use harness_protocol::sha256::domain_separated_sha256_hex;
 use harness_protocol::{
     ConcurrencyClass, EffectClass, ProtocolError, Tool, ToolCallId, ToolExecContext,
     ToolInvocation, ToolMutability, ToolOutput, ToolSpec, ToolStatus,
@@ -314,49 +313,7 @@ impl Tool for ExecCommandTool {
     }
 
     fn effect_class(&self) -> EffectClass {
-        EffectClass::SideEffecting
-    }
-
-    fn idempotency_key(&self, inv: &ToolInvocation) -> Option<String> {
-        let session = inv.session_id.to_string();
-        let program = inv
-            .arguments
-            .get("program")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let args = inv
-            .arguments
-            .get("args")
-            .and_then(serde_json::Value::as_array)
-            .map(|args| {
-                args.iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let cwd = inv
-            .arguments
-            .get("cwd")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let stdin = inv
-            .arguments
-            .get("stdin")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let mut parts: Vec<&[u8]> = vec![
-            session.as_bytes(),
-            program.as_bytes(),
-            cwd.as_bytes(),
-            stdin.as_bytes(),
-        ];
-        for arg in &args {
-            parts.push(arg.as_bytes());
-        }
-        Some(domain_separated_sha256_hex(
-            "harness.exec_command.v1",
-            &parts,
-        ))
+        EffectClass::Idempotent
     }
 
     fn execute(

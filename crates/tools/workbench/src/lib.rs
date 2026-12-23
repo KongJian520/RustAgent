@@ -32,7 +32,7 @@ use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::bridge::{BridgeHandle, BridgeLimits, HARNESS_HOST_PY, start_bridge_with_hooks};
+use crate::bridge::{BridgeHandle, BridgeLimits, HARNESS_HOST_PY, start_bridge_with_context};
 
 /// Configuration governing [`WorkbenchRunTool`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,12 +352,12 @@ impl WorkbenchRunTool {
         if !self.config.enable_tool_bridge {
             return Ok(None);
         }
-        let Some(registry) = self.bridge_registry.as_ref() else {
+        let Some(registry) = ctx.tool_registry.as_ref().or(self.bridge_registry.as_ref()) else {
             return Ok(None);
         };
         let shim_path = self.store.root.join("harness_host.py");
         let _ = std::fs::write(&shim_path, HARNESS_HOST_PY);
-        let handle = start_bridge_with_hooks(
+        let handle = start_bridge_with_context(
             Arc::clone(registry),
             Arc::clone(&ctx.workspace),
             call.session_id,
@@ -368,6 +368,7 @@ impl WorkbenchRunTool {
                 max_subcall_output_bytes: self.config.max_subcall_output_bytes,
             },
             ctx.interceptors.clone(),
+            ctx.tool_executor.clone(),
         )
         .await?;
         Ok(Some(handle))
@@ -613,7 +614,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::bridge::start_bridge;
+    use crate::bridge::{start_bridge, start_bridge_with_hooks};
 
     struct DummyWorkspace(PathBuf);
     impl WorkspaceView for DummyWorkspace {
@@ -780,7 +781,7 @@ mod tests {
             })
         });
         let _ = hooks.register::<AfterToolHook>(Priority::NORMAL, Arc::new(after));
-        let handle = super::start_bridge_with_hooks(
+        let handle = start_bridge_with_hooks(
             reg,
             ws,
             SessionId::new(),
@@ -841,6 +842,8 @@ mod tests {
             cancel: CancellationToken::new(),
             output_sink: None,
             interceptors: None,
+            tool_registry: None,
+            tool_executor: None,
         };
         let out = tool.execute(inv, ctx).await.expect("ok");
         assert!(out.content.contains("not in allowlist"));

@@ -13,7 +13,7 @@ use harness_goal::{
 };
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Priority, Scope};
 use harness_plan::{
-    InMemoryPlanStore, PlanConfig, PlanContextInterceptor, PlanReadTool, PlanUpdateTool,
+    PlanConfig, PlanContextInterceptor, PlanReadTool, PlanUpdateTool, SessionPlanStore,
 };
 use harness_protocol::{
     BeforeAssembleHook, GoalId, SessionInbox, StateStore, SystemClock, Tool, ToolRegistry,
@@ -184,6 +184,9 @@ fn mount_effect_guard(
         let journal_path = resolve_path(workspace_root, path);
         let journal = SqliteEffectJournal::open(&journal_path)
             .map_err(|err| mount_error(plugin_id, format!("effect journal: {err}")))?;
+        if let Err(err) = journal.recover_dispatched_as_unknown(now_unix_ms()) {
+            tracing::warn!(error = %err, "failed to recover dispatched effects as unknown");
+        }
         EffectGuard::with_defaults(Arc::new(journal) as Arc<dyn EffectJournal>)
     } else {
         EffectGuard::with_defaults(Arc::new(InMemoryEffectJournal::new()) as Arc<dyn EffectJournal>)
@@ -198,7 +201,7 @@ fn mount_plan_tools(
     scope: &Scope,
     registry: &Arc<dyn ToolRegistry>,
 ) -> Result<(), KernelError> {
-    let store = Arc::new(InMemoryPlanStore::new(PlanConfig::default()));
+    let store = Arc::new(SessionPlanStore::new(PlanConfig::default()));
     register_tool(
         plugin_id,
         registry,

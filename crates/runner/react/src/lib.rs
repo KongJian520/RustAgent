@@ -94,6 +94,9 @@ async fn apply_capability_snapshot(
         let effective = current.as_ref().map_or(persisted.clone(), |current| {
             ToolCapability::from_filter(current.filter().intersect(persisted.filter()))
         });
+        if effective != persisted {
+            effective.save_snapshot(store, agent.session_id).await?;
+        }
         if let Some(registry) = agent.scope.resolve::<dyn ToolRegistry>() {
             agent
                 .scope
@@ -940,6 +943,7 @@ async fn execute_single_tool(
         agent: agent.clone(),
         call_id: inv.call_id.clone(),
     });
+    let effect_guard = agent.scope.resolve::<EffectGuard>();
     let exec_ctx = ToolExecContext {
         session_id: agent.session_id,
         agent_id: agent.agent_id,
@@ -947,8 +951,12 @@ async fn execute_single_tool(
         cancel: agent.scope.cancel_token(),
         output_sink: Some(sink),
         interceptors: Some(agent.scope.interceptors()),
+        tool_registry: agent.scope.resolve::<dyn ToolRegistry>(),
+        tool_executor: effect_guard
+            .as_ref()
+            .map(|guard| Arc::clone(guard) as Arc<dyn harness_protocol::GuardedToolExecutor>),
     };
-    let res = if let Some(guard) = agent.scope.resolve::<EffectGuard>() {
+    let res = if let Some(guard) = effect_guard {
         guard.execute_guarded(tool.as_ref(), inv, exec_ctx).await
     } else {
         tool.execute(inv, exec_ctx).await
@@ -965,6 +973,10 @@ async fn execute_single_tool(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "parallel tool batch keeps reservation, execution and failure ordering together"
+)]
 async fn execute_parallel_tool_calls(
     agent: &AgentContext,
     calls: &[ToolCallRequest],
@@ -1032,6 +1044,10 @@ async fn execute_parallel_tool_calls(
             });
             let cancel = agent.scope.cancel_token();
             let interceptors = Some(agent.scope.interceptors());
+            let tool_registry = agent.scope.resolve::<dyn ToolRegistry>();
+            let tool_executor = guard
+                .as_ref()
+                .map(|g| Arc::clone(g) as Arc<dyn harness_protocol::GuardedToolExecutor>);
             let session_id = agent.session_id;
             let agent_id = agent.agent_id;
             Box::pin(async move {
@@ -1045,6 +1061,8 @@ async fn execute_parallel_tool_calls(
                     cancel,
                     output_sink: Some(sink),
                     interceptors,
+                    tool_registry,
+                    tool_executor,
                 };
                 let res = if let Some(g) = guard {
                     g.execute_guarded(tool.as_ref(), invocation, ctx).await

@@ -1,6 +1,7 @@
 //! Optional model-backed `OnCompactionHook` summarizer plugin.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use harness_kernel::{
@@ -24,6 +25,10 @@ const fn default_max_output_tokens() -> u32 {
     1_200
 }
 
+const fn default_timeout_ms() -> u64 {
+    30_000
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ModelCompactorConfig {
@@ -31,6 +36,8 @@ struct ModelCompactorConfig {
     max_input_chars: usize,
     #[serde(default = "default_max_output_tokens")]
     max_output_tokens: u32,
+    #[serde(default = "default_timeout_ms")]
+    timeout_ms: u64,
 }
 
 impl Default for ModelCompactorConfig {
@@ -38,6 +45,7 @@ impl Default for ModelCompactorConfig {
         Self {
             max_input_chars: default_max_input_chars(),
             max_output_tokens: default_max_output_tokens(),
+            timeout_ms: default_timeout_ms(),
         }
     }
 }
@@ -130,27 +138,39 @@ impl Interceptor<OnCompactionHook> for ModelCompactorInterceptor {
                 max_tokens: Some(self.config.max_output_tokens),
                 temperature: Some(0.1),
             };
-            let mut stream = match self.provider.stream_chat(prompt, self.cancel.clone()).await {
-                Ok(stream) => stream,
-                Err(ProtocolError::Cancelled) => return Err(ProtocolError::Cancelled),
-                Err(err) => {
-                    tracing::warn!(error = %err, "model compaction failed to start; using fallback");
+            let timeout = Duration::from_millis(self.config.timeout_ms.max(1_000));
+            let call_cancel = self.cancel.child_token();
+            let provider = Arc::clone(&self.provider);
+            let run_cancel = call_cancel.clone();
+            let timed = tokio::time::timeout(timeout, async move {
+                let mut stream = provider.stream_chat(prompt, run_cancel).await?;
+                let mut summary = String::new();
+                while let Some(item) = stream.next().await {
+                    match item? {
+                        ModelDelta::ContentText { text } => summary.push_str(&text),
+                        ModelDelta::Finish { .. } => break,
+                        _ => {}
+                    }
+                }
+                Ok::<String, ProtocolError>(summary)
+            })
+            .await;
+            let summary = match timed {
+                Ok(Ok(summary)) => summary,
+                Ok(Err(ProtocolError::Cancelled)) => return Err(ProtocolError::Cancelled),
+                Ok(Err(err)) => {
+                    tracing::warn!(error = %err, "model compaction failed; using fallback");
+                    return Ok(InterceptOutcome::Continue(request));
+                }
+                Err(_) => {
+                    call_cancel.cancel();
+                    tracing::warn!(
+                        timeout_ms = self.config.timeout_ms,
+                        "model compaction timed out; using fallback"
+                    );
                     return Ok(InterceptOutcome::Continue(request));
                 }
             };
-            let mut summary = String::new();
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(ModelDelta::ContentText { text }) => summary.push_str(&text),
-                    Ok(ModelDelta::Finish { .. }) => break,
-                    Ok(_) => {}
-                    Err(ProtocolError::Cancelled) => return Err(ProtocolError::Cancelled),
-                    Err(err) => {
-                        tracing::warn!(error = %err, "model compaction stream failed; using fallback");
-                        return Ok(InterceptOutcome::Continue(request));
-                    }
-                }
-            }
             let summary = summary.trim();
             if summary.is_empty() {
                 tracing::warn!("model compaction returned an empty summary; using fallback");

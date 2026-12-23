@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use harness_kernel::{InterceptOutcome, InterceptorRegistry};
 use harness_protocol::{
-    AfterToolHook, AgentId, BeforeToolHook, ProtocolError, SessionId, Tool, ToolCallId,
-    ToolExecContext, ToolInvocation, ToolOutput, ToolRegistry, ToolResultContext, WorkspaceView,
+    AfterToolHook, AgentId, BeforeToolHook, GuardedToolExecutor, ProtocolError, SessionId, Tool,
+    ToolCallId, ToolExecContext, ToolInvocation, ToolOutput, ToolRegistry, ToolResultContext,
+    WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -88,6 +89,7 @@ struct BridgeContext {
     limits: BridgeLimits,
     cancel: CancellationToken,
     interceptors: Option<InterceptorRegistry>,
+    tool_executor: Option<Arc<dyn GuardedToolExecutor>>,
 }
 
 /// Active loopback bridge handle; call [`Self::shutdown`] once the script finishes.
@@ -159,6 +161,39 @@ pub async fn start_bridge_with_hooks(
     limits: BridgeLimits,
     interceptors: Option<InterceptorRegistry>,
 ) -> Result<BridgeHandle, ProtocolError> {
+    start_bridge_with_context(
+        registry,
+        workspace,
+        session_id,
+        agent_id,
+        cancel,
+        limits,
+        interceptors,
+        None,
+    )
+    .await
+}
+
+/// Starts a bridge that routes every tool subcall through the caller's hook registry
+/// and optional guarded tool executor (such as an effect journal guard).
+///
+/// # Errors
+///
+/// Returns [`ProtocolError::Tool`] if binding the loopback TCP listener fails.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bridge setup forwards caller-scoped runtime context explicitly"
+)]
+pub async fn start_bridge_with_context(
+    registry: Arc<dyn ToolRegistry>,
+    workspace: Arc<dyn WorkspaceView>,
+    session_id: SessionId,
+    agent_id: AgentId,
+    cancel: CancellationToken,
+    limits: BridgeLimits,
+    interceptors: Option<InterceptorRegistry>,
+    tool_executor: Option<Arc<dyn GuardedToolExecutor>>,
+) -> Result<BridgeHandle, ProtocolError> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|err| ProtocolError::Tool {
@@ -193,6 +228,7 @@ pub async fn start_bridge_with_hooks(
                         limits,
                         cancel: loop_shutdown.child_token(),
                         interceptors: interceptors.clone(),
+                        tool_executor: tool_executor.clone(),
                     };
                     tokio::spawn(async move {
                         handle_conn(stream, bctx).await;
@@ -297,9 +333,19 @@ async fn dispatch_request(raw_line: &str, bctx: &BridgeContext) -> BridgeRespons
         cancel: bctx.cancel.clone(),
         output_sink: None,
         interceptors: bctx.interceptors.clone(),
+        tool_registry: Some(Arc::clone(&bctx.registry)),
+        tool_executor: bctx.tool_executor.clone(),
     };
 
-    match run_subcall(tool.as_ref(), inv, ctx, bctx.interceptors.as_ref()).await {
+    match run_subcall(
+        tool.as_ref(),
+        inv,
+        ctx,
+        bctx.interceptors.as_ref(),
+        bctx.tool_executor.as_deref(),
+    )
+    .await
+    {
         Ok(out) => {
             let mut end = out.content.len().min(bctx.limits.max_subcall_output_bytes);
             while end > 0 && !out.content.is_char_boundary(end) {
@@ -326,14 +372,22 @@ async fn run_subcall(
     invocation: ToolInvocation,
     ctx: ToolExecContext,
     hooks: Option<&InterceptorRegistry>,
+    tool_executor: Option<&dyn GuardedToolExecutor>,
 ) -> Result<ToolOutput, ProtocolError> {
+    let exec = |inv: ToolInvocation, c: ToolExecContext| async move {
+        if let Some(executor) = tool_executor {
+            executor.execute_guarded(tool, inv, c).await
+        } else {
+            tool.execute(inv, c).await
+        }
+    };
     let Some(hooks) = hooks else {
-        return tool.execute(invocation, ctx).await;
+        return exec(invocation, ctx).await;
     };
     let audit_invocation = invocation.clone();
     let raw = match hooks.run::<BeforeToolHook>(invocation).await? {
         InterceptOutcome::ShortCircuit(output) => output,
-        InterceptOutcome::Continue(invocation) => tool.execute(invocation, ctx).await?,
+        InterceptOutcome::Continue(invocation) => exec(invocation, ctx).await?,
     };
     match hooks
         .run::<AfterToolHook>(ToolResultContext {

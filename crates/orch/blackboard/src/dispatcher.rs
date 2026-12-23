@@ -506,6 +506,10 @@ fn is_task_timeout(err: &ProtocolError) -> bool {
     err.to_string().contains("timed out after")
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "reason execution includes timeout retry, parse repair and plan metadata validation"
+)]
 async fn execute_reason<E: TaskExecutor + ?Sized>(
     executor: &E,
     config: &DispatcherConfig,
@@ -595,6 +599,19 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
                         record.error = Some(format!("rejected retracts: {}", rejected.join("; ")));
                     }
                     re_reason = retired > 0 && board.next_open_intent().is_none();
+                    record.ok = true;
+                }
+                Ok(ReasonOutcome::ClearWaiting(intent_ids)) => {
+                    let mut rejected = Vec::new();
+                    for intent_id in intent_ids {
+                        if let Err(err) = board.clear_intent_waiting(&intent_id) {
+                            rejected.push(err);
+                        }
+                    }
+                    if !rejected.is_empty() {
+                        record.error =
+                            Some(format!("rejected wait clears: {}", rejected.join("; ")));
+                    }
                     record.ok = true;
                 }
                 Ok(ReasonOutcome::Noop) => record.ok = true,

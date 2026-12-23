@@ -99,10 +99,11 @@ pub use model::{
 pub use policy::PolicyVerdict;
 pub use storage::{EventLogStore, SessionMeta, StateStore};
 pub use tool::{
-    ConcurrencyClass, EffectClass, OutputSink, OutputStream, Tool, ToolCapability, ToolExecContext,
-    ToolFilter, ToolInvocation, ToolMutability, ToolOutput, ToolProgressKind, ToolProgressSignal,
-    ToolRegistry, ToolSpec, ToolStatus, WorkspaceAccess, WorkspaceView,
-    default_side_effect_idempotency_key, normalize_lexically, resolve_lexical_in_root,
+    ConcurrencyClass, EffectClass, GuardedToolExecutor, OutputSink, OutputStream, Tool,
+    ToolCapability, ToolExecContext, ToolFilter, ToolInvocation, ToolMutability, ToolOutput,
+    ToolProgressKind, ToolProgressSignal, ToolRegistry, ToolSpec, ToolStatus, WorkspaceAccess,
+    WorkspaceView, default_side_effect_idempotency_key, normalize_lexically,
+    resolve_lexical_in_root,
 };
 
 const _: () = {

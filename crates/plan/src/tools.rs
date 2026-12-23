@@ -58,10 +58,10 @@ impl<S: PlanStore> Tool for PlanReadTool<S> {
     fn execute(
         &self,
         _call: ToolInvocation,
-        _ctx: ToolExecContext,
+        ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
-            let state = self.store.load()?;
+            let state = self.store.load_for_session(ctx.session_id)?;
             Ok(ToolOutput::ok(
                 state.render_compact_summary(self.clock.now_unix_ms()),
             ))
@@ -151,6 +151,10 @@ impl<S: PlanStore> Tool for PlanUpdateTool<S> {
         EffectClass::Idempotent
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive plan action dispatch; each arm is one plan operation"
+    )]
     fn execute(
         &self,
         call: ToolInvocation,
@@ -192,7 +196,10 @@ impl<S: PlanStore> Tool for PlanUpdateTool<S> {
                     };
                     let id = item.id;
                     let key_copy = item.key.clone();
-                    match self.store.mutate(|state| state.add_item(item)) {
+                    match self
+                        .store
+                        .mutate_for_session(ctx.session_id, |state| state.add_item(item))
+                    {
                         Ok(()) => {
                             record_audit(
                                 event_kind::PLAN_CHANGED,
@@ -218,10 +225,9 @@ impl<S: PlanStore> Tool for PlanUpdateTool<S> {
                     }
                 }
                 PlanUpdateArgs::Complete { id } => {
-                    match self
-                        .store
-                        .mutate(|state| state.complete_item(id, ctx.agent_id))
-                    {
+                    match self.store.mutate_for_session(ctx.session_id, |state| {
+                        state.complete_item(id, ctx.agent_id)
+                    }) {
                         Ok(item) => {
                             record_audit(
                                 event_kind::PLAN_CHANGED,

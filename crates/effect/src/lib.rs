@@ -12,10 +12,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use harness_kernel::BoxFuture;
 use harness_protocol::sha256::{canonical_json_string, sha256_hex};
 use harness_protocol::{
-    AgentId, Clock, EffectClass, EffectId, ProtocolError, SessionId, SystemClock, Tool,
-    ToolInvocation, ToolOutput, ToolStatus, event_kind, record_audit,
+    AgentId, Clock, EffectClass, EffectId, GuardedToolExecutor, ProtocolError, SessionId,
+    SystemClock, Tool, ToolExecContext, ToolInvocation, ToolOutput, ToolStatus, event_kind,
+    record_audit,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -710,6 +712,17 @@ impl std::fmt::Debug for EffectGuard {
     }
 }
 
+impl GuardedToolExecutor for EffectGuard {
+    fn execute_guarded<'a>(
+        &'a self,
+        tool: &'a dyn Tool,
+        invocation: ToolInvocation,
+        ctx: ToolExecContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, ProtocolError>> {
+        Box::pin(async move { Self::execute_guarded(self, tool, invocation, ctx).await })
+    }
+}
+
 impl EffectGuard {
     /// Creates a new [`EffectGuard`] backed by `journal` and `clock`.
     #[must_use]
@@ -927,10 +940,8 @@ fn bound_and_redact(text: &str, max_bytes: usize) -> String {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use harness_kernel::BoxFuture;
     use harness_protocol::{
-        ConcurrencyClass, ToolCallId, ToolExecContext, ToolMutability, ToolSpec, WorkspaceAccess,
-        WorkspaceView,
+        ConcurrencyClass, ToolCallId, ToolMutability, ToolSpec, WorkspaceAccess, WorkspaceView,
     };
     use tokio_util::sync::CancellationToken;
 
@@ -997,6 +1008,8 @@ mod tests {
             cancel: CancellationToken::new(),
             output_sink: None,
             interceptors: None,
+            tool_registry: None,
+            tool_executor: None,
         }
     }
 

@@ -284,6 +284,18 @@ pub fn resolve_lexical_in_root(root: &Path, candidate: &Path) -> Result<PathBuf,
     }
 }
 
+/// Optional execution wrapper (such as an effect journal guard) applied to tool calls,
+/// including nested subcalls dispatched through the workbench bridge.
+pub trait GuardedToolExecutor: Send + Sync + 'static {
+    /// Executes `tool` with `invocation` and `ctx`, enforcing any configured runtime guards.
+    fn execute_guarded<'a>(
+        &'a self,
+        tool: &'a dyn Tool,
+        invocation: ToolInvocation,
+        ctx: ToolExecContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, ProtocolError>>;
+}
+
 /// Execution context supplied to [`Tool::execute`].
 #[derive(Clone)]
 pub struct ToolExecContext {
@@ -302,6 +314,14 @@ pub struct ToolExecContext {
     /// Nested tool dispatchers (such as the workbench bridge) use this to run the same
     /// before/after hook pipeline as a direct runner tool call.
     pub interceptors: Option<InterceptorRegistry>,
+    /// Optional scoped tool registry of the calling agent scope.
+    ///
+    /// Nested tool dispatchers MUST prefer this over any mount-time root registry so
+    /// per-scope [`ToolCapability`] ceilings cannot be bypassed.
+    pub tool_registry: Option<Arc<dyn ToolRegistry>>,
+    /// Optional guarded tool executor (e.g. side-effect journal guard) propagated to
+    /// nested tool dispatchers.
+    pub tool_executor: Option<Arc<dyn GuardedToolExecutor>>,
 }
 
 impl std::fmt::Debug for ToolExecContext {

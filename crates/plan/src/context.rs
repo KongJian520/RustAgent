@@ -39,7 +39,7 @@ impl Interceptor<BeforeAssembleHook> for PlanContextInterceptor {
             {
                 return Ok(InterceptOutcome::Continue(request));
             }
-            let Ok(state) = self.store.load() else {
+            let Ok(state) = self.store.load_for_session(request.session_id) else {
                 return Ok(InterceptOutcome::Continue(request));
             };
             if state.items.is_empty() && state.cancelled.is_empty() {

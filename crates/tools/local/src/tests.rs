@@ -83,6 +83,8 @@ fn context(ws: Arc<LocalWorkspace>) -> ToolExecContext {
         cancel: CancellationToken::new(),
         output_sink: None,
         interceptors: None,
+        tool_registry: None,
+        tool_executor: None,
     }
 }
 
