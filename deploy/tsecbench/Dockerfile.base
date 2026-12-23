@@ -19,15 +19,15 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     procps psmisc iproute2 dnsutils iputils-ping openssl sqlite3 \
     nmap sqlmap ffuf feroxbuster gobuster hydra smbclient \
     binwalk p7zip-full gdb strace binutils tcpdump patchelf \
-    qemu-user checksec netcat-openbsd \
-    ghidra \
+    checksec netcat-openbsd \
+    default-jdk-headless openssh-client sshpass socat ncat telnet \
+    xxd bsdextrautils net-tools iptables \
     nodejs npm \
     python3 python3-pip python3-requests python3-pwntools python3-pycryptodome \
+    python3-pymysql python3-redis python3-scapy python3-ldap3 python3-impacket \
+    redis-tools tesseract-ocr \
     && (apt-get install -y --no-install-recommends ltrace || true) \
-    && npm install -g pnpm \
-    && if [ -x /usr/share/ghidra/support/analyzeHeadless ]; then \
-    ln -sf /usr/share/ghidra/support/analyzeHeadless /usr/local/bin/analyzeHeadless; \
-    fi
+    && npm install -g pnpm
 
 # 精选 SecLists 子集（标准 /usr/share/seclists 路径，且只读）
 RUN mkdir -p /usr/share/seclists && \
@@ -51,7 +51,6 @@ RUN mkdir -p /usr/share/seclists && \
     rm -rf .git && chmod -R a-w /usr/share/seclists
 
 ENV SECLISTS_DIR="/usr/share/seclists" \
-    GHIDRA_HOME="/usr/share/ghidra" \
     HOME=/root
 
 WORKDIR /workspace

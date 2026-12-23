@@ -28,8 +28,9 @@ max_steps_per_turn = 45
 token_budget = 200000
 system_prompt = """Preinstalled offline tooling (reuse, do not download again):
 - SecLists curated wordlists: /usr/share/seclists (Discovery/Web-Content and Passwords/Common-Credentials)
-- Ghidra headless: analyzeHeadless on PATH (/usr/share/ghidra/support/analyzeHeadless)
 - feroxbuster, ffuf, binwalk, 7z, gdb, pwntools, checksec, objdump/readelf are installed on PATH
+- java/javac/javap/jdb, ssh/scp/sftp/ssh-keygen/sshpass, socat/ncat/nc/telnet, xxd/hexdump, route/netstat/ss/iptables are installed
+- database/remote clients: redis-cli; Python modules include requests, paramiko, pymysql, redis, scapy, ldap3, impacket
 - Node.js + pnpm are installed on PATH (nodejs package also includes npm)
 - For interactive debugging (gdb), reverse listeners (nc), or SSH/pivot tunnels, use session_start / session_send / session_read / session_close
 """

@@ -28,18 +28,16 @@ COPY Cargo.toml Cargo.lock flake.nix flake.lock ./
 COPY crates ./crates
 
 # Build in separate layers: if the Rust build needs another iteration, the large
-# prebuilt tool closure (Ghidra/JDK/python/etc.) stays in the Docker cache.
+# prebuilt tool closure stays in the Docker cache.
 RUN nix --extra-experimental-features 'nix-command flakes' build .#tools -o /tools
 RUN nix --extra-experimental-features 'nix-command flakes' build .#ai-harness -o /ai
 RUN nix --extra-experimental-features 'nix-command flakes' build .#runtime -o /result \
-    && ln -sf /result/bin/ai-harness /usr/local/bin/ai-harness \
-    && ln -sf /result/bin/ghidra-analyzeHeadless /usr/local/bin/analyzeHeadless
+    && ln -sf /result/bin/ai-harness /usr/local/bin/ai-harness
 
 ENV PATH="/result/bin:/usr/local/bin:${PATH}" \
     SSL_CERT_FILE="/result/etc/ssl/certs/ca-bundle.crt" \
     GIT_SSL_CAINFO="/result/etc/ssl/certs/ca-bundle.crt" \
-    SECLISTS_DIR="/usr/share/seclists" \
-    GHIDRA_HOME="/result"
+    SECLISTS_DIR="/usr/share/seclists"
 
 # Curated SecLists subset (read-only in the nix-image sense: store paths are immutable;
 # the copied wordlists are made a-w below). nixos/nix is a minimal image with no /usr/share.
