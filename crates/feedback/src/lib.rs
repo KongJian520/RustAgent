@@ -351,24 +351,21 @@ impl Plugin for FeedbackPlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let id = Self::plugin_id();
-            let cfg: FeedbackConfig =
+            let mut cfg: FeedbackConfig =
                 toml::Value::Table(config.clone())
                     .try_into()
                     .map_err(|source| KernelError::InvalidPluginConfig {
                         plugin_id: id,
                         source,
                     })?;
-            if !cfg.enabled {
-                return Ok(());
-            }
+            // The profile entry's own `enabled` flag controls whether this plugin mounts;
+            // the inner flag is kept for direct interceptor use and cannot be set through
+            // the flattened plugin settings table.
+            cfg.enabled = true;
             let interceptor = Arc::new(FeedbackInterceptor::new(cfg));
-            let reg_id = scope
-                .interceptors()
-                .register::<AfterToolHook>(Priority::NORMAL, interceptor);
-            let interceptors = scope.interceptors().clone();
-            let _ = scope.on_dispose(move || {
-                let _ = interceptors.unregister::<AfterToolHook>(reg_id);
-            });
+            scope
+                .intercept_global::<AfterToolHook>(Priority::NORMAL, interceptor)
+                .map_err(|err| KernelError::mount_failed(Self::plugin_id(), err))?;
             Ok(())
         })
     }

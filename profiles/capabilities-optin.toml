@@ -1,0 +1,35 @@
+# Opt-in layer for the generic runtime capabilities. It is not part of the default
+# tsecbench profile. Layer it explicitly after base.toml + local-coding.toml, e.g.
+# `--profile profiles/base.toml --profile profiles/local-coding.toml --profile profiles/capabilities-optin.toml`.
+#
+# Every feature below is optional; remove or set blocks to `false` to narrow the mount.
+# `app.capabilities` requires tools.local because its optional tools register there.
+
+[plugins."app.capabilities"]
+enabled = true
+inbox = true
+effects = true
+# Relative paths resolve against the active tools.local workspace root.
+effect_journal_path = ".harness/effect-journal.sqlite"
+plan = true
+jobs = true
+workbench = true
+workbench_scripts_dir = ".harness/workbench"
+# The workbench is NOT an OS sandbox. Enable the tool bridge only for trusted local use.
+workbench_bridge = false
+
+[plugins."app.capabilities".goal]
+statement = "Complete the user's request and record verifiable evidence."
+continuation = false
+max_no_tool_continuations = 2
+stall_threshold = 3
+
+[[plugins."app.capabilities".goal.criteria]]
+id = "task_completed"
+description = "The requested outcome is delivered and checked against available evidence."
+verification = "required"
+
+# The feedback plugin is registered in the app catalog, but profile mounting is explicit.
+# Add rules here when enabling it; see crates/feedback/src/lib.rs for the rule schema.
+[plugins."feedback.default"]
+enabled = true

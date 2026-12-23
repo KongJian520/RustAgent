@@ -13,8 +13,12 @@ workspace = true
 anyhow = { workspace = true }
 clap = { workspace = true }
 harness-context = { workspace = true }
+harness-effect = { workspace = true }
+harness-feedback = { workspace = true }
+harness-goal = { workspace = true }
 harness-bench-tsecbench = { workspace = true }
 harness-kernel = { workspace = true }
+harness-plan = { workspace = true }
 harness-provider = { workspace = true }
 harness-orch-blackboard = { workspace = true }
 harness-policy = { workspace = true }
@@ -24,7 +28,10 @@ harness-skills = { workspace = true }
 harness-storage-jsonl = { workspace = true }
 harness-storage-sqlite = { workspace = true }
 harness-tools-local = { workspace = true }
+harness-tools-jobs = { workspace = true }
+harness-tools-workbench = { workspace = true }
 harness-tools-security-cli = { workspace = true }
+serde = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 toml = { workspace = true }
@@ -33,6 +40,7 @@ tracing-subscriber = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+harness-testing = { workspace = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 tokio-stream = { workspace = true }

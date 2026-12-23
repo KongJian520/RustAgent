@@ -1,13 +1,14 @@
 # Iteration 023 — 通用 Harness 查缺补漏编码规划（jcode 借鉴）
 
-状态：iteration-023-all-steps.patch 已应用，workspace 检查通过（未提交）  
+状态：核心 crates 已在 `7c19d47` 提交；`crates/app` 可选接入已完成  
 日期：2026-12-23  
 基线：RustAgent `10b37ef`；jcode `00715d2`
 
 应用记录（2026-12-23）：在 `10b37ef` 上应用补丁；仅 `crates/orch/blackboard/src/board.rs`
 末尾的 legacy-intent 测试 hunk 因上下文排版不一致被拒绝，已按补丁内容手工补齐；同时修复补丁的
 编译/格式/clippy 问题（详见当次交付说明）。`cargo fmt --all -- --check`、workspace strict clippy、
-`cargo test --workspace --no-fail-fast` 均通过；未提交 Git。
+`cargo test --workspace --no-fail-fast` 均通过。核心底座提交为 `7c19d47`；app 接入见
+[023-app-capability-wiring.md](023-app-capability-wiring.md)。
 
 ## 0. 范围
 

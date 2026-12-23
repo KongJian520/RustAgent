@@ -32,3 +32,10 @@ retry_base_ms = 500
 enabled = true
 slot = "default"
 max_steps_per_turn = 32
+
+# Optional capability mounts stay disabled in the default profile.
+[plugins."feedback.default"]
+enabled = false
+
+[plugins."app.capabilities"]
+enabled = false

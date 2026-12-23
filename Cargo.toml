@@ -38,14 +38,19 @@ harness-storage-sqlite = { path = "crates/storage/sqlite" }
 harness-provider = { path = "crates/provider" }
 harness-context = { path = "crates/context" }
 harness-goal = { path = "crates/goal" }
+harness-plan = { path = "crates/plan" }
 harness-effect = { path = "crates/effect" }
+harness-feedback = { path = "crates/feedback" }
 harness-skills = { path = "crates/skills" }
 harness-tools-local = { path = "crates/tools/local" }
+harness-tools-jobs = { path = "crates/tools/jobs" }
+harness-tools-workbench = { path = "crates/tools/workbench" }
 harness-tools-security-cli = { path = "crates/tools/security-cli" }
 harness-policy = { path = "crates/policy" }
 harness-orch-blackboard = { path = "crates/orch/blackboard" }
 harness-bench-tsecbench = { path = "crates/bench/tsecbench" }
 harness-runner-react = { path = "crates/runner/react" }
+harness-testing = { path = "crates/testing" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_context::ContextPlugin;
+use harness_feedback::FeedbackPlugin;
 use harness_kernel::{Kernel, KernelError, PluginCatalog, ProfileDocument, ReloadMode};
 use harness_orch_blackboard::BlackboardPlugin;
 use harness_policy::PolicyPlugin;
@@ -15,6 +16,10 @@ use harness_storage_jsonl::{JsonlAuditSink, JsonlStoragePlugin};
 use harness_storage_sqlite::SqliteStoragePlugin;
 use harness_tools_local::LocalToolsPlugin;
 use harness_tools_security_cli::SecurityCliToolsPlugin;
+
+mod capabilities;
+
+pub use capabilities::{CAPABILITIES_PLUGIN_ID, RuntimeCapabilitiesPlugin};
 
 /// Installs the always-on built-in audit trail (not a plugin; cannot be disabled by a profile).
 ///
@@ -61,6 +66,10 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
     catalog.register_fn(ReactRunnerPlugin::plugin_id(), || {
         Box::new(ReactRunnerPlugin)
     })?;
+    catalog.register_fn(FeedbackPlugin::plugin_id(), || Box::new(FeedbackPlugin))?;
+    catalog.register_fn(RuntimeCapabilitiesPlugin::plugin_id(), || {
+        Box::new(RuntimeCapabilitiesPlugin)
+    })?;
     Ok(catalog)
 }
 
@@ -71,7 +80,21 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
 ///
 /// Propagates catalog or reconciliation errors.
 pub async fn boot_kernel(profile: ProfileDocument) -> Result<Arc<Kernel>, KernelError> {
-    let kernel = Arc::new(Kernel::new(default_catalog()?));
+    boot_kernel_with_catalog(default_catalog()?, profile).await
+}
+
+/// Boots a [`Kernel`] from an explicit plugin catalog and reconciles it to `profile`.
+///
+/// This is the entry point for tests and embedders that extend [`default_catalog`].
+///
+/// # Errors
+///
+/// Propagates catalog or reconciliation errors.
+pub async fn boot_kernel_with_catalog(
+    catalog: PluginCatalog,
+    profile: ProfileDocument,
+) -> Result<Arc<Kernel>, KernelError> {
+    let kernel = Arc::new(Kernel::new(catalog));
     kernel
         .root_scope()
         .provide_local::<Kernel>(Arc::clone(&kernel))?;
