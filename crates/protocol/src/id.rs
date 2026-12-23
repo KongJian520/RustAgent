@@ -112,6 +112,42 @@ define_uuid_id!(
     "task"
 );
 
+define_uuid_id!(
+    /// Unique identifier for a tracked goal specification.
+    GoalId,
+    "goal"
+);
+
+define_uuid_id!(
+    /// Unique identifier for a plan item across lanes and dependencies.
+    PlanItemId,
+    "plan"
+);
+
+define_uuid_id!(
+    /// Unique identifier for an explicit background job.
+    JobId,
+    "job"
+);
+
+define_uuid_id!(
+    /// Unique identifier for a typed control message in a session inbox.
+    ControlMessageId,
+    "ctrl"
+);
+
+define_uuid_id!(
+    /// Unique identifier for a tracked side-effect journal entry.
+    EffectId,
+    "eff"
+);
+
+define_uuid_id!(
+    /// Unique identifier for an external wait signal referenced by a plan item.
+    WaitSignalId,
+    "sig"
+);
+
 /// Provider-assigned or harness-assigned identifier for a single tool invocation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

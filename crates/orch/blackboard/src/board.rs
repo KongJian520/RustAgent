@@ -95,6 +95,18 @@ pub struct Intent {
     /// Free-form note (e.g. abandonment reason).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conclusion_note: Option<String>,
+    /// Optional execution lane (WP2 plan metadata; defaults to `None` for legacy boards).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
+    /// Optional upstream intent/plan dependencies that must finish before claiming.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    /// Optional active wait condition description (not a blocked status).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
+    /// Optional linked generic `PlanItemId` string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_item_id: Option<String>,
 }
 
 /// Lifecycle of an [`Intent`].
@@ -469,6 +481,10 @@ impl Board {
             concluded_at_ms: None,
             conclusion_fact: None,
             conclusion_note: None,
+            lane: None,
+            after: Vec::new(),
+            waiting_on: None,
+            plan_item_id: None,
         };
         self.next_intent += 1;
         self.intents.push(intent.clone());
@@ -869,5 +885,22 @@ mod tests {
             board.next_open_intent().map(|i| i.id.as_str()),
             Some(i1.id.as_str())
         );
+    }
+
+    #[test]
+    fn legacy_intent_json_without_plan_metadata_deserializes_cleanly() {
+        let raw = r#"{
+            "id": "i1",
+            "from": ["f1"],
+            "description": "legacy intent",
+            "creator": "worker",
+            "status": "open",
+            "created_at_ms": 100
+        }"#;
+        let intent: Intent = serde_json::from_str(raw).expect("deserialize legacy intent");
+        assert_eq!(intent.lane, None);
+        assert!(intent.after.is_empty(), "legacy intent has no dependencies");
+        assert_eq!(intent.waiting_on, None);
+        assert_eq!(intent.plan_item_id, None);
     }
 }

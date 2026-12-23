@@ -1,4 +1,5 @@
-//! Tool contracts, workspace boundary view, streaming output sinks, and tool filtering.
+//! Tool contracts, workspace boundary view, streaming output sinks, effect classification,
+//! and immutable tool capability filtering.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -9,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ProtocolError;
-use crate::id::{AgentId, SessionId, ToolCallId};
+use crate::id::{AgentId, GoalId, SessionId, ToolCallId};
+use crate::sha256::{canonical_json_string, domain_separated_sha256_hex};
 
 /// Side-effect classification guiding scheduler concurrency and policy evaluation.
 #[non_exhaustive]
@@ -24,6 +26,19 @@ pub enum ToolMutability {
     ExecutesProcess,
     /// Performs outbound network requests.
     Network,
+}
+
+/// Effect durability/replay classification used by the side-effect journal.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectClass {
+    /// No external side effects; never journaled.
+    Pure,
+    /// Safe to replay without duplicate external harm; not journaled by default.
+    Idempotent,
+    /// Non-idempotent side effect; must be journaled with a stable idempotency key.
+    SideEffecting,
 }
 
 /// Scheduling hint for running multiple tool calls in a single agent step.
@@ -68,6 +83,25 @@ pub struct ToolInvocation {
     pub mutability: ToolMutability,
 }
 
+/// Computes the default domain-separated SHA-256 idempotency key for a `SideEffecting` tool
+/// invocation from `(session_id, tool_name, canonical_args)`.
+///
+/// Intentionally excludes `ToolCallId`, turn id, attempt count, and timestamps so reconnects
+/// or retries of the same logical call map to the same key.
+#[must_use]
+pub fn default_side_effect_idempotency_key(inv: &ToolInvocation) -> String {
+    let session = inv.session_id.to_string();
+    let canonical_args = canonical_json_string(&inv.arguments);
+    domain_separated_sha256_hex(
+        "harness.effect.v1",
+        &[
+            session.as_bytes(),
+            inv.tool.as_bytes(),
+            canonical_args.as_bytes(),
+        ],
+    )
+}
+
 /// Stream source for incremental tool output chunks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +129,34 @@ pub enum ToolStatus {
     Cancelled,
 }
 
+/// Structured progress observation emitted by a tool independently of [`ToolStatus`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolProgressKind {
+    /// Verified or observed forward progress toward a goal or criterion.
+    Advanced,
+    /// Tool ran but observed no forward progress.
+    Stalled,
+    /// Tool established or observed an external wait condition.
+    Waiting,
+}
+
+/// Non-textual progress observation attached to a [`ToolOutput`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolProgressSignal {
+    /// Target goal identifier, if known to the tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_id: Option<GoalId>,
+    /// Target acceptance criterion identifier, if applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criterion_id: Option<String>,
+    /// Observed progress kind.
+    pub kind: ToolProgressKind,
+    /// Compact structured evidence summary.
+    pub evidence: String,
+}
+
 /// Final result returned by a [`Tool`] back into the agent loop.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOutput {
@@ -105,6 +167,9 @@ pub struct ToolOutput {
     /// Optional path to a spilled artifact file when output exceeded inline budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_path: Option<PathBuf>,
+    /// Optional non-textual progress observations emitted by the tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress_updates: Vec<ToolProgressSignal>,
 }
 
 impl ToolOutput {
@@ -115,6 +180,7 @@ impl ToolOutput {
             status: ToolStatus::Success,
             content: content.into(),
             artifact_path: None,
+            progress_updates: Vec::new(),
         }
     }
 
@@ -125,6 +191,7 @@ impl ToolOutput {
             status: ToolStatus::Error,
             content: content.into(),
             artifact_path: None,
+            progress_updates: Vec::new(),
         }
     }
 
@@ -135,7 +202,15 @@ impl ToolOutput {
             status: ToolStatus::Denied,
             content: reason.into(),
             artifact_path: None,
+            progress_updates: Vec::new(),
         }
+    }
+
+    /// Attaches a structured progress observation to this output.
+    #[must_use]
+    pub fn with_progress(mut self, signal: ToolProgressSignal) -> Self {
+        self.progress_updates.push(signal);
+        self
     }
 }
 
@@ -239,6 +314,36 @@ pub trait Tool: Send + Sync + 'static {
     /// Returns the static descriptor for this tool.
     fn spec(&self) -> ToolSpec;
 
+    /// Returns the side-effect classification for effect journaling.
+    ///
+    /// Defaults to [`EffectClass::Pure`] for [`ToolMutability::ReadOnly`] tools and
+    /// [`EffectClass::SideEffecting`] conservatively for all other mutabilities.
+    fn effect_class(&self) -> EffectClass {
+        match self.spec().mutability {
+            ToolMutability::ReadOnly => EffectClass::Pure,
+            _ => EffectClass::SideEffecting,
+        }
+    }
+
+    /// Returns a stable idempotency key for this invocation.
+    ///
+    /// - [`EffectClass::Pure`] and [`EffectClass::Idempotent`] return `None` by default.
+    /// - [`EffectClass::SideEffecting`] returns a domain-separated SHA-256 of
+    ///   `(session_id, tool_name, canonical_args)` and MUST NOT return `None`.
+    /// - Tools whose semantics permit intentional duplicate executions with identical arguments
+    ///   must override this method to incorporate a caller-supplied business key or operation id.
+    fn idempotency_key(&self, inv: &ToolInvocation) -> Option<String> {
+        match self.effect_class() {
+            EffectClass::Pure | EffectClass::Idempotent => None,
+            EffectClass::SideEffecting => Some(default_side_effect_idempotency_key(inv)),
+        }
+    }
+
+    /// Whether a journaled `Failed` effect with the same idempotency key may be retried.
+    fn retryable_on_effect_failure(&self) -> bool {
+        false
+    }
+
     /// Executes the tool with validated arguments and scoped context.
     fn execute(
         &self,
@@ -247,9 +352,12 @@ pub trait Tool: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>>;
 }
 
-/// Declarative filter used to attenuate tool visibility when spawning subagents.
+/// Declarative filter used to attenuate tool visibility when spawning subagents or scoping sessions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolFilter {
+    /// When `true`, no tools are visible or callable (even if dynamically registered later).
+    #[serde(default)]
+    pub deny_all: bool,
     /// When non-empty, only tools whose names appear in this set are visible.
     #[serde(default)]
     pub allow_names: BTreeSet<String>,
@@ -262,14 +370,79 @@ pub struct ToolFilter {
 }
 
 impl ToolFilter {
+    /// Returns a filter that denies all tools (`none` preset).
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            deny_all: true,
+            allow_names: BTreeSet::new(),
+            deny_names: BTreeSet::new(),
+            allow_mutability: BTreeSet::new(),
+        }
+    }
+
     /// Returns a filter that permits only [`ToolMutability::ReadOnly`] tools.
     #[must_use]
     pub fn read_only() -> Self {
         let mut allow_mutability = BTreeSet::new();
         allow_mutability.insert(ToolMutability::ReadOnly);
         Self {
+            deny_all: false,
             allow_names: BTreeSet::new(),
             deny_names: BTreeSet::new(),
+            allow_mutability,
+        }
+    }
+
+    /// Computes the monotonic intersection of `self` and `other`, guaranteeing that
+    /// child filters can only narrow (never widen) the parent capability ceiling.
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Self {
+        let mut deny_all = self.deny_all || other.deny_all;
+        let mut deny_names = self.deny_names.clone();
+        deny_names.extend(other.deny_names.iter().cloned());
+
+        let allow_names = match (self.allow_names.is_empty(), other.allow_names.is_empty()) {
+            (true, true) => BTreeSet::new(),
+            (true, false) => other.allow_names.clone(),
+            (false, true) => self.allow_names.clone(),
+            (false, false) => {
+                let inter: BTreeSet<String> = self
+                    .allow_names
+                    .intersection(&other.allow_names)
+                    .cloned()
+                    .collect();
+                if inter.is_empty() {
+                    deny_all = true;
+                }
+                inter
+            }
+        };
+
+        let allow_mutability = match (
+            self.allow_mutability.is_empty(),
+            other.allow_mutability.is_empty(),
+        ) {
+            (true, true) => BTreeSet::new(),
+            (true, false) => other.allow_mutability.clone(),
+            (false, true) => self.allow_mutability.clone(),
+            (false, false) => {
+                let inter: BTreeSet<ToolMutability> = self
+                    .allow_mutability
+                    .intersection(&other.allow_mutability)
+                    .copied()
+                    .collect();
+                if inter.is_empty() {
+                    deny_all = true;
+                }
+                inter
+            }
+        };
+
+        Self {
+            deny_all,
+            allow_names,
+            deny_names,
             allow_mutability,
         }
     }
@@ -277,6 +450,9 @@ impl ToolFilter {
     /// Evaluates whether a tool described by `spec` passes this filter.
     #[must_use]
     pub fn allows(&self, spec: &ToolSpec) -> bool {
+        if self.deny_all {
+            return false;
+        }
         if self.deny_names.contains(&spec.name) {
             return false;
         }
@@ -287,6 +463,67 @@ impl ToolFilter {
             return false;
         }
         true
+    }
+}
+
+/// Immutable runtime capability ceiling attached to an agent or session scope.
+///
+/// Wraps a [`ToolFilter`] that can only be narrowed via [`Self::narrow`] and never widened
+/// by dynamic registration, lazy tool loading, or child scopes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCapability {
+    filter: ToolFilter,
+}
+
+impl ToolCapability {
+    /// Creates an unrestricted capability ceiling.
+    #[must_use]
+    pub fn unrestricted() -> Self {
+        Self {
+            filter: ToolFilter::default(),
+        }
+    }
+
+    /// Creates a `read_only` capability ceiling.
+    #[must_use]
+    pub fn read_only() -> Self {
+        Self {
+            filter: ToolFilter::read_only(),
+        }
+    }
+
+    /// Creates a `none` capability ceiling denying all tools.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            filter: ToolFilter::none(),
+        }
+    }
+
+    /// Wraps an explicit [`ToolFilter`] as an immutable capability ceiling.
+    #[must_use]
+    pub const fn from_filter(filter: ToolFilter) -> Self {
+        Self { filter }
+    }
+
+    /// Returns a narrowed child capability intersecting `self` with `child`.
+    #[must_use]
+    pub fn narrow(&self, child: &ToolFilter) -> Self {
+        Self {
+            filter: self.filter.intersect(child),
+        }
+    }
+
+    /// Returns whether `spec` is permitted by this ceiling.
+    #[must_use]
+    pub fn allows(&self, spec: &ToolSpec) -> bool {
+        self.filter.allows(spec)
+    }
+
+    /// Returns the underlying immutable [`ToolFilter`].
+    #[must_use]
+    pub const fn filter(&self) -> &ToolFilter {
+        &self.filter
     }
 }
 
@@ -310,10 +547,11 @@ pub trait ToolRegistry: Send + Sync + 'static {
 
     /// Returns a read-through attenuated view applying `filter` (used for subagent scopes).
     fn filtered(&self, filter: ToolFilter) -> Arc<dyn ToolRegistry>;
+
     /// Creates a per-scope overlay for lazy-tool visibility when supported.
     ///
     /// The returned registry shares the underlying catalog/tools but keeps `tool_load` /
-    /// `tool_unload` state local to the returned view.
+    /// `tool_unload` state local to the returned view, preserving any active capability ceiling.
     fn scoped_view(&self) -> Option<Arc<dyn ToolRegistry>> {
         None
     }

@@ -525,6 +525,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-effect"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "harness-feedback"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "process-wrap",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "harness-goal"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "harness-kernel"
 version = "0.1.0"
 dependencies = [
@@ -550,6 +588,18 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "harness-plan"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -602,6 +652,8 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "harness-context",
+ "harness-effect",
+ "harness-goal",
  "harness-kernel",
  "harness-protocol",
  "harness-provider",
@@ -661,6 +713,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-testing"
+version = "0.1.0"
+dependencies = [
+ "harness-context",
+ "harness-kernel",
+ "harness-protocol",
+ "harness-provider",
+ "harness-tools-local",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+]
+
+[[package]]
+name = "harness-tools-jobs"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "process-wrap",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "harness-tools-local"
 version = "0.1.0"
 dependencies = [
@@ -684,6 +765,21 @@ dependencies = [
  "harness-protocol",
  "harness-tools-local",
  "toml",
+]
+
+[[package]]
+name = "harness-tools-workbench"
+version = "0.1.0"
+dependencies = [
+ "harness-kernel",
+ "harness-protocol",
+ "process-wrap",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

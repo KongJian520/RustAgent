@@ -1,6 +1,8 @@
-//! Cache-friendly context assembly, token budgeting, and pluggable compaction plugin.
+//! Cache-friendly context assembly, real-usage token budgeting, structured compaction,
+//! out-of-band artifact masking, and emergency recovery (`WP3`).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use harness_kernel::{
     BoxFuture, InterceptOutcome, KernelError, Plugin, PluginId, PluginManifest, Scope,
@@ -8,7 +10,8 @@ use harness_kernel::{
 use harness_protocol::{
     BeforeAssembleHook, ChatMessage, ChatRequest, CompactionRequest, ContextAssembleRequest,
     ContextAssembler, ContextBudget, ContextSection, EventEnvelope, EventId, HarnessEvent,
-    MessageRole, OnCompactionHook, ProtocolError, SessionId, ToolSpec, capability, now_unix_ms,
+    MessageOrigin, MessageRole, OnCompactionHook, ProtocolError, SessionId, TokenCountSource,
+    TokenUsage, ToolSpec, capability, event_kind, now_unix_ms,
 };
 use serde::Deserialize;
 
@@ -23,8 +26,16 @@ const fn default_compaction_threshold_ratio() -> f64 {
     0.8
 }
 
+const fn default_hard_compaction_threshold_ratio() -> f64 {
+    0.95
+}
+
 const fn default_keep_recent_messages() -> usize {
     8
+}
+
+const fn default_max_unspilled_tool_bytes() -> usize {
+    4_096
 }
 
 fn default_system_prompt() -> String {
@@ -36,15 +47,24 @@ fn default_system_prompt() -> String {
 /// Configuration table deserialized for `context.default`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ContextConfig {
-    /// Maximum context token window before compaction triggers.
+    /// Configured maximum context token budget.
     #[serde(default = "default_max_context_tokens")]
     pub max_context_tokens: u64,
-    /// Trigger compaction when estimated tokens exceed `max_context_tokens * ratio`.
+    /// Optional model-reported context window; effective max is `min(max_context_tokens, model_context_window)`.
+    #[serde(default)]
+    pub model_context_window: Option<u64>,
+    /// Soft compaction threshold ratio (`effective_max * ratio`).
     #[serde(default = "default_compaction_threshold_ratio")]
     pub compaction_threshold_ratio: f64,
+    /// Hard compaction threshold ratio triggering aggressive truncation (`effective_max * ratio`).
+    #[serde(default = "default_hard_compaction_threshold_ratio")]
+    pub hard_compaction_threshold_ratio: f64,
     /// Number of most recent history messages kept verbatim during fallback compaction.
     #[serde(default = "default_keep_recent_messages")]
     pub keep_recent_messages: usize,
+    /// Maximum byte length retained for older tool outputs that lack an artifact path.
+    #[serde(default = "default_max_unspilled_tool_bytes")]
+    pub max_unspilled_tool_bytes: usize,
     /// Default system prompt used when callers do not supply a `StaticSystem` section.
     #[serde(default = "default_system_prompt")]
     pub default_system_prompt: String,
@@ -54,15 +74,18 @@ impl Default for ContextConfig {
     fn default() -> Self {
         Self {
             max_context_tokens: default_max_context_tokens(),
+            model_context_window: None,
             compaction_threshold_ratio: default_compaction_threshold_ratio(),
+            hard_compaction_threshold_ratio: default_hard_compaction_threshold_ratio(),
             keep_recent_messages: default_keep_recent_messages(),
+            max_unspilled_tool_bytes: default_max_unspilled_tool_bytes(),
             default_system_prompt: default_system_prompt(),
         }
     }
 }
 
-/// Default implementation of [`ContextAssembler`] with cache-stable section ordering and
-/// `BeforeAssembleHook` / `OnCompactionHook` integration.
+/// Default implementation of [`ContextAssembler`] with cache-stable section ordering,
+/// provider-usage budgeting, out-of-band artifact masking, and structured compaction.
 #[derive(Debug)]
 pub struct DefaultContextAssembler {
     config: ContextConfig,
@@ -76,16 +99,39 @@ impl DefaultContextAssembler {
         Self { config, scope }
     }
 
+    /// Computes the effective maximum context window: `min(configured, model_window)`.
+    #[must_use]
+    pub fn effective_max_tokens(&self) -> u64 {
+        let configured = self.config.max_context_tokens.max(1);
+        self.config
+            .model_context_window
+            .map_or(configured, |window| configured.min(window.max(1)))
+    }
+
     fn compaction_trigger_tokens(&self) -> u64 {
         let ratio = self.config.compaction_threshold_ratio.clamp(0.1, 0.98);
+        let max_tokens = self.effective_max_tokens();
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             clippy::cast_precision_loss,
             reason = "token threshold ratio is clamped to [0.1, 0.98] on a positive u64"
         )]
-        let threshold = (self.config.max_context_tokens as f64 * ratio) as u64;
+        let threshold = (max_tokens as f64 * ratio) as u64;
         threshold.max(1)
+    }
+
+    fn hard_trigger_tokens(&self) -> u64 {
+        let ratio = self.config.hard_compaction_threshold_ratio.clamp(0.5, 0.99);
+        let max_tokens = self.effective_max_tokens();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "hard threshold ratio is clamped to [0.5, 0.99] on a positive u64"
+        )]
+        let threshold = (max_tokens as f64 * ratio) as u64;
+        threshold.max(self.compaction_trigger_tokens())
     }
 
     fn build_system_message(&self, mut sections: Vec<ContextSection>) -> ChatMessage {
@@ -110,31 +156,41 @@ impl DefaultContextAssembler {
         system_message: &ChatMessage,
         history: &mut Vec<ChatMessage>,
         tool_tokens: u64,
-        mut estimated: u64,
-    ) -> Result<u64, ProtocolError> {
+        measured_tokens: u64,
+        count_source: TokenCountSource,
+    ) -> Result<CompactionMetrics, ProtocolError> {
         let trigger = self.compaction_trigger_tokens();
-        // Observation masking first: replace old tool outputs that already have a
-        // full artifact on disk with a tiny pointer. No extra model call, and the
-        // last `keep_recent_messages` tool outputs stay intact.
-        if estimated > trigger {
-            mask_old_tool_outputs(history, self.config.keep_recent_messages);
-            estimated = estimate_total_tokens(system_message, history, tool_tokens);
-        }
-        let mut split_at = history
-            .len()
-            .saturating_sub(self.config.keep_recent_messages);
-        while split_at > 0 && history[split_at].role == MessageRole::Tool {
-            split_at -= 1;
-        }
+        let started = Instant::now();
+        let mut estimated = measured_tokens;
+
+        // Pass 1: out-of-band artifact masking + old unspilled tool truncation (zero model calls).
+        let (estimated_after_mask, compacted) =
+            self.mask_before_summary(system_message, history, tool_tokens, estimated, trigger);
+        estimated = estimated_after_mask;
+
+        let split_at = compute_safe_split_index(history, self.config.keep_recent_messages);
         if estimated <= trigger || split_at == 0 || split_at >= history.len() {
-            return Ok(estimated);
+            return Ok(self.finish_without_summary(
+                system_message,
+                history,
+                tool_tokens,
+                estimated,
+                compacted,
+                started,
+            ));
         }
 
         let tokens_before = estimated;
+        let max_tokens = self.effective_max_tokens();
         let budget = ContextBudget {
             estimated_tokens: estimated,
-            max_tokens: self.config.max_context_tokens,
+            max_tokens,
             message_count: history.len() + 1,
+            compacted: false,
+            count_source,
+            dropped_messages: 0,
+            summary_bytes: 0,
+            compaction_duration_ms: 0,
         };
         let older: Vec<ChatMessage> = history.drain(..split_at).collect();
         let req = CompactionRequest {
@@ -156,19 +212,21 @@ impl DefaultContextAssembler {
             ),
             InterceptOutcome::Continue(req) => {
                 let folded = req.messages.len();
-                let summary = fallback_summarize(&req.messages);
+                let summary = structured_state_summary(&req.messages);
                 (summary, folded, None)
             }
         };
-        // Never insert a second `system` message in the middle of history: several
-        // OpenAI-compatible gateways reject non-leading system roles. The compacted
-        // summary is a synthetic user message (the dynamic system section stays at 0).
+
+        // Never insert a second `system` message in history; always stamp `CompactionSummary`.
         if summary_msg.role == MessageRole::System {
             summary_msg.role = MessageRole::User;
         }
+        summary_msg.origin = MessageOrigin::CompactionSummary;
+        let summary_bytes = summary_msg.content.len();
         history.insert(0, summary_msg);
         estimated = estimate_total_tokens(system_message, history, tool_tokens);
 
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.scope.bus().publish(EventEnvelope {
             event_id: EventId::new(),
             parent_id: None,
@@ -182,9 +240,166 @@ impl DefaultContextAssembler {
                 checkpoint_event_id,
             },
         });
-        audit_compaction(self, session_id, folded_count, tokens_before, history.len());
-        Ok(estimated)
+        audit_compaction(
+            self,
+            session_id,
+            folded_count,
+            tokens_before,
+            history.len(),
+            count_source,
+            summary_bytes,
+            duration_ms,
+        );
+
+        Ok(CompactionMetrics {
+            estimated_tokens: estimated,
+            compacted: true,
+            dropped_messages: folded_count,
+            summary_bytes,
+            duration_ms,
+        })
     }
+
+    fn mask_before_summary(
+        &self,
+        system_message: &ChatMessage,
+        history: &mut [ChatMessage],
+        tool_tokens: u64,
+        estimated: u64,
+        trigger: u64,
+    ) -> (u64, bool) {
+        if estimated <= trigger {
+            return (estimated, false);
+        }
+        let masked = mask_old_tool_outputs(
+            history,
+            self.config.keep_recent_messages,
+            self.config.max_unspilled_tool_bytes,
+        );
+        if masked > 0 {
+            return (
+                estimate_total_tokens(system_message, history, tool_tokens),
+                true,
+            );
+        }
+        (estimated, false)
+    }
+
+    fn finish_without_summary(
+        &self,
+        system_message: &ChatMessage,
+        history: &mut Vec<ChatMessage>,
+        tool_tokens: u64,
+        estimated: u64,
+        compacted: bool,
+        started: Instant,
+    ) -> CompactionMetrics {
+        let hard_trigger = self.hard_trigger_tokens();
+        if estimated > hard_trigger {
+            let dropped = emergency_compact(
+                history,
+                self.config.keep_recent_messages.min(2),
+                self.config.max_unspilled_tool_bytes.min(1_024),
+            );
+            let final_est = estimate_total_tokens(system_message, history, tool_tokens);
+            return CompactionMetrics {
+                estimated_tokens: final_est,
+                compacted: compacted || dropped > 0,
+                dropped_messages: dropped,
+                summary_bytes: history.first().map_or(0, |m| m.content.len()),
+                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            };
+        }
+        CompactionMetrics {
+            estimated_tokens: estimated,
+            compacted,
+            dropped_messages: 0,
+            summary_bytes: 0,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    async fn assemble_internal(
+        &self,
+        session_id: SessionId,
+        sections: Vec<ContextSection>,
+        history: Vec<ChatMessage>,
+        tools: Vec<ToolSpec>,
+        last_usage: Option<TokenUsage>,
+    ) -> Result<(ChatRequest, ContextBudget), ProtocolError> {
+        let assembled = match self
+            .scope
+            .interceptors()
+            .run::<BeforeAssembleHook>(ContextAssembleRequest {
+                session_id,
+                sections,
+                history,
+                tools,
+                last_usage,
+            })
+            .await?
+        {
+            InterceptOutcome::Continue(req) | InterceptOutcome::ShortCircuit(req) => req,
+        };
+        let mut history = assembled.history;
+        let tools = assembled.tools;
+
+        let system_message = self.build_system_message(assembled.sections);
+        let tool_tokens = estimate_tools_tokens(&tools);
+        let local_estimated = estimate_total_tokens(&system_message, &history, tool_tokens);
+        let (measured, count_source) = match assembled.last_usage.filter(|u| u.prompt_tokens > 0) {
+            Some(usage) => (
+                usage.prompt_tokens.max(local_estimated),
+                TokenCountSource::ProviderUsage,
+            ),
+            None => (local_estimated, TokenCountSource::Estimated),
+        };
+
+        let metrics = self
+            .compact_history_if_needed(
+                session_id,
+                &system_message,
+                &mut history,
+                tool_tokens,
+                measured,
+                count_source,
+            )
+            .await?;
+
+        let mut messages = Vec::with_capacity(history.len() + 1);
+        messages.push(system_message);
+        messages.extend(history);
+
+        let budget = ContextBudget {
+            estimated_tokens: metrics.estimated_tokens,
+            max_tokens: self.effective_max_tokens(),
+            message_count: messages.len(),
+            compacted: metrics.compacted,
+            count_source,
+            dropped_messages: metrics.dropped_messages,
+            summary_bytes: metrics.summary_bytes,
+            compaction_duration_ms: metrics.duration_ms,
+        };
+
+        let request = ChatRequest {
+            model: None,
+            messages,
+            tools,
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+        };
+
+        Ok((request, budget))
+    }
+}
+
+struct CompactionMetrics {
+    estimated_tokens: u64,
+    compacted: bool,
+    dropped_messages: usize,
+    summary_bytes: usize,
+    duration_ms: u64,
 }
 
 impl ContextAssembler for DefaultContextAssembler {
@@ -196,57 +411,81 @@ impl ContextAssembler for DefaultContextAssembler {
         tools: Vec<ToolSpec>,
     ) -> BoxFuture<'_, Result<(ChatRequest, ContextBudget), ProtocolError>> {
         Box::pin(async move {
-            let assembled = match self
-                .scope
-                .interceptors()
-                .run::<BeforeAssembleHook>(ContextAssembleRequest {
-                    session_id,
-                    sections,
-                    history,
-                    tools,
-                })
-                .await?
-            {
-                InterceptOutcome::Continue(req) | InterceptOutcome::ShortCircuit(req) => req,
-            };
-            let mut history = assembled.history;
-            let tools = assembled.tools;
-
-            let system_message = self.build_system_message(assembled.sections);
-            let tool_tokens = estimate_tools_tokens(&tools);
-            let estimated = estimate_total_tokens(&system_message, &history, tool_tokens);
-            let estimated = self
-                .compact_history_if_needed(
-                    session_id,
-                    &system_message,
-                    &mut history,
-                    tool_tokens,
-                    estimated,
-                )
-                .await?;
-
-            let mut messages = Vec::with_capacity(history.len() + 1);
-            messages.push(system_message);
-            messages.extend(history);
-
-            let budget = ContextBudget {
-                estimated_tokens: estimated,
-                max_tokens: self.config.max_context_tokens,
-                message_count: messages.len(),
-            };
-
-            let request = ChatRequest {
-                model: None,
-                messages,
-                tools,
-                tool_choice: None,
-                max_tokens: None,
-                temperature: None,
-            };
-
-            Ok((request, budget))
+            self.assemble_internal(session_id, sections, history, tools, None)
+                .await
         })
     }
+
+    fn assemble_with_usage(
+        &self,
+        session_id: SessionId,
+        sections: Vec<ContextSection>,
+        history: Vec<ChatMessage>,
+        tools: Vec<ToolSpec>,
+        last_usage: Option<TokenUsage>,
+    ) -> BoxFuture<'_, Result<(ChatRequest, ContextBudget), ProtocolError>> {
+        Box::pin(async move {
+            self.assemble_internal(session_id, sections, history, tools, last_usage)
+                .await
+        })
+    }
+}
+
+/// Computes a safe compaction split index that never severs an `Assistant(tool_calls)` message
+/// from its subsequent `Tool` result messages.
+fn compute_safe_split_index(history: &[ChatMessage], keep_recent: usize) -> usize {
+    let mut split_at = history.len().saturating_sub(keep_recent);
+    while split_at > 0 && history[split_at].role == MessageRole::Tool {
+        split_at -= 1;
+    }
+    if split_at > 0
+        && history[split_at - 1].role == MessageRole::Assistant
+        && !history[split_at - 1].tool_calls.is_empty()
+    {
+        split_at -= 1;
+    }
+    split_at
+}
+
+/// Emergency in-place compaction invoked after provider `ContextLimit` / `PayloadTooLarge` errors.
+///
+/// Preserves `Assistant(tool_calls)` + `Tool` group pairing, masks/truncates large tool outputs,
+/// and folds older turns into a single `MessageOrigin::CompactionSummary` message at `history[0]`.
+/// Returns the number of folded messages.
+pub fn emergency_compact(
+    history: &mut Vec<ChatMessage>,
+    keep_recent: usize,
+    max_tool_bytes: usize,
+) -> usize {
+    let cap = max_tool_bytes.max(256);
+    for msg in history.iter_mut() {
+        if msg.role == MessageRole::Tool {
+            if let Some(path) = &msg.artifact_path {
+                msg.content = format!(
+                    "[emergency compaction: tool output omitted; full output saved to {}]",
+                    path.display()
+                );
+            } else if msg.content.len() > cap {
+                let mut end = cap;
+                while end > 0 && !msg.content.is_char_boundary(end) {
+                    end -= 1;
+                }
+                msg.content.truncate(end);
+                msg.content
+                    .push_str("\n...[truncated during emergency compaction]");
+            }
+        }
+    }
+
+    let split_at = compute_safe_split_index(history, keep_recent.max(1));
+    if split_at == 0 || split_at >= history.len() {
+        return 0;
+    }
+    let older: Vec<ChatMessage> = history.drain(..split_at).collect();
+    let folded = older.len();
+    let summary = structured_state_summary(&older);
+    history.insert(0, summary);
+    folded
 }
 
 fn estimate_total_tokens(
@@ -259,15 +498,19 @@ fn estimate_total_tokens(
         + tool_tokens
 }
 
+#[expect(clippy::too_many_arguments, reason = "internal audit helper")]
 fn audit_compaction(
     assembler: &DefaultContextAssembler,
     session_id: SessionId,
     folded_count: usize,
     tokens_before: u64,
     messages_after: usize,
+    count_source: TokenCountSource,
+    summary_bytes: usize,
+    duration_ms: u64,
 ) {
     harness_protocol::audit::record_audit(
-        "context.compacted",
+        event_kind::CONTEXT_COMPACTED,
         Some(session_id),
         None,
         Some(assembler.scope.id()),
@@ -275,6 +518,9 @@ fn audit_compaction(
             "folded_records": folded_count,
             "tokens_before": tokens_before,
             "messages_after": messages_after,
+            "count_source": count_source,
+            "summary_bytes": summary_bytes,
+            "duration_ms": duration_ms,
         }),
     );
 }
@@ -283,8 +529,7 @@ fn count_tokens(text: &str) -> u64 {
     if text.is_empty() {
         return 0;
     }
-    // cl100k_base is used as a platform-independent estimator for prompt size.
-    // Real billing/budget decisions use the provider's reported `usage` instead.
+    // cl100k_base is used as a platform-independent fallback estimator when provider usage is absent.
     let bpe = tiktoken_rs::cl100k_base_singleton();
     u64::try_from(bpe.encode_with_special_tokens(text).len()).unwrap_or(u64::MAX)
 }
@@ -294,15 +539,22 @@ fn estimate_tools_tokens(tools: &[ToolSpec]) -> u64 {
     count_tokens(&json).saturating_add(8)
 }
 
-fn tool_artifact_path(content: &str) -> Option<&str> {
+fn legacy_tool_artifact_path(content: &str) -> Option<&str> {
     let marker = "full output saved to ";
     let start = content.rfind(marker)? + marker.len();
     let rest = &content[start..];
     Some(rest.split_once(']').map_or(rest, |(path, _)| path).trim())
 }
 
-fn mask_old_tool_outputs(history: &mut [ChatMessage], keep_recent: usize) {
+fn mask_old_tool_outputs(
+    history: &mut [ChatMessage],
+    keep_recent: usize,
+    max_unspilled_bytes: usize,
+) -> usize {
     let mut seen = 0usize;
+    let mut modified = 0usize;
+    let cap = max_unspilled_bytes.max(256);
+
     for message in history.iter_mut().rev() {
         if message.role != MessageRole::Tool {
             continue;
@@ -311,11 +563,36 @@ fn mask_old_tool_outputs(history: &mut [ChatMessage], keep_recent: usize) {
             seen += 1;
             continue;
         }
-        if let Some(path) = tool_artifact_path(&message.content) {
-            message.content =
+        // Prefer structured out-of-band `artifact_path` over text marker parsing.
+        if let Some(path) = &message.artifact_path {
+            let replacement = format!(
+                "[old tool output omitted to save context; full output saved to {}]",
+                path.display()
+            );
+            if message.content != replacement {
+                message.content = replacement;
+                modified += 1;
+            }
+        } else if let Some(path) = legacy_tool_artifact_path(&message.content) {
+            let replacement =
                 format!("[old tool output omitted to save context; full output saved to {path}]");
+            if message.content != replacement {
+                message.content = replacement;
+                modified += 1;
+            }
+        } else if message.content.len() > cap {
+            let mut end = cap;
+            while end > 0 && !message.content.is_char_boundary(end) {
+                end -= 1;
+            }
+            message.content.truncate(end);
+            message
+                .content
+                .push_str("\n...[old tool output truncated to save context]");
+            modified += 1;
         }
     }
+    modified
 }
 
 fn estimate_message_tokens(msg: &ChatMessage) -> u64 {
@@ -331,17 +608,73 @@ fn estimate_message_tokens(msg: &ChatMessage) -> u64 {
     total
 }
 
-fn fallback_summarize(messages: &[ChatMessage]) -> ChatMessage {
-    let mut lines = Vec::with_capacity(messages.len() + 1);
+/// Builds a structured state-oriented compaction summary preserving user requests,
+/// tool actions, artifact paths, and recent assistant conclusions.
+fn structured_state_summary(messages: &[ChatMessage]) -> ChatMessage {
+    let mut user_items = Vec::new();
+    let mut tool_actions = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut assistant_notes = Vec::new();
+
+    for msg in messages {
+        if let Some(path) = &msg.artifact_path {
+            artifacts.push(path.display().to_string());
+        }
+        match msg.role {
+            MessageRole::User if msg.origin == MessageOrigin::User => {
+                let snippet: String = msg.content.chars().take(160).collect();
+                if !snippet.trim().is_empty() {
+                    user_items.push(snippet);
+                }
+            }
+            MessageRole::Assistant => {
+                if !msg.tool_calls.is_empty() {
+                    let names: Vec<&str> = msg.tool_calls.iter().map(|c| c.name.as_str()).collect();
+                    tool_actions.push(names.join(", "));
+                }
+                if !msg.content.trim().is_empty() {
+                    let snippet: String = msg.content.chars().take(160).collect();
+                    assistant_notes.push(snippet);
+                }
+            }
+            MessageRole::Tool => {
+                if msg.artifact_path.is_none()
+                    && let Some(legacy) = legacy_tool_artifact_path(&msg.content)
+                {
+                    artifacts.push(legacy.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut lines = Vec::new();
     lines.push(format!(
         "[Compacted summary of {} earlier messages]",
         messages.len()
     ));
-    for msg in messages {
-        let preview: String = msg.content.chars().take(120).collect();
-        lines.push(format!("- {:?}: {preview}", msg.role));
+    if !user_items.is_empty() {
+        lines.push("Goals & User Requests:".into());
+        for item in user_items.iter().take(4) {
+            lines.push(format!("- {item}"));
+        }
     }
-    ChatMessage::user(lines.join("\n"))
+    if !tool_actions.is_empty() {
+        lines.push(format!("Tools Invoked: {}", tool_actions.join(" -> ")));
+    }
+    if !artifacts.is_empty() {
+        artifacts.sort();
+        artifacts.dedup();
+        lines.push(format!("Referenced Artifacts: {}", artifacts.join(", ")));
+    }
+    if !assistant_notes.is_empty() {
+        lines.push("Recent Decisions / Findings:".into());
+        for note in assistant_notes.iter().rev().take(3).rev() {
+            lines.push(format!("- {note}"));
+        }
+    }
+
+    ChatMessage::compaction_summary(lines.join("\n"))
 }
 
 /// Kernel plugin mounting [`DefaultContextAssembler`] under [`capability::CONTEXT_ASSEMBLER`].
@@ -396,8 +729,10 @@ impl Plugin for ContextPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use harness_kernel::{Priority, fn_interceptor};
-    use harness_protocol::ContextSectionKind;
+    use harness_protocol::{CompactionOutcome, ContextSectionKind, ToolCallId};
 
     use super::*;
 
@@ -409,6 +744,7 @@ mod tests {
             compaction_threshold_ratio: 0.5,
             keep_recent_messages: 2,
             default_system_prompt: "base".into(),
+            ..ContextConfig::default()
         };
         let assembler = DefaultContextAssembler::new(scope, cfg);
 
@@ -438,10 +774,53 @@ mod tests {
             req.messages[0].content.starts_with("STATIC"),
             "StaticSystem must precede DynamicState for prompt-cache stability"
         );
-        // 1 system prompt + 1 compacted summary + 2 kept recent messages = 4
         assert_eq!(req.messages.len(), 4);
+        assert_eq!(req.messages[1].role, MessageRole::User);
+        assert_eq!(req.messages[1].origin, MessageOrigin::CompactionSummary);
         assert!(req.messages[1].content.contains("Compacted summary of 4"));
         assert_eq!(budget.message_count, 4);
+        assert!(budget.compacted);
+        assert_eq!(budget.dropped_messages, 4);
+    }
+
+    #[tokio::test]
+    async fn on_compaction_hook_summary_is_always_stamped_compaction_summary() {
+        let scope = Scope::root("test-compact-hook");
+        scope
+            .intercept::<OnCompactionHook>(
+                Priority::NORMAL,
+                Arc::new(fn_interceptor::<OnCompactionHook, _>(|req| {
+                    Box::pin(async move {
+                        Ok(InterceptOutcome::ShortCircuit(CompactionOutcome {
+                            summary_message: ChatMessage::system("custom summary"),
+                            folded_count: req.messages.len(),
+                            checkpoint_event_id: None,
+                        }))
+                    })
+                })),
+            )
+            .expect("register compaction hook");
+
+        let cfg = ContextConfig {
+            max_context_tokens: 120,
+            compaction_threshold_ratio: 0.5,
+            keep_recent_messages: 1,
+            default_system_prompt: "base".into(),
+            ..ContextConfig::default()
+        };
+        let assembler = DefaultContextAssembler::new(scope, cfg);
+        let history: Vec<ChatMessage> = (0..4)
+            .map(|i| ChatMessage::user(format!("turn {i}: {}", "x".repeat(90))))
+            .collect();
+
+        let (req, _budget) = assembler
+            .assemble(SessionId::new(), Vec::new(), history, Vec::new())
+            .await
+            .expect("assemble");
+
+        assert_eq!(req.messages[1].role, MessageRole::User);
+        assert_eq!(req.messages[1].origin, MessageOrigin::CompactionSummary);
+        assert_eq!(req.messages[1].content, "custom summary");
     }
 
     #[tokio::test]
@@ -493,47 +872,126 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn masks_old_artifact_tool_outputs_before_llm_free_summary() {
-        let scope = Scope::root("test-mask");
+    async fn dynamic_state_mutation_preserves_static_and_workspace_rules_prefix() {
+        let scope = Scope::root("test-prefix");
+        let assembler = DefaultContextAssembler::new(scope, ContextConfig::default());
+
+        let build = |dynamic: &str| {
+            vec![
+                ContextSection {
+                    kind: ContextSectionKind::DynamicState,
+                    label: "progress".into(),
+                    content: dynamic.into(),
+                },
+                ContextSection {
+                    kind: ContextSectionKind::WorkspaceRules,
+                    label: "skills.catalog".into(),
+                    content: "WORKSPACE_RULES_BLOCK".into(),
+                },
+                ContextSection {
+                    kind: ContextSectionKind::StaticSystem,
+                    label: "runner.system".into(),
+                    content: "STATIC_SYSTEM_BLOCK".into(),
+                },
+            ]
+        };
+
+        let (req_a, _) = assembler
+            .assemble(
+                SessionId::new(),
+                build("PROGRESS_V1"),
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect("assemble a");
+        let (req_b, _) = assembler
+            .assemble(
+                SessionId::new(),
+                build("PROGRESS_V2"),
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect("assemble b");
+
+        let expected_prefix = "STATIC_SYSTEM_BLOCK\n\nWORKSPACE_RULES_BLOCK\n\n";
+        assert!(req_a.messages[0].content.starts_with(expected_prefix));
+        assert!(req_b.messages[0].content.starts_with(expected_prefix));
+        assert_eq!(
+            &req_a.messages[0].content.as_bytes()[..expected_prefix.len()],
+            &req_b.messages[0].content.as_bytes()[..expected_prefix.len()]
+        );
+    }
+
+    #[tokio::test]
+    async fn masks_out_of_band_artifact_tool_outputs_without_text_marker() {
+        let scope = Scope::root("test-mask-oob");
         let cfg = ContextConfig {
-            max_context_tokens: 500,
+            max_context_tokens: 250,
             compaction_threshold_ratio: 0.5,
             keep_recent_messages: 1,
             default_system_prompt: "base".into(),
+            ..ContextConfig::default()
         };
         let assembler = DefaultContextAssembler::new(scope, cfg);
         let mut history = Vec::new();
         for i in 0..4 {
-            history.push(ChatMessage::tool_result(
-                harness_protocol::ToolCallId::new(format!("call-{i}")),
-                format!(
-                    "{} [output truncated: 1000 bytes total; full output saved to /tmp/artifacts/out-{i}.log]",
-                    "x".repeat(400)
-                ),
+            history.push(ChatMessage::tool_result_with_artifact(
+                ToolCallId::new(format!("call-{i}")),
+                "x".repeat(400),
+                Some(PathBuf::from(format!("/tmp/artifacts/out-{i}.log"))),
             ));
         }
         let last = history[3].content.clone();
-        let (req, _budget) = assembler
+        let (req, budget) = assembler
             .assemble(SessionId::new(), Vec::new(), history, Vec::new())
             .await
             .expect("assemble");
-        assert_eq!(
-            req.messages.len(),
-            5,
-            "system + 4 messages; masking must not drop rounds"
-        );
+        assert!(budget.compacted);
+        assert_eq!(req.messages.len(), 5);
         assert!(req.messages[1].content.contains("old tool output omitted"));
         assert!(req.messages[1].content.contains("/tmp/artifacts/out-0.log"));
-        assert_eq!(
-            req.messages[4].content, last,
-            "most recent tool output stays intact"
-        );
-        assert!(
-            !req.messages
-                .iter()
-                .any(|m| m.content.contains("Compacted summary")),
-            "masking alone should bring context below threshold"
-        );
+        assert_eq!(req.messages[4].content, last);
+    }
+
+    #[tokio::test]
+    async fn provider_usage_triggers_compaction_using_real_budget() {
+        let scope = Scope::root("test-provider-usage");
+        let cfg = ContextConfig {
+            max_context_tokens: 100_000,
+            model_context_window: Some(1_000),
+            compaction_threshold_ratio: 0.8,
+            keep_recent_messages: 1,
+            default_system_prompt: "base".into(),
+            ..ContextConfig::default()
+        };
+        let assembler = DefaultContextAssembler::new(scope, cfg);
+        let history = vec![
+            ChatMessage::user("step 1"),
+            ChatMessage::assistant("ok 1"),
+            ChatMessage::user("step 2"),
+        ];
+        let usage = TokenUsage {
+            prompt_tokens: 900,
+            completion_tokens: 50,
+            cached_prompt_tokens: 0,
+            reasoning_tokens: 0,
+        };
+        let (req, budget) = assembler
+            .assemble_with_usage(
+                SessionId::new(),
+                Vec::new(),
+                history,
+                Vec::new(),
+                Some(usage),
+            )
+            .await
+            .expect("assemble");
+        assert_eq!(budget.max_tokens, 1_000);
+        assert_eq!(budget.count_source, TokenCountSource::ProviderUsage);
+        assert!(budget.compacted);
+        assert_eq!(req.messages[1].origin, MessageOrigin::CompactionSummary);
     }
 
     #[tokio::test]
@@ -544,13 +1002,15 @@ mod tests {
             compaction_threshold_ratio: 0.5,
             keep_recent_messages: 2,
             default_system_prompt: "base".into(),
+            ..ContextConfig::default()
         };
         let assembler = DefaultContextAssembler::new(scope, cfg);
         let mut history = Vec::new();
         for i in 0..4 {
-            let id = harness_protocol::ToolCallId::new(format!("t{i}"));
+            let id = ToolCallId::new(format!("t{i}"));
             history.push(ChatMessage {
                 role: MessageRole::Assistant,
+                origin: MessageOrigin::User,
                 content: String::new(),
                 reasoning: None,
                 tool_calls: vec![harness_protocol::ToolCallRequest {
@@ -559,6 +1019,7 @@ mod tests {
                     arguments: serde_json::json!({"path": "a"}),
                 }],
                 tool_call_id: None,
+                artifact_path: None,
             });
             history.push(ChatMessage::tool_result(id, "x".repeat(200)));
         }
@@ -568,6 +1029,7 @@ mod tests {
             .expect("assemble");
         assert_eq!(req.messages[0].role, MessageRole::System);
         assert_eq!(req.messages[1].role, MessageRole::User);
+        assert_eq!(req.messages[1].origin, MessageOrigin::CompactionSummary);
         assert_eq!(req.messages[2].role, MessageRole::Assistant);
         assert_eq!(req.messages[3].role, MessageRole::Tool);
         assert!(req.messages[1].content.contains("Compacted summary"));

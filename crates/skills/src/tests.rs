@@ -136,18 +136,20 @@ async fn boot_skills_kernel(
 
 #[test]
 fn parses_frontmatter_with_crlf_quotes_lists_and_folded_description() {
-    let raw = "---\r\n\
-               name: \"web-audit\"\r\n\
-               description: >\r\n\
-                 Audit web applications for\r\n\
-                 authentication and injection bugs.\r\n\
-               tags: [web, \"owasp\", auth]\r\n\
-               allowed_tools:\r\n\
-                 - exec_command\r\n\
-                 - fs_read\r\n\
-               ---\r\n\
-               # Checklist\r\n\
-               1. Inspect routes.\r\n";
+    let raw = concat!(
+        "---\r\n",
+        "name: \"web-audit\"\r\n",
+        "description: >\r\n",
+        "  Audit web applications for\r\n",
+        "  authentication and injection bugs.\r\n",
+        "tags: [web, \"owasp\", auth]\r\n",
+        "allowed_tools:\r\n",
+        "  - exec_command\r\n",
+        "  - fs_read\r\n",
+        "---\r\n",
+        "# Checklist\r\n",
+        "1. Inspect routes.\r\n",
+    );
 
     let parsed = parse_skill_markdown(Path::new("SKILL.md"), raw).expect("parse skill");
     assert_eq!(parsed.name, "web-audit");
@@ -162,11 +164,13 @@ fn parses_frontmatter_with_crlf_quotes_lists_and_folded_description() {
 
 #[test]
 fn rejects_missing_delimiters_and_unsafe_skill_names() {
-    let err = parse_skill_markdown(Path::new("SKILL.md"), "no frontmatter").unwrap_err();
+    let err = parse_skill_markdown(Path::new("SKILL.md"), "no frontmatter")
+        .expect_err("missing frontmatter must be rejected");
     assert!(matches!(err, SkillError::InvalidFrontmatter { .. }));
 
     let bad_name = "---\nname: ../escape\ndescription: bad\n---\nbody";
-    let err = parse_skill_markdown(Path::new("SKILL.md"), bad_name).unwrap_err();
+    let err = parse_skill_markdown(Path::new("SKILL.md"), bad_name)
+        .expect_err("unsafe skill name must be rejected");
     assert!(matches!(err, SkillError::InvalidFrontmatter { .. }));
 }
 

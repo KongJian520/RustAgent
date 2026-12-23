@@ -1,8 +1,25 @@
 //! Domain error types shared across protocol trait boundaries.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::id::{AgentId, ApprovalId, SessionId, TaskId, ToolCallId};
+
+/// Structured classification for upstream model provider errors.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderErrorKind {
+    /// Unclassified provider error.
+    #[default]
+    Unknown,
+    /// Prompt or total token count exceeded the model's context window.
+    ContextLimit,
+    /// HTTP request body exceeded the provider's payload size limit (e.g. HTTP 413).
+    PayloadTooLarge,
+    /// Transient transport, rate-limit (429), or 5xx failure.
+    Transient,
+}
 
 /// Errors returned across cross-plugin protocol boundaries.
 #[non_exhaustive]
@@ -11,6 +28,17 @@ pub enum ProtocolError {
     /// Upstream model provider failure.
     #[error("model error: {message}")]
     Model {
+        /// Human-readable error details.
+        message: String,
+        /// Whether retrying the request may succeed.
+        retryable: bool,
+    },
+
+    /// Classified upstream model provider failure enabling structured emergency recovery.
+    #[error("model error ({kind:?}): {message}")]
+    ModelClassified {
+        /// Structured error classification.
+        kind: ProviderErrorKind,
         /// Human-readable error details.
         message: String,
         /// Whether retrying the request may succeed.
@@ -111,4 +139,39 @@ pub enum ProtocolError {
     /// Underlying microkernel failure.
     #[error(transparent)]
     Kernel(#[from] harness_kernel::KernelError),
+}
+
+impl ProtocolError {
+    /// Returns the classified [`ProviderErrorKind`] if this error is a classified model error.
+    #[must_use]
+    pub const fn provider_error_kind(&self) -> Option<ProviderErrorKind> {
+        match self {
+            Self::ModelClassified { kind, .. } => Some(*kind),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when this error indicates the model context limit was exceeded.
+    #[must_use]
+    pub const fn is_context_limit(&self) -> bool {
+        matches!(
+            self,
+            Self::ModelClassified {
+                kind: ProviderErrorKind::ContextLimit,
+                ..
+            }
+        )
+    }
+
+    /// Returns `true` when this error indicates the HTTP payload was too large.
+    #[must_use]
+    pub const fn is_payload_too_large(&self) -> bool {
+        matches!(
+            self,
+            Self::ModelClassified {
+                kind: ProviderErrorKind::PayloadTooLarge,
+                ..
+            }
+        )
+    }
 }

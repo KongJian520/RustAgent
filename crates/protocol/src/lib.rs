@@ -6,13 +6,16 @@
 
 mod agent;
 pub mod audit;
+mod clock;
 mod context;
+mod control;
 mod error;
 mod event;
 mod hooks;
 mod id;
 mod model;
 mod policy;
+pub mod sha256;
 mod storage;
 mod tool;
 
@@ -48,6 +51,10 @@ pub mod capability {
     pub const TASK_BOARD: &str = "harness.agent.task_board";
     /// Interface key for [`crate::Orchestrator`].
     pub const ORCHESTRATOR: &str = "harness.orch.orchestrator";
+    /// Interface key for [`crate::SessionInbox`].
+    pub const SESSION_INBOX: &str = "harness.control.inbox";
+    /// Interface key for the post-tool feedback plugin.
+    pub const POST_TOOL_FEEDBACK: &str = "harness.feedback.post_tool";
 
     /// Helper building a default-slot [`CapabilityKey`] for a well-known interface constant.
     #[must_use]
@@ -66,30 +73,36 @@ pub use agent::{
     AgentContext, AgentRunState, AgentRunner, TurnInput, TurnOutcome, TurnSummary, WorkspaceMode,
 };
 pub use audit::{
-    AuditRecord, AuditSink, audit_sink_installed, install_audit_sink, record_audit,
-    record_audit_envelope,
+    AuditRecord, AuditSink, CorrelationIds, audit_sink_installed, event_kind, flush_audit_sink,
+    install_audit_sink, record_audit, record_audit_envelope,
 };
+pub use clock::{Clock, SystemClock};
 pub use context::{
     CompactionOutcome, CompactionRequest, ContextAssembleRequest, ContextAssembler, ContextBudget,
-    ContextSection, ContextSectionKind,
+    ContextSection, ContextSectionKind, TokenCountSource,
 };
-pub use error::ProtocolError;
+pub use control::{ControlMessage, ControlPriority, ControlSource, SessionInbox};
+pub use error::{ProtocolError, ProviderErrorKind};
 pub use event::{EventEnvelope, HarnessEvent, now_unix_ms};
 pub use hooks::{
     AfterModelHook, AfterToolHook, BeforeAssembleHook, BeforeModelHook, BeforeToolHook,
     OnCompactionHook, ToolResultContext,
 };
-pub use id::{AgentId, ApprovalId, EventId, SessionId, StepId, TaskId, ToolCallId, TurnId};
+pub use id::{
+    AgentId, ApprovalId, ControlMessageId, EffectId, EventId, GoalId, JobId, PlanItemId, SessionId,
+    StepId, TaskId, ToolCallId, TurnId, WaitSignalId,
+};
 pub use model::{
-    ChatMessage, ChatRequest, FinishReason, MessageRole, ModelDelta, ModelEventStream,
-    ModelProvider, ModelResponse, TokenUsage, ToolCallRequest,
+    ChatMessage, ChatRequest, FinishReason, MessageOrigin, MessageRole, ModelDelta,
+    ModelEventStream, ModelProvider, ModelResponse, TokenUsage, ToolCallRequest,
 };
 pub use policy::PolicyVerdict;
 pub use storage::{EventLogStore, SessionMeta, StateStore};
 pub use tool::{
-    ConcurrencyClass, OutputSink, OutputStream, Tool, ToolExecContext, ToolFilter, ToolInvocation,
-    ToolMutability, ToolOutput, ToolRegistry, ToolSpec, ToolStatus, WorkspaceAccess, WorkspaceView,
-    normalize_lexically, resolve_lexical_in_root,
+    ConcurrencyClass, EffectClass, OutputSink, OutputStream, Tool, ToolCapability, ToolExecContext,
+    ToolFilter, ToolInvocation, ToolMutability, ToolOutput, ToolProgressKind, ToolProgressSignal,
+    ToolRegistry, ToolSpec, ToolStatus, WorkspaceAccess, WorkspaceView,
+    default_side_effect_idempotency_key, normalize_lexically, resolve_lexical_in_root,
 };
 
 const _: () = {
@@ -101,4 +114,10 @@ const _: () = {
     assert_send_sync::<AgentContext>();
     assert_send_sync::<ToolExecContext>();
     assert_send_sync::<ContextAssembleRequest>();
+    assert_send_sync::<CorrelationIds>();
+    assert_send_sync::<MessageOrigin>();
+    assert_send_sync::<SystemClock>();
+    assert_send_sync::<ToolCapability>();
+    assert_send_sync::<SessionInbox>();
+    assert_send_sync::<EffectClass>();
 };

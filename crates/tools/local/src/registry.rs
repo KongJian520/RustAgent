@@ -1,9 +1,10 @@
-//! In-memory [`ToolRegistry`] with an on-demand (lazy) tool catalog and filtered views.
+//! In-memory [`ToolRegistry`] with an on-demand (lazy) tool catalog, immutable capability
+//! ceilings, and filtered views.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use harness_protocol::{ProtocolError, Tool, ToolFilter, ToolRegistry, ToolSpec};
+use harness_protocol::{ProtocolError, Tool, ToolCapability, ToolFilter, ToolRegistry, ToolSpec};
 
 #[derive(Default)]
 struct RegistryInner {
@@ -19,6 +20,8 @@ pub struct LocalToolRegistry {
     inner: Arc<RegistryInner>,
     /// When this is a per-scope overlay, fall back to the parent's always-visible tools.
     parent: Option<Arc<LocalToolRegistry>>,
+    /// Optional immutable capability ceiling inherited by scoped views and lazy loading.
+    ceiling: Option<ToolFilter>,
 }
 
 impl Default for LocalToolRegistry {
@@ -29,6 +32,7 @@ impl Default for LocalToolRegistry {
                 catalog: Arc::new(RwLock::new(BTreeMap::new())),
             }),
             parent: None,
+            ceiling: None,
         }
     }
 }
@@ -45,7 +49,8 @@ impl std::fmt::Debug for LocalToolRegistry {
                     .collect::<Vec<_>>(),
             )
             .field("catalog_size", &self.catalog_size())
-            .finish()
+            .field("has_ceiling", &self.ceiling.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -54,6 +59,18 @@ impl LocalToolRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns a view of this registry bounded by an immutable [`ToolCapability`] ceiling.
+    #[must_use]
+    pub fn with_capability(&self, capability: &ToolCapability) -> Arc<dyn ToolRegistry> {
+        self.filtered(capability.filter().clone())
+    }
+
+    fn allows_spec(&self, spec: &ToolSpec) -> bool {
+        self.ceiling
+            .as_ref()
+            .is_none_or(|filter| filter.allows(spec))
     }
 
     fn visible_read(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, Arc<dyn Tool>>> {
@@ -103,30 +120,37 @@ impl LocalToolRegistry {
         Ok(())
     }
 
-    /// Number of hidden catalog tools.
+    /// Number of hidden catalog tools permitted by the active ceiling.
     #[must_use]
     pub fn catalog_size(&self) -> usize {
-        self.catalog_read().len()
+        self.catalog_read()
+            .values()
+            .filter(|tool| self.allows_spec(&tool.spec()))
+            .count()
     }
 
-    /// All catalog tool specs (including ones currently loaded).
+    /// All catalog tool specs (including ones currently loaded) permitted by the active ceiling.
     #[must_use]
     pub fn catalog_specs(&self) -> Vec<ToolSpec> {
         self.catalog_read()
             .values()
             .map(|tool| tool.spec())
+            .filter(|spec| self.allows_spec(spec))
             .collect()
     }
 
     /// Whether `name` is currently visible to the model.
     #[must_use]
     pub fn is_loaded(&self, name: &str) -> bool {
-        self.visible_read().contains_key(name)
+        self.visible_read()
+            .get(name)
+            .is_some_and(|tool| self.allows_spec(&tool.spec()))
     }
 
     /// Searches the catalog by whitespace-separated, case-insensitive query tokens.
     ///
     /// Returns up to `limit` `(spec, loaded)` pairs ordered by match score then name.
+    /// Tools excluded by the active capability ceiling are never returned.
     #[must_use]
     pub fn search_catalog(&self, query: &str, limit: usize) -> Vec<(ToolSpec, bool)> {
         let query_lower = query.to_lowercase();
@@ -138,6 +162,9 @@ impl LocalToolRegistry {
             .values()
             .filter_map(|tool| {
                 let spec = tool.spec();
+                if !self.allows_spec(&spec) {
+                    return None;
+                }
                 let loaded = visible.contains_key(&spec.name);
                 if star {
                     return Some((0, spec, loaded));
@@ -176,7 +203,7 @@ impl LocalToolRegistry {
     ///
     /// # Errors
     ///
-    /// Returns a message when `name` is not in the catalog.
+    /// Returns a message when `name` is not in the catalog or is blocked by the capability ceiling.
     pub fn load(&self, name: &str) -> Result<ToolSpec, String> {
         let Some(tool) = self.catalog_read().get(name).cloned() else {
             return Err(format!(
@@ -184,6 +211,20 @@ impl LocalToolRegistry {
             ));
         };
         let spec = tool.spec();
+        if !self.allows_spec(&spec) {
+            harness_protocol::record_audit(
+                "tool.capability.denied",
+                None,
+                None,
+                None,
+                serde_json::json!({
+                    "action": "tool_load",
+                    "tool": spec.name,
+                    "mutability": spec.mutability,
+                }),
+            );
+            return Err(format!("capability ceiling denies loading `{}`", spec.name));
+        }
         let mut visible = self.visible_write();
         if !visible.contains_key(name) {
             visible.insert(name.to_owned(), tool);
@@ -197,16 +238,50 @@ impl LocalToolRegistry {
     ///
     /// Returns a message when the tool is not part of the optional catalog or is not loaded.
     pub fn unload(&self, name: &str) -> Result<(), String> {
-        if !self.catalog_read().contains_key(name) {
+        let Some(tool) = self.catalog_read().get(name).cloned() else {
             return Err(format!(
                 "`{name}` is not an optional catalog tool and cannot be unloaded"
             ));
+        };
+        if !self.allows_spec(&tool.spec()) {
+            return Err(format!("capability ceiling denies unloading `{name}`"));
         }
         if self.visible_write().remove(name).is_some() {
             Ok(())
         } else {
             Err(format!("`{name}` is not currently loaded"))
         }
+    }
+
+    fn build_scoped_overlay(&self, ceiling: Option<ToolFilter>) -> Option<Arc<LocalToolRegistry>> {
+        let effective_ceiling = match (&self.ceiling, ceiling) {
+            (Some(parent), Some(child)) => Some(parent.intersect(&child)),
+            (Some(parent), None) => Some(parent.clone()),
+            (None, Some(child)) => Some(child),
+            (None, None) => None,
+        };
+        let child = Arc::new(LocalToolRegistry {
+            inner: Arc::new(RegistryInner {
+                visible: RwLock::new(BTreeMap::new()),
+                catalog: Arc::clone(&self.inner.catalog),
+            }),
+            parent: Some(Arc::new(self.clone())),
+            ceiling: effective_ceiling,
+        });
+        let weak = Arc::downgrade(&child);
+        for tool in [
+            Arc::new(crate::catalog::ToolSearchTool::new(weak.clone())) as Arc<dyn Tool>,
+            Arc::new(crate::catalog::ToolLoadTool::new(weak.clone())),
+            Arc::new(crate::catalog::ToolUnloadTool::new(weak)),
+        ] {
+            if child.allows_spec(&tool.spec())
+                && let Err(err) = child.register(tool)
+            {
+                tracing::warn!(error = %err, "failed to install scoped tool meta-tools");
+                return None;
+            }
+        }
+        Some(child)
     }
 }
 
@@ -230,17 +305,29 @@ impl ToolRegistry for LocalToolRegistry {
             .unwrap_or_default();
         specs.extend(self.visible_read().values().map(|tool| tool.spec()));
         specs
+            .into_iter()
+            .filter(|spec| self.allows_spec(spec))
+            .collect()
     }
 
     fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.visible_read()
+        let tool = self
+            .visible_read()
             .get(name)
             .cloned()
-            .or_else(|| self.parent.as_ref().and_then(|parent| parent.get(name)))
+            .or_else(|| self.parent.as_ref().and_then(|parent| parent.get(name)))?;
+        self.allows_spec(&tool.spec()).then_some(tool)
     }
 
     fn register(&self, tool: Arc<dyn Tool>) -> Result<(), ProtocolError> {
-        let name = tool.spec().name;
+        let spec = tool.spec();
+        if !self.allows_spec(&spec) {
+            return Err(ProtocolError::PolicyDenied {
+                operation: spec.name,
+                reason: "tool violates immutable capability ceiling".into(),
+            });
+        }
+        let name = spec.name;
         let mut map = self.visible_write();
         if map.contains_key(&name) {
             return Err(ProtocolError::Tool {
@@ -258,31 +345,18 @@ impl ToolRegistry for LocalToolRegistry {
     }
 
     fn scoped_view(&self) -> Option<Arc<dyn ToolRegistry>> {
-        let child = Arc::new(LocalToolRegistry {
-            inner: Arc::new(RegistryInner {
-                visible: RwLock::new(BTreeMap::new()),
-                catalog: Arc::clone(&self.inner.catalog),
-            }),
-            parent: Some(Arc::new(self.clone())),
-        });
-        let weak = Arc::downgrade(&child);
-        for tool in [
-            Arc::new(crate::catalog::ToolSearchTool::new(weak.clone())) as Arc<dyn Tool>,
-            Arc::new(crate::catalog::ToolLoadTool::new(weak.clone())),
-            Arc::new(crate::catalog::ToolUnloadTool::new(weak)),
-        ] {
-            if let Err(err) = child.register(tool) {
-                tracing::warn!(error = %err, "failed to install scoped tool meta-tools");
-                return None;
-            }
-        }
-        Some(child)
+        self.build_scoped_overlay(None)
+            .map(|child| child as Arc<dyn ToolRegistry>)
     }
 
     fn filtered(&self, filter: ToolFilter) -> Arc<dyn ToolRegistry> {
+        let effective = self
+            .ceiling
+            .as_ref()
+            .map_or(filter.clone(), |parent| parent.intersect(&filter));
         Arc::new(FilteredRegistry {
             inner: self.clone(),
-            filter,
+            filter: effective,
         })
     }
 }
@@ -303,7 +377,21 @@ impl ToolRegistry for FilteredRegistry {
 
     fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         let tool = self.inner.get(name)?;
-        self.filter.allows(&tool.spec()).then_some(tool)
+        if self.filter.allows(&tool.spec()) {
+            Some(tool)
+        } else {
+            harness_protocol::record_audit(
+                "tool.capability.denied",
+                None,
+                None,
+                None,
+                serde_json::json!({
+                    "action": "tool_get",
+                    "tool": name,
+                }),
+            );
+            None
+        }
     }
 
     fn register(&self, _tool: Arc<dyn Tool>) -> Result<(), ProtocolError> {
@@ -319,35 +407,19 @@ impl ToolRegistry for FilteredRegistry {
     }
 
     fn filtered(&self, filter: ToolFilter) -> Arc<dyn ToolRegistry> {
-        let mut merged = self.filter.clone();
-        merged.deny_names.extend(filter.deny_names);
-        if !filter.allow_names.is_empty() {
-            if self.filter.allow_names.is_empty() {
-                merged.allow_names = filter.allow_names;
-            } else {
-                merged.allow_names = self
-                    .filter
-                    .allow_names
-                    .intersection(&filter.allow_names)
-                    .cloned()
-                    .collect::<BTreeSet<_>>();
-            }
-        }
-        if !filter.allow_mutability.is_empty() {
-            if merged.allow_mutability.is_empty() {
-                merged.allow_mutability = filter.allow_mutability;
-            } else {
-                merged.allow_mutability = merged
-                    .allow_mutability
-                    .intersection(&filter.allow_mutability)
-                    .copied()
-                    .collect();
-            }
-        }
+        let merged = self.filter.intersect(&filter);
         Arc::new(FilteredRegistry {
             inner: self.inner.clone(),
             filter: merged,
         })
+    }
+
+    fn scoped_view(&self) -> Option<Arc<dyn ToolRegistry>> {
+        let child = self.inner.build_scoped_overlay(Some(self.filter.clone()))?;
+        Some(Arc::new(FilteredRegistry {
+            inner: (*child).clone(),
+            filter: self.filter.clone(),
+        }))
     }
 }
 
@@ -355,8 +427,8 @@ impl ToolRegistry for FilteredRegistry {
 mod tests {
     use harness_kernel::BoxFuture;
     use harness_protocol::{
-        ConcurrencyClass, ProtocolError, ToolExecContext, ToolInvocation, ToolOutput, ToolRegistry,
-        ToolSpec,
+        ConcurrencyClass, ProtocolError, ToolExecContext, ToolInvocation, ToolMutability,
+        ToolOutput, ToolRegistry, ToolSpec,
     };
     use serde_json::json;
 
@@ -365,6 +437,29 @@ mod tests {
     struct DummyTool {
         name: &'static str,
         description: &'static str,
+        mutability: ToolMutability,
+    }
+
+    impl DummyTool {
+        const fn read_only(name: &'static str, description: &'static str) -> Self {
+            Self {
+                name,
+                description,
+                mutability: ToolMutability::ReadOnly,
+            }
+        }
+
+        const fn mutating(
+            name: &'static str,
+            description: &'static str,
+            mutability: ToolMutability,
+        ) -> Self {
+            Self {
+                name,
+                description,
+                mutability,
+            }
+        }
     }
 
     impl Tool for DummyTool {
@@ -373,7 +468,7 @@ mod tests {
                 name: self.name.into(),
                 description: self.description.into(),
                 input_schema: json!({"type": "object"}),
-                mutability: harness_protocol::ToolMutability::ReadOnly,
+                mutability: self.mutability,
                 concurrency: ConcurrencyClass::Parallel,
             }
         }
@@ -391,50 +486,95 @@ mod tests {
     fn lazy_catalog_hides_tools_until_search_and_load() {
         let registry = LocalToolRegistry::new();
         registry
-            .register(Arc::new(DummyTool {
-                name: "fs_read",
-                description: "read a file",
-            }))
+            .register(Arc::new(DummyTool::read_only("fs_read", "read a file")))
             .expect("visible");
         registry
-            .register_lazy(Arc::new(DummyTool {
-                name: "sqlmap_scan",
-                description: "SQL injection scanner for web apps",
-            }))
+            .register_lazy(Arc::new(DummyTool::read_only(
+                "sqlmap_scan",
+                "SQL injection scanner for web apps",
+            )))
             .expect("lazy");
         registry
-            .register_lazy(Arc::new(DummyTool {
-                name: "whatweb_scan",
-                description: "web technology fingerprinting",
-            }))
+            .register_lazy(Arc::new(DummyTool::read_only(
+                "whatweb_scan",
+                "web technology fingerprinting",
+            )))
             .expect("lazy2");
 
-        assert_eq!(
-            registry.specs().len(),
-            1,
-            "lazy tool must not be sent to model"
-        );
+        assert_eq!(registry.specs().len(), 1);
         assert!(registry.get("sqlmap_scan").is_none());
         assert_eq!(registry.catalog_size(), 2);
 
         let hits = registry.search_catalog("sql injection", 5);
         assert_eq!(hits[0].0.name, "sqlmap_scan");
-        assert!(!hits[0].1, "not loaded yet");
+        assert!(!hits[0].1);
         assert_eq!(registry.search_catalog("*", 10).len(), 2);
 
         let spec = registry.load("sqlmap_scan").expect("load");
         assert_eq!(spec.name, "sqlmap_scan");
         assert!(registry.get("sqlmap_scan").is_some());
-        assert_eq!(registry.specs().len(), 2, "loaded spec becomes visible");
+        assert_eq!(registry.specs().len(), 2);
         let hits = registry.search_catalog("sql injection", 5);
-        assert!(hits[0].1, "hit is marked loaded");
+        assert!(hits[0].1);
 
         registry.unload("sqlmap_scan").expect("unload");
         assert_eq!(registry.specs().len(), 1);
-        assert!(
-            registry.unload("fs_read").is_err(),
-            "builtin cannot be unloaded"
-        );
+        assert!(registry.unload("fs_read").is_err());
         assert!(registry.load("does-not-exist").is_err());
+    }
+
+    #[test]
+    fn capability_ceiling_cannot_be_widened_by_lazy_load_register_or_child_filter() {
+        let registry = LocalToolRegistry::new();
+        registry
+            .register(Arc::new(DummyTool::read_only("fs_read", "read a file")))
+            .expect("fs_read");
+        registry
+            .register(Arc::new(DummyTool::mutating(
+                "exec_cmd",
+                "execute process",
+                ToolMutability::ExecutesProcess,
+            )))
+            .expect("exec_cmd");
+        registry
+            .register_lazy(Arc::new(DummyTool::mutating(
+                "net_probe",
+                "outbound network scanner",
+                ToolMutability::Network,
+            )))
+            .expect("net_probe");
+
+        let ro_view = registry.with_capability(&ToolCapability::read_only());
+        assert_eq!(ro_view.specs().len(), 1);
+        assert_eq!(ro_view.specs()[0].name, "fs_read");
+        assert!(ro_view.get("exec_cmd").is_none());
+        assert!(
+            ro_view
+                .register(Arc::new(DummyTool::read_only("extra", "x")))
+                .is_err()
+        );
+
+        // Scoped view inherits ceiling and blocks loading network tools.
+        let scoped = ro_view.scoped_view().expect("scoped view");
+        assert!(scoped.get("net_probe").is_none());
+        assert!(scoped.get("exec_cmd").is_none());
+
+        // None preset denies everything even after parent registers new tools.
+        let none_view = registry.with_capability(&ToolCapability::none());
+        registry
+            .register(Arc::new(DummyTool::read_only("later_tool", "added later")))
+            .expect("later_tool");
+        assert!(none_view.specs().is_empty(), "deny_all must hide all tools");
+        assert!(none_view.get("later_tool").is_none());
+
+        // Disjoint nested allow_names collapses to deny-all (never widens).
+        let mut a = ToolFilter::default();
+        a.allow_names.insert("fs_read".into());
+        let mut b = ToolFilter::default();
+        b.allow_names.insert("later_tool".into());
+        let narrowed = registry.filtered(a).filtered(b);
+        assert!(narrowed.specs().is_empty(), "nested ceiling must not widen");
+        assert!(narrowed.get("fs_read").is_none());
+        assert!(narrowed.get("later_tool").is_none());
     }
 }

@@ -1,5 +1,6 @@
 //! Model provider trait, chat request/response structures, and streaming delta types.
 
+use std::path::PathBuf;
 use std::pin::Pin;
 
 use futures_core::Stream;
@@ -26,6 +27,33 @@ pub enum MessageRole {
     Tool,
 }
 
+/// Trusted internal provenance of a non-assistant/tool model-visible instruction message.
+///
+/// For `Assistant` and `Tool` messages, provenance is already conveyed by [`MessageRole`] and
+/// this field defaults to [`MessageOrigin::User`] without participating in wire projection.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// Standard user-authored input (and default for leading system, assistant, and tool messages).
+    #[default]
+    User,
+    /// Harness-generated continuation reminder.
+    Continuation,
+    /// Harness control message injected at a safe turn boundary.
+    Control,
+    /// Context-compaction summary placed at `History[0]`.
+    CompactionSummary,
+}
+
+impl MessageOrigin {
+    /// Returns `true` if this origin is the default [`MessageOrigin::User`].
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::User)
+    }
+}
+
 /// Structured tool invocation emitted by an assistant turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCallRequest {
@@ -42,6 +70,9 @@ pub struct ToolCallRequest {
 pub struct ChatMessage {
     /// Author role.
     pub role: MessageRole,
+    /// Trusted internal origin for non-assistant/tool instruction messages.
+    #[serde(default, skip_serializing_if = "MessageOrigin::is_default")]
+    pub origin: MessageOrigin,
     /// Primary text content.
     #[serde(default)]
     pub content: String,
@@ -54,6 +85,9 @@ pub struct ChatMessage {
     /// Correlating call identifier when `role == MessageRole::Tool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<ToolCallId>,
+    /// Optional out-of-band artifact path associated with a spilled tool observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_path: Option<PathBuf>,
 }
 
 impl ChatMessage {
@@ -62,22 +96,68 @@ impl ChatMessage {
     pub fn system(content: impl Into<String>) -> Self {
         Self {
             role: MessageRole::System,
+            origin: MessageOrigin::User,
             content: content.into(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
+            artifact_path: None,
         }
     }
 
-    /// Constructs a user message.
+    /// Constructs a user-authored message.
     #[must_use]
     pub fn user(content: impl Into<String>) -> Self {
         Self {
             role: MessageRole::User,
+            origin: MessageOrigin::User,
             content: content.into(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
+            artifact_path: None,
+        }
+    }
+
+    /// Constructs a harness-generated continuation reminder message.
+    #[must_use]
+    pub fn continuation(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::User,
+            origin: MessageOrigin::Continuation,
+            content: content.into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            artifact_path: None,
+        }
+    }
+
+    /// Constructs a harness-injected control message.
+    #[must_use]
+    pub fn control(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::User,
+            origin: MessageOrigin::Control,
+            content: content.into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            artifact_path: None,
+        }
+    }
+
+    /// Constructs a context-compaction summary message intended for `History[0]`.
+    #[must_use]
+    pub fn compaction_summary(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::User,
+            origin: MessageOrigin::CompactionSummary,
+            content: content.into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            artifact_path: None,
         }
     }
 
@@ -86,10 +166,12 @@ impl ChatMessage {
     pub fn assistant(content: impl Into<String>) -> Self {
         Self {
             role: MessageRole::Assistant,
+            origin: MessageOrigin::User,
             content: content.into(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
+            artifact_path: None,
         }
     }
 
@@ -98,10 +180,30 @@ impl ChatMessage {
     pub fn tool_result(call_id: ToolCallId, content: impl Into<String>) -> Self {
         Self {
             role: MessageRole::Tool,
+            origin: MessageOrigin::User,
             content: content.into(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: Some(call_id),
+            artifact_path: None,
+        }
+    }
+
+    /// Constructs a tool observation message with an out-of-band spilled artifact reference.
+    #[must_use]
+    pub fn tool_result_with_artifact(
+        call_id: ToolCallId,
+        content: impl Into<String>,
+        artifact_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            role: MessageRole::Tool,
+            origin: MessageOrigin::User,
+            content: content.into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            tool_call_id: Some(call_id),
+            artifact_path,
         }
     }
 }

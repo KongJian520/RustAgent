@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ProtocolError;
 use crate::id::{EventId, SessionId};
-use crate::model::{ChatMessage, ChatRequest};
+use crate::model::{ChatMessage, ChatRequest, TokenUsage};
 use crate::tool::ToolSpec;
 
 /// Ordering tier for prompt sections to keep prompt-cache prefixes stable.
@@ -17,7 +17,7 @@ pub enum ContextSectionKind {
     StaticSystem,
     /// Project rules, skills, or workspace conventions.
     WorkspaceRules,
-    /// Dynamic session/agent state (active subagents, task board summary).
+    /// Dynamic session/agent state (active subagents, progress snapshot, task board summary).
     DynamicState,
     /// Conversation history messages and tool observations.
     History,
@@ -34,6 +34,18 @@ pub struct ContextSection {
     pub content: String,
 }
 
+/// Source of the token count used to evaluate compaction thresholds.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenCountSource {
+    /// Local tokenizer estimation fallback.
+    #[default]
+    Estimated,
+    /// Actual prompt token usage reported by the upstream model provider.
+    ProviderUsage,
+}
+
 /// Payload passed through [`crate::BeforeAssembleHook`] prior to section sorting and budgeting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextAssembleRequest {
@@ -45,17 +57,35 @@ pub struct ContextAssembleRequest {
     pub history: Vec<ChatMessage>,
     /// Tool specifications visible in this model request.
     pub tools: Vec<ToolSpec>,
+    /// Optional most recent provider-reported token usage for real-budget triggering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_usage: Option<TokenUsage>,
 }
 
 /// Budget telemetry snapshot for UI inspection and compaction triggers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextBudget {
-    /// Estimated prompt tokens currently in context.
+    /// Prompt tokens evaluated for this context assembly.
     pub estimated_tokens: u64,
-    /// Configured maximum context window tokens.
+    /// Effective maximum context window tokens (`min(configured, model_window)`).
     pub max_tokens: u64,
     /// Number of messages included in the active window.
     pub message_count: usize,
+    /// Whether history compaction or emergency truncation occurred during this assembly.
+    #[serde(default)]
+    pub compacted: bool,
+    /// Whether the budget trigger used provider-reported usage or local estimation.
+    #[serde(default)]
+    pub count_source: TokenCountSource,
+    /// Number of historical messages dropped/folded during compaction.
+    #[serde(default)]
+    pub dropped_messages: usize,
+    /// Byte length of the generated compaction summary, if any.
+    #[serde(default)]
+    pub summary_bytes: usize,
+    /// Elapsed compaction wall time in milliseconds, if compaction ran.
+    #[serde(default)]
+    pub compaction_duration_ms: u64,
 }
 
 /// Payload passed through `OnCompactionHook` when context exceeds its threshold.
@@ -91,4 +121,16 @@ pub trait ContextAssembler: Send + Sync + 'static {
         history: Vec<ChatMessage>,
         tools: Vec<ToolSpec>,
     ) -> BoxFuture<'_, Result<(ChatRequest, ContextBudget), ProtocolError>>;
+
+    /// Builds a [`ChatRequest`] with optional provider-reported [`TokenUsage`] from the prior step.
+    fn assemble_with_usage(
+        &self,
+        session_id: SessionId,
+        sections: Vec<ContextSection>,
+        history: Vec<ChatMessage>,
+        tools: Vec<ToolSpec>,
+        _last_usage: Option<TokenUsage>,
+    ) -> BoxFuture<'_, Result<(ChatRequest, ContextBudget), ProtocolError>> {
+        self.assemble(session_id, sections, history, tools)
+    }
 }

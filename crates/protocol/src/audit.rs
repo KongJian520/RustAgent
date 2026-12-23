@@ -11,7 +11,99 @@ use harness_kernel::ScopeId;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{EventEnvelope, now_unix_ms};
-use crate::id::{AgentId, SessionId};
+use crate::id::{
+    AgentId, ControlMessageId, EffectId, GoalId, JobId, PlanItemId, SessionId, ToolCallId, TurnId,
+};
+
+/// Stable dotted event and audit action names shared across harness subsystems.
+pub mod event_kind {
+    /// Goal progress observation recorded.
+    pub const GOAL_PROGRESS: &str = "goal.progress";
+    /// Bounded continuation policy decision recorded.
+    pub const GOAL_CONTINUATION: &str = "goal.continuation";
+    /// Goal accepted as completed.
+    pub const GOAL_COMPLETED: &str = "goal.completed";
+    /// Proposed goal completion rejected by verifier or policy.
+    pub const GOAL_REJECTED: &str = "goal.rejected";
+    /// Plan items or dependencies updated.
+    pub const PLAN_CHANGED: &str = "plan.changed";
+    /// Plan item claimed by an owner with a lease.
+    pub const PLAN_CLAIMED: &str = "plan.claimed";
+    /// Plan item cancelled and recorded in history.
+    pub const PLAN_CANCELLED: &str = "plan.cancelled";
+    /// Control message injected at a safe boundary.
+    pub const CONTROL_INJECTED: &str = "control.injected";
+    /// Explicit background job started.
+    pub const JOB_STARTED: &str = "job.started";
+    /// Explicit background job reached a terminal state.
+    pub const JOB_FINISHED: &str = "job.finished";
+    /// Explicit background job completed normally.
+    pub const JOB_COMPLETED: &str = "job.completed";
+    /// Explicit background job failed.
+    pub const JOB_FAILED: &str = "job.failed";
+    /// Explicit background job was cancelled.
+    pub const JOB_CANCELLED: &str = "job.cancelled";
+    /// Workbench script execution finished.
+    pub const WORKBENCH_EXECUTED: &str = "workbench.executed";
+    /// Post-tool feedback plugin command finished.
+    pub const FEEDBACK_EXECUTED: &str = "feedback.executed";
+    /// Side-effect entry durably prepared prior to dispatch.
+    pub const EFFECT_PREPARED: &str = "effect.prepared";
+    /// Side-effect dispatched to tool execution.
+    pub const EFFECT_DISPATCHED: &str = "effect.dispatched";
+    /// Side-effect completed with bounded outcome.
+    pub const EFFECT_COMPLETED: &str = "effect.completed";
+    /// Side-effect outcome became unknown after disconnect or cancellation.
+    pub const EFFECT_UNKNOWN: &str = "effect.unknown";
+    /// Context history compacted.
+    pub const CONTEXT_COMPACTED: &str = "context.compacted";
+    /// Context recovered from a context-limit or payload-too-large error.
+    pub const CONTEXT_RECOVERED: &str = "context.recovered";
+}
+
+/// Minimal correlation identifiers linking audit and observability events across subsystems.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrelationIds {
+    /// Associated session identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    /// Associated turn identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    /// Associated tool call identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<ToolCallId>,
+    /// Associated goal identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_id: Option<GoalId>,
+    /// Associated plan item identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_item_id: Option<PlanItemId>,
+    /// Associated background job identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<JobId>,
+    /// Associated control message identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_message_id: Option<ControlMessageId>,
+    /// Associated side-effect journal entry identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_id: Option<EffectId>,
+}
+
+impl CorrelationIds {
+    /// Returns `true` when no correlation identifier is populated.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.session_id.is_none()
+            && self.turn_id.is_none()
+            && self.tool_call_id.is_none()
+            && self.goal_id.is_none()
+            && self.plan_item_id.is_none()
+            && self.job_id.is_none()
+            && self.control_message_id.is_none()
+            && self.effect_id.is_none()
+    }
+}
 
 const REDACTED: &str = "[REDACTED]";
 const SENSITIVE_KEYS: &[&str] = &[

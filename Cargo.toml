@@ -7,13 +7,20 @@ members = [
     "crates/storage/sqlite",
     "crates/provider",
     "crates/context",
+    "crates/goal",
+    "crates/plan",
+    "crates/effect",
+    "crates/feedback",
     "crates/skills",
     "crates/tools/local",
+    "crates/tools/jobs",
+    "crates/tools/workbench",
     "crates/tools/security-cli",
     "crates/policy",
     "crates/orch/blackboard",
     "crates/bench/tsecbench",
     "crates/runner/react",
+    "crates/testing",
     "crates/app",
 ]
 
@@ -30,6 +37,8 @@ harness-storage-jsonl = { path = "crates/storage/jsonl" }
 harness-storage-sqlite = { path = "crates/storage/sqlite" }
 harness-provider = { path = "crates/provider" }
 harness-context = { path = "crates/context" }
+harness-goal = { path = "crates/goal" }
+harness-effect = { path = "crates/effect" }
 harness-skills = { path = "crates/skills" }
 harness-tools-local = { path = "crates/tools/local" }
 harness-tools-security-cli = { path = "crates/tools/security-cli" }

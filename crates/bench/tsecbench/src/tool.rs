@@ -466,6 +466,7 @@ impl Tool for SubmitFlagTool {
                                 .map_or_else(|| "null".to_owned(), |index| index.to_string()),
                         ),
                         artifact_path: None,
+                        progress_updates: Vec::new(),
                     })
                 }
                 Err(err) if err.is_duplicate() => Ok(ToolOutput::ok(

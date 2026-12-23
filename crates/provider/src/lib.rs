@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SlotName};
 use harness_protocol::{
-    ChatMessage, ChatRequest, FinishReason, MessageRole, ModelDelta, ModelEventStream,
-    ModelProvider, ProtocolError, ToolSpec, capability,
+    ChatMessage, ChatRequest, FinishReason, MessageOrigin, MessageRole, ModelDelta,
+    ModelEventStream, ModelProvider, ProtocolError, ProviderErrorKind, ToolSpec, capability,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, mpsc};
@@ -301,6 +301,46 @@ impl OpenAiModelProvider {
     }
 }
 
+/// Classifies an upstream HTTP error status + response body into a structured [`ProtocolError`].
+#[must_use]
+pub fn classify_http_error(status: reqwest::StatusCode, body: &str) -> ProtocolError {
+    let code = status.as_u16();
+    let message = format!("model API returned HTTP {code}: {body}");
+    if code == 413 {
+        return ProtocolError::ModelClassified {
+            kind: ProviderErrorKind::PayloadTooLarge,
+            message,
+            retryable: false,
+        };
+    }
+    if code == 429 || status.is_server_error() {
+        return ProtocolError::ModelClassified {
+            kind: ProviderErrorKind::Transient,
+            message,
+            retryable: true,
+        };
+    }
+    if code == 400 {
+        let lower = body.to_ascii_lowercase();
+        if lower.contains("context_length_exceeded")
+            || lower.contains("maximum context length")
+            || lower.contains("too many tokens")
+            || lower.contains("prompt is too long")
+            || lower.contains("context window")
+        {
+            return ProtocolError::ModelClassified {
+                kind: ProviderErrorKind::ContextLimit,
+                message,
+                retryable: false,
+            };
+        }
+    }
+    ProtocolError::Model {
+        message,
+        retryable: false,
+    }
+}
+
 impl OpenAiModelProvider {
     async fn send_with_retry(
         &self,
@@ -346,10 +386,7 @@ impl OpenAiModelProvider {
                         .and_then(|value| value.parse::<u64>().ok())
                         .map(|secs| secs.saturating_mul(1000).min(60_000));
                     let body = resp.text().await.unwrap_or_default();
-                    let error = ProtocolError::Model {
-                        message: format!("model API returned HTTP {}: {}", status.as_u16(), body),
-                        retryable,
-                    };
+                    let error = classify_http_error(status, &body);
                     if !retryable || attempt + 1 >= max_attempts {
                         return Err(error);
                     }
@@ -585,6 +622,21 @@ impl Plugin for OpenAiModelPlugin {
     }
 }
 
+/// Projects a protocol [`ChatRequest`] into its OpenAI-compatible wire JSON representation.
+///
+/// This is the single projection boundary used for both outbound HTTP requests and regression
+/// tests verifying wire role mapping, origin stripping, and prompt-cache prefix stability.
+///
+/// # Errors
+///
+/// Returns [`serde_json::Error`] if serializing the wire DTO fails.
+pub fn project_wire_request_json(
+    req: &ChatRequest,
+    model: &str,
+) -> Result<serde_json::Value, serde_json::Error> {
+    serde_json::to_value(WireChatRequest::from_protocol(req, model.to_owned()))
+}
+
 #[derive(Debug, Serialize)]
 struct WireChatRequest {
     model: String,
@@ -651,7 +703,8 @@ impl WireChatRequest {
             messages: req
                 .messages
                 .iter()
-                .map(WireMessage::from_protocol)
+                .enumerate()
+                .map(|(idx, msg)| WireMessage::from_protocol(msg, idx == 0))
                 .collect(),
             stream: true,
             stream_options: WireStreamOptions {
@@ -665,13 +718,40 @@ impl WireChatRequest {
     }
 }
 
+fn prefix_with_origin_tag(tag: &str, content: &str) -> String {
+    if content.is_empty() {
+        tag.to_owned()
+    } else {
+        format!("{tag}\n{content}")
+    }
+}
+
 impl WireMessage {
-    fn from_protocol(msg: &ChatMessage) -> Self {
-        let role = match msg.role {
-            MessageRole::System => "system",
-            MessageRole::Assistant => "assistant",
-            MessageRole::Tool => "tool",
-            MessageRole::User | _ => "user",
+    fn from_protocol(msg: &ChatMessage, is_leading: bool) -> Self {
+        let (role, content) = match msg.role {
+            MessageRole::Assistant => ("assistant", msg.content.clone()),
+            MessageRole::Tool => ("tool", msg.content.clone()),
+            _ => match msg.origin {
+                MessageOrigin::Continuation => (
+                    "user",
+                    prefix_with_origin_tag("[continuation]", &msg.content),
+                ),
+                MessageOrigin::Control => {
+                    ("user", prefix_with_origin_tag("[control]", &msg.content))
+                }
+                MessageOrigin::CompactionSummary => (
+                    "user",
+                    prefix_with_origin_tag("[compaction summary]", &msg.content),
+                ),
+                _ => {
+                    let wire_role = if matches!(msg.role, MessageRole::System) && is_leading {
+                        "system"
+                    } else {
+                        "user"
+                    };
+                    (wire_role, msg.content.clone())
+                }
+            },
         };
         let tool_calls = msg
             .tool_calls
@@ -687,7 +767,7 @@ impl WireMessage {
             .collect();
         Self {
             role,
-            content: msg.content.clone(),
+            content,
             tool_calls,
             tool_call_id: msg.tool_call_id.as_ref().map(|id| id.as_str().to_owned()),
         }
@@ -709,6 +789,8 @@ impl WireTool {
 
 #[cfg(test)]
 mod tests {
+    use harness_protocol::ToolCallId;
+
     use super::*;
 
     fn entry(name: &str) -> ProviderEntryConfig {
@@ -766,5 +848,86 @@ mod tests {
             providers: vec![entry("flash")],
         };
         assert!(resolve_providers(&plugin).is_err());
+    }
+
+    #[test]
+    fn classifies_context_limit_and_payload_too_large_http_errors() {
+        let p413 = classify_http_error(reqwest::StatusCode::PAYLOAD_TOO_LARGE, "too large");
+        assert!(p413.is_payload_too_large());
+        assert!(!p413.is_context_limit());
+
+        let ctx = classify_http_error(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":{"code":"context_length_exceeded","message":"maximum context length"}}"#,
+        );
+        assert!(ctx.is_context_limit());
+        assert!(!ctx.is_payload_too_large());
+
+        let rate = classify_http_error(reqwest::StatusCode::TOO_MANY_REQUESTS, "rate limit");
+        assert_eq!(
+            rate.provider_error_kind(),
+            Some(ProviderErrorKind::Transient)
+        );
+    }
+
+    #[test]
+    fn wire_projection_maps_internal_origins_to_prefixed_user_without_leaking_origin() {
+        let mut system_with_control_origin = ChatMessage::system("internal control");
+        system_with_control_origin.origin = MessageOrigin::Control;
+
+        let req = ChatRequest {
+            model: Some("test-model".into()),
+            messages: vec![
+                ChatMessage::system("leading system"),
+                ChatMessage::compaction_summary("earlier summary"),
+                ChatMessage::user("actual user prompt"),
+                ChatMessage::assistant("working on it"),
+                ChatMessage::tool_result(ToolCallId::new("c1"), "tool output"),
+                ChatMessage::continuation("continue verification"),
+                system_with_control_origin,
+            ],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+        };
+
+        let wire = project_wire_request_json(&req, "test-model").expect("project wire json");
+        let messages = wire["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 7);
+
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[0]["content"], "leading system");
+
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(
+            messages[1]["content"],
+            "[compaction summary]\nearlier summary"
+        );
+
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(messages[2]["content"], "actual user prompt");
+
+        assert_eq!(messages[3]["role"], "assistant");
+        assert_eq!(messages[3]["content"], "working on it");
+
+        assert_eq!(messages[4]["role"], "tool");
+        assert_eq!(messages[4]["content"], "tool output");
+
+        assert_eq!(messages[5]["role"], "user");
+        assert_eq!(
+            messages[5]["content"],
+            "[continuation]\ncontinue verification"
+        );
+
+        assert_eq!(messages[6]["role"], "user");
+        assert_eq!(messages[6]["content"], "[control]\ninternal control");
+
+        for (idx, msg) in messages.iter().enumerate() {
+            assert!(msg.get("origin").is_none());
+            if idx > 0 {
+                assert_ne!(msg["role"], "system");
+            }
+        }
     }
 }

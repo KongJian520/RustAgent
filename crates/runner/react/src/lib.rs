@@ -1,7 +1,8 @@
 //! Default removable `ReAct` (`Session -> Turn -> Step`) [`AgentRunner`] plugin.
 //!
 //! Resolves capabilities dynamically from the calling agent's [`Scope`] so child scopes can
-//! override models, tools, or workspaces without modifying global state.
+//! override models, tools, goal trackers, effect guards, control inboxes, or workspaces
+//! without modifying global state.
 
 mod events;
 mod plugin;
@@ -9,14 +10,17 @@ mod plugin;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use harness_effect::EffectGuard;
+use harness_goal::{ContinuationDecision, GoalTracker};
 use harness_kernel::{BoxFuture, InterceptOutcome};
 use harness_protocol::{
     AfterModelHook, AfterToolHook, AgentContext, AgentRunner, BeforeModelHook, BeforeToolHook,
     ChatMessage, ChatRequest, ConcurrencyClass, ContextAssembler, ContextSection,
-    ContextSectionKind, EventLogStore, FinishReason, HarnessEvent, MessageRole, ModelDelta,
-    ModelProvider, ModelResponse, ProtocolError, StateStore, StepId, TokenUsage, Tool, ToolCallId,
-    ToolCallRequest, ToolExecContext, ToolInvocation, ToolMutability, ToolOutput, ToolRegistry,
-    ToolResultContext, ToolStatus, TurnInput, TurnOutcome, TurnSummary, WorkspaceView,
+    ContextSectionKind, EventLogStore, FinishReason, HarnessEvent, MessageOrigin, MessageRole,
+    ModelDelta, ModelProvider, ModelResponse, ProtocolError, SessionInbox, StateStore, StepId,
+    TokenUsage, Tool, ToolCallId, ToolCallRequest, ToolExecContext, ToolInvocation, ToolMutability,
+    ToolOutput, ToolProgressSignal, ToolRegistry, ToolResultContext, ToolStatus, TurnInput,
+    TurnOutcome, TurnSummary, WorkspaceView, event_kind, now_unix_ms, record_audit,
 };
 
 use events::{
@@ -155,6 +159,10 @@ impl AgentRunner for ReactRunner {
 }
 
 impl ReactRunner {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the per-step loop owns tightly coupled mutable turn state (history, usage, tracker) whose ordering is the invariant; extracting fragments obscures it"
+    )]
     async fn execute_steps(
         &self,
         agent: &AgentContext,
@@ -165,6 +173,8 @@ impl ReactRunner {
     ) -> Result<TurnOutcome, ProtocolError> {
         let context_assembler = agent.scope.resolve::<dyn ContextAssembler>();
         let tool_registry = agent.scope.resolve::<dyn ToolRegistry>();
+        let goal_tracker = agent.scope.resolve::<GoalTracker>();
+        let inbox = agent.scope.resolve::<SessionInbox>();
         let workspace = agent
             .scope
             .resolve::<dyn WorkspaceView>()
@@ -172,6 +182,7 @@ impl ReactRunner {
         let cancel = agent.scope.cancel_token();
 
         let mut total_usage = TokenUsage::default();
+        let mut last_usage: Option<TokenUsage> = None;
         let mut steps_executed = 0_u32;
         let mut final_text = String::new();
         let mut cancelled = false;
@@ -186,31 +197,54 @@ impl ReactRunner {
             let step_id = StepId::new();
             steps_executed = steps_executed.saturating_add(1);
 
+            if let Some(ref session_inbox) = inbox {
+                drain_control_inbox(agent, session_inbox, turn_id, step_id, history, tracker)
+                    .await?;
+            }
+
             let wrap_up = should_wrap_up(self.config.token_budget, &total_usage);
             let tools = step_tools(wrap_up, tool_registry.as_ref());
-            let sections = self.build_sections(agent);
+            let sections = self.build_sections(agent, goal_tracker.as_deref());
 
-            let mut request = if let Some(assembler) = &context_assembler {
-                let (req, _budget) = assembler
-                    .assemble(agent.session_id, sections, history.clone(), tools)
-                    .await?;
-                // The assembler may have compacted/masked history (dropping the leading
-                // system message). Persist that result back into the runner's history so
-                // the next step builds on the compacted version instead of retriggering
-                // compaction (which would also invalidate the prompt-cache prefix every step).
-                *history = req.messages.iter().skip(1).cloned().collect();
-                req
-            } else {
-                build_fallback_request(sections, history.clone(), tools)
-            };
-            request.tool_choice = wrap_up.then(forced_terminal_tool_choice);
-
-            let response = run_model_step_with_fallback(
-                agent, model, request, wrap_up, turn_id, step_id, tracker,
+            let request = assemble_step_request(
+                agent,
+                context_assembler.as_deref(),
+                sections.clone(),
+                history,
+                tools.clone(),
+                last_usage,
+                wrap_up,
             )
             .await?;
 
+            let response = match run_model_step_with_fallback(
+                agent, model, request, wrap_up, turn_id, step_id, tracker,
+            )
+            .await
+            {
+                Ok(resp) => resp,
+                Err(err) if err.is_context_limit() || err.is_payload_too_large() => {
+                    let retry_req = recover_from_context_error(
+                        agent,
+                        context_assembler.as_deref(),
+                        sections,
+                        history,
+                        tools,
+                        wrap_up,
+                    )
+                    .await?;
+                    run_model_step_with_fallback(
+                        agent, model, retry_req, wrap_up, turn_id, step_id, tracker,
+                    )
+                    .await?
+                }
+                Err(err) => return Err(err),
+            };
+
             accumulate_usage(&mut total_usage, response.usage);
+            if response.usage.prompt_tokens > 0 {
+                last_usage = Some(response.usage);
+            }
             if !response.message.content.is_empty() {
                 final_text.clone_from(&response.message.content);
             }
@@ -240,11 +274,27 @@ impl ReactRunner {
             }
 
             if response.message.tool_calls.is_empty() {
+                if let Some(ref gt) = goal_tracker
+                    && let ContinuationDecision::Continue { reminder } = gt
+                        .evaluate_completion(agent.session_id, turn_id, &final_text)
+                        .await?
+                {
+                    let cont = ChatMessage::continuation(reminder);
+                    tracker
+                        .record_durable(HarnessEvent::MessageRecorded {
+                            turn_id,
+                            step_id: Some(step_id),
+                            message: cont.clone(),
+                        })
+                        .await?;
+                    history.push(cont);
+                    continue;
+                }
                 completed_naturally = true;
                 break;
             }
 
-            let tool_messages = execute_tool_calls(
+            let (tool_messages, progress_signals) = execute_tool_calls(
                 agent,
                 &response.message.tool_calls,
                 tool_registry.as_deref(),
@@ -252,6 +302,10 @@ impl ReactRunner {
                 tracker,
             )
             .await?;
+
+            if let Some(ref gt) = goal_tracker {
+                gt.record_tool_step(&progress_signals, agent.session_id, Some(turn_id));
+            }
 
             for tool_msg in tool_messages {
                 tracker
@@ -278,7 +332,12 @@ impl ReactRunner {
             Ok(TurnOutcome::MaxStepsReached { partial: summary })
         }
     }
-    fn build_sections(&self, agent: &AgentContext) -> Vec<ContextSection> {
+
+    fn build_sections(
+        &self,
+        agent: &AgentContext,
+        goal_tracker: Option<&GoalTracker>,
+    ) -> Vec<ContextSection> {
         let mut sections = Vec::new();
         if let Some(prompt) = &self.config.system_prompt
             && !prompt.trim().is_empty()
@@ -296,8 +355,99 @@ impl ReactRunner {
                 content: format!("Active agent role: {}", agent.role),
             });
         }
+        if let Some(gt) = goal_tracker {
+            sections.push(ContextSection {
+                kind: ContextSectionKind::DynamicState,
+                label: "goal.progress".into(),
+                content: gt.render_dynamic_state(),
+            });
+        }
         sections
     }
+}
+
+async fn drain_control_inbox(
+    agent: &AgentContext,
+    inbox: &SessionInbox,
+    turn_id: harness_protocol::TurnId,
+    step_id: StepId,
+    history: &mut Vec<ChatMessage>,
+    tracker: &mut EventTracker,
+) -> Result<(), ProtocolError> {
+    let drained = inbox.drain_ready(now_unix_ms(), 8);
+    for ctrl in drained {
+        record_audit(
+            event_kind::CONTROL_INJECTED,
+            Some(agent.session_id),
+            Some(agent.agent_id),
+            Some(agent.scope.id()),
+            serde_json::json!({
+                "control_id": ctrl.id,
+                "source": ctrl.source,
+                "priority": ctrl.priority,
+            }),
+        );
+        let msg = ChatMessage::control(ctrl.content);
+        tracker
+            .record_durable(HarnessEvent::MessageRecorded {
+                turn_id,
+                step_id: Some(step_id),
+                message: msg.clone(),
+            })
+            .await?;
+        history.push(msg);
+    }
+    Ok(())
+}
+
+async fn assemble_step_request(
+    agent: &AgentContext,
+    assembler: Option<&dyn ContextAssembler>,
+    sections: Vec<ContextSection>,
+    history: &mut Vec<ChatMessage>,
+    tools: Vec<harness_protocol::ToolSpec>,
+    last_usage: Option<TokenUsage>,
+    wrap_up: bool,
+) -> Result<ChatRequest, ProtocolError> {
+    let mut request = if let Some(asm) = assembler {
+        let (req, _budget) = asm
+            .assemble_with_usage(
+                agent.session_id,
+                sections,
+                history.clone(),
+                tools,
+                last_usage,
+            )
+            .await?;
+        *history = req.messages.iter().skip(1).cloned().collect();
+        req
+    } else {
+        build_fallback_request(sections, history.clone(), tools)
+    };
+    request.tool_choice = wrap_up.then(forced_terminal_tool_choice);
+    Ok(request)
+}
+
+async fn recover_from_context_error(
+    agent: &AgentContext,
+    assembler: Option<&dyn ContextAssembler>,
+    sections: Vec<ContextSection>,
+    history: &mut Vec<ChatMessage>,
+    tools: Vec<harness_protocol::ToolSpec>,
+    wrap_up: bool,
+) -> Result<ChatRequest, ProtocolError> {
+    let folded = harness_context::emergency_compact(history, 2, 1_024);
+    record_audit(
+        event_kind::CONTEXT_RECOVERED,
+        Some(agent.session_id),
+        Some(agent.agent_id),
+        Some(agent.scope.id()),
+        serde_json::json!({
+            "folded_messages": folded,
+            "remaining_messages": history.len(),
+        }),
+    );
+    assemble_step_request(agent, assembler, sections, history, tools, None, wrap_up).await
 }
 
 async fn record_wrap_up_ack(
@@ -402,8 +552,6 @@ async fn run_model_step_with_fallback(
     step_id: StepId,
     tracker: &EventTracker,
 ) -> Result<ModelResponse, ProtocolError> {
-    // Provider retries cover pre-stream transport/429/5xx failures. Here we retry only
-    // retryable stream-decoding failures (never both layers for the same failure).
     let cancel = agent.scope.cancel_token();
     let max_stream_attempts = 3_u32;
     let mut stream_attempts = 0_u32;
@@ -562,7 +710,7 @@ async fn stream_from_provider(
         "tool_specs": request.tools.len(),
         "prefix_hash": prefix_hash,
     });
-    audit_model_event(agent, "model.call.started", model_summary.clone());
+    audit_model_event(agent, "model.call.started", model_summary);
     let mut stream = match model.stream_chat(request, cancel).await {
         Ok(stream) => stream,
         Err(err) => {
@@ -636,10 +784,12 @@ async fn stream_from_provider(
     );
     let message = ChatMessage {
         role: MessageRole::Assistant,
+        origin: MessageOrigin::User,
         content,
         reasoning: (!reasoning.is_empty()).then_some(reasoning),
         tool_calls,
         tool_call_id: None,
+        artifact_path: None,
     };
 
     Ok(ModelResponse {
@@ -655,7 +805,7 @@ async fn execute_tool_calls(
     registry: Option<&dyn ToolRegistry>,
     workspace: Arc<dyn WorkspaceView>,
     tracker: &mut EventTracker,
-) -> Result<Vec<ChatMessage>, ProtocolError> {
+) -> Result<(Vec<ChatMessage>, Vec<ToolProgressSignal>), ProtocolError> {
     let all_parallel = calls.len() > 1
         && registry.is_some_and(|reg| {
             calls.iter().all(|call| {
@@ -667,6 +817,7 @@ async fn execute_tool_calls(
         return execute_parallel_tool_calls(agent, calls, reg, &workspace, tracker).await;
     }
     let mut results = Vec::with_capacity(calls.len());
+    let mut progress_signals = Vec::new();
 
     for call in calls {
         let resolved_tool = registry.and_then(|reg| reg.get(&call.name));
@@ -733,13 +884,15 @@ async fn execute_tool_calls(
             InterceptOutcome::ShortCircuit(out) => out,
         };
 
-        results.push(ChatMessage::tool_result(
+        progress_signals.extend(final_output.progress_updates);
+        results.push(ChatMessage::tool_result_with_artifact(
             call.id.clone(),
             final_output.content,
+            final_output.artifact_path,
         ));
     }
 
-    Ok(results)
+    Ok((results, progress_signals))
 }
 
 async fn execute_single_tool(
@@ -765,12 +918,18 @@ async fn execute_single_tool(
         cancel: agent.scope.cancel_token(),
         output_sink: Some(sink),
     };
-    match tool.execute(inv, exec_ctx).await {
+    let res = if let Some(guard) = agent.scope.resolve::<EffectGuard>() {
+        guard.execute_guarded(tool.as_ref(), inv, exec_ctx).await
+    } else {
+        tool.execute(inv, exec_ctx).await
+    };
+    match res {
         Ok(out) => out,
         Err(ProtocolError::Cancelled) => ToolOutput {
             status: ToolStatus::Cancelled,
             content: "tool execution cancelled".into(),
             artifact_path: None,
+            progress_updates: Vec::new(),
         },
         Err(err) => ToolOutput::error(err.to_string()),
     }
@@ -782,7 +941,8 @@ async fn execute_parallel_tool_calls(
     registry: &dyn ToolRegistry,
     workspace: &Arc<dyn WorkspaceView>,
     tracker: &mut EventTracker,
-) -> Result<Vec<ChatMessage>, ProtocolError> {
+) -> Result<(Vec<ChatMessage>, Vec<ToolProgressSignal>), ProtocolError> {
+    let effect_guard = agent.scope.resolve::<EffectGuard>();
     let mut prepared: Vec<PreparedToolCall> = Vec::with_capacity(calls.len());
     for call in calls {
         let Some(tool) = registry.get(&call.name) else {
@@ -835,6 +995,7 @@ async fn execute_parallel_tool_calls(
             let invalid_arguments = invalid_tool_arguments_message(&invocation.arguments);
             let tool = Arc::clone(tool);
             let workspace = Arc::clone(workspace);
+            let guard = effect_guard.clone();
             let sink = Arc::new(BusOutputSink {
                 agent: agent.clone(),
                 call_id: invocation.call_id.clone(),
@@ -853,12 +1014,18 @@ async fn execute_parallel_tool_calls(
                     cancel,
                     output_sink: Some(sink),
                 };
-                match tool.execute(invocation, ctx).await {
+                let res = if let Some(g) = guard {
+                    g.execute_guarded(tool.as_ref(), invocation, ctx).await
+                } else {
+                    tool.execute(invocation, ctx).await
+                };
+                match res {
                     Ok(out) => out,
                     Err(ProtocolError::Cancelled) => ToolOutput {
                         status: ToolStatus::Cancelled,
                         content: "tool execution cancelled".into(),
                         artifact_path: None,
+                        progress_updates: Vec::new(),
                     },
                     Err(err) => ToolOutput::error(err.to_string()),
                 }
@@ -876,8 +1043,9 @@ async fn finish_parallel_tool_calls(
     prepared: Vec<PreparedToolCall>,
     outputs: Vec<ToolOutput>,
     tracker: &mut EventTracker,
-) -> Result<Vec<ChatMessage>, ProtocolError> {
+) -> Result<(Vec<ChatMessage>, Vec<ToolProgressSignal>), ProtocolError> {
     let mut results = Vec::with_capacity(prepared.len());
+    let mut progress_signals = Vec::new();
     for ((invocation, _tool, _preout, started), raw_output) in prepared.into_iter().zip(outputs) {
         if started {
             tracker
@@ -903,12 +1071,14 @@ async fn finish_parallel_tool_calls(
             InterceptOutcome::Continue(ctx) => ctx.output,
             InterceptOutcome::ShortCircuit(out) => out,
         };
-        results.push(ChatMessage::tool_result(
+        progress_signals.extend(final_output.progress_updates);
+        results.push(ChatMessage::tool_result_with_artifact(
             invocation.call_id,
             final_output.content,
+            final_output.artifact_path,
         ));
     }
-    Ok(results)
+    Ok((results, progress_signals))
 }
 
 fn build_fallback_request(

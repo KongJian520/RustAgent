@@ -221,3 +221,78 @@ fn domain_ids_and_events_round_trip_cleanly() {
     let out = ToolOutput::ok("done");
     assert_eq!(out.status, ToolStatus::Success);
 }
+
+#[test]
+fn step1_ids_origin_correlation_and_clock_contracts() {
+    use harness_protocol::{
+        ChatMessage, Clock, ControlMessageId, CorrelationIds, EffectId, GoalId, JobId,
+        MessageOrigin, MessageRole, PlanItemId, SystemClock, WaitSignalId, event_kind,
+    };
+
+    let goal_id = GoalId::new();
+    let plan_item_id = PlanItemId::new();
+    let job_id = JobId::new();
+    let control_message_id = ControlMessageId::new();
+    let effect_id = EffectId::new();
+    let wait_signal_id = WaitSignalId::new();
+
+    assert_eq!(goal_id.to_string().parse::<GoalId>(), Ok(goal_id));
+    assert_eq!(
+        plan_item_id.to_string().parse::<PlanItemId>(),
+        Ok(plan_item_id)
+    );
+    assert_eq!(job_id.to_string().parse::<JobId>(), Ok(job_id));
+    assert_eq!(
+        control_message_id.to_string().parse::<ControlMessageId>(),
+        Ok(control_message_id)
+    );
+    assert_eq!(effect_id.to_string().parse::<EffectId>(), Ok(effect_id));
+    assert_eq!(
+        wait_signal_id.to_string().parse::<WaitSignalId>(),
+        Ok(wait_signal_id)
+    );
+
+    // Legacy message JSON without `origin` defaults to MessageOrigin::User.
+    let legacy_json = r#"{"role":"user","content":"hello"}"#;
+    let legacy: ChatMessage = serde_json::from_str(legacy_json).expect("deserialize legacy");
+    assert_eq!(legacy.role, MessageRole::User);
+    assert_eq!(legacy.origin, MessageOrigin::User);
+    let legacy_reserialized = serde_json::to_value(&legacy).expect("serialize legacy");
+    assert!(legacy_reserialized.get("origin").is_none());
+
+    // Non-default origins persist cleanly and round-trip.
+    for (msg, expected_origin) in [
+        (
+            ChatMessage::continuation("keep going"),
+            MessageOrigin::Continuation,
+        ),
+        (ChatMessage::control("pivot"), MessageOrigin::Control),
+        (
+            ChatMessage::compaction_summary("summary"),
+            MessageOrigin::CompactionSummary,
+        ),
+    ] {
+        assert_eq!(msg.role, MessageRole::User);
+        assert_eq!(msg.origin, expected_origin);
+        let raw = serde_json::to_string(&msg).expect("serialize origin message");
+        let decoded: ChatMessage = serde_json::from_str(&raw).expect("deserialize origin message");
+        assert_eq!(decoded, msg);
+    }
+
+    let mut corr = CorrelationIds::default();
+    assert!(corr.is_empty());
+    corr.goal_id = Some(goal_id);
+    corr.plan_item_id = Some(plan_item_id);
+    corr.job_id = Some(job_id);
+    corr.control_message_id = Some(control_message_id);
+    corr.effect_id = Some(effect_id);
+    assert!(!corr.is_empty());
+    let corr_json = serde_json::to_string(&corr).expect("serialize correlation");
+    let corr_decoded: CorrelationIds =
+        serde_json::from_str(&corr_json).expect("deserialize correlation");
+    assert_eq!(corr_decoded, corr);
+
+    assert_eq!(event_kind::GOAL_PROGRESS, "goal.progress");
+    assert_eq!(event_kind::CONTEXT_COMPACTED, "context.compacted");
+    assert!(SystemClock.now_unix_ms() > 0);
+}

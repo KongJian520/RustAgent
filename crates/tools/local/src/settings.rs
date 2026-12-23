@@ -95,6 +95,7 @@ impl ToolSettings {
                 status,
                 content: full,
                 artifact_path: None,
+                progress_updates: Vec::new(),
             };
         }
 
@@ -106,6 +107,7 @@ impl ToolSettings {
                 status,
                 content: format!("\n\n... [output truncated; artifact dir failed: {err}] ...\n\n"),
                 artifact_path: None,
+                progress_updates: Vec::new(),
             };
         }
         match tokio::fs::write(&path, full.as_bytes()).await {
@@ -120,6 +122,7 @@ impl ToolSettings {
                     status,
                     content: preview,
                     artifact_path: Some(path),
+                    progress_updates: Vec::new(),
                 }
             }
             Err(err) => {
@@ -129,6 +132,7 @@ impl ToolSettings {
                     status,
                     content: truncate_middle(&full, max, &marker),
                     artifact_path: None,
+                    progress_updates: Vec::new(),
                 }
             }
         }
