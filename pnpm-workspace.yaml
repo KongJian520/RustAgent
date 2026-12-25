@@ -3,3 +3,5 @@ packages:
   - "domains/*/web"
 allowBuilds:
   esbuild: true
+minimumReleaseAgeExclude:
+  - "@assistant-ui/core@0.3.45"

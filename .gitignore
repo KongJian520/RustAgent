@@ -8,3 +8,7 @@
 /.idea/
 .DS_Store
 
+
+
+# Frontend dependencies
+node_modules/
