@@ -249,7 +249,20 @@ async fn run_serve(opts: ServeArgs) -> Result<()> {
     );
     profile = profile.merge(&wb_overlay);
 
-    let kernel = boot_kernel_with_catalog(cyber_catalog()?, profile.clone())
+    let catalog = cyber_catalog()?;
+    let pruned = ai_harness::prune_unknown_plugins(&catalog, &mut profile);
+    if !pruned.is_empty() {
+        let names: Vec<&str> = pruned
+            .iter()
+            .map(harness_kernel::PluginId::as_str)
+            .collect();
+        tracing::warn!(
+            plugins = ?names,
+            "ignoring unknown or legacy plugins from persisted profile overlay"
+        );
+    }
+
+    let kernel = boot_kernel_with_catalog(catalog, profile.clone())
         .await
         .context("failed to boot ai-harness-cyber kernel")?;
     let static_dir = opts.static_dir.or_else(|| {

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ai_harness::server::{ServerConfig, serve_workbench};
-use ai_harness::{boot_kernel, init_builtin_audit, wait_for_shutdown_signal};
+use ai_harness::{init_builtin_audit, wait_for_shutdown_signal};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use harness_kernel::{PluginConfigEntry, ProfileDocument, ReloadMode};
@@ -139,7 +139,20 @@ async fn run_serve(opts: ServeArgs) -> Result<()> {
     );
     profile = profile.merge(&wb_overlay);
 
-    let kernel = boot_kernel(profile.clone())
+    let catalog = ai_harness::default_catalog().context("failed to build ai-harness catalog")?;
+    let pruned = ai_harness::prune_unknown_plugins(&catalog, &mut profile);
+    if !pruned.is_empty() {
+        let names: Vec<&str> = pruned
+            .iter()
+            .map(harness_kernel::PluginId::as_str)
+            .collect();
+        tracing::warn!(
+            plugins = ?names,
+            "ignoring unknown or cross-distribution plugins from persisted profile overlay"
+        );
+    }
+
+    let kernel = ai_harness::boot_kernel_with_catalog(catalog, profile.clone())
         .await
         .context("failed to boot ai-harness kernel")?;
     let static_dir = opts.static_dir.or_else(|| {

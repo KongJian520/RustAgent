@@ -86,6 +86,27 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
     Ok(catalog)
 }
 
+/// Removes entries from `profile` whose plugin IDs are not registered in `catalog`,
+/// returning the pruned identifiers so callers can log a warning.
+///
+/// This keeps persisted `profile.patch.toml` overlays resilient across distribution switches
+/// (e.g. `ai-harness-cyber` -> `ai-harness`) and legacy plugin renames/splits.
+pub fn prune_unknown_plugins(
+    catalog: &PluginCatalog,
+    profile: &mut ProfileDocument,
+) -> Vec<harness_kernel::PluginId> {
+    let unknown: Vec<_> = profile
+        .plugins
+        .keys()
+        .filter(|id| !catalog.contains(id))
+        .cloned()
+        .collect();
+    for id in &unknown {
+        profile.plugins.remove(id);
+    }
+    unknown
+}
+
 /// Instantiates a [`Kernel`] with [`default_catalog`], exposes it on its root scope for live
 /// inspection/hot-reconcile, and reconciles it to `profile`.
 ///
