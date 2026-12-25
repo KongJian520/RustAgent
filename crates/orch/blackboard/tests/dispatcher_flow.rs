@@ -78,6 +78,7 @@ fn config() -> DispatcherConfig {
         completion_guard: None,
         goal_tracker: None,
         inbox: None,
+        board_observer: None,
     }
 }
 

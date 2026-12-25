@@ -1,7 +1,7 @@
 //! Shared workbench server state, per-session runtime handle, and snapshot persistence.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use harness_kernel::{Kernel, ProfileDocument};
@@ -173,7 +173,6 @@ pub(crate) fn time_label() -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
-
 pub(crate) fn estimate_context_pct(sess: &WorkbenchSession) -> u8 {
     let msg_chars: usize = sess
         .messages
@@ -206,8 +205,7 @@ pub(crate) fn estimate_context_pct(sess: &WorkbenchSession) -> u8 {
     u8::try_from(pct.min(100)).unwrap_or(100)
 }
 
-
-pub(crate) fn load_dispatcher_tunables(state_dir: &PathBuf) -> DispatcherTunables {
+pub(crate) fn load_dispatcher_tunables(state_dir: &Path) -> DispatcherTunables {
     let path = state_dir.join("topology.json");
     std::fs::read_to_string(&path)
         .ok()
@@ -215,14 +213,12 @@ pub(crate) fn load_dispatcher_tunables(state_dir: &PathBuf) -> DispatcherTunable
         .unwrap_or_default()
 }
 
-pub(crate) fn save_dispatcher_tunables(state_dir: &PathBuf, tunables: &DispatcherTunables) {
+pub(crate) fn save_dispatcher_tunables(state_dir: &Path, tunables: &DispatcherTunables) {
     let _ = std::fs::create_dir_all(state_dir);
     if let Ok(raw) = serde_json::to_string_pretty(tunables) {
         let _ = std::fs::write(state_dir.join("topology.json"), raw);
     }
 }
-
-/// Builds the Axum [`Router`] for the workbench HTTP + SSE API and optional static UI assets.
 
 pub(crate) fn finish_with_error(rt: &SessionRuntime, message: &str) {
     tracing::error!(session_id = %rt.public_id, error = %message, "session execution failed");
@@ -257,9 +253,8 @@ pub(crate) fn finish_with_error(rt: &SessionRuntime, message: &str) {
     push_audit(rt, "SessionError", message.to_owned());
 }
 
-
 pub(crate) fn load_persisted_sessions(
-    state_dir: &PathBuf,
+    state_dir: &Path,
     modes: &ModeRegistry,
 ) -> HashMap<String, Arc<SessionRuntime>> {
     let mut out = HashMap::new();

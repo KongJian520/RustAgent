@@ -52,8 +52,7 @@ pub fn mask_secret_preview(secret: &str) -> String {
     let sep_idx = chars
         .iter()
         .position(|&c| c == '-' || c == '_')
-        .map(|i| i + 1)
-        .unwrap_or(0);
+        .map_or(0, |i| i + 1);
     let lead_end = sep_idx.saturating_add(5);
     let tail_len = 4;
     if chars.len() >= lead_end + tail_len + 8 {

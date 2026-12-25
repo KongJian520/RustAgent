@@ -8,11 +8,11 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use tokio_stream::Stream;
 use harness_protocol::{
     ControlMessage, ControlPriority, ControlSource, SessionId, SessionInbox, now_unix_ms,
 };
 use tokio::sync::broadcast;
+use tokio_stream::Stream;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_util::sync::CancellationToken;
@@ -44,99 +44,12 @@ pub(crate) async fn create_session(
     let public_id = session_id.to_string();
     let prompt = req.prompt.trim().to_owned();
     let url = req.url.trim().to_owned();
-    let title = if prompt.chars().count() > 24 {
-        let prefix: String = prompt.chars().take(24).collect();
-        format!("{prefix}…")
-    } else if prompt.is_empty() {
-        if url.is_empty() {
-            "新会话".to_owned()
-        } else {
-            url.clone()
-        }
-    } else {
-        prompt.clone()
-    };
-
-    let mut initial_facts = Vec::new();
-    if !url.is_empty() {
-        initial_facts.push(FactItem {
-            key: "target.url".to_owned(),
-            val: url.clone(),
-            source: "seed".to_owned(),
-            evidence: Vec::new(),
-            from_intent: None,
-            from_facts: Vec::new(),
-            status: "active".to_owned(),
-            retired_reason: None,
-            superseded_by: None,
-            tags: vec!["seed".to_owned()],
-            created_at_ms: now_unix_ms(),
-        });
-    }
-
     let driver = state.modes.get(req.mode.as_driver_id());
     let initial_tag = driver
         .as_ref()
         .map_or("会话", |d| d.initial_message_tag())
         .to_owned();
-
-    let initial = WorkbenchSession {
-        id: public_id.clone(),
-        title,
-        mode: req.mode,
-        status: SessionStatus::Running,
-        url: url.clone(),
-        step: 0,
-        progress: 0,
-        context_pct: 0,
-        updated_at: time_label(),
-        messages: vec![ChatMessageRecord {
-            id: format!("u-{}", now_unix_ms()),
-            role: "user".to_owned(),
-            tag: Some(initial_tag),
-            text: if prompt.is_empty() {
-                url.clone()
-            } else {
-                prompt.clone()
-            },
-            reasoning: None,
-            reasoning_duration: None,
-            tools: Vec::new(),
-            parts: Vec::new(),
-            attachments: Vec::new(),
-            created_at_ms: now_unix_ms(),
-        }],
-        board: BoardSnapshot {
-            facts: initial_facts,
-            lanes: Vec::new(),
-            intents: Vec::new(),
-            origin: if url.is_empty() {
-                prompt.clone()
-            } else {
-                format!("Target URL: {url}\n\n{prompt}")
-            },
-            goal: if prompt.is_empty() {
-                url.clone()
-            } else {
-                prompt.clone()
-            },
-            revision: 0,
-            intent_nodes: Vec::new(),
-            hints: Vec::new(),
-            completion: None,
-        },
-        plan: Vec::new(),
-        jobs: Vec::new(),
-        inbox: Vec::new(),
-        audit: vec![AuditItem {
-            time: time_label(),
-            event: "SessionCreated".to_owned(),
-            detail: format!("mode={:?}", req.mode),
-        }],
-        candidate_flags: Vec::new(),
-        uploads: Vec::new(),
-        mode_state: serde_json::Value::Null,
-    };
+    let initial = build_initial_session(&public_id, req.mode, &prompt, &url, initial_tag);
 
     let (tx, _rx) = broadcast::channel(256);
     let session_dir = state.state_dir.join(&public_id);
@@ -319,7 +232,11 @@ pub(crate) async fn post_session_inbox(
         session_id: rt.public_id.clone(),
         item,
     });
-    push_audit(&rt, "InboxEnqueued", format!("{:?}: {}", req.intent, req.content));
+    push_audit(
+        &rt,
+        "InboxEnqueued",
+        format!("{:?}: {}", req.intent, req.content),
+    );
 
     let mode_id = rt.read_snapshot().mode.as_driver_id();
     if let Some(driver) = state.modes.get(mode_id) {
@@ -368,70 +285,7 @@ pub(crate) async fn control_session(
             Ok(StatusCode::OK)
         }
         "stop" | "abort" => {
-            let aborted = rt.abort_active_task();
-            if let Some(drv) = &driver {
-                drv.on_deactivate(&state, &rt.public_id);
-            }
-            let mut stopped_tools: Vec<(String, ToolCallItem)> = Vec::new();
-            let stop_msg_id = format!("stop-{}", now_unix_ms());
-            let stop_notice = "任务已被用户强制终止。".to_owned();
-            rt.update_snapshot(|s| {
-                s.status = SessionStatus::Stopped;
-                for msg in &mut s.messages {
-                    for tool in &mut msg.tools {
-                        if tool.status == "running" {
-                            tool.status = "error".to_owned();
-                            tool.finished_at_ms = Some(now_unix_ms());
-                            if tool.output.as_deref().unwrap_or("").is_empty() {
-                                tool.output = Some("任务已被用户强制终止。".to_owned());
-                            }
-                            stopped_tools.push((msg.id.clone(), tool.clone()));
-                        }
-                    }
-                }
-                for job in &mut s.jobs {
-                    if job.status == "running" {
-                        job.status = "failed".to_owned();
-                    }
-                }
-                s.messages.push(ChatMessageRecord {
-                    id: stop_msg_id.clone(),
-                    role: "assistant".to_owned(),
-                    tag: Some("已终止".to_owned()),
-                    text: stop_notice.clone(),
-                    reasoning: None,
-                    reasoning_duration: None,
-                    tools: Vec::new(),
-                    parts: vec![MessagePartRecord::Text {
-                        text: stop_notice.clone(),
-                    }],
-                    attachments: Vec::new(),
-                    created_at_ms: now_unix_ms(),
-                });
-            });
-            for (message_id, tool) in stopped_tools {
-                rt.emit(ServerSseEvent::ToolLifecycle {
-                    session_id: rt.public_id.clone(),
-                    message_id,
-                    tool,
-                });
-            }
-            rt.emit(ServerSseEvent::TokenDelta {
-                session_id: rt.public_id.clone(),
-                message_id: stop_msg_id,
-                delta: stop_notice,
-                channel: "text",
-            });
-            rt.emit(ServerSseEvent::SessionStatus {
-                session_id: rt.public_id.clone(),
-                status: SessionStatus::Stopped,
-            });
-            tracing::warn!(
-                session_id = %id,
-                aborted_task = aborted,
-                "session force-stopped by user"
-            );
-            push_audit(&rt, "ForceStopped", format!("aborted_task={aborted}"));
+            force_stop_session(&state, &rt, driver.as_deref());
             Ok(StatusCode::OK)
         }
         "start" => {
@@ -440,7 +294,7 @@ pub(crate) async fn control_session(
             if !snap.uploads.is_empty() {
                 rt.update_snapshot(|s| {
                     if let Some(first) = s.messages.first_mut() {
-                        first.attachments = s.uploads.clone();
+                        first.attachments.clone_from(&s.uploads);
                     }
                 });
             }
@@ -465,4 +319,171 @@ pub(crate) async fn control_session(
         }
         _ => Err(StatusCode::BAD_REQUEST),
     }
+}
+
+fn build_initial_session(
+    public_id: &str,
+    mode: super::types::SessionMode,
+    prompt: &str,
+    url: &str,
+    initial_tag: String,
+) -> WorkbenchSession {
+    let title = if prompt.chars().count() > 24 {
+        let prefix: String = prompt.chars().take(24).collect();
+        format!("{prefix}…")
+    } else if prompt.is_empty() {
+        if url.is_empty() {
+            "新会话".to_owned()
+        } else {
+            url.to_owned()
+        }
+    } else {
+        prompt.to_owned()
+    };
+
+    let mut initial_facts = Vec::new();
+    if !url.is_empty() {
+        initial_facts.push(FactItem {
+            key: "target.url".to_owned(),
+            val: url.to_owned(),
+            source: "seed".to_owned(),
+            evidence: Vec::new(),
+            from_intent: None,
+            from_facts: Vec::new(),
+            status: "active".to_owned(),
+            retired_reason: None,
+            superseded_by: None,
+            tags: vec!["seed".to_owned()],
+            created_at_ms: now_unix_ms(),
+        });
+    }
+
+    WorkbenchSession {
+        id: public_id.to_owned(),
+        title,
+        mode,
+        status: SessionStatus::Running,
+        url: url.to_owned(),
+        step: 0,
+        progress: 0,
+        context_pct: 0,
+        updated_at: time_label(),
+        messages: vec![ChatMessageRecord {
+            id: format!("u-{}", now_unix_ms()),
+            role: "user".to_owned(),
+            tag: Some(initial_tag),
+            text: if prompt.is_empty() {
+                url.to_owned()
+            } else {
+                prompt.to_owned()
+            },
+            reasoning: None,
+            reasoning_duration: None,
+            tools: Vec::new(),
+            parts: Vec::new(),
+            attachments: Vec::new(),
+            created_at_ms: now_unix_ms(),
+        }],
+        board: BoardSnapshot {
+            facts: initial_facts,
+            lanes: Vec::new(),
+            intents: Vec::new(),
+            origin: if url.is_empty() {
+                prompt.to_owned()
+            } else {
+                format!("Target URL: {url}\n\n{prompt}")
+            },
+            goal: if prompt.is_empty() {
+                url.to_owned()
+            } else {
+                prompt.to_owned()
+            },
+            revision: 0,
+            intent_nodes: Vec::new(),
+            hints: Vec::new(),
+            completion: None,
+        },
+        plan: Vec::new(),
+        jobs: Vec::new(),
+        inbox: Vec::new(),
+        audit: vec![AuditItem {
+            time: time_label(),
+            event: "SessionCreated".to_owned(),
+            detail: format!("mode={mode:?}"),
+        }],
+        candidate_flags: Vec::new(),
+        uploads: Vec::new(),
+        mode_state: serde_json::Value::Null,
+    }
+}
+
+fn force_stop_session(
+    state: &AppState,
+    rt: &SessionRuntime,
+    driver: Option<&dyn super::driver::SessionDriver>,
+) {
+    let aborted = rt.abort_active_task();
+    if let Some(drv) = driver {
+        drv.on_deactivate(state, &rt.public_id);
+    }
+    let mut stopped_tools: Vec<(String, ToolCallItem)> = Vec::new();
+    let stop_msg_id = format!("stop-{}", now_unix_ms());
+    let stop_notice = "任务已被用户强制终止。".to_owned();
+    rt.update_snapshot(|s| {
+        s.status = SessionStatus::Stopped;
+        for msg in &mut s.messages {
+            for tool in &mut msg.tools {
+                if tool.status == "running" {
+                    "error".clone_into(&mut tool.status);
+                    tool.finished_at_ms = Some(now_unix_ms());
+                    if tool.output.as_deref().unwrap_or("").is_empty() {
+                        tool.output = Some("任务已被用户强制终止。".to_owned());
+                    }
+                    stopped_tools.push((msg.id.clone(), tool.clone()));
+                }
+            }
+        }
+        for job in &mut s.jobs {
+            if job.status == "running" {
+                "failed".clone_into(&mut job.status);
+            }
+        }
+        s.messages.push(ChatMessageRecord {
+            id: stop_msg_id.clone(),
+            role: "assistant".to_owned(),
+            tag: Some("已终止".to_owned()),
+            text: stop_notice.clone(),
+            reasoning: None,
+            reasoning_duration: None,
+            tools: Vec::new(),
+            parts: vec![MessagePartRecord::Text {
+                text: stop_notice.clone(),
+            }],
+            attachments: Vec::new(),
+            created_at_ms: now_unix_ms(),
+        });
+    });
+    for (message_id, tool) in stopped_tools {
+        rt.emit(ServerSseEvent::ToolLifecycle {
+            session_id: rt.public_id.clone(),
+            message_id,
+            tool,
+        });
+    }
+    rt.emit(ServerSseEvent::TokenDelta {
+        session_id: rt.public_id.clone(),
+        message_id: stop_msg_id,
+        delta: stop_notice,
+        channel: "text",
+    });
+    rt.emit(ServerSseEvent::SessionStatus {
+        session_id: rt.public_id.clone(),
+        status: SessionStatus::Stopped,
+    });
+    tracing::warn!(
+        session_id = %rt.public_id,
+        aborted_task = aborted,
+        "session force-stopped by user"
+    );
+    push_audit(rt, "ForceStopped", format!("aborted_task={aborted}"));
 }

@@ -184,34 +184,7 @@ impl Plugin for LocalToolsPlugin {
             std::fs::create_dir_all(&artifacts_dir)
                 .map_err(|err| KernelError::mount_failed(id.clone(), err))?;
 
-            let default_timeout_secs = cfg.default_timeout_secs.max(1);
-            let settings = Arc::new(ToolSettings {
-                artifacts_dir,
-                max_inline_output_bytes: cfg.max_inline_output_bytes,
-                default_timeout: Duration::from_secs(default_timeout_secs),
-                max_timeout: Duration::from_secs(cfg.max_timeout_secs.max(default_timeout_secs)),
-                max_read_lines: cfg.max_read_lines.max(1),
-                max_line_chars: cfg.max_line_chars.max(80),
-                max_search_results: cfg.max_search_results.max(1),
-                max_search_file_bytes: cfg.max_search_file_bytes.max(1024),
-                execution_backend: if cfg.execution_backend.eq_ignore_ascii_case("docker") {
-                    ExecutionBackend::Docker {
-                        image: if cfg.docker_image.trim().is_empty() {
-                            "ubuntu:24.04".into()
-                        } else {
-                            cfg.docker_image.trim().to_owned()
-                        },
-                        network: if cfg.docker_network.trim().is_empty() {
-                            "bridge".into()
-                        } else {
-                            cfg.docker_network.trim().to_owned()
-                        },
-                        read_only_root: cfg.docker_read_only_root,
-                    }
-                } else {
-                    ExecutionBackend::Local
-                },
-            });
+            let settings = build_tool_settings(&cfg, artifacts_dir);
 
             let mut tools: Vec<Arc<dyn Tool>> = vec![
                 Arc::new(FsReadTool::new(Arc::clone(&settings))),
@@ -283,4 +256,36 @@ impl Plugin for LocalToolsPlugin {
             Ok(())
         })
     }
+}
+
+fn build_tool_settings(cfg: &LocalToolsConfig, artifacts_dir: PathBuf) -> Arc<ToolSettings> {
+    let default_timeout_secs = cfg.default_timeout_secs.max(1);
+    let execution_backend = if cfg.execution_backend.eq_ignore_ascii_case("docker") {
+        ExecutionBackend::Docker {
+            image: if cfg.docker_image.trim().is_empty() {
+                "ubuntu:24.04".into()
+            } else {
+                cfg.docker_image.trim().to_owned()
+            },
+            network: if cfg.docker_network.trim().is_empty() {
+                "bridge".into()
+            } else {
+                cfg.docker_network.trim().to_owned()
+            },
+            read_only_root: cfg.docker_read_only_root,
+        }
+    } else {
+        ExecutionBackend::Local
+    };
+    Arc::new(ToolSettings {
+        artifacts_dir,
+        max_inline_output_bytes: cfg.max_inline_output_bytes,
+        default_timeout: Duration::from_secs(default_timeout_secs),
+        max_timeout: Duration::from_secs(cfg.max_timeout_secs.max(default_timeout_secs)),
+        max_read_lines: cfg.max_read_lines.max(1),
+        max_line_chars: cfg.max_line_chars.max(80),
+        max_search_results: cfg.max_search_results.max(1),
+        max_search_file_bytes: cfg.max_search_file_bytes.max(1024),
+        execution_backend,
+    })
 }

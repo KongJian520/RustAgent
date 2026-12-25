@@ -1226,8 +1226,7 @@ mod tests {
             .expect("add blocked intent");
         let blocked_state = LoopState::new(&cfg, &blocked_board);
         assert_eq!(
-            blocked_state.last_reason_revision,
-            None,
+            blocked_state.last_reason_revision, None,
             "blocked open intents are not claimable and must trigger Reason instead of 0-task NoProgress"
         );
 
@@ -1246,8 +1245,7 @@ mod tests {
             .expect("add user hint");
         let after_hint_state = LoopState::new(&cfg, &hinted_board);
         assert_eq!(
-            after_hint_state.last_reason_revision,
-            None,
+            after_hint_state.last_reason_revision, None,
             "a newly injected user hint must wake Reason to replan"
         );
     }

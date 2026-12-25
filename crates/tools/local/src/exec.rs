@@ -117,21 +117,7 @@ impl ExecCommandTool {
         Self { settings }
     }
 
-    async fn run_command(
-        &self,
-        args: &ExecArgs,
-        cwd: &Path,
-        call_id: &ToolCallId,
-        ctx: &ToolExecContext,
-    ) -> Result<ToolOutput, ProtocolError> {
-        let requested = Duration::from_secs(
-            args.timeout_secs
-                .unwrap_or_else(|| self.settings.default_timeout.as_secs().max(1)),
-        );
-        let timeout = requested
-            .min(self.settings.max_timeout)
-            .max(Duration::from_secs(1));
-
+    fn build_wrapped_command(&self, args: &ExecArgs, cwd: &Path) -> TokioCommandWrap {
         let mut command = match &self.settings.execution_backend {
             ExecutionBackend::Local => {
                 let mut c = tokio::process::Command::new(&args.program);
@@ -175,6 +161,25 @@ impl ExecCommandTool {
         #[cfg(windows)]
         wrapped.wrap(JobObject);
         wrapped.wrap(KillOnDrop);
+        wrapped
+    }
+
+    async fn run_command(
+        &self,
+        args: &ExecArgs,
+        cwd: &Path,
+        call_id: &ToolCallId,
+        ctx: &ToolExecContext,
+    ) -> Result<ToolOutput, ProtocolError> {
+        let requested = Duration::from_secs(
+            args.timeout_secs
+                .unwrap_or_else(|| self.settings.default_timeout.as_secs().max(1)),
+        );
+        let timeout = requested
+            .min(self.settings.max_timeout)
+            .max(Duration::from_secs(1));
+
+        let mut wrapped = self.build_wrapped_command(args, cwd);
 
         let mut child = match wrapped.spawn() {
             Ok(child) => child,

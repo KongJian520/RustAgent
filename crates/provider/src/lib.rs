@@ -220,13 +220,7 @@ fn resolve_providers(
             base_url.ok_or_else(|| format!("provider `{name}` is missing `base_url`"))?;
         let default_model = default_model
             .filter(|m| !m.trim().is_empty())
-            .or_else(|| {
-                entry
-                    .models
-                    .iter()
-                    .find(|m| !m.trim().is_empty())
-                    .cloned()
-            })
+            .or_else(|| entry.models.iter().find(|m| !m.trim().is_empty()).cloned())
             .unwrap_or_default();
         let api_key_env = api_key_env.unwrap_or_else(default_api_key_env);
         let slot = SlotName::try_new(name.clone())
@@ -734,8 +728,16 @@ fn encode_base64(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
-        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
         let triple = (b0 << 16) | (b1 << 8) | b2;
         out.push(char::from(TABLE[((triple >> 18) & 0x3f) as usize]));
         out.push(char::from(TABLE[((triple >> 12) & 0x3f) as usize]));
@@ -1064,10 +1066,8 @@ mod tests {
 
     #[test]
     fn wire_projection_encodes_images_for_vision_models_and_degrades_for_text_only() {
-        let tmp_path = std::env::temp_dir().join(format!(
-            "harness-vision-test-{}.png",
-            std::process::id()
-        ));
+        let tmp_path =
+            std::env::temp_dir().join(format!("harness-vision-test-{}.png", std::process::id()));
         let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
         std::fs::write(&tmp_path, png_bytes).expect("write temp png");
 

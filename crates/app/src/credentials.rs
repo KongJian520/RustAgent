@@ -107,20 +107,20 @@ impl LocalCredentialStore {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent).map_err(|err| {
-                ProtocolError::Storage { message: format!("failed to create credentials directory: {err}") }
+            fs::create_dir_all(parent).map_err(|err| ProtocolError::Storage {
+                message: format!("failed to create credentials directory: {err}"),
             })?;
         }
         let doc = CredentialsFile {
             version: 1,
             refs: refs.clone(),
         };
-        let encoded = toml::to_string_pretty(&doc).map_err(|err| {
-            ProtocolError::Storage { message: format!("failed to serialize credentials file: {err}") }
+        let encoded = toml::to_string_pretty(&doc).map_err(|err| ProtocolError::Storage {
+            message: format!("failed to serialize credentials file: {err}"),
         })?;
         let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, encoded).map_err(|err| {
-            ProtocolError::Storage { message: format!("failed to write temporary credentials file: {err}") }
+        fs::write(&tmp, encoded).map_err(|err| ProtocolError::Storage {
+            message: format!("failed to write temporary credentials file: {err}"),
         })?;
         #[cfg(unix)]
         {
@@ -129,7 +129,9 @@ impl LocalCredentialStore {
         }
         fs::rename(&tmp, path).map_err(|err| {
             let _ = fs::remove_file(&tmp);
-            ProtocolError::Storage { message: format!("failed to commit credentials file: {err}") }
+            ProtocolError::Storage {
+                message: format!("failed to commit credentials file: {err}"),
+            }
         })?;
         Ok(())
     }
@@ -152,9 +154,7 @@ impl CredentialStore for LocalCredentialStore {
                 return Some(val.clone());
             }
         }
-        std::env::var(trimmed)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
+        std::env::var(trimmed).ok().filter(|v| !v.trim().is_empty())
     }
 
     fn describe(&self, key_ref: &str) -> CredentialInfo {
@@ -185,10 +185,7 @@ impl CredentialStore for LocalCredentialStore {
                 };
             }
         }
-        if std::env::var(trimmed)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-        {
+        if std::env::var(trimmed).is_ok_and(|v| !v.trim().is_empty()) {
             return CredentialInfo {
                 key_ref: trimmed.to_owned(),
                 configured: true,
@@ -314,7 +311,11 @@ mod tests {
         let info = store.describe("TEST_API_KEY");
         assert!(info.configured);
         assert_eq!(info.source, CredentialSource::Store);
-        assert!(info.masked_preview.as_deref().is_some_and(|p| p.contains("••••••")));
+        assert!(
+            info.masked_preview
+                .as_deref()
+                .is_some_and(|p| p.contains("••••••"))
+        );
         assert_eq!(
             store.resolve("TEST_API_KEY").as_deref(),
             Some("sk-1234567890abcdefghijklmnop")

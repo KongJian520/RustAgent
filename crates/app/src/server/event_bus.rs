@@ -1,4 +1,4 @@
-//! Kernel EventBus to per-session SSE stream bridge and message/tool aggregation.
+//! Kernel `EventBus` to per-session SSE stream bridge and message/tool aggregation.
 
 use std::sync::Arc;
 
@@ -64,7 +64,12 @@ pub(crate) fn resolve_target_session(
     sessions.get(&active_solve).cloned()
 }
 
-fn forward_envelope_to_session(kernel: &Kernel, modes: &ModeRegistry, rt: &SessionRuntime, envelope: &EventEnvelope) {
+fn forward_envelope_to_session(
+    kernel: &Kernel,
+    modes: &ModeRegistry,
+    rt: &SessionRuntime,
+    envelope: &EventEnvelope,
+) {
     let public_id = rt.public_id.clone();
     match &envelope.payload {
         HarnessEvent::ModelDelta { turn_id, delta, .. } => {
@@ -95,51 +100,7 @@ fn forward_envelope_to_session(kernel: &Kernel, modes: &ModeRegistry, rt: &Sessi
             call_id,
             tool,
             arguments,
-        } => {
-            let msg_id = latest_assistant_msg_id(rt);
-            let summary = summarize_tool_args(tool, arguments);
-            let effect = kernel
-                .root_scope()
-                .resolve::<dyn ToolRegistry>()
-                .and_then(|reg| reg.specs().into_iter().find(|spec| spec.name == *tool))
-                .map_or_else(|| "Tool".to_owned(), |spec| format!("{:?}", spec.mutability));
-            tracing::debug!(
-                session_id = %public_id,
-                tool = %tool,
-                call_id = %call_id,
-                effect = %effect,
-                summary = %summary,
-                "tool call started"
-            );
-            let item = ToolCallItem {
-                id: call_id.to_string(),
-                name: tool.clone(),
-                effect,
-                summary,
-                args_json: Some(arguments.to_string()),
-                output: None,
-                artifact_path: None,
-                status: "running".to_owned(),
-                started_at_ms: Some(now_unix_ms()),
-                finished_at_ms: None,
-                agent_id: envelope.agent_id.map(|id| id.to_string()),
-            };
-            rt.update_snapshot(|s| {
-                if let Some(msg) = s.messages.iter_mut().find(|m| m.id == msg_id)
-                    && !msg.text.is_empty()
-                    && !msg.text.ends_with('\n')
-                {
-                    msg.text.push_str("\n\n");
-                }
-                upsert_tool(s, &msg_id, item.clone());
-            });
-            rt.emit(ServerSseEvent::ToolLifecycle {
-                session_id: public_id.clone(),
-                message_id: msg_id,
-                tool: item,
-            });
-            push_audit(rt, "ToolCallStarted", format!("{tool} ({call_id})"));
-        }
+        } => handle_tool_call_started(kernel, rt, envelope, call_id, tool, arguments),
         HarnessEvent::ToolOutputChunk { call_id, chunk, .. } => {
             let call_id_str = call_id.to_string();
             let msg_id = find_msg_id_for_call(rt, &call_id_str)
@@ -166,74 +127,9 @@ fn forward_envelope_to_session(kernel: &Kernel, modes: &ModeRegistry, rt: &Sessi
             call_id,
             status,
             artifact_path,
-        } => {
-            let call_id_str = call_id.to_string();
-            let msg_id = find_msg_id_for_call(rt, &call_id_str)
-                .unwrap_or_else(|| latest_assistant_msg_id(rt));
-            let status_str = match status {
-                ToolStatus::Success => "done",
-                _ => "error",
-            };
-            let mut updated_tool: Option<ToolCallItem> = None;
-            rt.update_snapshot(|s| {
-                if let Some(msg) = s.messages.iter_mut().find(|m| m.id == msg_id)
-                    && let Some(tool) = msg.tools.iter_mut().find(|t| t.id == call_id_str)
-                {
-                    tool.status = status_str.to_owned();
-                    tool.finished_at_ms = Some(now_unix_ms());
-                    if artifact_path.is_some() {
-                        tool.artifact_path.clone_from(artifact_path);
-                    }
-                    updated_tool = Some(tool.clone());
-                }
-            });
-            if let Some(tool) = updated_tool {
-                rt.emit(ServerSseEvent::ToolLifecycle {
-                    session_id: public_id.clone(),
-                    message_id: msg_id,
-                    tool,
-                });
-            }
-            push_audit(rt, "ToolCallFinished", format!("{call_id} -> {status_str}"));
-        }
+        } => handle_tool_call_finished(rt, call_id, *status, artifact_path.as_ref()),
         HarnessEvent::MessageRecorded { message, .. } => {
-            if message.role == MessageRole::Tool
-                && let Some(call_id) = &message.tool_call_id
-            {
-                let call_id_str = call_id.to_string();
-                if let Some(msg_id) = find_msg_id_for_call(rt, &call_id_str) {
-                    let mut updated_tool: Option<ToolCallItem> = None;
-                    rt.update_snapshot(|s| {
-                        if let Some(msg) = s.messages.iter_mut().find(|m| m.id == msg_id)
-                            && let Some(tool) = msg.tools.iter_mut().find(|t| t.id == call_id_str)
-                        {
-                            if !message.content.is_empty() {
-                                tool.output = Some(message.content.clone());
-                            }
-                            if tool.artifact_path.is_none()
-                                && let Some(path) = &message.artifact_path
-                            {
-                                tool.artifact_path = Some(path.display().to_string());
-                            }
-                            updated_tool = Some(tool.clone());
-                        }
-                    });
-                    if let Some(tool) = updated_tool {
-                        rt.emit(ServerSseEvent::ToolLifecycle {
-                            session_id: public_id.clone(),
-                            message_id: msg_id,
-                            tool,
-                        });
-                    }
-                }
-                if !message.content.is_empty() {
-                    let src_label = format!("tool:{call_id_str}");
-                    let mode_id = rt.read_snapshot().mode.as_driver_id();
-                    if let Some(driver) = modes.get(mode_id) {
-                        driver.on_output_text(rt, &message.content, &src_label);
-                    }
-                }
-            }
+            handle_message_recorded(modes, rt, message);
         }
         HarnessEvent::TurnFinished { turn_id, summary } => {
             let msg_id = format!("msg-{turn_id}");
@@ -287,24 +183,26 @@ fn summarize_tool_args(tool: &str, args: &serde_json::Value) -> String {
             .or_else(|| obj.get("file_path"))
             .or_else(|| obj.get("query"))
             .and_then(serde_json::Value::as_str)
-            .map(|s| {
-                if let Some(method) = obj.get("method").and_then(serde_json::Value::as_str) {
-                    format!("{method} {s}")
-                } else {
-                    s.to_owned()
-                }
-            })
-            .unwrap_or_else(|| {
-                obj.iter()
-                    .filter(|(k, _)| k.as_str() != "args")
-                    .take(2)
-                    .map(|(k, v)| match v {
-                        serde_json::Value::String(s) => format!("{k}={s}"),
-                        other => format!("{k}={other}"),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
+            .map_or_else(
+                || {
+                    obj.iter()
+                        .filter(|(k, _)| k.as_str() != "args")
+                        .take(2)
+                        .map(|(k, v)| match v {
+                            serde_json::Value::String(s) => format!("{k}={s}"),
+                            other => format!("{k}={other}"),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                },
+                |s| {
+                    if let Some(method) = obj.get("method").and_then(serde_json::Value::as_str) {
+                        format!("{method} {s}")
+                    } else {
+                        s.to_owned()
+                    }
+                },
+            )
     } else {
         String::new()
     };
@@ -349,7 +247,9 @@ fn latest_assistant_msg_id(rt: &SessionRuntime) -> String {
 fn append_delta(sess: &mut WorkbenchSession, msg_id: &str, delta: &str, is_reasoning: bool) {
     if let Some(msg) = sess.messages.iter_mut().find(|m| m.id == msg_id) {
         if is_reasoning {
-            msg.reasoning.get_or_insert_with(String::new).push_str(delta);
+            msg.reasoning
+                .get_or_insert_with(String::new)
+                .push_str(delta);
             if let Some(MessagePartRecord::Reasoning { text }) = msg.parts.last_mut() {
                 text.push_str(delta);
             } else if !delta.is_empty() {
@@ -383,8 +283,16 @@ fn append_delta(sess: &mut WorkbenchSession, msg_id: &str, delta: &str, is_reaso
             id: msg_id.to_owned(),
             role: "assistant".to_owned(),
             tag: None,
-            text: if is_reasoning { String::new() } else { delta.to_owned() },
-            reasoning: if is_reasoning { Some(delta.to_owned()) } else { None },
+            text: if is_reasoning {
+                String::new()
+            } else {
+                delta.to_owned()
+            },
+            reasoning: if is_reasoning {
+                Some(delta.to_owned())
+            } else {
+                None
+            },
             reasoning_duration: None,
             tools: Vec::new(),
             parts,
@@ -432,3 +340,141 @@ pub(crate) fn push_audit(rt: &SessionRuntime, event: &str, detail: String) {
     });
 }
 
+fn handle_tool_call_started(
+    kernel: &Kernel,
+    rt: &SessionRuntime,
+    envelope: &EventEnvelope,
+    call_id: &harness_protocol::ToolCallId,
+    tool: &str,
+    arguments: &serde_json::Value,
+) {
+    let public_id = rt.public_id.clone();
+    let msg_id = latest_assistant_msg_id(rt);
+    let summary = summarize_tool_args(tool, arguments);
+    let effect = kernel
+        .root_scope()
+        .resolve::<dyn ToolRegistry>()
+        .and_then(|reg| reg.specs().into_iter().find(|spec| spec.name == tool))
+        .map_or_else(
+            || "Tool".to_owned(),
+            |spec| format!("{:?}", spec.mutability),
+        );
+    tracing::debug!(
+        session_id = %public_id,
+        tool = %tool,
+        call_id = %call_id,
+        effect = %effect,
+        summary = %summary,
+        "tool call started"
+    );
+    let item = ToolCallItem {
+        id: call_id.to_string(),
+        name: tool.to_owned(),
+        effect,
+        summary,
+        args_json: Some(arguments.to_string()),
+        output: None,
+        artifact_path: None,
+        status: "running".to_owned(),
+        started_at_ms: Some(now_unix_ms()),
+        finished_at_ms: None,
+        agent_id: envelope.agent_id.map(|id| id.to_string()),
+    };
+    rt.update_snapshot(|s| {
+        if let Some(msg) = s.messages.iter_mut().find(|m| m.id == msg_id)
+            && !msg.text.is_empty()
+            && !msg.text.ends_with('\n')
+        {
+            msg.text.push_str("\n\n");
+        }
+        upsert_tool(s, &msg_id, item.clone());
+    });
+    rt.emit(ServerSseEvent::ToolLifecycle {
+        session_id: public_id,
+        message_id: msg_id,
+        tool: item,
+    });
+    push_audit(rt, "ToolCallStarted", format!("{tool} ({call_id})"));
+}
+
+fn handle_tool_call_finished(
+    rt: &SessionRuntime,
+    call_id: &harness_protocol::ToolCallId,
+    status: ToolStatus,
+    artifact_path: Option<&String>,
+) {
+    let call_id_str = call_id.to_string();
+    let msg_id =
+        find_msg_id_for_call(rt, &call_id_str).unwrap_or_else(|| latest_assistant_msg_id(rt));
+    let status_str = match status {
+        ToolStatus::Success => "done",
+        _ => "error",
+    };
+    let mut updated_tool: Option<ToolCallItem> = None;
+    rt.update_snapshot(|s| {
+        if let Some(msg) = s.messages.iter_mut().find(|m| m.id == msg_id)
+            && let Some(tool) = msg.tools.iter_mut().find(|t| t.id == call_id_str)
+        {
+            status_str.clone_into(&mut tool.status);
+            tool.finished_at_ms = Some(now_unix_ms());
+            if let Some(path) = artifact_path {
+                tool.artifact_path = Some(path.clone());
+            }
+            updated_tool = Some(tool.clone());
+        }
+    });
+    if let Some(tool) = updated_tool {
+        rt.emit(ServerSseEvent::ToolLifecycle {
+            session_id: rt.public_id.clone(),
+            message_id: msg_id,
+            tool,
+        });
+    }
+    push_audit(rt, "ToolCallFinished", format!("{call_id} -> {status_str}"));
+}
+
+fn handle_message_recorded(
+    modes: &ModeRegistry,
+    rt: &SessionRuntime,
+    message: &harness_protocol::ChatMessage,
+) {
+    if message.role != MessageRole::Tool {
+        return;
+    }
+    let Some(call_id) = &message.tool_call_id else {
+        return;
+    };
+    let call_id_str = call_id.to_string();
+    if let Some(msg_id) = find_msg_id_for_call(rt, &call_id_str) {
+        let mut updated_tool: Option<ToolCallItem> = None;
+        rt.update_snapshot(|s| {
+            if let Some(msg) = s.messages.iter_mut().find(|m| m.id == msg_id)
+                && let Some(tool) = msg.tools.iter_mut().find(|t| t.id == call_id_str)
+            {
+                if !message.content.is_empty() {
+                    tool.output = Some(message.content.clone());
+                }
+                if tool.artifact_path.is_none()
+                    && let Some(path) = &message.artifact_path
+                {
+                    tool.artifact_path = Some(path.display().to_string());
+                }
+                updated_tool = Some(tool.clone());
+            }
+        });
+        if let Some(tool) = updated_tool {
+            rt.emit(ServerSseEvent::ToolLifecycle {
+                session_id: rt.public_id.clone(),
+                message_id: msg_id,
+                tool,
+            });
+        }
+    }
+    if !message.content.is_empty() {
+        let src_label = format!("tool:{call_id_str}");
+        let mode_id = rt.read_snapshot().mode.as_driver_id();
+        if let Some(driver) = modes.get(mode_id) {
+            driver.on_output_text(rt, &message.content, &src_label);
+        }
+    }
+}

@@ -120,7 +120,8 @@ fn default_worker_roster() -> Vec<WorkerRoleConfig> {
             model: None,
             lane: "recon".to_owned(),
             concurrency: 1,
-            prompt_addon: "优先枚举端点、协议、版本与隐藏入口，并沉淀带原始证据的 Fact。".to_owned(),
+            prompt_addon: "优先枚举端点、协议、版本与隐藏入口，并沉淀带原始证据的 Fact。"
+                .to_owned(),
             enabled: true,
         },
         WorkerRoleConfig {
@@ -131,7 +132,8 @@ fn default_worker_roster() -> Vec<WorkerRoleConfig> {
             model: None,
             lane: "exploit".to_owned(),
             concurrency: 2,
-            prompt_addon: "基于已确认的 Fact 构造可复现验证脚本与利用链，不重复走已作废假设。".to_owned(),
+            prompt_addon: "基于已确认的 Fact 构造可复现验证脚本与利用链，不重复走已作废假设。"
+                .to_owned(),
             enabled: true,
         },
         WorkerRoleConfig {
@@ -142,7 +144,8 @@ fn default_worker_roster() -> Vec<WorkerRoleConfig> {
             model: None,
             lane: "verify".to_owned(),
             concurrency: 1,
-            prompt_addon: "独立复现候选 Flag 与结论证据链，过滤假阳性并检查是否存在多 Flag。".to_owned(),
+            prompt_addon: "独立复现候选 Flag 与结论证据链，过滤假阳性并检查是否存在多 Flag。"
+                .to_owned(),
             enabled: true,
         },
     ]
@@ -229,7 +232,6 @@ impl Default for DispatcherTunables {
     }
 }
 
-
 /// Runtime view of a single configured OpenAI-compatible provider slot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -290,7 +292,7 @@ pub struct RuntimeConfigView {
     pub skills_dirs: Vec<String>,
     /// All plugins declared in the active profile with enabled state.
     pub plugins: Vec<PluginRuntimeView>,
-    /// Live tools currently registered in the kernel's ToolRegistry.
+    /// Live tools currently registered in the kernel's `ToolRegistry`.
     #[serde(default)]
     pub loaded_tools: Vec<String>,
     /// Live microkernel capability trait slots resolved directly from the root scope.

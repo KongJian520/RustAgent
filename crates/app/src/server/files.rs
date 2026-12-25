@@ -1,5 +1,7 @@
 //! Session workspace file uploads, listing, and multimodal image attachment extraction.
 
+use std::fmt::Write as _;
+
 use axum::Json;
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
@@ -18,7 +20,10 @@ fn sanitize_upload_filename(raw: &str) -> String {
     let cleaned: String = base
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') || (!c.is_ascii() && !c.is_control()) {
+            if c.is_ascii_alphanumeric()
+                || matches!(c, '.' | '-' | '_')
+                || (!c.is_ascii() && !c.is_control())
+            {
                 c
             } else {
                 '_'
@@ -38,10 +43,7 @@ fn dedupe_upload_name(dir: &std::path::Path, candidate: &str) -> String {
         return candidate.to_owned();
     }
     let path = std::path::Path::new(candidate);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
     let ext = path.extension().and_then(|s| s.to_str());
     for idx in 1..=9999_u32 {
         let next = match ext {
@@ -59,9 +61,11 @@ fn format_bytes_human(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", (bytes as f64) / 1024.0)
+        let tenths = (bytes * 10) / 1024;
+        format!("{}.{} KB", tenths / 10, tenths % 10)
     } else {
-        format!("{:.2} MB", (bytes as f64) / (1024.0 * 1024.0))
+        let hundredths = (bytes * 100) / (1024 * 1024);
+        format!("{}.{:02} MB", hundredths / 100, hundredths % 100)
     }
 }
 
@@ -73,7 +77,10 @@ fn is_image_attachment(item: &UploadedFileItem) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
-    matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "gif"))
+    matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif")
+    )
 }
 
 fn resolve_image_mime(item: &UploadedFileItem) -> String {
@@ -115,12 +122,13 @@ pub(crate) fn format_attachments_notice(files: &[UploadedFileItem]) -> String {
     let has_images = files.iter().any(is_image_attachment);
     let mut out = String::from("[用户上传附件（已保存到当前会话工作区）]");
     for f in files {
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             "\n- {} ({}, {})",
             f.relative_path,
             format_bytes_human(f.size),
             f.mime
-        ));
+        );
     }
     if has_images {
         out.push_str(
@@ -170,20 +178,23 @@ pub(crate) async fn upload_session_files(
     })?;
 
     let mut saved = Vec::new();
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|err| (StatusCode::BAD_REQUEST, format!("invalid multipart payload: {err}")))?
-    {
+    while let Some(field) = multipart.next_field().await.map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid multipart payload: {err}"),
+        )
+    })? {
         let raw_name = field.file_name().unwrap_or("upload.bin").to_owned();
         let mime = field
             .content_type()
             .unwrap_or("application/octet-stream")
             .to_owned();
-        let data = field
-            .bytes()
-            .await
-            .map_err(|err| (StatusCode::BAD_REQUEST, format!("failed to read uploaded file: {err}")))?;
+        let data = field.bytes().await.map_err(|err| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("failed to read uploaded file: {err}"),
+            )
+        })?;
         let safe_name = sanitize_upload_filename(&raw_name);
         let final_name = dedupe_upload_name(&uploads_dir, &safe_name);
         let target = uploads_dir.join(&final_name);
@@ -219,4 +230,3 @@ pub(crate) async fn upload_session_files(
     tracing::info!(session_id = %id, count = saved.len(), "saved uploaded workspace files");
     Ok(Json(saved))
 }
-

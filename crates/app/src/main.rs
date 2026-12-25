@@ -32,7 +32,7 @@ enum Command {
     /// Start the HTTP + SSE web workbench server
     Serve(ServeArgs),
     /// Run the local-mode `TSecBench` evaluation driver
-    Tsecbench(TsecArgs),
+    Tsecbench(Box<TsecArgs>),
 }
 
 #[derive(Debug, Args)]
@@ -178,7 +178,8 @@ async fn run_serve(opts: ServeArgs) -> Result<()> {
                 );
             }
         }
-        ProfileDocument::load_layers(&layers).context("failed to load default workbench profiles")?
+        ProfileDocument::load_layers(&layers)
+            .context("failed to load default workbench profiles")?
     } else {
         ProfileDocument::load_layers(&opts.profiles).context("failed to load specified profiles")?
     };
@@ -220,7 +221,12 @@ async fn run_serve(opts: ServeArgs) -> Result<()> {
     let mut cred_settings = toml::Table::new();
     cred_settings.insert(
         "path".into(),
-        toml::Value::String(state_dir.join(".credentials.toml").to_string_lossy().into_owned()),
+        toml::Value::String(
+            state_dir
+                .join(".credentials.toml")
+                .to_string_lossy()
+                .into_owned(),
+        ),
     );
     wb_overlay.insert(
         harness_kernel::PluginId::from_static(ai_harness::CREDENTIAL_PLUGIN_ID),
@@ -423,7 +429,7 @@ async fn main() -> Result<()> {
 
     let result = match cli.command {
         Command::Serve(args) => run_serve(args).await,
-        Command::Tsecbench(args) => run_tsecbench(args).await,
+        Command::Tsecbench(args) => run_tsecbench(*args).await,
     };
     harness_protocol::audit::flush_audit_sink();
     result

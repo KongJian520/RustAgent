@@ -71,7 +71,7 @@ fn build_router_with_state(
 
     let restored = load_persisted_sessions(&state_dir, &modes);
     let state = AppState {
-        kernel: Arc::clone(&kernel),
+        kernel,
         profile: Arc::new(tokio::sync::RwLock::new(profile)),
         dispatcher_defaults: Arc::new(RwLock::new(load_dispatcher_tunables(&state_dir))),
         state_dir,

@@ -8,7 +8,6 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
-use tracing::Instrument;
 use harness_orch_blackboard::{
     Board, BoardObserver, CompletionGuard, CompletionVerdict, DispatcherConfig, FactStatus,
     IntentStatus, Orchestrator, RunReport, StopReason, load_board, save_board,
@@ -18,6 +17,7 @@ use harness_protocol::{
     ToolExecContext, ToolInvocation, ToolMutability, ToolOutput, ToolRegistry, ToolSpec,
     now_unix_ms,
 };
+use tracing::Instrument;
 
 use super::super::driver::SessionDriver;
 use super::super::event_bus::{push_audit, resolve_target_session};
@@ -94,7 +94,7 @@ impl SessionDriver for SolveDriver {
         let board = Board::new(rt.public_id.clone(), origin, goal);
         let _ = save_board(&rt.board_path, &board);
         if !defer_start {
-            spawn_solve_task(state, rt, board);
+            spawn_solve_task(state, &rt, board);
         }
     }
 
@@ -109,14 +109,14 @@ impl SessionDriver for SolveDriver {
         });
         if !attachments_notice.is_empty() && !board.origin.contains("[用户上传附件") {
             if board.origin.trim().is_empty() {
-                board.origin = attachments_notice.clone();
+                board.origin.clone_from(&attachments_notice);
             } else {
                 board.origin = format!("{}\n\n{attachments_notice}", board.origin);
             }
             let _ = board.add_hint(attachments_notice, "user");
             let _ = save_board(&rt.board_path, &board);
         }
-        spawn_solve_task(state, rt, board);
+        spawn_solve_task(state, &rt, board);
     }
 
     fn on_inbox(
@@ -151,7 +151,7 @@ impl SessionDriver for SolveDriver {
             );
         }
         if board.goal.trim().is_empty() {
-            board.goal = effective_content.clone();
+            board.goal.clone_from(&effective_content);
         }
         let hint_text = if intent == SteerIntent::Dispatch {
             format!("[用户派发继续执行] {effective_content}")
@@ -166,8 +166,8 @@ impl SessionDriver for SolveDriver {
         let jobs = project_jobs(&board);
         rt.update_snapshot(|s| {
             s.board = projected.clone();
-            s.plan = plan.clone();
-            s.jobs = jobs.clone();
+            s.plan.clone_from(&plan);
+            s.jobs.clone_from(&jobs);
             s.status = SessionStatus::Running;
         });
         let snap_after = rt.read_snapshot();
@@ -191,7 +191,7 @@ impl SessionDriver for SolveDriver {
             "re-opening solve session for follow-up instruction"
         );
         push_audit(&rt, "SolveContinued", raw_content);
-        spawn_solve_task(state, rt, board);
+        spawn_solve_task(state, &rt, board);
     }
 
     fn on_resume(&self, state: AppState, rt: Arc<SessionRuntime>) {
@@ -200,7 +200,7 @@ impl SessionDriver for SolveDriver {
             if !released.is_empty() {
                 let _ = save_board(&rt.board_path, &board);
             }
-            spawn_solve_task(state, rt, board);
+            spawn_solve_task(state, &rt, board);
         }
     }
 
@@ -313,7 +313,10 @@ impl Tool for ReportFlagTool {
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map_or_else(|| "tool:report_flag".to_owned(), |s| format!("report_flag:{s}"));
+                .map_or_else(
+                    || "tool:report_flag".to_owned(),
+                    |s| format!("report_flag:{s}"),
+                );
             let note_raw = call
                 .arguments
                 .get("note")
@@ -333,7 +336,9 @@ impl Tool for ReportFlagTool {
             if let Some(rt) = resolve_target_session(&self.state, Some(ctx.session_id)) {
                 let mut updated_flags: Option<Vec<CandidateFlagItem>> = None;
                 rt.update_snapshot(|s| {
-                    if let Some(existing) = s.candidate_flags.iter_mut().find(|f| f.value == flag_value) {
+                    if let Some(existing) =
+                        s.candidate_flags.iter_mut().find(|f| f.value == flag_value)
+                    {
                         already_reported = true;
                         if existing.note.is_none() && combined_note.is_some() {
                             existing.note.clone_from(&combined_note);
@@ -418,20 +423,18 @@ impl BoardObserver for LiveBoardObserver {
             .count();
         let progress = if board.completion.is_some() {
             100
-        } else if total_intents == 0 {
-            0
         } else {
-            u8::try_from((concluded * 100) / total_intents)
-                .unwrap_or(95)
-                .min(99)
+            (concluded * 100)
+                .checked_div(total_intents)
+                .map_or(0, |pct| u8::try_from(pct).unwrap_or(95).min(99))
         };
         let step = u32::try_from(board.revision).unwrap_or(u32::MAX);
         let mut ctx_pct = 0;
         let mut updated_flags: Option<Vec<CandidateFlagItem>> = None;
         self.rt.update_snapshot(|s| {
             s.board = projected.clone();
-            s.plan = plan.clone();
-            s.jobs = jobs.clone();
+            s.plan.clone_from(&plan);
+            s.jobs.clone_from(&jobs);
             s.step = step;
             s.progress = progress;
             if merge_board_flags(&mut s.candidate_flags, board) {
@@ -473,7 +476,14 @@ fn is_placeholder_flag_body(body: &str) -> bool {
     lower.contains("...")
         || matches!(
             lower.as_str(),
-            "test" | "example" | "redacted" | "your_flag_here" | "flag_here" | "xxx" | "xxxx" | "placeholder"
+            "test"
+                | "example"
+                | "redacted"
+                | "your_flag_here"
+                | "flag_here"
+                | "xxx"
+                | "xxxx"
+                | "placeholder"
         )
 }
 
@@ -579,7 +589,6 @@ fn merge_board_flags(target: &mut Vec<CandidateFlagItem>, board: &Board) -> bool
     changed
 }
 
-
 fn project_board(board: &Board) -> BoardSnapshot {
     let facts = board
         .facts
@@ -630,10 +639,7 @@ fn project_board(board: &Board) -> BoardSnapshot {
             created_at_ms: intent.created_at_ms,
         });
 
-        let lane_name = intent
-            .lane
-            .clone()
-            .unwrap_or_else(|| "default".to_owned());
+        let lane_name = intent.lane.clone().unwrap_or_else(|| "default".to_owned());
         let status = if intent.waiting_on.is_some() {
             "waiting"
         } else if intent.status == IntentStatus::Claimed {
@@ -723,8 +729,122 @@ fn project_jobs(board: &Board) -> Vec<JobItem> {
         .collect()
 }
 
+fn build_dispatcher_config(
+    rt_task: &Arc<SessionRuntime>,
+    tunables: &super::super::types::DispatcherTunables,
+) -> DispatcherConfig {
+    let observer: Arc<dyn BoardObserver> = Arc::new(LiveBoardObserver {
+        rt: Arc::clone(rt_task),
+    });
+    let max_p = tunables.max_parallel_explores.max(1);
+    let init_p = tunables.initial_parallel_explores.clamp(1, max_p);
+    let completion_guard: Option<Arc<dyn CompletionGuard>> = tunables
+        .verifier_enabled
+        .then(|| Arc::new(EvidenceCompletionGuard) as Arc<dyn CompletionGuard>);
+    DispatcherConfig {
+        bootstrap_enabled: tunables.bootstrap_enabled,
+        max_iterations: tunables.max_iterations,
+        initial_parallel_explores: init_p,
+        max_parallel_explores: max_p,
+        bootstrap_timeout_secs: Some(tunables.bootstrap_timeout_secs),
+        reason_timeout_secs: Some(tunables.reason_timeout_secs),
+        explore_timeout_secs: Some(tunables.explore_timeout_secs),
+        bootstrap_provider: tunables
+            .bootstrap_provider
+            .clone()
+            .filter(|s| !s.trim().is_empty()),
+        reason_provider: tunables
+            .reason_provider
+            .clone()
+            .filter(|s| !s.trim().is_empty()),
+        explore_provider: tunables
+            .explore_provider
+            .clone()
+            .filter(|s| !s.trim().is_empty()),
+        workspace_root: Some(rt_task.workspace_dir.clone()),
+        completion_guard,
+        inbox: Some(Arc::clone(&rt_task.inbox)),
+        board_observer: Some(observer),
+        ..DispatcherConfig::default()
+    }
+}
 
-fn spawn_solve_task(state: AppState, rt: Arc<SessionRuntime>, mut board: Board) {
+fn apply_solve_report(rt_task: &SessionRuntime, report: &RunReport) {
+    let _ = save_board(&rt_task.board_path, &report.board);
+    let projected = project_board(&report.board);
+    let plan = project_plan(&report.board);
+    let outcome = summarize_solve_report(report);
+    if outcome.status == SessionStatus::Error {
+        tracing::error!(
+            session_id = %rt_task.public_id,
+            stop_reason = ?report.stop_reason,
+            detail = %outcome.audit_detail,
+            "blackboard solve terminated with upstream or task error"
+        );
+    }
+    let msg_id = format!(
+        "{}-{}",
+        if outcome.status == SessionStatus::Error {
+            "err"
+        } else {
+            "a"
+        },
+        now_unix_ms()
+    );
+    let mut updated_flags: Option<Vec<CandidateFlagItem>> = None;
+    rt_task.update_snapshot(|s| {
+        s.board = projected.clone();
+        s.plan = plan;
+        s.status = outcome.status;
+        s.progress = outcome.progress;
+        if merge_board_flags(&mut s.candidate_flags, &report.board) {
+            updated_flags = Some(s.candidate_flags.clone());
+        }
+        s.messages.push(ChatMessageRecord {
+            id: msg_id.clone(),
+            role: "assistant".to_owned(),
+            tag: outcome.message_tag.clone(),
+            text: outcome.summary_text.clone(),
+            reasoning: None,
+            reasoning_duration: None,
+            tools: Vec::new(),
+            parts: vec![MessagePartRecord::Text {
+                text: outcome.summary_text.clone(),
+            }],
+            attachments: Vec::new(),
+            created_at_ms: now_unix_ms(),
+        });
+    });
+    let snap_after = rt_task.read_snapshot();
+    rt_task.emit(ServerSseEvent::BoardSnapshot {
+        session_id: rt_task.public_id.clone(),
+        board: projected,
+        plan: snap_after.plan,
+        jobs: snap_after.jobs,
+        step: u32::try_from(report.tasks.len()).unwrap_or(u32::MAX),
+        progress: outcome.progress,
+        context_pct: snap_after.context_pct,
+    });
+    rt_task.emit(ServerSseEvent::TokenDelta {
+        session_id: rt_task.public_id.clone(),
+        message_id: msg_id,
+        delta: outcome.summary_text,
+        channel: "text",
+    });
+    if let Some(flags) = updated_flags {
+        rt_task.emit(ServerSseEvent::FlagsUpdated {
+            session_id: rt_task.public_id.clone(),
+            flags,
+        });
+    }
+    rt_task.emit(ServerSseEvent::SessionStatus {
+        session_id: rt_task.public_id.clone(),
+        status: outcome.status,
+    });
+    push_audit(rt_task, outcome.audit_event, outcome.audit_detail);
+}
+
+fn spawn_solve_task(state: AppState, rt: &Arc<SessionRuntime>, mut board: Board) {
     let _ = rt.abort_active_task();
     let cancel = rt.reset_cancel();
     {
@@ -740,141 +860,49 @@ fn spawn_solve_task(state: AppState, rt: Arc<SessionRuntime>, mut board: Board) 
         .clone();
 
     let span = tracing::info_span!("solve_session", session_id = %rt.public_id);
-    let rt_task = Arc::clone(&rt);
-    let handle = tokio::spawn(async move {
-        tracing::info!("starting blackboard solve session");
-        let Some(orchestrator) = state.kernel.root_scope().resolve::<dyn Orchestrator>() else {
-            clear_active_solve_session(&state, &rt_task.public_id);
-            rt_task.clear_task_handle();
-            finish_with_error(&rt_task, "orch.blackboard plugin is not enabled in current profile");
-            return;
-        };
-
-        let observer: Arc<dyn BoardObserver> = Arc::new(LiveBoardObserver {
-            rt: Arc::clone(&rt_task),
-        });
-        let max_p = tunables.max_parallel_explores.max(1);
-        let init_p = tunables.initial_parallel_explores.clamp(1, max_p);
-        let completion_guard: Option<Arc<dyn CompletionGuard>> = tunables
-            .verifier_enabled
-            .then(|| Arc::new(EvidenceCompletionGuard) as Arc<dyn CompletionGuard>);
-        let config = DispatcherConfig {
-            bootstrap_enabled: tunables.bootstrap_enabled,
-            max_iterations: tunables.max_iterations,
-            initial_parallel_explores: init_p,
-            max_parallel_explores: max_p,
-            bootstrap_timeout_secs: Some(tunables.bootstrap_timeout_secs),
-            reason_timeout_secs: Some(tunables.reason_timeout_secs),
-            explore_timeout_secs: Some(tunables.explore_timeout_secs),
-            bootstrap_provider: tunables.bootstrap_provider.clone().filter(|s| !s.trim().is_empty()),
-            reason_provider: tunables.reason_provider.clone().filter(|s| !s.trim().is_empty()),
-            explore_provider: tunables.explore_provider.clone().filter(|s| !s.trim().is_empty()),
-            workspace_root: Some(rt_task.workspace_dir.clone()),
-            completion_guard,
-            inbox: Some(Arc::clone(&rt_task.inbox)),
-            board_observer: Some(observer),
-            ..DispatcherConfig::default()
-        };
-
-        let result = tokio::select! {
-            () = cancel.cancelled() => {
-                let _ = save_board(&rt_task.board_path, &board);
+    let rt_task = Arc::clone(rt);
+    let handle = tokio::spawn(
+        async move {
+            tracing::info!("starting blackboard solve session");
+            let Some(orchestrator) = state.kernel.root_scope().resolve::<dyn Orchestrator>() else {
                 clear_active_solve_session(&state, &rt_task.public_id);
                 rt_task.clear_task_handle();
-                if rt_task.read_snapshot().status != SessionStatus::Stopped {
-                    rt_task.update_snapshot(|s| s.status = SessionStatus::Paused);
-                    rt_task.emit(ServerSseEvent::SessionStatus {
-                        session_id: rt_task.public_id.clone(),
-                        status: SessionStatus::Paused,
-                    });
-                    push_audit(&rt_task, "SolvePaused", "snapshot saved; ready to resume".to_owned());
-                }
-                return;
-            }
-            res = orchestrator.run(&mut board, &config) => res,
-        };
-
-        clear_active_solve_session(&state, &rt_task.public_id);
-        rt_task.clear_task_handle();
-
-        match result {
-            Ok(report) => {
-                let _ = save_board(&rt_task.board_path, &report.board);
-                let projected = project_board(&report.board);
-                let plan = project_plan(&report.board);
-                let outcome = summarize_solve_report(&report);
-                if outcome.status == SessionStatus::Error {
-                    tracing::error!(
-                        session_id = %rt_task.public_id,
-                        stop_reason = ?report.stop_reason,
-                        detail = %outcome.audit_detail,
-                        "blackboard solve terminated with upstream or task error"
-                    );
-                }
-                let msg_id = format!(
-                    "{}-{}",
-                    if outcome.status == SessionStatus::Error {
-                        "err"
-                    } else {
-                        "a"
-                    },
-                    now_unix_ms()
+                finish_with_error(
+                    &rt_task,
+                    "orch.blackboard plugin is not enabled in current profile",
                 );
-                let mut updated_flags: Option<Vec<CandidateFlagItem>> = None;
-                rt_task.update_snapshot(|s| {
-                    s.board = projected.clone();
-                    s.plan = plan;
-                    s.status = outcome.status;
-                    s.progress = outcome.progress;
-                    if merge_board_flags(&mut s.candidate_flags, &report.board) {
-                        updated_flags = Some(s.candidate_flags.clone());
+                return;
+            };
+
+            let config = build_dispatcher_config(&rt_task, &tunables);
+            let result = tokio::select! {
+                () = cancel.cancelled() => {
+                    let _ = save_board(&rt_task.board_path, &board);
+                    clear_active_solve_session(&state, &rt_task.public_id);
+                    rt_task.clear_task_handle();
+                    if rt_task.read_snapshot().status != SessionStatus::Stopped {
+                        rt_task.update_snapshot(|s| s.status = SessionStatus::Paused);
+                        rt_task.emit(ServerSseEvent::SessionStatus {
+                            session_id: rt_task.public_id.clone(),
+                            status: SessionStatus::Paused,
+                        });
+                        push_audit(&rt_task, "SolvePaused", "snapshot saved; ready to resume".to_owned());
                     }
-                    s.messages.push(ChatMessageRecord {
-                        id: msg_id.clone(),
-                        role: "assistant".to_owned(),
-                        tag: outcome.message_tag.clone(),
-                        text: outcome.summary_text.clone(),
-                        reasoning: None,
-                        reasoning_duration: None,
-                        tools: Vec::new(),
-                        parts: vec![MessagePartRecord::Text {
-                            text: outcome.summary_text.clone(),
-                        }],
-                        attachments: Vec::new(),
-                        created_at_ms: now_unix_ms(),
-                    });
-                });
-                let snap_after = rt_task.read_snapshot();
-                rt_task.emit(ServerSseEvent::BoardSnapshot {
-                    session_id: rt_task.public_id.clone(),
-                    board: projected,
-                    plan: snap_after.plan,
-                    jobs: snap_after.jobs,
-                    step: u32::try_from(report.tasks.len()).unwrap_or(u32::MAX),
-                    progress: outcome.progress,
-                    context_pct: snap_after.context_pct,
-                });
-                rt_task.emit(ServerSseEvent::TokenDelta {
-                    session_id: rt_task.public_id.clone(),
-                    message_id: msg_id,
-                    delta: outcome.summary_text,
-                    channel: "text",
-                });
-                if let Some(flags) = updated_flags {
-                    rt_task.emit(ServerSseEvent::FlagsUpdated {
-                        session_id: rt_task.public_id.clone(),
-                        flags,
-                    });
+                    return;
                 }
-                rt_task.emit(ServerSseEvent::SessionStatus {
-                    session_id: rt_task.public_id.clone(),
-                    status: outcome.status,
-                });
-                push_audit(&rt_task, outcome.audit_event, outcome.audit_detail);
+                res = orchestrator.run(&mut board, &config) => res,
+            };
+
+            clear_active_solve_session(&state, &rt_task.public_id);
+            rt_task.clear_task_handle();
+
+            match result {
+                Ok(report) => apply_solve_report(&rt_task, &report),
+                Err(err) => finish_with_error(&rt_task, &err.to_string()),
             }
-            Err(err) => finish_with_error(&rt_task, &err.to_string()),
         }
-    }.instrument(span));
+        .instrument(span),
+    );
     rt.set_task_handle(handle);
 }
 
@@ -900,45 +928,13 @@ pub(crate) fn summarize_solve_report(report: &RunReport) -> SolveOutcomeSummary 
         .count();
     let progress = if completed {
         100
-    } else if total_intents == 0 {
-        0
     } else {
-        u8::try_from((concluded * 100) / total_intents)
-            .unwrap_or(95)
-            .min(99)
+        (concluded * 100)
+            .checked_div(total_intents)
+            .map_or(0, |pct| u8::try_from(pct).unwrap_or(95).min(99))
     };
 
-    let failed_tasks = report.tasks.iter().filter(|t| !t.ok).count();
-    let mut error_counts: Vec<(String, usize)> = Vec::new();
-    for task in &report.tasks {
-        if task.ok {
-            continue;
-        }
-        let Some(raw_err) = task
-            .error
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if let Some((_, count)) = error_counts.iter_mut().find(|(msg, _)| msg == raw_err) {
-            *count += 1;
-        } else {
-            error_counts.push((raw_err.to_owned(), 1));
-        }
-    }
-    let formatted_errors: Vec<String> = error_counts
-        .iter()
-        .take(3)
-        .map(|(msg, count)| {
-            if *count > 1 {
-                format!("- {msg} (×{count})")
-            } else {
-                format!("- {msg}")
-            }
-        })
-        .collect();
+    let (failed_tasks, error_counts, formatted_errors) = collect_task_errors(&report.tasks);
 
     if completed {
         let summary_text = report.board.completion.as_ref().map_or_else(
@@ -962,7 +958,8 @@ pub(crate) fn summarize_solve_report(report: &RunReport) -> SolveOutcomeSummary 
     }
 
     let all_tasks_failed = !report.tasks.is_empty() && failed_tasks == report.tasks.len();
-    if all_tasks_failed || (report.stop_reason == StopReason::NoProgress && !error_counts.is_empty())
+    if all_tasks_failed
+        || (report.stop_reason == StopReason::NoProgress && !error_counts.is_empty())
     {
         let primary_error = error_counts
             .first()
@@ -1019,7 +1016,6 @@ pub(crate) fn summarize_solve_report(report: &RunReport) -> SolveOutcomeSummary 
     }
 }
 
-
 async fn clear_lane_wait(
     State(state): State<AppState>,
     AxumPath((id, lane_id)): AxumPath<(String, String)>,
@@ -1052,7 +1048,7 @@ async fn clear_lane_wait(
         for lane in &mut guard.board.lanes {
             if lane.id == lane_id {
                 lane.waiting_on = None;
-                lane.status = "ready".to_owned();
+                "ready".clone_into(&mut lane.status);
             }
         }
         (guard.board.clone(), guard.step, guard.progress)
@@ -1071,7 +1067,6 @@ async fn clear_lane_wait(
     push_audit(&rt, "WaitCleared", format!("lane={lane_id}"));
     Ok(StatusCode::OK)
 }
-
 
 async fn review_candidate_flag(
     State(state): State<AppState>,
@@ -1118,7 +1113,7 @@ async fn review_candidate_flag(
             flag.reviewed_at_ms = Some(now);
             target_flag = Some(flag.clone());
         }
-        all_flags = s.candidate_flags.clone();
+        all_flags.clone_from(&s.candidate_flags);
     });
 
     let Some(flag) = target_flag else {
@@ -1131,181 +1126,234 @@ async fn review_candidate_flag(
     });
 
     if action == "verify" {
-        let continue_solving = req.continue_solving.unwrap_or(true);
-        let msg_text = if continue_solving {
-            format!("已确认 Flag 正确：`{}`。继续推进以检查是否存在更多 Flag 或剩余目标。", flag.value)
-        } else {
-            format!("已确认 Flag 正确：`{}`，任务已由人工完结。", flag.value)
-        };
-        let msg_id = format!("u-{}", now_unix_ms());
-        rt.update_snapshot(|s| {
-            s.messages.push(ChatMessageRecord {
-                id: msg_id.clone(),
-                role: "user".to_owned(),
-                tag: Some(if continue_solving {
-                    "Flag 已确认 · 继续作战".to_owned()
-                } else {
-                    "Flag 已确认 · 完结".to_owned()
-                }),
-                text: msg_text.clone(),
-                reasoning: None,
-                reasoning_duration: None,
-                tools: Vec::new(),
-                parts: Vec::new(),
-                attachments: Vec::new(),
-                created_at_ms: now_unix_ms(),
-            });
-        });
-
-        if !continue_solving {
-            let _ = rt.abort_active_task();
-            clear_active_solve_session(&state, &rt.public_id);
-            rt.update_snapshot(|s| {
-                s.status = SessionStatus::Done;
-                s.progress = 100;
-            });
-            rt.emit(ServerSseEvent::SessionStatus {
-                session_id: rt.public_id.clone(),
-                status: SessionStatus::Done,
-            });
-            push_audit(&rt, "FlagVerifiedComplete", flag.value);
-        } else {
-            let hint_text = match &note {
-                Some(n) => format!(
-                    "用户已人工确认候选 flag `{}` 正确（备注：{}）。请继续探索是否还有其他 flag 或未完成的目标。",
-                    flag.value, n
-                ),
-                None => format!(
-                    "用户已人工确认候选 flag `{}` 正确。请继续探索是否还有其他 flag 或未完成的目标。",
-                    flag.value
-                ),
-            };
-            rt.inbox.enqueue(ControlMessage::new(
-                ControlSource::User,
-                ControlPriority::Normal,
-                hint_text.clone(),
-                now_unix_ms(),
-            ));
-            if session_mode == SessionMode::Solve
-                && let Ok(mut board) = load_board(&rt.board_path)
-            {
-                let _ = board.add_hint(hint_text, "user");
-                let should_restart = !matches!(session_status, SessionStatus::Running);
-                if should_restart {
-                    board.completion = None;
-                }
-                let _ = save_board(&rt.board_path, &board);
-                let projected = project_board(&board);
-                let plan = project_plan(&board);
-                let jobs = project_jobs(&board);
-                rt.update_snapshot(|s| {
-                    s.board = projected.clone();
-                    s.plan = plan.clone();
-                    s.jobs = jobs.clone();
-                    if should_restart {
-                        s.status = SessionStatus::Running;
-                    }
-                });
-                let snap = rt.read_snapshot();
-                rt.emit(ServerSseEvent::BoardSnapshot {
-                    session_id: rt.public_id.clone(),
-                    board: projected,
-                    plan,
-                    jobs,
-                    step: snap.step,
-                    progress: snap.progress,
-                    context_pct: snap.context_pct,
-                });
-                if should_restart {
-                    rt.emit(ServerSseEvent::SessionStatus {
-                        session_id: rt.public_id.clone(),
-                        status: SessionStatus::Running,
-                    });
-                    spawn_solve_task(state, Arc::clone(&rt), board);
-                }
-            }
-            push_audit(&rt, "FlagVerifiedContinue", flag.value);
-        }
+        handle_verified_flag(
+            state,
+            &rt,
+            flag,
+            note.as_deref(),
+            req.continue_solving.unwrap_or(true),
+            session_mode,
+            session_status,
+        );
     } else {
-        let feedback = match &note {
-            Some(n) => format!(
-                "用户人工校验打回：候选 flag `{}` 不正确（原因：{}）。请作废错误假设，重新核验并继续寻找真正的 flag。",
-                flag.value, n
-            ),
-            None => format!(
-                "用户人工校验打回：候选 flag `{}` 不正确。请不要重复提交该值，重新核验路径并继续寻找真正的 flag。",
-                flag.value
-            ),
-        };
-        rt.inbox.enqueue(ControlMessage::new(
-            ControlSource::User,
-            ControlPriority::High,
-            feedback.clone(),
-            now_unix_ms(),
-        ));
-        let msg_id = format!("u-{}", now_unix_ms());
-        rt.update_snapshot(|s| {
-            s.messages.push(ChatMessageRecord {
-                id: msg_id.clone(),
-                role: "user".to_owned(),
-                tag: Some("Flag 打回 · 自动重试".to_owned()),
-                text: feedback.clone(),
-                reasoning: None,
-                reasoning_duration: None,
-                tools: Vec::new(),
-                parts: Vec::new(),
-                attachments: Vec::new(),
-                created_at_ms: now_unix_ms(),
-            });
-        });
-
-        if session_mode == SessionMode::Solve
-            && let Ok(mut board) = load_board(&rt.board_path)
-        {
-            if let Some(fact_id) = flag.source.strip_prefix("fact:") {
-                let _ = board.retire_fact(
-                    fact_id,
-                    format!("用户打回错误 flag: {}", flag.value),
-                    None,
-                );
-            }
-            board.completion = None;
-            let _ = board.add_hint(feedback, "user");
-            let _ = save_board(&rt.board_path, &board);
-
-            let projected = project_board(&board);
-            let plan = project_plan(&board);
-            let jobs = project_jobs(&board);
-            let should_restart = !matches!(session_status, SessionStatus::Running);
-            rt.update_snapshot(|s| {
-                s.board = projected.clone();
-                s.plan = plan.clone();
-                s.jobs = jobs.clone();
-                if should_restart {
-                    s.status = SessionStatus::Running;
-                }
-            });
-            let snap = rt.read_snapshot();
-            rt.emit(ServerSseEvent::BoardSnapshot {
-                session_id: rt.public_id.clone(),
-                board: projected,
-                plan,
-                jobs,
-                step: snap.step,
-                progress: snap.progress,
-                context_pct: snap.context_pct,
-            });
-            if should_restart {
-                rt.emit(ServerSseEvent::SessionStatus {
-                    session_id: rt.public_id.clone(),
-                    status: SessionStatus::Running,
-                });
-                spawn_solve_task(state, Arc::clone(&rt), board);
-            }
-        }
-        push_audit(&rt, "FlagRejected", flag.value);
+        handle_rejected_flag(
+            state,
+            &rt,
+            flag,
+            note.as_deref(),
+            session_mode,
+            session_status,
+        );
     }
 
     Ok(Json(all_flags))
 }
 
+fn collect_task_errors(
+    tasks: &[harness_orch_blackboard::TaskRecord],
+) -> (usize, Vec<(String, usize)>, Vec<String>) {
+    let failed_tasks = tasks.iter().filter(|t| !t.ok).count();
+    let mut error_counts: Vec<(String, usize)> = Vec::new();
+    for task in tasks {
+        if task.ok {
+            continue;
+        }
+        let Some(raw_err) = task
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if let Some((_, count)) = error_counts.iter_mut().find(|(msg, _)| msg == raw_err) {
+            *count += 1;
+        } else {
+            error_counts.push((raw_err.to_owned(), 1));
+        }
+    }
+    let formatted_errors = error_counts
+        .iter()
+        .take(3)
+        .map(|(msg, count)| {
+            if *count > 1 {
+                format!("- {msg} (×{count})")
+            } else {
+                format!("- {msg}")
+            }
+        })
+        .collect();
+    (failed_tasks, error_counts, formatted_errors)
+}
+
+fn push_board_update_and_maybe_restart(
+    state: AppState,
+    rt: &Arc<SessionRuntime>,
+    board: Board,
+    should_restart: bool,
+) {
+    let _ = save_board(&rt.board_path, &board);
+    let projected = project_board(&board);
+    let plan = project_plan(&board);
+    let jobs = project_jobs(&board);
+    rt.update_snapshot(|s| {
+        s.board = projected.clone();
+        s.plan.clone_from(&plan);
+        s.jobs.clone_from(&jobs);
+        if should_restart {
+            s.status = SessionStatus::Running;
+        }
+    });
+    let snap = rt.read_snapshot();
+    rt.emit(ServerSseEvent::BoardSnapshot {
+        session_id: rt.public_id.clone(),
+        board: projected,
+        plan,
+        jobs,
+        step: snap.step,
+        progress: snap.progress,
+        context_pct: snap.context_pct,
+    });
+    if should_restart {
+        rt.emit(ServerSseEvent::SessionStatus {
+            session_id: rt.public_id.clone(),
+            status: SessionStatus::Running,
+        });
+        spawn_solve_task(state, rt, board);
+    }
+}
+
+fn handle_verified_flag(
+    state: AppState,
+    rt: &Arc<SessionRuntime>,
+    flag: CandidateFlagItem,
+    note: Option<&str>,
+    continue_solving: bool,
+    session_mode: SessionMode,
+    session_status: SessionStatus,
+) {
+    let msg_text = if continue_solving {
+        format!(
+            "已确认 Flag 正确：`{}`。继续推进以检查是否存在更多 Flag 或剩余目标。",
+            flag.value
+        )
+    } else {
+        format!("已确认 Flag 正确：`{}`，任务已由人工完结。", flag.value)
+    };
+    let msg_id = format!("u-{}", now_unix_ms());
+    rt.update_snapshot(|s| {
+        s.messages.push(ChatMessageRecord {
+            id: msg_id.clone(),
+            role: "user".to_owned(),
+            tag: Some(if continue_solving {
+                "Flag 已确认 · 继续作战".to_owned()
+            } else {
+                "Flag 已确认 · 完结".to_owned()
+            }),
+            text: msg_text.clone(),
+            reasoning: None,
+            reasoning_duration: None,
+            tools: Vec::new(),
+            parts: Vec::new(),
+            attachments: Vec::new(),
+            created_at_ms: now_unix_ms(),
+        });
+    });
+
+    if !continue_solving {
+        let _ = rt.abort_active_task();
+        clear_active_solve_session(&state, &rt.public_id);
+        rt.update_snapshot(|s| {
+            s.status = SessionStatus::Done;
+            s.progress = 100;
+        });
+        rt.emit(ServerSseEvent::SessionStatus {
+            session_id: rt.public_id.clone(),
+            status: SessionStatus::Done,
+        });
+        push_audit(rt, "FlagVerifiedComplete", flag.value);
+        return;
+    }
+
+    let hint_text = match note {
+        Some(n) => format!(
+            "用户已人工确认候选 flag `{}` 正确（备注：{}）。请继续探索是否还有其他 flag 或未完成的目标。",
+            flag.value, n
+        ),
+        None => format!(
+            "用户已人工确认候选 flag `{}` 正确。请继续探索是否还有其他 flag 或未完成的目标。",
+            flag.value
+        ),
+    };
+    rt.inbox.enqueue(ControlMessage::new(
+        ControlSource::User,
+        ControlPriority::Normal,
+        hint_text.clone(),
+        now_unix_ms(),
+    ));
+    if session_mode == SessionMode::Solve
+        && let Ok(mut board) = load_board(&rt.board_path)
+    {
+        let _ = board.add_hint(hint_text, "user");
+        let should_restart = !matches!(session_status, SessionStatus::Running);
+        if should_restart {
+            board.completion = None;
+        }
+        push_board_update_and_maybe_restart(state, rt, board, should_restart);
+    }
+    push_audit(rt, "FlagVerifiedContinue", flag.value);
+}
+
+fn handle_rejected_flag(
+    state: AppState,
+    rt: &Arc<SessionRuntime>,
+    flag: CandidateFlagItem,
+    note: Option<&str>,
+    session_mode: SessionMode,
+    session_status: SessionStatus,
+) {
+    let feedback = match note {
+        Some(n) => format!(
+            "用户人工校验打回：候选 flag `{}` 不正确（原因：{}）。请作废错误假设，重新核验并继续寻找真正的 flag。",
+            flag.value, n
+        ),
+        None => format!(
+            "用户人工校验打回：候选 flag `{}` 不正确。请不要重复提交该值，重新核验路径并继续寻找真正的 flag。",
+            flag.value
+        ),
+    };
+    rt.inbox.enqueue(ControlMessage::new(
+        ControlSource::User,
+        ControlPriority::High,
+        feedback.clone(),
+        now_unix_ms(),
+    ));
+    let msg_id = format!("u-{}", now_unix_ms());
+    rt.update_snapshot(|s| {
+        s.messages.push(ChatMessageRecord {
+            id: msg_id.clone(),
+            role: "user".to_owned(),
+            tag: Some("Flag 打回 · 自动重试".to_owned()),
+            text: feedback.clone(),
+            reasoning: None,
+            reasoning_duration: None,
+            tools: Vec::new(),
+            parts: Vec::new(),
+            attachments: Vec::new(),
+            created_at_ms: now_unix_ms(),
+        });
+    });
+
+    if session_mode == SessionMode::Solve
+        && let Ok(mut board) = load_board(&rt.board_path)
+    {
+        if let Some(fact_id) = flag.source.strip_prefix("fact:") {
+            let _ = board.retire_fact(fact_id, format!("用户打回错误 flag: {}", flag.value), None);
+        }
+        board.completion = None;
+        let _ = board.add_hint(feedback, "user");
+        let should_restart = !matches!(session_status, SessionStatus::Running);
+        push_board_update_and_maybe_restart(state, rt, board, should_restart);
+    }
+    push_audit(rt, "FlagRejected", flag.value);
+}

@@ -62,7 +62,7 @@ pub(crate) trait SessionDriver: Send + Sync {
     /// Invoked when a session is paused, force-stopped, or deleted.
     fn on_deactivate(&self, _state: &AppState, _session_id: &str) {}
 
-    /// Optional hook invoked whenever an assistant/tool text output arrives on the EventBus.
+    /// Optional hook invoked whenever an assistant/tool text output arrives on the `EventBus`.
     fn on_output_text(&self, _rt: &SessionRuntime, _text: &str, _source: &str) {}
 }
 
