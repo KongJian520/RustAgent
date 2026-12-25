@@ -48,6 +48,19 @@ export interface CredentialInfo {
 
 export type ModelModality = "text" | "image";
 
+export interface ModelLimits {
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+}
+
+export interface DiscoveredModelInfo {
+  id: string;
+  name?: string | null;
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+  inputModalities?: ModelModality[] | null;
+}
+
 export interface ProviderEntryView {
   name: string;
   preset: string;
@@ -55,6 +68,7 @@ export interface ProviderEntryView {
   defaultModel: string;
   models: string[];
   modelModalities?: Record<string, ModelModality[]>;
+  modelLimits?: Record<string, ModelLimits>;
   apiKeyEnv: string;
   timeoutSecs: number;
   maxConcurrency?: number | null;
@@ -69,6 +83,7 @@ export interface ProviderEntryPatch {
   defaultModel?: string;
   models?: string[];
   modelModalities?: Record<string, ModelModality[]>;
+  modelLimits?: Record<string, ModelLimits>;
   apiKeyEnv?: string;
   apiKey?: string;
   timeoutSecs?: number;

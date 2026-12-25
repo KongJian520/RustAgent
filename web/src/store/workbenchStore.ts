@@ -3,6 +3,7 @@ import { getDomainPlugins } from "../sdk/registry";
 import type {
   ChatMessageRecord,
   CredentialInfo,
+  DiscoveredModelInfo,
   RuntimeConfigPatch,
   RuntimeConfigUpdateResponse,
   RuntimeConfigView,
@@ -56,7 +57,12 @@ export interface WorkbenchState {
     baseUrl: string;
     apiKeyEnv?: string;
     apiKeyOverride?: string;
-  }) => Promise<{ ok: boolean; models: string[]; error?: string }>;
+  }) => Promise<{
+    ok: boolean;
+    models: string[];
+    details: DiscoveredModelInfo[];
+    error?: string;
+  }>;
   connectSse: (sessionId: string) => void;
   createSession: (
     mode: SessionMode,
@@ -228,14 +234,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       if (!res.ok) {
         const errText = await res.text();
-        return { ok: false, models: [], error: errText || `HTTP ${res.status}` };
+        return { ok: false, models: [], details: [], error: errText || `HTTP ${res.status}` };
       }
-      const data = (await res.json()) as { models: string[] };
-      return { ok: true, models: data.models ?? [] };
+      const data = (await res.json()) as {
+        models?: string[];
+        details?: DiscoveredModelInfo[];
+      };
+      return {
+        ok: true,
+        models: data.models ?? [],
+        details: data.details ?? [],
+      };
     } catch (e) {
       return {
         ok: false,
         models: [],
+        details: [],
         error: e instanceof Error ? e.message : "拉取模型列表失败",
       };
     }

@@ -32,11 +32,11 @@ use tower_http::trace::TraceLayer;
 pub use driver::{SessionDriver, SessionHandle, WorkbenchContext};
 pub use types::{
     AuditItem, BoardSnapshot, ChatMessageRecord, CompletionNodeItem, CoreSseEvent,
-    DispatcherTunables, ExecutionBackendConfig, FactItem, HintNodeItem, InboxItem, IntentNodeItem,
-    JobItem, KernelSlotView, LaneItem, MessagePartRecord, PlanStep, PluginRuntimeView,
-    ProviderEntryView, RuntimeConfigUpdateResponse, RuntimeConfigView, ServerConfig,
-    ServerSseEvent, SessionMode, SessionStatus, SteerIntent, ToolCallItem, UploadedFileItem,
-    WorkbenchSession, WorkerRoleConfig,
+    DiscoveredModelInfo, DispatcherTunables, ExecutionBackendConfig, FactItem, HintNodeItem,
+    InboxItem, IntentNodeItem, JobItem, KernelSlotView, LaneItem, MessagePartRecord,
+    ModelLimitsView, PlanStep, PluginRuntimeView, ProviderEntryView, RuntimeConfigUpdateResponse,
+    RuntimeConfigView, ServerConfig, ServerSseEvent, SessionMode, SessionStatus, SteerIntent,
+    ToolCallItem, UploadedFileItem, WorkbenchSession, WorkerRoleConfig,
 };
 
 use self::config::{

@@ -16,9 +16,9 @@ use harness_protocol::{
 use super::driver::WorkbenchContext;
 use super::runtime::{AppState, save_dispatcher_tunables};
 use super::types::{
-    DiscoverModelsRequest, DiscoverModelsResponse, DispatcherTunables, ExecutionBackendConfig,
-    KernelSlotView, PluginRuntimeView, ProviderEntryView, RuntimeConfigPatch,
-    RuntimeConfigUpdateResponse, RuntimeConfigView, SetCredentialRequest,
+    DiscoverModelsRequest, DiscoverModelsResponse, DiscoveredModelInfo, DispatcherTunables,
+    ExecutionBackendConfig, KernelSlotView, ModelLimitsView, PluginRuntimeView, ProviderEntryView,
+    RuntimeConfigPatch, RuntimeConfigUpdateResponse, RuntimeConfigView, SetCredentialRequest,
 };
 
 fn preset_defaults(preset: &str) -> (&'static str, &'static str, &'static str) {
@@ -451,9 +451,18 @@ pub(crate) async fn discover_provider_models(
         tracing::warn!(endpoint = %endpoint, error = %err, "failed to read model discovery response body");
         (StatusCode::BAD_GATEWAY, err.to_string())
     })?;
-    let models = parse_discovered_models(&endpoint, status, &body, key_ref, has_api_key)?;
-    tracing::info!(endpoint = %endpoint, count = models.len(), "discovered provider models");
-    Ok(Json(DiscoverModelsResponse { models }))
+    let response = parse_discovered_models(&endpoint, status, &body, key_ref, has_api_key)?;
+    tracing::info!(
+        endpoint = %endpoint,
+        count = response.models.len(),
+        with_metadata = response
+            .details
+            .iter()
+            .filter(|d| d.context_window.is_some() || d.max_output_tokens.is_some())
+            .count(),
+        "discovered provider models"
+    );
+    Ok(Json(response))
 }
 
 fn parse_provider_entry_view(
@@ -536,6 +545,36 @@ fn parse_provider_entry_view(
             }
         }
     }
+    let mut model_limits = BTreeMap::new();
+    if let Some(lim_tbl) = tbl.get("model_limits").and_then(toml::Value::as_table) {
+        for (model_id, val) in lim_tbl {
+            let key = model_id.trim();
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(entry_tbl) = val.as_table() {
+                let context_window = entry_tbl
+                    .get("context_window")
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|&v| v > 0);
+                let max_output_tokens = entry_tbl
+                    .get("max_output_tokens")
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|&v| v > 0);
+                if context_window.is_some() || max_output_tokens.is_some() {
+                    model_limits.insert(
+                        key.to_owned(),
+                        ModelLimitsView {
+                            context_window,
+                            max_output_tokens,
+                        },
+                    );
+                }
+            }
+        }
+    }
     let credential = inspect_credential(scope, &api_key_env);
     Some(ProviderEntryView {
         is_default: !default_provider.is_empty() && name == default_provider,
@@ -545,6 +584,7 @@ fn parse_provider_entry_view(
         default_model,
         models,
         model_modalities,
+        model_limits,
         api_key_env,
         timeout_secs,
         max_concurrency,
@@ -748,6 +788,31 @@ fn build_provider_table(
             tbl.insert("model_modalities".into(), toml::Value::Table(mod_tbl));
         }
     }
+    if let Some(limits_map) = prov.model_limits {
+        let mut lim_tbl = toml::Table::new();
+        for (model_id, limits) in limits_map {
+            let key = model_id.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let mut entry_tbl = toml::Table::new();
+            if let Some(ctx) = limits.context_window.filter(|&v| v > 0) {
+                entry_tbl.insert("context_window".into(), toml::Value::Integer(i64::from(ctx)));
+            }
+            if let Some(out) = limits.max_output_tokens.filter(|&v| v > 0) {
+                entry_tbl.insert(
+                    "max_output_tokens".into(),
+                    toml::Value::Integer(i64::from(out)),
+                );
+            }
+            if !entry_tbl.is_empty() {
+                lim_tbl.insert(key.to_owned(), toml::Value::Table(entry_tbl));
+            }
+        }
+        if !lim_tbl.is_empty() {
+            tbl.insert("model_limits".into(), toml::Value::Table(lim_tbl));
+        }
+    }
     let effective_default_model = prov
         .default_model
         .as_deref()
@@ -858,13 +923,72 @@ fn apply_providers_patch(
     Ok(())
 }
 
-fn parse_discovered_models(
+fn extract_positive_u32(val: Option<&serde_json::Value>) -> Option<u32> {
+    val.and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n > 0)
+}
+
+fn extract_context_window(item: &serde_json::Value) -> Option<u32> {
+    extract_positive_u32(item.get("context_window"))
+        .or_else(|| extract_positive_u32(item.get("context_length")))
+        .or_else(|| extract_positive_u32(item.get("max_model_len")))
+        .or_else(|| extract_positive_u32(item.get("max_context_length")))
+        .or_else(|| extract_positive_u32(item.pointer("/top_provider/context_length")))
+        .or_else(|| extract_positive_u32(item.pointer("/limits/context")))
+        .or_else(|| extract_positive_u32(item.get("max_allowed_size")))
+}
+
+fn extract_max_output_tokens(item: &serde_json::Value) -> Option<u32> {
+    extract_positive_u32(item.get("max_output_tokens"))
+        .or_else(|| extract_positive_u32(item.get("max_completion_tokens")))
+        .or_else(|| extract_positive_u32(item.pointer("/top_provider/max_completion_tokens")))
+        .or_else(|| extract_positive_u32(item.pointer("/limits/output")))
+        .or_else(|| extract_positive_u32(item.get("max_tokens")))
+}
+
+fn extract_string_array(val: Option<&serde_json::Value>) -> Option<Vec<String>> {
+    let arr = val?.as_array()?;
+    let items: Vec<String> = arr
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    (!items.is_empty()).then_some(items)
+}
+
+fn extract_input_modalities(item: &serde_json::Value) -> Option<Vec<String>> {
+    if let Some(raw) = extract_string_array(item.get("input_modalities"))
+        .or_else(|| extract_string_array(item.pointer("/modalities/input")))
+        .or_else(|| extract_string_array(item.pointer("/architecture/input_modalities")))
+    {
+        return Some(normalize_modality_list(&raw));
+    }
+    let vision_flag = item
+        .get("supports_images")
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| {
+            item.pointer("/capabilities/vision")
+                .and_then(serde_json::Value::as_bool)
+        });
+    vision_flag.map(|has_vision| {
+        if has_vision {
+            vec!["text".to_owned(), "image".to_owned()]
+        } else {
+            vec!["text".to_owned()]
+        }
+    })
+}
+
+pub(crate) fn parse_discovered_models(
     endpoint: &str,
     status: reqwest::StatusCode,
     body: &str,
     key_ref: Option<&str>,
     has_api_key: bool,
-) -> Result<Vec<String>, (StatusCode, String)> {
+) -> Result<DiscoverModelsResponse, (StatusCode, String)> {
     if !status.is_success() {
         let log_body: String = body.chars().take(512).collect();
         tracing::warn!(
@@ -902,17 +1026,38 @@ fn parse_discovered_models(
             format!("模型列表 JSON 解析失败: {err}"),
         )
     })?;
-    let mut models: Vec<String> = parsed
-        .get("data")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| item.get("id").and_then(serde_json::Value::as_str))
-        .map(ToOwned::to_owned)
-        .collect();
-    models.sort();
-    models.dedup();
-    Ok(models)
+    let mut by_id: BTreeMap<String, DiscoveredModelInfo> = BTreeMap::new();
+    if let Some(items) = parsed.get("data").and_then(serde_json::Value::as_array) {
+        for item in items {
+            let Some(id) = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let name = item
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let context_window = extract_context_window(item);
+            let max_output_tokens = extract_max_output_tokens(item);
+            let input_modalities = extract_input_modalities(item);
+            by_id.entry(id.to_owned()).or_insert(DiscoveredModelInfo {
+                id: id.to_owned(),
+                name,
+                context_window,
+                max_output_tokens,
+                input_modalities,
+            });
+        }
+    }
+    let models: Vec<String> = by_id.keys().cloned().collect();
+    let details: Vec<DiscoveredModelInfo> = by_id.into_values().collect();
+    Ok(DiscoverModelsResponse { models, details })
 }
 
 fn apply_profile_basic_patches(

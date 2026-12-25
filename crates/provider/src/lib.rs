@@ -45,6 +45,17 @@ fn default_api_key_env() -> String {
     "OPENAI_API_KEY".into()
 }
 
+/// Per-model token capacity limits (`context_window` and `max_output_tokens`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelLimitsConfig {
+    /// Total context window size in tokens (e.g. `131072`, `1048576`, `4194304`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    /// Maximum output tokens per generation (e.g. `8192`, `65536`, `131072`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+}
+
 /// One named OpenAI-compatible provider entry in `[[plugins."provider.openai".providers]]`.
 #[derive(Clone, Deserialize)]
 pub struct ProviderEntryConfig {
@@ -66,6 +77,9 @@ pub struct ProviderEntryConfig {
     /// Per-model supported input modalities (e.g. `["text", "image"]`; defaults to `["text"]`).
     #[serde(default)]
     pub model_modalities: BTreeMap<String, Vec<InputModality>>,
+    /// Per-model context window and max output token overrides.
+    #[serde(default)]
+    pub model_limits: BTreeMap<String, ModelLimitsConfig>,
     /// Environment variable name holding the bearer API key.
     #[serde(default)]
     pub api_key_env: Option<String>,
@@ -105,6 +119,9 @@ pub struct OpenAiModelConfig {
     /// Per-model supported input modalities (e.g. `["text", "image"]`; defaults to `["text"]`).
     #[serde(default)]
     pub model_modalities: BTreeMap<String, Vec<InputModality>>,
+    /// Per-model context window and max output token overrides.
+    #[serde(default)]
+    pub model_limits: BTreeMap<String, ModelLimitsConfig>,
     /// Environment variable name holding the bearer API key.
     #[serde(default = "default_api_key_env")]
     pub api_key_env: String,
@@ -131,6 +148,7 @@ impl fmt::Debug for OpenAiModelConfig {
             .field("base_url", &self.base_url)
             .field("default_model", &self.default_model)
             .field("model_modalities", &self.model_modalities)
+            .field("model_limits", &self.model_limits)
             .field("api_key_env", &self.api_key_env)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("timeout_secs", &self.timeout_secs)
@@ -147,6 +165,7 @@ impl Default for OpenAiModelConfig {
             base_url: "https://api.deepseek.com/v1".into(),
             default_model: "deepseek-reasoner".into(),
             model_modalities: BTreeMap::new(),
+            model_limits: BTreeMap::new(),
             api_key_env: "DEEPSEEK_API_KEY".into(),
             api_key: None,
             timeout_secs: default_timeout_secs(),
@@ -232,6 +251,7 @@ fn resolve_providers(
                 base_url,
                 default_model,
                 model_modalities: entry.model_modalities.clone(),
+                model_limits: entry.model_limits.clone(),
                 api_key_env,
                 api_key: entry.api_key.clone(),
                 timeout_secs: entry.timeout_secs,
@@ -334,6 +354,14 @@ impl OpenAiModelProvider {
         } else {
             format!("{trimmed}/chat/completions")
         }
+    }
+
+    fn configured_max_output_tokens(&self, model: &str) -> Option<u32> {
+        self.config
+            .model_limits
+            .get(model)
+            .and_then(|lim| lim.max_output_tokens)
+            .filter(|&v| v > 0)
     }
 }
 
@@ -523,8 +551,12 @@ impl ModelProvider for OpenAiModelProvider {
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| self.config.default_model.clone());
             let supports_vision = self.supports_vision(Some(&model));
+            let effective_max_tokens = request
+                .max_tokens
+                .or_else(|| self.configured_max_output_tokens(&model));
 
-            let wire_request = WireChatRequest::from_protocol(&request, model, supports_vision);
+            let mut wire_request = WireChatRequest::from_protocol(&request, model, supports_vision);
+            wire_request.max_tokens = effective_max_tokens;
             let url = self.completions_url();
 
             let (response, permit) = self
@@ -1046,6 +1078,7 @@ mod tests {
             default_model: None,
             models: Vec::new(),
             model_modalities: BTreeMap::new(),
+            model_limits: BTreeMap::new(),
             api_key_env: None,
             api_key: None,
             timeout_secs: default_timeout_secs(),

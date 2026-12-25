@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { Popover } from "@base-ui/react/popover";
-import type { WorkbenchSession } from "../types/protocol";
+import { useWorkbenchStore } from "../store/workbenchStore";
+import type { RuntimeConfigView, WorkbenchSession } from "../types/protocol";
 
 const DEFAULT_MAX_TOKENS = 128_000;
 
@@ -13,18 +14,48 @@ interface BreakdownBucket {
 
 function formatCompactTokens(tokens: number): string {
   if (tokens < 1000) return `${tokens}`;
-  if (tokens < 1_000_000) {
-    const k = tokens / 1000;
-    return k >= 100 ? `${Math.round(k)}K` : `${k.toFixed(1)}K`;
+  if (tokens >= 1_048_576 && tokens % 1_048_576 === 0) {
+    return `${tokens / 1_048_576}M`;
   }
-  return `${(tokens / 1_000_000).toFixed(2)}M`;
+  if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) {
+    return `${tokens / 1_000_000}M`;
+  }
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  }
+  if (tokens >= 1024 && tokens % 1024 === 0) {
+    return `${tokens / 1024}K`;
+  }
+  const k = tokens / 1000;
+  return k >= 100 ? `${Math.round(k)}K` : `${k.toFixed(1).replace(/\.0$/, "")}K`;
 }
 
-function computeContextBreakdown(session?: WorkbenchSession) {
+function resolveActiveContextWindow(runtimeConfig?: RuntimeConfigView | null): {
+  maxTokens: number;
+  modelLabel?: string;
+} {
+  if (!runtimeConfig || runtimeConfig.providers.length === 0) {
+    return { maxTokens: DEFAULT_MAX_TOKENS };
+  }
+  const provider =
+    runtimeConfig.providers.find((p) => p.name === runtimeConfig.defaultProvider) ??
+    runtimeConfig.providers.find((p) => p.isDefault) ??
+    runtimeConfig.providers[0];
+  const activeModel =
+    runtimeConfig.activeModel || provider?.defaultModel || provider?.models[0] || "";
+  const configured = activeModel ? provider?.modelLimits?.[activeModel]?.contextWindow : undefined;
+  const maxTokens =
+    typeof configured === "number" && Number.isFinite(configured) && configured > 0
+      ? configured
+      : DEFAULT_MAX_TOKENS;
+  return { maxTokens, modelLabel: activeModel || undefined };
+}
+
+function computeContextBreakdown(session: WorkbenchSession | undefined, maxTokens: number) {
   if (!session) {
     return {
       totalTokens: 0,
-      maxTokens: DEFAULT_MAX_TOKENS,
+      maxTokens,
       pct: 0,
       buckets: [] as BreakdownBucket[],
     };
@@ -57,7 +88,6 @@ function computeContextBreakdown(session?: WorkbenchSession) {
   const boardTokens = Math.round(boardChars / 4);
 
   const computedTotal = dialogueTokens + reasoningTokens + toolTokens + boardTokens;
-  const maxTokens = DEFAULT_MAX_TOKENS;
   const rawPct =
     computedTotal > 0
       ? Math.min(100, (computedTotal / maxTokens) * 100)
@@ -91,9 +121,14 @@ export function ContextMeter({
   compact = false,
   side = "top",
 }: ContextMeterProps) {
+  const runtimeConfig = useWorkbenchStore((s) => s.runtimeConfig);
+  const { maxTokens: activeMaxTokens, modelLabel } = useMemo(
+    () => resolveActiveContextWindow(runtimeConfig),
+    [runtimeConfig],
+  );
   const { totalTokens, maxTokens, pct, buckets } = useMemo(
-    () => computeContextBreakdown(session),
-    [session],
+    () => computeContextBreakdown(session, activeMaxTokens),
+    [session, activeMaxTokens],
   );
 
   const displayPct = pct > 0 && pct < 1 ? pct.toFixed(1) : `${Math.round(pct)}`;
@@ -161,12 +196,23 @@ export function ContextMeter({
           >
             {/* Header */}
             <div className="flex items-baseline justify-between gap-2">
-              <span
-                className="text-[12px] font-semibold"
-                style={{ color: "var(--text-primary)" }}
-              >
-                上下文窗口
-              </span>
+              <div className="min-w-0 flex items-baseline gap-1.5">
+                <span
+                  className="text-[12px] font-semibold shrink-0"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  上下文窗口
+                </span>
+                {modelLabel && (
+                  <span
+                    className="text-[10px] font-mono truncate"
+                    style={{ color: "var(--text-muted)" }}
+                    title={modelLabel}
+                  >
+                    {modelLabel}
+                  </span>
+                )}
+              </div>
               <div className="flex items-baseline gap-1.5 font-mono">
                 <span
                   className="text-[12px] font-semibold tabular-nums"

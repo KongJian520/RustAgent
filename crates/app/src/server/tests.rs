@@ -208,6 +208,85 @@ fn mode_registry_registers_default_and_custom_drivers_horizontally() {
     assert_eq!(custom.initial_message_tag(), "深度调研");
 }
 
+#[test]
+fn parse_discovered_models_extracts_deepseek_and_gateway_metadata() {
+    let body = r#"{
+        "object": "list",
+        "data": [
+            {
+                "id": "deepseek-flash",
+                "name": "DeepSeek-V4.1-Flash",
+                "context_window": 1048576,
+                "max_output_tokens": 393216,
+                "input_modalities": ["text", "image"]
+            },
+            {
+                "id": "cn:deepseek-v4.1-flash",
+                "name": "DeepSeek-V4.1-Flash",
+                "context_length": 1000000,
+                "max_output_tokens": 128000,
+                "modalities": { "input": ["text", "image"] },
+                "supports_images": true
+            },
+            {
+                "id": "cn:deepseek-v3-0324",
+                "context_length": 96000,
+                "max_output_tokens": 8192
+            }
+        ]
+    }"#;
+
+    let res = super::config::parse_discovered_models(
+        "https://api.example.com/v1/models",
+        reqwest::StatusCode::OK,
+        body,
+        None,
+        true,
+    )
+    .expect("parse discovered models");
+
+    assert_eq!(
+        res.models,
+        vec![
+            "cn:deepseek-v3-0324".to_owned(),
+            "cn:deepseek-v4.1-flash".to_owned(),
+            "deepseek-flash".to_owned(),
+        ]
+    );
+    let ds = res
+        .details
+        .iter()
+        .find(|d| d.id == "deepseek-flash")
+        .expect("deepseek-flash metadata");
+    assert_eq!(ds.context_window, Some(1_048_576));
+    assert_eq!(ds.max_output_tokens, Some(393_216));
+    assert_eq!(
+        ds.input_modalities,
+        Some(vec!["text".to_owned(), "image".to_owned()])
+    );
+
+    let gw = res
+        .details
+        .iter()
+        .find(|d| d.id == "cn:deepseek-v4.1-flash")
+        .expect("gateway model metadata");
+    assert_eq!(gw.context_window, Some(1_000_000));
+    assert_eq!(gw.max_output_tokens, Some(128_000));
+    assert_eq!(
+        gw.input_modalities,
+        Some(vec!["text".to_owned(), "image".to_owned()])
+    );
+
+    let plain = res
+        .details
+        .iter()
+        .find(|d| d.id == "cn:deepseek-v3-0324")
+        .expect("plain model metadata");
+    assert_eq!(plain.context_window, Some(96_000));
+    assert_eq!(plain.max_output_tokens, Some(8_192));
+    assert_eq!(plain.input_modalities, None);
+}
+
 async fn assert_runtime_config_and_credentials(
     client: &reqwest::Client,
     base: &str,
@@ -258,6 +337,12 @@ async fn assert_runtime_config_and_credentials(
                     "modelModalities": {
                         "test-model-1": ["text", "image"]
                     },
+                    "modelLimits": {
+                        "test-model-1": {
+                            "contextWindow": 1048576,
+                            "maxOutputTokens": 65536
+                        }
+                    },
                     "apiKeyEnv": "CUSTOM_TEST_API_KEY",
                     "timeoutSecs": 90
                 }
@@ -289,6 +374,13 @@ async fn assert_runtime_config_and_credentials(
             .get("test-model-1"),
         Some(&vec!["text".to_owned(), "image".to_owned()])
     );
+    assert_eq!(
+        patched.config.providers[0].model_limits.get("test-model-1"),
+        Some(&ModelLimitsView {
+            context_window: Some(1_048_576),
+            max_output_tokens: Some(65_536),
+        })
+    );
     assert!(patched.config.providers[0].credential.configured);
     assert!(patched.added.iter().any(|p| p == "context.default"));
 
@@ -296,6 +388,9 @@ async fn assert_runtime_config_and_credentials(
         .expect("profile.patch.toml should exist");
     assert!(patch_toml.contains(r#"default_model = "test-model-1""#));
     assert!(patch_toml.contains("model_modalities"));
+    assert!(patch_toml.contains("model_limits"));
+    assert!(patch_toml.contains("context_window = 1048576"));
+    assert!(patch_toml.contains("max_output_tokens = 65536"));
     assert!(patch_toml.contains("image"));
     assert!(!patch_toml.contains("sk-proj-1234567890abcdef9876"));
 

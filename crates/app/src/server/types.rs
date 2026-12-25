@@ -236,6 +236,18 @@ impl Default for DispatcherTunables {
     }
 }
 
+/// Per-model token capacity limits exposed over the workbench runtime config API.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelLimitsView {
+    /// Total context window size in tokens (e.g. `131072`, `1048576`, `4194304`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    /// Maximum output tokens per generation (e.g. `8192`, `65536`, `131072`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+}
+
 /// Runtime view of a single configured OpenAI-compatible provider slot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,6 +266,9 @@ pub struct ProviderEntryView {
     /// Per-model supported input modalities (e.g. `["text", "image"]`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_modalities: BTreeMap<String, Vec<String>>,
+    /// Per-model context window and max output token limits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_limits: BTreeMap<String, ModelLimitsView>,
     /// Environment variable / managed credential reference name (e.g. `DEEPSEEK_API_KEY`).
     pub api_key_env: String,
     /// Per-request timeout in seconds.
@@ -356,6 +371,8 @@ pub(crate) struct ProviderEntryPatch {
     #[serde(default)]
     pub(crate) model_modalities: Option<BTreeMap<String, Vec<String>>>,
     #[serde(default)]
+    pub(crate) model_limits: Option<BTreeMap<String, ModelLimitsView>>,
+    #[serde(default)]
     pub(crate) api_key_env: Option<String>,
     #[serde(default)]
     pub(crate) api_key: Option<String>,
@@ -381,10 +398,32 @@ pub(crate) struct DiscoverModelsRequest {
     pub(crate) api_key_override: Option<String>,
 }
 
+/// Rich metadata for a single model returned by `POST /api/providers/discover-models`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredModelInfo {
+    /// Canonical model identifier (`data[].id`).
+    pub id: String,
+    /// Optional human-readable display name (`data[].name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Context window size in tokens, if advertised by upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    /// Maximum output tokens per generation, if advertised by upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    /// Supported input modalities (e.g. `["text", "image"]`), if advertised by upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_modalities: Option<Vec<String>>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DiscoverModelsResponse {
     pub(crate) models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) details: Vec<DiscoveredModelInfo>,
 }
 
 /// Reconcile summary returned by `PATCH /api/runtime/config`.

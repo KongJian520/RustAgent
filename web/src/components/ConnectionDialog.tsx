@@ -25,7 +25,9 @@ import { useWorkbenchStore } from "../store/workbenchStore";
 import { toast } from "./GlobalToaster";
 import type {
   CredentialInfo,
+  DiscoveredModelInfo,
   DispatcherTunables,
+  ModelLimits,
   ModelModality,
   ProviderEntryPatch,
   ProviderEntryView,
@@ -38,6 +40,11 @@ interface ConnectionDialogProps {
 
 type SettingsTab = "providers" | "runtime" | "plugins" | "kernel";
 
+interface ModelLimitsDraft {
+  contextWindow: string;
+  maxOutputTokens: string;
+}
+
 interface ProviderDraft {
   uid: string;
   name: string;
@@ -45,12 +52,28 @@ interface ProviderDraft {
   baseUrl: string;
   models: string[];
   modelModalities: Record<string, ModelModality[]>;
+  modelLimits: Record<string, ModelLimitsDraft>;
   defaultModel: string;
   apiKeyEnv: string;
   timeoutSecs: number;
   maxConcurrency: string;
   credential: CredentialInfo;
 }
+
+const CONTEXT_WINDOW_PRESETS: { label: string; value: number }[] = [
+  { label: "128K", value: 131_072 },
+  { label: "256K", value: 262_144 },
+  { label: "1M", value: 1_048_576 },
+  { label: "4M", value: 4_194_304 },
+];
+
+const MAX_OUTPUT_PRESETS: { label: string; value: number }[] = [
+  { label: "8K", value: 8_192 },
+  { label: "32K", value: 32_768 },
+  { label: "64K", value: 65_536 },
+  { label: "128K", value: 131_072 },
+  { label: "256K", value: 262_144 },
+];
 
 interface PresetTemplate {
   id: string;
@@ -124,7 +147,7 @@ const NAV_ITEMS: {
     id: "providers",
     label: "模型与 Provider",
     shortLabel: "模型",
-    desc: "配置 OpenAI 兼容端点、API Key 与各模型多模态能力",
+    desc: "配置 OpenAI 兼容端点、API Key 与各模型容量、多模态参数",
     Icon: Cpu,
   },
   {
@@ -213,6 +236,36 @@ function normalizeModalities(raw?: ModelModality[]): ModelModality[] {
   return raw.includes("image") ? ["text", "image"] : ["text"];
 }
 
+function parsePositiveInt(raw?: string): number | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/[,_\s]/g, "");
+  if (!/^\d+$/.test(cleaned)) return undefined;
+  const parsed = Number(cleaned);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 4_294_967_295) {
+    return undefined;
+  }
+  return parsed;
+}
+
+function formatTokenShort(tokens: number): string {
+  if (tokens >= 1_048_576 && tokens % 1_048_576 === 0) {
+    return `${tokens / 1_048_576}M`;
+  }
+  if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) {
+    return `${tokens / 1_000_000}M`;
+  }
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (tokens >= 1024 && tokens % 1024 === 0) {
+    return `${tokens / 1024}K`;
+  }
+  if (tokens >= 1000) {
+    return `${(tokens / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+  }
+  return `${tokens}`;
+}
+
 function toProviderDrafts(entries: ProviderEntryView[]): ProviderDraft[] {
   const seenRefs = new Set<string>();
   return entries.map((entry) => {
@@ -227,6 +280,20 @@ function toProviderDrafts(entries: ProviderEntryView[]): ProviderDraft[] {
       if (!modelModalities[m]) {
         modelModalities[m] = normalizeModalities(mods);
       }
+    }
+    const modelLimits: Record<string, ModelLimitsDraft> = {};
+    const existingLimits = entry.modelLimits ?? {};
+    for (const [m, lim] of Object.entries(existingLimits)) {
+      modelLimits[m] = {
+        contextWindow:
+          typeof lim?.contextWindow === "number" && lim.contextWindow > 0
+            ? String(lim.contextWindow)
+            : "",
+        maxOutputTokens:
+          typeof lim?.maxOutputTokens === "number" && lim.maxOutputTokens > 0
+            ? String(lim.maxOutputTokens)
+            : "",
+      };
     }
     const rawRef = entry.apiKeyEnv.trim();
     const hasCollision = !rawRef || seenRefs.has(rawRef);
@@ -248,6 +315,7 @@ function toProviderDrafts(entries: ProviderEntryView[]): ProviderDraft[] {
       baseUrl: entry.baseUrl,
       models,
       modelModalities,
+      modelLimits,
       defaultModel: entry.defaultModel,
       apiKeyEnv: keyRef,
       timeoutSecs: entry.timeoutSecs || 120,
@@ -285,12 +353,16 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
   const [defaultProvider, setDefaultProvider] = useState("");
   const [providers, setProviders] = useState<ProviderDraft[]>([]);
   const [expandedUid, setExpandedUid] = useState<string | null>(null);
+  const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
   const [showAddPicker, setShowAddPicker] = useState(false);
 
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [keyVisible, setKeyVisible] = useState<Record<string, boolean>>({});
   const [keySaving, setKeySaving] = useState<Record<string, boolean>>({});
   const [discoveredModels, setDiscoveredModels] = useState<Record<string, string[]>>({});
+  const [discoveredDetails, setDiscoveredDetails] = useState<
+    Record<string, Record<string, DiscoveredModelInfo>>
+  >({});
   const [discovering, setDiscovering] = useState<Record<string, boolean>>({});
   const [modelSearch, setModelSearch] = useState<Record<string, string>>({});
 
@@ -303,6 +375,7 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
   useEffect(() => {
     if (open) {
       setExpandedUid(null);
+      setExpandedModelKey(null);
       setShowAddPicker(false);
       if (connected) {
         void fetchRuntimeConfig();
@@ -358,6 +431,7 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
   const toggleModelEnabled = (uid: string, modelId: string) => {
     const clean = modelId.trim();
     if (!clean) return;
+    const meta = discoveredDetails[uid]?.[clean];
     setProviders((prev) =>
       prev.map((p) => {
         if (p.uid !== uid) return p;
@@ -365,9 +439,27 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
         const models = exists ? p.models.filter((m) => m !== clean) : [...p.models, clean];
         const modelModalities = { ...p.modelModalities };
         if (!exists && !modelModalities[clean]) {
-          modelModalities[clean] = inferDefaultModalities(clean);
+          modelModalities[clean] =
+            meta?.inputModalities && meta.inputModalities.length > 0
+              ? normalizeModalities(meta.inputModalities)
+              : inferDefaultModalities(clean);
         }
-        return { ...p, models, modelModalities };
+        const modelLimits = { ...p.modelLimits };
+        if (!exists && meta && (meta.contextWindow || meta.maxOutputTokens)) {
+          const existingLim = modelLimits[clean] ?? {
+            contextWindow: "",
+            maxOutputTokens: "",
+          };
+          modelLimits[clean] = {
+            contextWindow:
+              existingLim.contextWindow ||
+              (meta.contextWindow ? String(meta.contextWindow) : ""),
+            maxOutputTokens:
+              existingLim.maxOutputTokens ||
+              (meta.maxOutputTokens ? String(meta.maxOutputTokens) : ""),
+          };
+        }
+        return { ...p, models, modelModalities, modelLimits };
       }),
     );
   };
@@ -389,6 +481,29 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
     );
   };
 
+  const updateModelLimits = (
+    uid: string,
+    modelId: string,
+    patch: Partial<ModelLimitsDraft>,
+  ) => {
+    setProviders((prev) =>
+      prev.map((p) => {
+        if (p.uid !== uid) return p;
+        const current = p.modelLimits[modelId] ?? {
+          contextWindow: "",
+          maxOutputTokens: "",
+        };
+        return {
+          ...p,
+          modelLimits: {
+            ...p.modelLimits,
+            [modelId]: { ...current, ...patch },
+          },
+        };
+      }),
+    );
+  };
+
   const handleAddPreset = (tpl: PresetTemplate) => {
     const nextName = uniqueProviderName(tpl.defaultName, providers);
     const uid = `${nextName}-${Date.now()}`;
@@ -404,6 +519,7 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
       baseUrl: tpl.baseUrl,
       models: [...tpl.models],
       modelModalities,
+      modelLimits: {},
       defaultModel: tpl.models[0] ?? "",
       apiKeyEnv: keyRef,
       timeoutSecs: 120,
@@ -462,9 +578,78 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
     });
     setDiscovering((prev) => ({ ...prev, [prov.uid]: false }));
     if (res.ok) {
+      const detailMap: Record<string, DiscoveredModelInfo> = {};
+      for (const item of res.details ?? []) {
+        if (item?.id) detailMap[item.id] = item;
+      }
       setDiscoveredModels((prev) => ({ ...prev, [prov.uid]: res.models }));
+      setDiscoveredDetails((prev) => ({ ...prev, [prov.uid]: detailMap }));
+
+      let backfilledCount = 0;
+      for (const m of prov.models) {
+        const meta = detailMap[m];
+        if (!meta) continue;
+        const curLim = prov.modelLimits[m];
+        const canFillCtx = !curLim?.contextWindow && !!meta.contextWindow;
+        const canFillOut = !curLim?.maxOutputTokens && !!meta.maxOutputTokens;
+        const canFillImg =
+          !!meta.inputModalities?.includes("image") &&
+          !normalizeModalities(prov.modelModalities[m]).includes("image");
+        if (canFillCtx || canFillOut || canFillImg) {
+          backfilledCount += 1;
+        }
+      }
+
+      if (Object.keys(detailMap).length > 0) {
+        setProviders((prev) =>
+          prev.map((p) => {
+            if (p.uid !== prov.uid) return p;
+            let changed = false;
+            const nextLimits = { ...p.modelLimits };
+            const nextModalities = { ...p.modelModalities };
+            for (const m of p.models) {
+              const meta = detailMap[m];
+              if (!meta) continue;
+              const curLim = nextLimits[m] ?? {
+                contextWindow: "",
+                maxOutputTokens: "",
+              };
+              const nextCtx =
+                curLim.contextWindow ||
+                (meta.contextWindow ? String(meta.contextWindow) : "");
+              const nextOut =
+                curLim.maxOutputTokens ||
+                (meta.maxOutputTokens ? String(meta.maxOutputTokens) : "");
+              if (nextCtx !== curLim.contextWindow || nextOut !== curLim.maxOutputTokens) {
+                nextLimits[m] = { contextWindow: nextCtx, maxOutputTokens: nextOut };
+                changed = true;
+              }
+              if (
+                meta.inputModalities?.includes("image") &&
+                !normalizeModalities(nextModalities[m]).includes("image")
+              ) {
+                nextModalities[m] = ["text", "image"];
+                changed = true;
+              }
+            }
+            return changed
+              ? { ...p, modelLimits: nextLimits, modelModalities: nextModalities }
+              : p;
+          }),
+        );
+      }
+
+      const metaCount = Object.values(detailMap).filter(
+        (d) => d.contextWindow || d.maxOutputTokens,
+      ).length;
       if (res.models.length > 0) {
-        toast.success(`拉取到 ${res.models.length} 个模型`, "可用搜索框筛选并点击勾选");
+        const descParts: string[] = [];
+        if (metaCount > 0) descParts.push(`含 ${metaCount} 个容量元数据`);
+        if (backfilledCount > 0) descParts.push(`已自动补全 ${backfilledCount} 个已选模型`);
+        toast.success(
+          `拉取到 ${res.models.length} 个模型`,
+          descParts.length > 0 ? descParts.join("，") : "可用搜索框筛选并点击勾选",
+        );
       } else {
         toast.info("上游返回空模型列表", "可在下方输入框直接输入模型 ID 并回车添加");
       }
@@ -491,8 +676,20 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
         p.models.includes(p.defaultModel) ? p.defaultModel : (p.models[0] ?? p.defaultModel);
       const typedKey = (keyDrafts[p.uid] ?? "").trim();
       const modelModalities: Record<string, ModelModality[]> = {};
+      const modelLimits: Record<string, ModelLimits> = {};
       for (const m of p.models) {
         modelModalities[m] = normalizeModalities(p.modelModalities[m]);
+        const lim = p.modelLimits[m];
+        if (lim) {
+          const contextWindow = parsePositiveInt(lim.contextWindow);
+          const maxOutputTokens = parsePositiveInt(lim.maxOutputTokens);
+          if (contextWindow !== undefined || maxOutputTokens !== undefined) {
+            modelLimits[m] = {
+              ...(contextWindow !== undefined ? { contextWindow } : {}),
+              ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+            };
+          }
+        }
       }
       return {
         name: p.name.trim(),
@@ -501,6 +698,7 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
         defaultModel: effectiveDefault || undefined,
         models: p.models,
         modelModalities,
+        modelLimits,
         apiKeyEnv: resolveInternalKeyRef(p),
         apiKey: typedKey || undefined,
         timeoutSecs: Math.max(5, Number(p.timeoutSecs) || 120),
@@ -745,10 +943,17 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                               const isClearingKey = !!keySaving[prov.uid];
                               const isDiscovering = !!discovering[prov.uid];
                               const fetched = discoveredModels[prov.uid] ?? [];
+                              const fetchedMeta = discoveredDetails[prov.uid] ?? {};
                               const searchText = modelSearch[prov.uid] ?? "";
                               const searchLower = searchText.trim().toLowerCase();
                               const filteredFetched = searchLower
-                                ? fetched.filter((m) => m.toLowerCase().includes(searchLower))
+                                ? fetched.filter(
+                                    (m) =>
+                                      m.toLowerCase().includes(searchLower) ||
+                                      (fetchedMeta[m]?.name ?? "")
+                                        .toLowerCase()
+                                        .includes(searchLower),
+                                  )
                                 : fetched;
                               const hasKeyReady = cred.configured || draftKey.trim().length > 0;
 
@@ -1002,6 +1207,24 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                       prov.modelModalities[m],
                                                     );
                                                     const hasImage = mods.includes("image");
+                                                    const limDraft = prov.modelLimits[m] ?? {
+                                                      contextWindow: "",
+                                                      maxOutputTokens: "",
+                                                    };
+                                                    const ctxVal = parsePositiveInt(
+                                                      limDraft.contextWindow,
+                                                    );
+                                                    const outVal = parsePositiveInt(
+                                                      limDraft.maxOutputTokens,
+                                                    );
+                                                    const hasLimitConflict =
+                                                      ctxVal !== undefined &&
+                                                      outVal !== undefined &&
+                                                      outVal > ctxVal;
+                                                    const modelKey = `${prov.uid}::${m}`;
+                                                    const isModelOpen =
+                                                      expandedModelKey === modelKey;
+
                                                     return (
                                                       <motion.div
                                                         key={m}
@@ -1010,63 +1233,506 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                         animate={{ opacity: 1, y: 0 }}
                                                         exit={{ opacity: 0, height: 0 }}
                                                         transition={{ duration: 0.14 }}
-                                                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border"
+                                                        className="rounded-lg border overflow-hidden transition-colors"
                                                         style={{
-                                                          borderColor: "var(--border-hairline)",
+                                                          borderColor: isModelOpen
+                                                            ? "var(--border-strong)"
+                                                            : "var(--border-hairline)",
                                                           background: "var(--bg-surface)",
                                                         }}
                                                       >
-                                                        <span className="text-[11.5px] font-mono truncate">
-                                                          {m}
-                                                        </span>
-                                                        <div className="flex items-center gap-1.5 shrink-0">
-                                                          <span
-                                                            className="px-1.5 py-0.5 rounded text-[10.5px] font-medium select-none"
-                                                            style={{
-                                                              background: "var(--bg-subtle)",
-                                                              color: "var(--text-secondary)",
-                                                            }}
-                                                          >
-                                                            文本
-                                                          </span>
-                                                          <motion.button
-                                                            type="button"
-                                                            whileTap={{ scale: 0.94 }}
-                                                            onClick={() =>
-                                                              toggleModelImageModality(prov.uid, m)
-                                                            }
-                                                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium border transition-colors"
-                                                            style={{
-                                                              borderColor: hasImage
-                                                                ? "var(--accent-solid)"
-                                                                : "var(--border-hairline)",
-                                                              background: hasImage
-                                                                ? "var(--accent-solid)"
-                                                                : "transparent",
-                                                              color: hasImage
-                                                                ? "var(--accent-solid-text)"
-                                                                : "var(--text-muted)",
-                                                            }}
-                                                            title={
-                                                              hasImage
-                                                                ? "已开启图像输入"
-                                                                : "点击开启图像输入（视觉模型）"
-                                                            }
-                                                          >
-                                                            <ImageIcon className="w-3 h-3" />
-                                                            <span>图像</span>
-                                                          </motion.button>
+                                                        {/* Compact Model Row */}
+                                                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
                                                           <button
                                                             type="button"
                                                             onClick={() =>
-                                                              toggleModelEnabled(prov.uid, m)
+                                                              setExpandedModelKey(
+                                                                isModelOpen ? null : modelKey,
+                                                              )
                                                             }
-                                                            className="p-0.5 opacity-60 hover:opacity-100"
-                                                            aria-label={`移除模型 ${m}`}
+                                                            className="min-w-0 flex-1 flex items-center gap-1.5 text-left outline-none"
                                                           >
-                                                            <X className="w-3.5 h-3.5" />
+                                                            <motion.span
+                                                              animate={{
+                                                                rotate: isModelOpen ? 180 : 0,
+                                                              }}
+                                                              transition={{ duration: 0.15 }}
+                                                              className="shrink-0"
+                                                              style={{
+                                                                color: "var(--text-muted)",
+                                                              }}
+                                                            >
+                                                              <ChevronDown className="w-3.5 h-3.5" />
+                                                            </motion.span>
+                                                            <span className="text-[11.5px] font-mono font-medium truncate">
+                                                              {m}
+                                                            </span>
                                                           </button>
+
+                                                          <div className="flex items-center gap-1.5 shrink-0">
+                                                            {ctxVal !== undefined && (
+                                                              <span
+                                                                className="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums"
+                                                                style={{
+                                                                  background: "var(--bg-subtle)",
+                                                                  color: "var(--text-secondary)",
+                                                                }}
+                                                                title={`上下文窗口: ${ctxVal.toLocaleString()} tokens`}
+                                                              >
+                                                                {formatTokenShort(ctxVal)} ctx
+                                                              </span>
+                                                            )}
+                                                            {outVal !== undefined && (
+                                                              <span
+                                                                className="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums"
+                                                                style={{
+                                                                  background: "var(--bg-subtle)",
+                                                                  color: hasLimitConflict
+                                                                    ? "#b45309"
+                                                                    : "var(--text-muted)",
+                                                                }}
+                                                                title={`最大输出: ${outVal.toLocaleString()} tokens`}
+                                                              >
+                                                                {formatTokenShort(outVal)} out
+                                                              </span>
+                                                            )}
+                                                            {hasImage && (
+                                                              <span
+                                                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium"
+                                                                style={{
+                                                                  background: "var(--bg-active)",
+                                                                  color: "var(--text-primary)",
+                                                                }}
+                                                                title="已开启图像输入"
+                                                              >
+                                                                <ImageIcon className="w-2.5 h-2.5" />
+                                                                <span>图像</span>
+                                                              </span>
+                                                            )}
+                                                            <button
+                                                              type="button"
+                                                              onClick={() =>
+                                                                setExpandedModelKey(
+                                                                  isModelOpen ? null : modelKey,
+                                                                )
+                                                              }
+                                                              className="px-1.5 py-0.5 rounded text-[10.5px] border transition-colors hover:opacity-90"
+                                                              style={{
+                                                                borderColor: isModelOpen
+                                                                  ? "var(--accent-solid)"
+                                                                  : "var(--border-hairline)",
+                                                                background: isModelOpen
+                                                                  ? "var(--accent-solid)"
+                                                                  : "transparent",
+                                                                color: isModelOpen
+                                                                  ? "var(--accent-solid-text)"
+                                                                  : "var(--text-muted)",
+                                                              }}
+                                                            >
+                                                              选项
+                                                            </button>
+                                                            <button
+                                                              type="button"
+                                                              onClick={() => {
+                                                                if (isModelOpen) {
+                                                                  setExpandedModelKey(null);
+                                                                }
+                                                                toggleModelEnabled(prov.uid, m);
+                                                              }}
+                                                              className="p-0.5 opacity-60 hover:opacity-100"
+                                                              aria-label={`移除模型 ${m}`}
+                                                            >
+                                                              <X className="w-3.5 h-3.5" />
+                                                            </button>
+                                                          </div>
                                                         </div>
+
+                                                        {/* Collapsible DeepSeek-Harness-Style Model Options */}
+                                                        <AnimatePresence initial={false}>
+                                                          {isModelOpen && (
+                                                            <motion.div
+                                                              key={`${modelKey}-opts`}
+                                                              initial={{ height: 0, opacity: 0 }}
+                                                              animate={{
+                                                                height: "auto",
+                                                                opacity: 1,
+                                                              }}
+                                                              exit={{ height: 0, opacity: 0 }}
+                                                              transition={{
+                                                                duration: 0.18,
+                                                                ease: [0.22, 1, 0.36, 1],
+                                                              }}
+                                                              className="overflow-hidden"
+                                                            >
+                                                              <div
+                                                                className="px-3 pb-3 pt-2.5 border-t space-y-3"
+                                                                style={{
+                                                                  borderColor:
+                                                                    "var(--border-hairline)",
+                                                                  background: "var(--bg-subtle)",
+                                                                }}
+                                                              >
+                                                                {/* Capacity Inputs (2-Column Grid) */}
+                                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                                                  {/* Context Window */}
+                                                                  <div className="space-y-1.5">
+                                                                    <div className="flex items-center justify-between gap-1">
+                                                                      <label
+                                                                        className="text-[11px] font-medium"
+                                                                        style={{
+                                                                          color: "var(--text-secondary)",
+                                                                        }}
+                                                                      >
+                                                                        上下文窗口 (tokens)
+                                                                      </label>
+                                                                      <span
+                                                                        className="text-[10.5px] font-mono tabular-nums"
+                                                                        style={{
+                                                                          color: "var(--text-muted)",
+                                                                        }}
+                                                                      >
+                                                                        {ctxVal !== undefined
+                                                                          ? `${formatTokenShort(ctxVal)} (${ctxVal.toLocaleString()})`
+                                                                          : "默认 128K"}
+                                                                      </span>
+                                                                    </div>
+                                                                    <input
+                                                                      type="text"
+                                                                      inputMode="numeric"
+                                                                      value={limDraft.contextWindow}
+                                                                      onChange={(e) =>
+                                                                        updateModelLimits(
+                                                                          prov.uid,
+                                                                          m,
+                                                                          {
+                                                                            contextWindow:
+                                                                              e.target.value.replace(
+                                                                                /[^0-9]/g,
+                                                                                "",
+                                                                              ),
+                                                                          },
+                                                                        )
+                                                                      }
+                                                                      placeholder="例如 1048576 (1M) 或 4194304 (4M)"
+                                                                      className="w-full h-8 px-2.5 rounded-lg border outline-none text-[11.5px] font-mono tabular-nums"
+                                                                      style={{
+                                                                        borderColor:
+                                                                          "var(--border-strong)",
+                                                                        background:
+                                                                          "var(--bg-surface)",
+                                                                      }}
+                                                                    />
+                                                                    <div className="flex flex-wrap gap-1">
+                                                                      {CONTEXT_WINDOW_PRESETS.map(
+                                                                        (preset) => {
+                                                                          const active =
+                                                                            ctxVal === preset.value;
+                                                                          return (
+                                                                            <motion.button
+                                                                              key={preset.label}
+                                                                              type="button"
+                                                                              whileTap={{
+                                                                                scale: 0.94,
+                                                                              }}
+                                                                              onClick={() =>
+                                                                                updateModelLimits(
+                                                                                  prov.uid,
+                                                                                  m,
+                                                                                  {
+                                                                                    contextWindow:
+                                                                                      String(
+                                                                                        preset.value,
+                                                                                      ),
+                                                                                  },
+                                                                                )
+                                                                              }
+                                                                              className="px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors"
+                                                                              style={{
+                                                                                borderColor: active
+                                                                                  ? "var(--accent-solid)"
+                                                                                  : "var(--border-hairline)",
+                                                                                background: active
+                                                                                  ? "var(--accent-solid)"
+                                                                                  : "var(--bg-surface)",
+                                                                                color: active
+                                                                                  ? "var(--accent-solid-text)"
+                                                                                  : "var(--text-secondary)",
+                                                                              }}
+                                                                            >
+                                                                              {preset.label}
+                                                                            </motion.button>
+                                                                          );
+                                                                        },
+                                                                      )}
+                                                                    </div>
+                                                                  </div>
+
+                                                                  {/* Max Output Tokens */}
+                                                                  <div className="space-y-1.5">
+                                                                    <div className="flex items-center justify-between gap-1">
+                                                                      <label
+                                                                        className="text-[11px] font-medium"
+                                                                        style={{
+                                                                          color: "var(--text-secondary)",
+                                                                        }}
+                                                                      >
+                                                                        最大输出 token 数
+                                                                      </label>
+                                                                      <span
+                                                                        className="text-[10.5px] font-mono tabular-nums"
+                                                                        style={{
+                                                                          color: "var(--text-muted)",
+                                                                        }}
+                                                                      >
+                                                                        {outVal !== undefined
+                                                                          ? `${formatTokenShort(outVal)} (${outVal.toLocaleString()})`
+                                                                          : "跟随上游"}
+                                                                      </span>
+                                                                    </div>
+                                                                    <input
+                                                                      type="text"
+                                                                      inputMode="numeric"
+                                                                      value={
+                                                                        limDraft.maxOutputTokens
+                                                                      }
+                                                                      onChange={(e) =>
+                                                                        updateModelLimits(
+                                                                          prov.uid,
+                                                                          m,
+                                                                          {
+                                                                            maxOutputTokens:
+                                                                              e.target.value.replace(
+                                                                                /[^0-9]/g,
+                                                                                "",
+                                                                              ),
+                                                                          },
+                                                                        )
+                                                                      }
+                                                                      placeholder="留空则不限制，例如 65536"
+                                                                      className="w-full h-8 px-2.5 rounded-lg border outline-none text-[11.5px] font-mono tabular-nums"
+                                                                      style={{
+                                                                        borderColor: hasLimitConflict
+                                                                          ? "#d97706"
+                                                                          : "var(--border-strong)",
+                                                                        background:
+                                                                          "var(--bg-surface)",
+                                                                      }}
+                                                                    />
+                                                                    <div className="flex flex-wrap gap-1">
+                                                                      {MAX_OUTPUT_PRESETS.map(
+                                                                        (preset) => {
+                                                                          const active =
+                                                                            outVal === preset.value;
+                                                                          return (
+                                                                            <motion.button
+                                                                              key={preset.label}
+                                                                              type="button"
+                                                                              whileTap={{
+                                                                                scale: 0.94,
+                                                                              }}
+                                                                              onClick={() =>
+                                                                                updateModelLimits(
+                                                                                  prov.uid,
+                                                                                  m,
+                                                                                  {
+                                                                                    maxOutputTokens:
+                                                                                      String(
+                                                                                        preset.value,
+                                                                                      ),
+                                                                                  },
+                                                                                )
+                                                                              }
+                                                                              className="px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors"
+                                                                              style={{
+                                                                                borderColor: active
+                                                                                  ? "var(--accent-solid)"
+                                                                                  : "var(--border-hairline)",
+                                                                                background: active
+                                                                                  ? "var(--accent-solid)"
+                                                                                  : "var(--bg-surface)",
+                                                                                color: active
+                                                                                  ? "var(--accent-solid-text)"
+                                                                                  : "var(--text-secondary)",
+                                                                              }}
+                                                                            >
+                                                                              {preset.label}
+                                                                            </motion.button>
+                                                                          );
+                                                                        },
+                                                                      )}
+                                                                    </div>
+                                                                  </div>
+                                                                </div>
+
+                                                                {hasLimitConflict && (
+                                                                  <div
+                                                                    className="text-[11px] px-2.5 py-1.5 rounded-lg border"
+                                                                    style={{
+                                                                      borderColor:
+                                                                        "rgba(217, 119, 6, 0.35)",
+                                                                      background:
+                                                                        "rgba(217, 119, 6, 0.08)",
+                                                                      color: "#b45309",
+                                                                    }}
+                                                                  >
+                                                                    最大输出 token 数已超过上下文窗口，请确认上游模型上限
+                                                                  </div>
+                                                                )}
+
+                                                                {/* Input Types Row (below capacity fields, matching DeepSeek Harness) */}
+                                                                <div
+                                                                  className="pt-2 border-t flex items-center justify-between gap-2 flex-wrap"
+                                                                  style={{
+                                                                    borderColor:
+                                                                      "var(--border-hairline)",
+                                                                  }}
+                                                                >
+                                                                  <div className="flex items-center gap-2">
+                                                                    <span
+                                                                      className="text-[11px] font-medium"
+                                                                      style={{
+                                                                        color: "var(--text-muted)",
+                                                                      }}
+                                                                    >
+                                                                      输入模态
+                                                                    </span>
+                                                                    <span
+                                                                      className="px-2 py-0.5 rounded-md text-[10.5px] font-medium select-none border"
+                                                                      style={{
+                                                                        borderColor:
+                                                                          "var(--border-hairline)",
+                                                                        background:
+                                                                          "var(--bg-surface)",
+                                                                        color: "var(--text-secondary)",
+                                                                      }}
+                                                                    >
+                                                                      文本
+                                                                    </span>
+                                                                    <motion.button
+                                                                      type="button"
+                                                                      whileTap={{ scale: 0.94 }}
+                                                                      onClick={() =>
+                                                                        toggleModelImageModality(
+                                                                          prov.uid,
+                                                                          m,
+                                                                        )
+                                                                      }
+                                                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-medium border transition-colors"
+                                                                      style={{
+                                                                        borderColor: hasImage
+                                                                          ? "var(--accent-solid)"
+                                                                          : "var(--border-hairline)",
+                                                                        background: hasImage
+                                                                          ? "var(--accent-solid)"
+                                                                          : "var(--bg-surface)",
+                                                                        color: hasImage
+                                                                          ? "var(--accent-solid-text)"
+                                                                          : "var(--text-muted)",
+                                                                      }}
+                                                                      title={
+                                                                        hasImage
+                                                                          ? "已开启图像输入"
+                                                                          : "点击开启图像输入（视觉模型）"
+                                                                      }
+                                                                    >
+                                                                      <ImageIcon className="w-3 h-3" />
+                                                                      <span>图像</span>
+                                                                    </motion.button>
+                                                                  </div>
+                                                                  <div className="flex items-center gap-2.5">
+                                                                    {fetchedMeta[m] &&
+                                                                      (fetchedMeta[m].contextWindow ||
+                                                                        fetchedMeta[m].maxOutputTokens) && (
+                                                                        <button
+                                                                          type="button"
+                                                                          onClick={() => {
+                                                                            const meta = fetchedMeta[m];
+                                                                            if (!meta) return;
+                                                                            updateModelLimits(
+                                                                              prov.uid,
+                                                                              m,
+                                                                              {
+                                                                                ...(meta.contextWindow
+                                                                                  ? {
+                                                                                      contextWindow:
+                                                                                        String(
+                                                                                          meta.contextWindow,
+                                                                                        ),
+                                                                                    }
+                                                                                  : {}),
+                                                                                ...(meta.maxOutputTokens
+                                                                                  ? {
+                                                                                      maxOutputTokens:
+                                                                                        String(
+                                                                                          meta.maxOutputTokens,
+                                                                                        ),
+                                                                                    }
+                                                                                  : {}),
+                                                                              },
+                                                                            );
+                                                                            if (
+                                                                              meta.inputModalities &&
+                                                                              meta.inputModalities
+                                                                                .length > 0
+                                                                            ) {
+                                                                              updateProvider(
+                                                                                prov.uid,
+                                                                                {
+                                                                                  modelModalities: {
+                                                                                    ...prov.modelModalities,
+                                                                                    [m]: normalizeModalities(
+                                                                                      meta.inputModalities,
+                                                                                    ),
+                                                                                  },
+                                                                                },
+                                                                              );
+                                                                            }
+                                                                          }}
+                                                                          className="text-[10.5px] font-medium hover:opacity-80"
+                                                                          style={{
+                                                                            color: "var(--text-secondary)",
+                                                                          }}
+                                                                          title={`同步接口返回的容量与模态元数据${
+                                                                            fetchedMeta[m].contextWindow
+                                                                              ? ` · 上下文 ${formatTokenShort(fetchedMeta[m].contextWindow)}`
+                                                                              : ""
+                                                                          }${
+                                                                            fetchedMeta[m].maxOutputTokens
+                                                                              ? ` · 输出 ${formatTokenShort(fetchedMeta[m].maxOutputTokens)}`
+                                                                              : ""
+                                                                          }`}
+                                                                        >
+                                                                          同步接口元数据
+                                                                        </button>
+                                                                      )}
+                                                                    {(limDraft.contextWindow ||
+                                                                      limDraft.maxOutputTokens) && (
+                                                                      <button
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                          updateModelLimits(
+                                                                            prov.uid,
+                                                                            m,
+                                                                            {
+                                                                              contextWindow: "",
+                                                                              maxOutputTokens: "",
+                                                                            },
+                                                                          )
+                                                                        }
+                                                                        className="text-[10.5px] hover:opacity-80"
+                                                                        style={{
+                                                                          color: "var(--text-muted)",
+                                                                        }}
+                                                                      >
+                                                                        清空容量配置
+                                                                      </button>
+                                                                    )}
+                                                                  </div>
+                                                                </div>
+                                                              </div>
+                                                            </motion.div>
+                                                          )}
+                                                        </AnimatePresence>
                                                       </motion.div>
                                                     );
                                                   })}
@@ -1151,6 +1817,18 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                     <div className="flex flex-wrap gap-1.5">
                                                       {filteredFetched.map((m) => {
                                                         const enabled = prov.models.includes(m);
+                                                        const meta = fetchedMeta[m];
+                                                        const tooltipParts = [meta?.name || m];
+                                                        if (meta?.contextWindow) {
+                                                          tooltipParts.push(
+                                                            `上下文 ${formatTokenShort(meta.contextWindow)}`,
+                                                          );
+                                                        }
+                                                        if (meta?.maxOutputTokens) {
+                                                          tooltipParts.push(
+                                                            `输出 ${formatTokenShort(meta.maxOutputTokens)}`,
+                                                          );
+                                                        }
                                                         return (
                                                           <motion.button
                                                             key={m}
@@ -1159,6 +1837,7 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                             onClick={() =>
                                                               toggleModelEnabled(prov.uid, m)
                                                             }
+                                                            title={tooltipParts.join(" · ")}
                                                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors"
                                                             style={{
                                                               borderColor: enabled
@@ -1178,6 +1857,13 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                               <Plus className="w-3 h-3 shrink-0 opacity-60" />
                                                             )}
                                                             <span>{m}</span>
+                                                            {meta?.contextWindow && (
+                                                              <span className="text-[9.5px] opacity-75 ml-0.5">
+                                                                {formatTokenShort(
+                                                                  meta.contextWindow,
+                                                                )}
+                                                              </span>
+                                                            )}
                                                           </motion.button>
                                                         );
                                                       })}
