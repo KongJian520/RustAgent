@@ -10,17 +10,16 @@ mod plugin;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use harness_effect::EffectGuard;
-use harness_goal::{ContinuationDecision, GoalTracker};
 use harness_kernel::{BoxFuture, InterceptOutcome};
 use harness_protocol::{
     AfterModelHook, AfterToolHook, AgentContext, AgentRunner, BeforeModelHook, BeforeToolHook,
     ChatMessage, ChatRequest, ConcurrencyClass, ContextAssembler, ContextSection,
-    ContextSectionKind, EventLogStore, FinishReason, HarnessEvent, MessageOrigin, MessageRole,
-    ModelDelta, ModelProvider, ModelResponse, ProtocolError, SessionInbox, StateStore, StepId,
-    TokenUsage, Tool, ToolCallId, ToolCallRequest, ToolCapability, ToolExecContext, ToolInvocation,
-    ToolMutability, ToolOutput, ToolProgressSignal, ToolRegistry, ToolResultContext, ToolStatus,
-    TurnInput, TurnOutcome, TurnSummary, WorkspaceView, event_kind, now_unix_ms, record_audit,
+    ContextSectionKind, EventLogStore, FinishReason, GoalContinuationDecision, GoalMonitor,
+    GuardedToolExecutor, HarnessEvent, MessageOrigin, MessageRole, ModelDelta, ModelProvider,
+    ModelResponse, ProtocolError, SessionInbox, StateStore, StepId, TokenUsage, Tool, ToolCallId,
+    ToolCallRequest, ToolCapability, ToolExecContext, ToolInvocation, ToolMutability, ToolOutput,
+    ToolProgressSignal, ToolRegistry, ToolResultContext, ToolStatus, TurnInput, TurnOutcome,
+    TurnSummary, WorkspaceView, event_kind, now_unix_ms, record_audit,
 };
 
 use events::{
@@ -193,7 +192,7 @@ impl AgentRunner for ReactRunner {
 struct StepResources {
     context_assembler: Option<Arc<dyn ContextAssembler>>,
     tool_registry: Option<Arc<dyn ToolRegistry>>,
-    goal_tracker: Option<Arc<GoalTracker>>,
+    goal_tracker: Option<Arc<dyn GoalMonitor>>,
     inbox: Option<Arc<SessionInbox>>,
     workspace: Arc<dyn WorkspaceView>,
 }
@@ -203,7 +202,7 @@ impl StepResources {
         Self {
             context_assembler: scope.resolve::<dyn ContextAssembler>(),
             tool_registry: scope.resolve::<dyn ToolRegistry>(),
-            goal_tracker: scope.resolve::<GoalTracker>(),
+            goal_tracker: scope.resolve::<dyn GoalMonitor>(),
             inbox: scope.resolve::<SessionInbox>(),
             workspace: scope
                 .resolve::<dyn WorkspaceView>()
@@ -368,7 +367,7 @@ impl ReactRunner {
             }
             if response.message.tool_calls.is_empty() {
                 if let Some(ref gt) = res.goal_tracker
-                    && let ContinuationDecision::Continue { reminder } = gt
+                    && let GoalContinuationDecision::Continue { reminder } = gt
                         .evaluate_completion(agent.session_id, turn_id, &final_text)
                         .await?
                 {
@@ -407,7 +406,7 @@ impl ReactRunner {
     fn build_sections(
         &self,
         agent: &AgentContext,
-        goal_tracker: Option<&GoalTracker>,
+        goal_tracker: Option<&dyn GoalMonitor>,
     ) -> Vec<ContextSection> {
         let mut sections = Vec::new();
         if let Some(prompt) = &self.config.system_prompt
@@ -499,6 +498,24 @@ async fn assemble_step_request(
     Ok(request)
 }
 
+fn fallback_emergency_truncate(history: &mut [ChatMessage], max_tool_bytes: usize) -> usize {
+    let cap = max_tool_bytes.max(256);
+    let mut truncated = 0usize;
+    for msg in history.iter_mut() {
+        if msg.role == MessageRole::Tool && msg.content.len() > cap {
+            let mut end = cap;
+            while end > 0 && !msg.content.is_char_boundary(end) {
+                end -= 1;
+            }
+            msg.content.truncate(end);
+            msg.content
+                .push_str("\n...[truncated during emergency compaction]");
+            truncated += 1;
+        }
+    }
+    truncated
+}
+
 async fn recover_from_context_error(
     agent: &AgentContext,
     assembler: Option<&dyn ContextAssembler>,
@@ -507,7 +524,11 @@ async fn recover_from_context_error(
     tools: Vec<harness_protocol::ToolSpec>,
     wrap_up: bool,
 ) -> Result<ChatRequest, ProtocolError> {
-    let folded = harness_context::emergency_compact(history, 2, 1_024);
+    let folded = if let Some(assembler) = assembler {
+        assembler.emergency_compact(history, 2, 1_024)
+    } else {
+        fallback_emergency_truncate(history, 1_024)
+    };
     record_audit(
         event_kind::CONTEXT_RECOVERED,
         Some(agent.session_id),
@@ -983,7 +1004,7 @@ async fn execute_single_tool(
         agent: agent.clone(),
         call_id: inv.call_id.clone(),
     });
-    let effect_guard = agent.scope.resolve::<EffectGuard>();
+    let effect_guard = agent.scope.resolve::<dyn GuardedToolExecutor>();
     let exec_ctx = ToolExecContext {
         session_id: agent.session_id,
         agent_id: agent.agent_id,
@@ -1064,7 +1085,7 @@ async fn prepare_parallel_tool_calls(
 fn build_tool_execution_future(
     agent: &AgentContext,
     workspace: &Arc<dyn WorkspaceView>,
-    effect_guard: Option<Arc<EffectGuard>>,
+    effect_guard: Option<Arc<dyn GuardedToolExecutor>>,
     prepared: &PreparedToolCall,
 ) -> BoxFuture<'static, ToolOutput> {
     let (invocation, tool, preout, started) = prepared;
@@ -1085,9 +1106,7 @@ fn build_tool_execution_future(
     let cancel = agent.scope.cancel_token();
     let interceptors = Some(agent.scope.interceptors());
     let tool_registry = agent.scope.resolve::<dyn ToolRegistry>();
-    let tool_executor = effect_guard
-        .as_ref()
-        .map(|g| Arc::clone(g) as Arc<dyn harness_protocol::GuardedToolExecutor>);
+    let tool_executor = effect_guard.clone();
     let session_id = agent.session_id;
     let agent_id = agent.agent_id;
     Box::pin(async move {
@@ -1129,7 +1148,7 @@ async fn execute_parallel_tool_calls(
     workspace: &Arc<dyn WorkspaceView>,
     tracker: &mut EventTracker,
 ) -> Result<(Vec<ChatMessage>, Vec<ToolProgressSignal>), ProtocolError> {
-    let effect_guard = agent.scope.resolve::<EffectGuard>();
+    let effect_guard = agent.scope.resolve::<dyn GuardedToolExecutor>();
     let prepared = prepare_parallel_tool_calls(agent, calls, registry, tracker).await?;
     let futures: Vec<BoxFuture<'static, ToolOutput>> = prepared
         .iter()

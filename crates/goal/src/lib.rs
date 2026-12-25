@@ -9,8 +9,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use harness_kernel::BoxFuture;
 use harness_protocol::{
-    Clock, CorrelationIds, GoalId, ProtocolError, SessionId, SystemClock, ToolProgressKind,
-    ToolProgressSignal, TurnId, event_kind, record_audit,
+    Clock, CorrelationIds, GoalContinuationDecision, GoalId, GoalMonitor, ProtocolError, SessionId,
+    SystemClock, ToolProgressKind, ToolProgressSignal, TurnId, event_kind, record_audit,
 };
 use serde::{Deserialize, Serialize};
 
@@ -667,6 +667,58 @@ impl GoalTracker {
         }
 
         Ok(decision)
+    }
+}
+
+impl GoalMonitor for GoalTracker {
+    fn render_dynamic_state(&self) -> String {
+        Self::render_dynamic_state(self)
+    }
+
+    fn record_progress_event(&self, kind: ToolProgressKind, evidence: String) {
+        let update = ProgressUpdate {
+            goal_id: self.goal.id,
+            criterion_id: None,
+            kind: ProgressKind::from(kind),
+            evidence,
+        };
+        self.record_progress(&[update], SessionId::new(), None);
+    }
+
+    fn record_tool_step(
+        &self,
+        signals: &[ToolProgressSignal],
+        session_id: SessionId,
+        turn_id: Option<TurnId>,
+    ) {
+        Self::record_tool_step(self, signals, session_id, turn_id);
+    }
+
+    fn evaluate_completion<'a>(
+        &'a self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        assistant_text: &'a str,
+    ) -> BoxFuture<'a, Result<GoalContinuationDecision, ProtocolError>> {
+        Box::pin(async move {
+            match Self::evaluate_completion(self, session_id, turn_id, assistant_text).await? {
+                ContinuationDecision::Stop => Ok(GoalContinuationDecision::Stop),
+                ContinuationDecision::Continue { reminder } => {
+                    Ok(GoalContinuationDecision::Continue { reminder })
+                }
+                ContinuationDecision::Wait { reason } => {
+                    Ok(GoalContinuationDecision::Wait { reason })
+                }
+            }
+        })
+    }
+
+    fn fork_isolated(&self) -> Arc<dyn GoalMonitor> {
+        Arc::new(self.fork_fresh())
+    }
+
+    fn consecutive_no_progress_turns(&self) -> u32 {
+        self.snapshot().consecutive_no_progress_turns
     }
 }
 

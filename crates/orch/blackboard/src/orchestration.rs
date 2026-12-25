@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use harness_goal::GoalTracker;
 use harness_kernel::BoxFuture;
+use harness_protocol::GoalMonitor;
 use harness_protocol::{ProtocolError, SessionInbox};
 use tokio::sync::watch;
 
@@ -211,12 +211,14 @@ pub struct DispatcherConfig {
     /// Optional domain-specific completion guard and external progress feed.
     pub completion_guard: Option<Arc<dyn CompletionGuard>>,
     /// Optional generic goal tracker bridged from board facts, guard progress, and clues.
-    pub goal_tracker: Option<Arc<GoalTracker>>,
+    pub goal_tracker: Option<Arc<dyn GoalMonitor>>,
     /// Optional generic inbox that receives control notices for guard progress, clues,
     /// and completion rejections.
     pub inbox: Option<Arc<SessionInbox>>,
     /// Optional live observer invoked at dispatch and completion boundaries with the latest board.
     pub board_observer: Option<Arc<dyn BoardObserver>>,
+    /// Optional domain-specific prompt advisor appended to bootstrap and explore prompts.
+    pub prompt_advisor: Option<Arc<dyn crate::prompts::PromptAdvisor>>,
 }
 
 impl Default for DispatcherConfig {
@@ -248,6 +250,7 @@ impl Default for DispatcherConfig {
             goal_tracker: None,
             inbox: None,
             board_observer: None,
+            prompt_advisor: None,
         }
     }
 }

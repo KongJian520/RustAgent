@@ -7,9 +7,9 @@
 
 use std::time::{Duration, Instant};
 
-use harness_goal::{ProgressKind, ProgressUpdate};
+use harness_protocol::ToolProgressKind;
 use harness_protocol::{
-    ControlMessage, ControlPriority, ControlSource, ProtocolError, SessionId, now_unix_ms,
+    ControlMessage, ControlPriority, ControlSource, ProtocolError, now_unix_ms,
 };
 use tokio::sync::watch;
 
@@ -110,17 +110,14 @@ fn live_clues_for(config: &DispatcherConfig) -> Option<watch::Receiver<Vec<Strin
         .and_then(|guard| guard.live_clue_receiver())
 }
 
-fn record_goal_event(config: &DispatcherConfig, kind: ProgressKind, evidence: impl Into<String>) {
-    let Some(tracker) = &config.goal_tracker else {
-        return;
-    };
-    let update = ProgressUpdate {
-        goal_id: tracker.goal().id,
-        criterion_id: None,
-        kind,
-        evidence: evidence.into(),
-    };
-    tracker.record_progress(&[update], SessionId::new(), None);
+fn record_goal_event(
+    config: &DispatcherConfig,
+    kind: ToolProgressKind,
+    evidence: impl Into<String>,
+) {
+    if let Some(tracker) = &config.goal_tracker {
+        tracker.record_progress_event(kind, evidence.into());
+    }
 }
 
 fn notify_control(
@@ -153,7 +150,7 @@ fn bridge_live_clues(
     for (index, clue) in clues.iter().enumerate().skip(*seen) {
         record_goal_event(
             config,
-            ProgressKind::Advanced,
+            ToolProgressKind::Advanced,
             format!("Live progress clue: {clue}"),
         );
         notify_control(
@@ -260,7 +257,7 @@ fn sync_completion_guard(
     if added_facts > 0 {
         record_goal_event(
             config,
-            ProgressKind::Advanced,
+            ToolProgressKind::Advanced,
             format!("{added_facts} externally verified progress fact(s) accepted"),
         );
         notify_control(
@@ -410,7 +407,7 @@ fn try_complete(
         let _ = board.add_hint(&reason, "system");
         record_goal_event(
             config,
-            ProgressKind::Stalled,
+            ToolProgressKind::Stalled,
             format!("Completion claim rejected: {reason}"),
         );
         notify_control(
@@ -438,7 +435,8 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
     budget_deadline: Option<Instant>,
 ) -> Result<(TaskRecord, bool), OrchestrationError> {
     let kind = TaskKind::Bootstrap;
-    let prompt = prompts::bootstrap_prompt(board);
+    let mut prompt = prompts::bootstrap_prompt(board);
+    prompts::append_prompt_hints(&mut prompt, config.prompt_advisor.as_deref(), board);
     let (result, elapsed_ms) = call_executor(
         executor,
         TaskRequest {
@@ -883,7 +881,7 @@ async fn handle_explore_completion<E: TaskExecutor + ?Sized>(
     {
         record_goal_event(
             config,
-            ProgressKind::Advanced,
+            ToolProgressKind::Advanced,
             format!("New confirmed board fact {}: {}", fact.id, fact.description),
         );
         notify_control(
@@ -903,7 +901,7 @@ async fn handle_explore_completion<E: TaskExecutor + ?Sized>(
         } else {
             record_goal_event(
                 config,
-                ProgressKind::Stalled,
+                ToolProgressKind::Stalled,
                 "An exploration attempt produced no new confirmed fact",
             );
             state.consecutive_futile_explores = state.consecutive_futile_explores.saturating_add(1);

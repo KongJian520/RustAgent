@@ -1,4 +1,4 @@
-//! Application wiring assembling the built-in [`PluginCatalog`] and booting the [`Kernel`].
+//! Domain-agnostic application host assembling built-in [`PluginCatalog`] plugins and booting [`Kernel`].
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,14 +15,18 @@ use harness_skills::SkillsPlugin;
 use harness_storage_jsonl::{JsonlAuditSink, JsonlStoragePlugin};
 use harness_storage_sqlite::SqliteStoragePlugin;
 use harness_tools_local::LocalToolsPlugin;
-use harness_tools_security_cli::SecurityCliToolsPlugin;
 
 mod capabilities;
 mod compaction;
 pub mod credentials;
 pub mod server;
 
-pub use capabilities::{CAPABILITIES_PLUGIN_ID, RuntimeCapabilitiesPlugin};
+pub use capabilities::{
+    CAP_EFFECTS_PLUGIN_ID, CAP_GOAL_PLUGIN_ID, CAP_INBOX_PLUGIN_ID, CAP_JOBS_PLUGIN_ID,
+    CAP_PLAN_PLUGIN_ID, CAP_WORKBENCH_PLUGIN_ID, EffectsCapabilityPlugin, GoalCapabilityPlugin,
+    InboxCapabilityPlugin, JobsCapabilityPlugin, PlanCapabilityPlugin, WorkbenchCapabilityPlugin,
+    register_capability_plugins,
+};
 pub use compaction::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
 pub use credentials::{CREDENTIAL_PLUGIN_ID, LocalCredentialPlugin, LocalCredentialStore};
 
@@ -43,7 +47,10 @@ pub fn init_builtin_audit(path: impl AsRef<Path>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Registers all built-in Phase 1 plugins into a fresh [`PluginCatalog`].
+/// Registers all domain-agnostic built-in plugins into a fresh [`PluginCatalog`].
+///
+/// Domain distributions (such as `ai-harness-cyber`) call this first and then register their
+/// domain-specific plugins into the returned catalog before invoking [`boot_kernel_with_catalog`].
 ///
 /// # Errors
 ///
@@ -59,9 +66,6 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
     catalog.register_fn(ContextPlugin::plugin_id(), || Box::new(ContextPlugin))?;
     catalog.register_fn(SkillsPlugin::plugin_id(), || Box::new(SkillsPlugin))?;
     catalog.register_fn(LocalToolsPlugin::plugin_id(), || Box::new(LocalToolsPlugin))?;
-    catalog.register_fn(SecurityCliToolsPlugin::plugin_id(), || {
-        Box::new(SecurityCliToolsPlugin)
-    })?;
     catalog.register_fn(PolicyPlugin::plugin_id(), || Box::new(PolicyPlugin))?;
     catalog.register_fn(BlackboardPlugin::plugin_id(), || Box::new(BlackboardPlugin))?;
     catalog.register_fn(OpenAiModelPlugin::plugin_id(), || {
@@ -72,9 +76,7 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
         Box::new(ReactRunnerPlugin)
     })?;
     catalog.register_fn(FeedbackPlugin::plugin_id(), || Box::new(FeedbackPlugin))?;
-    catalog.register_fn(RuntimeCapabilitiesPlugin::plugin_id(), || {
-        Box::new(RuntimeCapabilitiesPlugin)
-    })?;
+    register_capability_plugins(&mut catalog)?;
     catalog.register_fn(ModelCompactorPlugin::plugin_id(), || {
         Box::new(ModelCompactorPlugin)
     })?;
@@ -96,7 +98,7 @@ pub async fn boot_kernel(profile: ProfileDocument) -> Result<Arc<Kernel>, Kernel
 
 /// Boots a [`Kernel`] from an explicit plugin catalog and reconciles it to `profile`.
 ///
-/// This is the entry point for tests and embedders that extend [`default_catalog`].
+/// This is the entry point for tests and domain distributions that extend [`default_catalog`].
 ///
 /// # Errors
 ///
@@ -134,8 +136,6 @@ pub async fn boot_kernel_with_catalog(
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => {
-                        // Drain already-queued events (e.g. final PluginDisposed / reconcile)
-                        // before leaving when the root scope is disposed.
                         while let Ok(Some(event)) = kernel_events.try_recv() {
                             record(&event);
                         }
@@ -154,4 +154,29 @@ pub async fn boot_kernel_with_catalog(
         .reconcile(profile, ReloadMode::Drain(Duration::from_secs(5)))
         .await?;
     Ok(kernel)
+}
+
+/// Waits for `Ctrl-C` (or `SIGTERM` on Unix) for graceful host shutdown.
+pub async fn wait_for_shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!(%err, "cannot listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
 }

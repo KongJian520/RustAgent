@@ -10,9 +10,6 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-harness-context = { workspace = true }
-harness-effect = { workspace = true }
-harness-goal = { workspace = true }
 harness-kernel = { workspace = true }
 harness-protocol = { workspace = true }
 serde = { workspace = true }
@@ -24,6 +21,7 @@ toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+harness-context = { workspace = true }
 harness-provider = { path = "../../provider" }
 harness-storage-jsonl = { path = "../../storage/jsonl" }
 harness-storage-sqlite = { path = "../../storage/sqlite" }

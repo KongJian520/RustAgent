@@ -15,13 +15,17 @@ members = [
     "crates/tools/local",
     "crates/tools/jobs",
     "crates/tools/workbench",
-    "crates/tools/security-cli",
     "crates/policy",
     "crates/orch/blackboard",
-    "crates/bench/tsecbench",
     "crates/runner/react",
     "crates/testing",
     "crates/app",
+    "domains/cyber/crates/domain-cyber",
+    "domains/cyber/crates/domain-cyber-web",
+    "domains/cyber/crates/tools-security-cli",
+    "domains/cyber/crates/bench-tsecbench",
+    "domains/cyber/crates/tsecbench-cli",
+    "domains/cyber/crates/app-cyber",
 ]
 
 [workspace.package]
@@ -31,6 +35,7 @@ rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+ai-harness = { path = "crates/app" }
 harness-kernel = { path = "crates/kernel" }
 harness-protocol = { path = "crates/protocol" }
 harness-storage-jsonl = { path = "crates/storage/jsonl" }
@@ -45,12 +50,14 @@ harness-skills = { path = "crates/skills" }
 harness-tools-local = { path = "crates/tools/local" }
 harness-tools-jobs = { path = "crates/tools/jobs" }
 harness-tools-workbench = { path = "crates/tools/workbench" }
-harness-tools-security-cli = { path = "crates/tools/security-cli" }
 harness-policy = { path = "crates/policy" }
 harness-orch-blackboard = { path = "crates/orch/blackboard" }
-harness-bench-tsecbench = { path = "crates/bench/tsecbench" }
 harness-runner-react = { path = "crates/runner/react" }
 harness-testing = { path = "crates/testing" }
+harness-domain-cyber = { path = "domains/cyber/crates/domain-cyber" }
+harness-domain-cyber-web = { path = "domains/cyber/crates/domain-cyber-web" }
+harness-tools-security-cli = { path = "domains/cyber/crates/tools-security-cli" }
+harness-bench-tsecbench = { path = "domains/cyber/crates/bench-tsecbench" }
 
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart"] }
@@ -79,7 +86,7 @@ tokio = { version = "1", features = [
     "io-util",
 ] }
 tokio-stream = { version = "0.1", features = ["sync"] }
-tokio-util = "0.7"
+tokio-util = { version = "0.7" }
 tiktoken-rs = "0.12.1"
 toml = "0.8"
 tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }

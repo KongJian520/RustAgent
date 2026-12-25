@@ -226,7 +226,7 @@ fn fact_priority_tier(fact: &Fact) -> u8 {
         || fact
             .tags
             .iter()
-            .any(|tag| matches!(tag.as_str(), "cred" | "flag" | "vuln"))
+            .any(|tag| matches!(tag.as_str(), "priority" | "critical" | "milestone"))
     {
         return 2;
     }

@@ -35,7 +35,9 @@ fn claim_next_explore(
             config.max_in_progress_per_lane,
         )
         .map_err(OrchestrationError::Board)?;
-    let prompt = prompts::explore_prompt(board, &claimed.id, &claimed.from, &claimed.description);
+    let mut prompt =
+        prompts::explore_prompt(board, &claimed.id, &claimed.from, &claimed.description);
+    prompts::append_prompt_hints(&mut prompt, config.prompt_advisor.as_deref(), board);
     Ok(Some((intent_id, prompt)))
 }
 

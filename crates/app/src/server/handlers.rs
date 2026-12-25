@@ -1,5 +1,6 @@
 //! Generic session lifecycle HTTP & SSE handlers delegating execution to [`ModeRegistry`].
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -17,13 +18,14 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_util::sync::CancellationToken;
 
+use super::driver::{SessionHandle, WorkbenchContext};
 use super::event_bus::push_audit;
 use super::files::format_attachments_notice;
 use super::runtime::{AppState, SessionRuntime, time_label};
 use super::types::{
-    AuditItem, BoardSnapshot, ChatMessageRecord, ControlRequest, CreateSessionRequest, FactItem,
-    InboxItem, InboxRequest, ServerSseEvent, SessionStatus, SteerIntent, ToolCallItem,
-    WorkbenchSession,
+    AuditItem, BoardSnapshot, ChatMessageRecord, ControlRequest, CoreSseEvent,
+    CreateSessionRequest, FactItem, InboxItem, InboxRequest, SessionStatus, SteerIntent,
+    ToolCallItem, WorkbenchSession,
 };
 
 pub(crate) async fn list_sessions(State(state): State<AppState>) -> Json<Vec<WorkbenchSession>> {
@@ -53,7 +55,6 @@ pub(crate) async fn create_session(
 
     let (tx, _rx) = broadcast::channel(256);
     let session_dir = state.state_dir.join(&public_id);
-    let board_path = session_dir.join("board.json");
     let session_path = session_dir.join("session.json");
     let workspace_dir = session_dir.join("workspace");
     let _ = std::fs::create_dir_all(&workspace_dir);
@@ -61,7 +62,6 @@ pub(crate) async fn create_session(
     let rt = Arc::new(SessionRuntime {
         session_id,
         public_id: public_id.clone(),
-        board_path,
         session_path,
         workspace_dir,
         snapshot: RwLock::new(initial.clone()),
@@ -88,7 +88,9 @@ pub(crate) async fn create_session(
     }
 
     if let Some(drv) = driver {
-        drv.on_create(state, rt, url, prompt, req.defer_start);
+        let ctx = WorkbenchContext::new(state);
+        let handle = SessionHandle::new(rt);
+        drv.on_create(ctx, handle, url, prompt, req.defer_start);
     }
 
     Json(initial)
@@ -107,10 +109,11 @@ pub(crate) async fn delete_session(
     }
     .ok_or(StatusCode::NOT_FOUND)?;
 
-    let mode_id = removed.read_snapshot().mode.as_driver_id();
+    let mode_id = removed.read_snapshot().mode.as_driver_id().to_owned();
     let _ = removed.abort_active_task();
-    if let Some(driver) = state.modes.get(mode_id) {
-        driver.on_deactivate(&state, &id);
+    if let Some(driver) = state.modes.get(&mode_id) {
+        let ctx = WorkbenchContext::new(state.clone());
+        driver.on_deactivate(&ctx, &id);
     }
     {
         let mut idx = state
@@ -220,7 +223,7 @@ pub(crate) async fn post_session_inbox(
             req.attachments.clone(),
         ));
     });
-    rt.emit(ServerSseEvent::InboxAck {
+    rt.emit(CoreSseEvent::InboxAck {
         session_id: rt.public_id.clone(),
         item,
     });
@@ -230,11 +233,13 @@ pub(crate) async fn post_session_inbox(
         format!("{:?}: {}", req.intent, req.content),
     );
 
-    let mode_id = rt.read_snapshot().mode.as_driver_id();
-    if let Some(driver) = state.modes.get(mode_id) {
+    let mode_id = rt.read_snapshot().mode.as_driver_id().to_owned();
+    if let Some(driver) = state.modes.get(&mode_id) {
+        let ctx = WorkbenchContext::new(state);
+        let handle = SessionHandle::new(rt);
         driver.on_inbox(
-            state,
-            rt,
+            ctx,
+            handle,
             req.intent,
             req.content,
             effective_content,
@@ -259,17 +264,18 @@ pub(crate) async fn control_session(
     }
     .ok_or(StatusCode::NOT_FOUND)?;
 
-    let mode_id = rt.read_snapshot().mode.as_driver_id();
-    let driver = state.modes.get(mode_id);
+    let mode_id = rt.read_snapshot().mode.as_driver_id().to_owned();
+    let driver = state.modes.get(&mode_id);
     tracing::info!(session_id = %id, action = %req.action, "received session control action");
     match req.action.as_str() {
         "pause" => {
             rt.current_cancel().cancel();
             if let Some(drv) = &driver {
-                drv.on_deactivate(&state, &rt.public_id);
+                let ctx = WorkbenchContext::new(state.clone());
+                drv.on_deactivate(&ctx, &rt.public_id);
             }
             rt.update_snapshot(|s| s.status = SessionStatus::Paused);
-            rt.emit(ServerSseEvent::SessionStatus {
+            rt.emit(CoreSseEvent::SessionStatus {
                 session_id: rt.public_id.clone(),
                 status: SessionStatus::Paused,
             });
@@ -291,7 +297,9 @@ pub(crate) async fn control_session(
                 });
             }
             if let Some(drv) = driver {
-                drv.on_start(state, Arc::clone(&rt), notice);
+                let ctx = WorkbenchContext::new(state);
+                let handle = SessionHandle::new(Arc::clone(&rt));
+                drv.on_start(ctx, handle, notice);
             }
             push_audit(&rt, "Control", "start".to_owned());
             Ok(StatusCode::OK)
@@ -299,12 +307,14 @@ pub(crate) async fn control_session(
         "resume" => {
             let _ = rt.reset_cancel();
             rt.update_snapshot(|s| s.status = SessionStatus::Running);
-            rt.emit(ServerSseEvent::SessionStatus {
+            rt.emit(CoreSseEvent::SessionStatus {
                 session_id: rt.public_id.clone(),
                 status: SessionStatus::Running,
             });
             if let Some(drv) = driver {
-                drv.on_resume(state, Arc::clone(&rt));
+                let ctx = WorkbenchContext::new(state);
+                let handle = SessionHandle::new(Arc::clone(&rt));
+                drv.on_resume(ctx, handle);
             }
             push_audit(&rt, "Control", req.action);
             Ok(StatusCode::OK)
@@ -350,6 +360,7 @@ fn build_initial_session(
         });
     }
 
+    let mode_detail = mode.as_driver_id().to_owned();
     WorkbenchSession {
         id: public_id.to_owned(),
         title,
@@ -395,11 +406,11 @@ fn build_initial_session(
         audit: vec![AuditItem {
             time: time_label(),
             event: "SessionCreated".to_owned(),
-            detail: format!("mode={mode:?}"),
+            detail: format!("mode={mode_detail}"),
         }],
-        candidate_flags: Vec::new(),
         uploads: Vec::new(),
         mode_state: serde_json::Value::Null,
+        extra: BTreeMap::new(),
     }
 }
 
@@ -410,7 +421,8 @@ fn force_stop_session(
 ) {
     let aborted = rt.abort_active_task();
     if let Some(drv) = driver {
-        drv.on_deactivate(state, &rt.public_id);
+        let ctx = WorkbenchContext::new(state.clone());
+        drv.on_deactivate(&ctx, &rt.public_id);
     }
     let mut stopped_tools: Vec<(String, ToolCallItem)> = Vec::new();
     let stop_msg_id = format!("stop-{}", now_unix_ms());
@@ -441,19 +453,19 @@ fn force_stop_session(
         ));
     });
     for (message_id, tool) in stopped_tools {
-        rt.emit(ServerSseEvent::ToolLifecycle {
+        rt.emit(CoreSseEvent::ToolLifecycle {
             session_id: rt.public_id.clone(),
             message_id,
             tool,
         });
     }
-    rt.emit(ServerSseEvent::TokenDelta {
+    rt.emit(CoreSseEvent::TokenDelta {
         session_id: rt.public_id.clone(),
         message_id: stop_msg_id,
         delta: stop_notice,
         channel: "text",
     });
-    rt.emit(ServerSseEvent::SessionStatus {
+    rt.emit(CoreSseEvent::SessionStatus {
         session_id: rt.public_id.clone(),
         status: SessionStatus::Stopped,
     });

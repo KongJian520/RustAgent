@@ -1,6 +1,6 @@
 [package]
 name = "ai-harness"
-description = "CLI 与组合根：用 clap 解析参数、装配内置插件、启动 Web 控制台或运行 TSecBench 评测驱动"
+description = "Generic microkernel AI agent harness host: plugin catalog, runtime kernel boot, and extensible HTTP/SSE workbench server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,6 @@ harness-context = { workspace = true }
 harness-effect = { workspace = true }
 harness-feedback = { workspace = true }
 harness-goal = { workspace = true }
-harness-bench-tsecbench = { workspace = true }
 harness-kernel = { workspace = true }
 harness-plan = { workspace = true }
 harness-provider = { workspace = true }
@@ -32,7 +31,6 @@ harness-storage-sqlite = { workspace = true }
 harness-tools-local = { workspace = true }
 harness-tools-jobs = { workspace = true }
 harness-tools-workbench = { workspace = true }
-harness-tools-security-cli = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

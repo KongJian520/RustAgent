@@ -133,4 +133,16 @@ pub trait ContextAssembler: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<(ChatRequest, ContextBudget), ProtocolError>> {
         self.assemble(session_id, sections, history, tools)
     }
+
+    /// Emergency in-place compaction invoked when a model request hits context/payload limits.
+    ///
+    /// Returns the number of older messages folded.
+    fn emergency_compact(
+        &self,
+        _history: &mut Vec<ChatMessage>,
+        _keep_recent: usize,
+        _max_tool_bytes: usize,
+    ) -> usize {
+        0
+    }
 }

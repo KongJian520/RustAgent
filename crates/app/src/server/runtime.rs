@@ -12,10 +12,11 @@ use tokio_util::sync::CancellationToken;
 use super::driver::ModeRegistry;
 use super::event_bus::push_audit;
 use super::types::{
-    ChatMessageRecord, DispatcherTunables, ServerSseEvent, SessionStatus, WorkbenchSession,
+    ChatMessageRecord, CoreSseEvent, DispatcherTunables, ServerSseEvent, SessionStatus,
+    WorkbenchSession,
 };
 
-/// Shared Axum application state across all HTTP routes and mode drivers.
+/// Shared Axum application state across all core HTTP routes.
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) kernel: Arc<Kernel>,
@@ -24,14 +25,13 @@ pub(crate) struct AppState {
     pub(crate) state_dir: PathBuf,
     pub(crate) sessions: Arc<RwLock<HashMap<String, Arc<SessionRuntime>>>>,
     pub(crate) by_session_id: Arc<RwLock<HashMap<SessionId, String>>>,
-    pub(crate) active_solve_session: Arc<RwLock<Option<String>>>,
+    pub(crate) active_background_session: Arc<RwLock<Option<String>>>,
     pub(crate) modes: ModeRegistry,
 }
 
 pub(crate) struct SessionRuntime {
     pub(crate) session_id: SessionId,
     pub(crate) public_id: String,
-    pub(crate) board_path: PathBuf,
     pub(crate) session_path: PathBuf,
     pub(crate) workspace_dir: PathBuf,
     pub(crate) snapshot: RwLock<WorkbenchSession>,
@@ -43,8 +43,8 @@ pub(crate) struct SessionRuntime {
 }
 
 impl SessionRuntime {
-    pub(crate) fn emit(&self, event: ServerSseEvent) {
-        let _ = self.tx.send(event);
+    pub(crate) fn emit(&self, event: impl Into<ServerSseEvent>) {
+        let _ = self.tx.send(event.into());
     }
 
     pub(crate) fn read_snapshot(&self) -> WorkbenchSession {
@@ -154,16 +154,6 @@ impl SessionRuntime {
     }
 }
 
-pub(crate) fn clear_active_solve_session(state: &AppState, session_id: &str) {
-    let mut active = state
-        .active_solve_session
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if active.as_deref() == Some(session_id) {
-        *active = None;
-    }
-}
-
 pub(crate) fn time_label() -> String {
     let secs = (now_unix_ms() / 1000).rem_euclid(86_400);
     let h = secs / 3600;
@@ -204,12 +194,15 @@ pub(crate) fn estimate_context_pct(sess: &WorkbenchSession) -> u8 {
     u8::try_from(pct.min(100)).unwrap_or(100)
 }
 
-pub(crate) fn load_dispatcher_tunables(state_dir: &Path) -> DispatcherTunables {
+pub(crate) fn load_dispatcher_tunables(
+    state_dir: &Path,
+    default_tunables: DispatcherTunables,
+) -> DispatcherTunables {
     let path = state_dir.join("topology.json");
     std::fs::read_to_string(&path)
         .ok()
         .and_then(|raw| serde_json::from_str::<DispatcherTunables>(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or(default_tunables)
 }
 
 pub(crate) fn save_dispatcher_tunables(state_dir: &Path, tunables: &DispatcherTunables) {
@@ -230,13 +223,13 @@ pub(crate) fn finish_with_error(rt: &SessionRuntime, message: &str) {
             format!("执行失败：{message}"),
         ));
     });
-    rt.emit(ServerSseEvent::TokenDelta {
+    rt.emit(CoreSseEvent::TokenDelta {
         session_id: rt.public_id.clone(),
         message_id: msg_id,
         delta: format!("执行失败：{message}"),
         channel: "text",
     });
-    rt.emit(ServerSseEvent::SessionStatus {
+    rt.emit(CoreSseEvent::SessionStatus {
         session_id: rt.public_id.clone(),
         status: SessionStatus::Error,
     });
@@ -266,7 +259,6 @@ pub(crate) fn load_persisted_sessions(
         if snap.status == SessionStatus::Running {
             snap.status = SessionStatus::Paused;
         }
-        let board_path = dir.join("board.json");
         if let Some(driver) = modes.get(snap.mode.as_driver_id()) {
             driver.on_restore(&mut snap, &dir);
         }
@@ -280,7 +272,6 @@ pub(crate) fn load_persisted_sessions(
             Arc::new(SessionRuntime {
                 session_id: SessionId::new(),
                 public_id,
-                board_path,
                 session_path,
                 workspace_dir,
                 snapshot: RwLock::new(snap),

@@ -8,10 +8,10 @@ use harness_protocol::{
     now_unix_ms,
 };
 
-use super::driver::ModeRegistry;
+use super::driver::{ModeRegistry, SessionHandle};
 use super::runtime::{AppState, SessionRuntime, time_label};
 use super::types::{
-    AuditItem, ChatMessageRecord, MessagePartRecord, ServerSseEvent, ToolCallItem, WorkbenchSession,
+    AuditItem, ChatMessageRecord, CoreSseEvent, MessagePartRecord, ToolCallItem, WorkbenchSession,
 };
 
 pub(crate) fn spawn_event_bus_bridge(state: AppState) {
@@ -54,20 +54,20 @@ pub(crate) fn resolve_target_session(
             return Some(Arc::clone(rt));
         }
     }
-    // Child workers spawned inside BlackboardOrchestrator use ephemeral SessionIds;
-    // route their live streaming deltas & tool events to the currently active Solve session.
-    let active_solve = state
-        .active_solve_session
+    // Child workers spawned inside orchestrators may use ephemeral SessionIds;
+    // route their live streaming deltas & tool events to the currently active background session.
+    let active_bg = state
+        .active_background_session
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()?;
-    sessions.get(&active_solve).cloned()
+    sessions.get(&active_bg).cloned()
 }
 
 fn forward_envelope_to_session(
     kernel: &Kernel,
     modes: &ModeRegistry,
-    rt: &SessionRuntime,
+    rt: &Arc<SessionRuntime>,
     envelope: &EventEnvelope,
 ) {
     let public_id = rt.public_id.clone();
@@ -77,7 +77,7 @@ fn forward_envelope_to_session(
             match delta {
                 ModelDelta::ContentText { text } => {
                     rt.update_snapshot(|s| append_delta(s, &msg_id, text, false));
-                    rt.emit(ServerSseEvent::TokenDelta {
+                    rt.emit(CoreSseEvent::TokenDelta {
                         session_id: public_id,
                         message_id: msg_id,
                         delta: text.clone(),
@@ -86,7 +86,7 @@ fn forward_envelope_to_session(
                 }
                 ModelDelta::ReasoningText { text } => {
                     rt.update_snapshot(|s| append_delta(s, &msg_id, text, true));
-                    rt.emit(ServerSseEvent::TokenDelta {
+                    rt.emit(CoreSseEvent::TokenDelta {
                         session_id: public_id,
                         message_id: msg_id,
                         delta: text.clone(),
@@ -116,7 +116,7 @@ fn forward_envelope_to_session(
                 }
             });
             if let Some(tool) = updated_tool {
-                rt.emit(ServerSseEvent::ToolLifecycle {
+                rt.emit(CoreSseEvent::ToolLifecycle {
                     session_id: public_id,
                     message_id: msg_id,
                     tool,
@@ -144,9 +144,10 @@ fn forward_envelope_to_session(
                 s.step = s.step.saturating_add(1);
             });
             if !summary.final_text.is_empty() {
-                let mode_id = rt.read_snapshot().mode.as_driver_id();
-                if let Some(driver) = modes.get(mode_id) {
-                    driver.on_output_text(rt, &summary.final_text, "assistant");
+                let mode_id = rt.read_snapshot().mode.as_driver_id().to_owned();
+                if let Some(driver) = modes.get(&mode_id) {
+                    let handle = SessionHandle::new(Arc::clone(rt));
+                    driver.on_output_text(&handle, &summary.final_text, "assistant");
                 }
             }
             push_audit(
@@ -164,8 +165,7 @@ fn forward_envelope_to_session(
 
 fn summarize_tool_args(tool: &str, args: &serde_json::Value) -> String {
     let raw = if let Some(obj) = args.as_object() {
-        obj.get("flag")
-            .or_else(|| obj.get("program"))
+        obj.get("program")
             .or_else(|| obj.get("command"))
             .or_else(|| obj.get("cmd"))
             .or_else(|| obj.get("script"))
@@ -325,7 +325,7 @@ pub(crate) fn push_audit(rt: &SessionRuntime, event: &str, detail: String) {
         detail,
     };
     rt.update_snapshot(|s| s.audit.insert(0, entry.clone()));
-    rt.emit(ServerSseEvent::AuditEvent {
+    rt.emit(CoreSseEvent::AuditEvent {
         session_id: rt.public_id.clone(),
         entry,
     });
@@ -380,7 +380,7 @@ fn handle_tool_call_started(
         }
         upsert_tool(s, &msg_id, item.clone());
     });
-    rt.emit(ServerSseEvent::ToolLifecycle {
+    rt.emit(CoreSseEvent::ToolLifecycle {
         session_id: public_id,
         message_id: msg_id,
         tool: item,
@@ -415,7 +415,7 @@ fn handle_tool_call_finished(
         }
     });
     if let Some(tool) = updated_tool {
-        rt.emit(ServerSseEvent::ToolLifecycle {
+        rt.emit(CoreSseEvent::ToolLifecycle {
             session_id: rt.public_id.clone(),
             message_id: msg_id,
             tool,
@@ -426,7 +426,7 @@ fn handle_tool_call_finished(
 
 fn handle_message_recorded(
     modes: &ModeRegistry,
-    rt: &SessionRuntime,
+    rt: &Arc<SessionRuntime>,
     message: &harness_protocol::ChatMessage,
 ) {
     if message.role != MessageRole::Tool {
@@ -454,7 +454,7 @@ fn handle_message_recorded(
             }
         });
         if let Some(tool) = updated_tool {
-            rt.emit(ServerSseEvent::ToolLifecycle {
+            rt.emit(CoreSseEvent::ToolLifecycle {
                 session_id: rt.public_id.clone(),
                 message_id: msg_id,
                 tool,
@@ -463,9 +463,10 @@ fn handle_message_recorded(
     }
     if !message.content.is_empty() {
         let src_label = format!("tool:{call_id_str}");
-        let mode_id = rt.read_snapshot().mode.as_driver_id();
-        if let Some(driver) = modes.get(mode_id) {
-            driver.on_output_text(rt, &message.content, &src_label);
+        let mode_id = rt.read_snapshot().mode.as_driver_id().to_owned();
+        if let Some(driver) = modes.get(&mode_id) {
+            let handle = SessionHandle::new(Arc::clone(rt));
+            driver.on_output_text(&handle, &message.content, &src_label);
         }
     }
 }

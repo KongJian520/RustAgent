@@ -416,6 +416,15 @@ impl ContextAssembler for DefaultContextAssembler {
                 .await
         })
     }
+
+    fn emergency_compact(
+        &self,
+        history: &mut Vec<ChatMessage>,
+        keep_recent: usize,
+        max_tool_bytes: usize,
+    ) -> usize {
+        emergency_compact(history, keep_recent, max_tool_bytes)
+    }
 }
 
 /// Computes a safe compaction split index that never severs an `Assistant(tool_calls)` message

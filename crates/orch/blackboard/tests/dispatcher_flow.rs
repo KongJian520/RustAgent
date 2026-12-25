@@ -728,7 +728,7 @@ async fn completion_guard_progress_and_rejections_bridge_to_goal_tracker_and_inb
         bootstrap_enabled: false,
         max_iterations: 1,
         completion_guard: Some(Arc::clone(&guard) as Arc<dyn CompletionGuard>),
-        goal_tracker: Some(Arc::clone(&tracker)),
+        goal_tracker: Some(Arc::clone(&tracker) as Arc<dyn harness_protocol::GoalMonitor>),
         inbox: Some(Arc::clone(&inbox)),
         ..config()
     };

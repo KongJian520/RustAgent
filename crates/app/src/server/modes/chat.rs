@@ -10,11 +10,10 @@ use harness_protocol::{
 use harness_tools_local::LocalWorkspace;
 use tracing::Instrument;
 
-use super::super::driver::SessionDriver;
+use super::super::driver::{SessionDriver, SessionHandle, WorkbenchContext};
 use super::super::files::extract_image_attachments;
-use super::super::runtime::{AppState, SessionRuntime, finish_with_error};
 use super::super::types::{
-    ChatMessageRecord, ServerSseEvent, SessionStatus, SteerIntent, UploadedFileItem,
+    ChatMessageRecord, CoreSseEvent, SessionStatus, SteerIntent, UploadedFileItem,
 };
 
 /// Workbench driver for direct multi-turn `ReAct` chat (`mode = "chat"`).
@@ -31,19 +30,19 @@ impl SessionDriver for ChatDriver {
 
     fn on_create(
         &self,
-        state: AppState,
-        rt: Arc<SessionRuntime>,
+        ctx: WorkbenchContext,
+        session: SessionHandle,
         _url: String,
         prompt: String,
         defer_start: bool,
     ) {
         if !defer_start {
-            spawn_chat_turn(state, &rt, prompt, Vec::new());
+            spawn_chat_turn(ctx, &session, prompt, Vec::new());
         }
     }
 
-    fn on_start(&self, state: AppState, rt: Arc<SessionRuntime>, attachments_notice: String) {
-        let snap = rt.read_snapshot();
+    fn on_start(&self, ctx: WorkbenchContext, session: SessionHandle, attachments_notice: String) {
+        let snap = session.read_snapshot();
         let base_prompt = snap
             .messages
             .first()
@@ -56,73 +55,70 @@ impl SessionDriver for ChatDriver {
         } else {
             format!("{base_prompt}\n\n{attachments_notice}")
         };
-        let images = extract_image_attachments(&rt.workspace_dir, &snap.uploads);
-        spawn_chat_turn(state, &rt, full_prompt, images);
+        let images = extract_image_attachments(session.workspace_dir(), &snap.uploads);
+        spawn_chat_turn(ctx, &session, full_prompt, images);
     }
 
     fn on_inbox(
         &self,
-        state: AppState,
-        rt: Arc<SessionRuntime>,
+        ctx: WorkbenchContext,
+        session: SessionHandle,
         _intent: SteerIntent,
         _raw_content: String,
         effective_content: String,
         attachments: Vec<UploadedFileItem>,
     ) {
-        let images = extract_image_attachments(&rt.workspace_dir, &attachments);
-        spawn_chat_turn(state, &rt, effective_content, images);
+        let images = extract_image_attachments(session.workspace_dir(), &attachments);
+        spawn_chat_turn(ctx, &session, effective_content, images);
     }
 }
 
 fn spawn_chat_turn(
-    state: AppState,
-    rt: &Arc<SessionRuntime>,
+    ctx: WorkbenchContext,
+    session: &SessionHandle,
     prompt: String,
     images: Vec<ImageAttachment>,
 ) {
-    let _ = rt.abort_active_task();
-    let cancel = rt.reset_cancel();
-    let span = tracing::info_span!("chat_turn", session_id = %rt.public_id);
-    let rt_task = Arc::clone(rt);
+    let _ = session.abort_active_task();
+    let cancel = session.reset_cancel();
+    let span = tracing::info_span!("chat_turn", session_id = %session.public_id());
+    let session_task = session.clone();
     let handle = tokio::spawn(
         async move {
             tracing::info!("starting ReAct chat turn");
-            let Some(runner) = state.kernel.root_scope().resolve::<dyn AgentRunner>() else {
-                rt_task.clear_task_handle();
-                finish_with_error(
-                    &rt_task,
-                    "runner.react plugin is not enabled in current profile",
-                );
+            let Some(runner) = ctx.root_scope().resolve::<dyn AgentRunner>() else {
+                session_task.clear_task_handle();
+                session_task
+                    .finish_with_error("runner.react plugin is not enabled in current profile");
                 return;
             };
-            let Ok(child_scope) = state
-                .kernel
+            let Ok(child_scope) = ctx
                 .root_scope()
-                .fork(format!("web-chat-{}", rt_task.public_id))
+                .fork(format!("web-chat-{}", session_task.public_id()))
             else {
-                rt_task.clear_task_handle();
-                finish_with_error(&rt_task, "failed to fork kernel scope for chat turn");
+                session_task.clear_task_handle();
+                session_task.finish_with_error("failed to fork kernel scope for chat turn");
                 return;
             };
-            let _ = child_scope.provide_local::<SessionInbox>(Arc::clone(&rt_task.inbox));
-            match LocalWorkspace::new(&rt_task.workspace_dir, WorkspaceAccess::ReadWrite) {
+            let _ = child_scope.provide_local::<SessionInbox>(session_task.inbox());
+            match LocalWorkspace::new(session_task.workspace_dir(), WorkspaceAccess::ReadWrite) {
                 Ok(ws) => {
                     let _ = child_scope.provide_local::<dyn WorkspaceView>(Arc::new(ws));
                 }
                 Err(err) => {
                     tracing::warn!(
-                        session_id = %rt_task.public_id,
-                        path = %rt_task.workspace_dir.display(),
+                        session_id = %session_task.public_id(),
+                        path = %session_task.workspace_dir().display(),
                         error = %err,
                         "failed to initialize isolated chat workspace"
                     );
                 }
             }
             let scope_cancel = child_scope.cancel_token();
-            rt_task.set_scope_cancel(scope_cancel.clone());
+            session_task.set_scope_cancel(scope_cancel.clone());
 
             let agent = AgentContext {
-                session_id: rt_task.session_id,
+                session_id: session_task.session_id(),
                 agent_id: AgentId::new(),
                 role: "workbench-assistant".to_owned(),
                 scope: child_scope,
@@ -134,33 +130,33 @@ fn spawn_chat_turn(
                 metadata: BTreeMap::new(),
             };
 
-            rt_task.update_snapshot(|s| s.status = SessionStatus::Running);
-            rt_task.emit(ServerSseEvent::SessionStatus {
-                session_id: rt_task.public_id.clone(),
+            session_task.update_snapshot(|s| s.status = SessionStatus::Running);
+            session_task.emit(CoreSseEvent::SessionStatus {
+                session_id: session_task.public_id().to_owned(),
                 status: SessionStatus::Running,
             });
 
             let result = tokio::select! {
                 () = cancel.cancelled() => {
                     scope_cancel.cancel();
-                    rt_task.clear_task_handle();
+                    session_task.clear_task_handle();
                     tracing::warn!("chat turn cancelled");
                     return;
                 }
                 res = runner.run_turn(&agent, input) => res,
             };
 
-            rt_task.clear_task_handle();
+            session_task.clear_task_handle();
 
-            finalize_chat_turn(&rt_task, result);
+            finalize_chat_turn(&session_task, result);
         }
         .instrument(span),
     );
-    rt.set_task_handle(handle);
+    session.set_task_handle(handle);
 }
 
 fn finalize_chat_turn(
-    rt_task: &SessionRuntime,
+    session_task: &SessionHandle,
     result: Result<TurnOutcome, harness_protocol::ProtocolError>,
 ) {
     match result {
@@ -171,7 +167,7 @@ fn finalize_chat_turn(
                 | TurnOutcome::MaxStepsReached { partial: s } => s.final_text,
                 _ => String::new(),
             };
-            rt_task.update_snapshot(|s| {
+            session_task.update_snapshot(|s| {
                 s.status = SessionStatus::Done;
                 s.progress = 100;
                 if !final_text.is_empty()
@@ -186,11 +182,11 @@ fn finalize_chat_turn(
                     ));
                 }
             });
-            rt_task.emit(ServerSseEvent::SessionStatus {
-                session_id: rt_task.public_id.clone(),
+            session_task.emit(CoreSseEvent::SessionStatus {
+                session_id: session_task.public_id().to_owned(),
                 status: SessionStatus::Done,
             });
         }
-        Err(err) => finish_with_error(rt_task, &err.to_string()),
+        Err(err) => session_task.finish_with_error(&err.to_string()),
     }
 }

@@ -1,45 +1,54 @@
-//! HTTP DTOs, session snapshots, and SSE event payloads for the workbench server.
+//! HTTP DTOs, session snapshots, and SSE event payloads for the generic workbench server.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use harness_kernel::ProfileDocument;
-use harness_orch_blackboard::DispatcherConfig;
 use harness_protocol::CredentialInfo;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone)]
 /// Configuration for the embedded HTTP + SSE workbench server.
+#[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// Socket address to bind (e.g. `127.0.0.1:8787`).
     pub bind: SocketAddr,
     /// Active declarative profile used to boot the kernel (mutated via runtime hot-reconcile).
     pub profile: ProfileDocument,
-    /// Directory where per-session board snapshots and state are persisted.
+    /// Directory where per-session snapshots and state are persisted.
     pub state_dir: PathBuf,
     /// Optional path to built frontend static assets (`web/dist`).
     pub static_dir: Option<PathBuf>,
 }
 
-/// Execution mode for a workbench session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionMode {
-    /// Autonomous blackboard orchestration (`Orchestrator::run`).
-    Solve,
-    /// Direct multi-turn `ReAct` chat (`AgentRunner::run_turn`).
-    Chat,
-}
+/// Open-ended execution mode identifier for a workbench session (serialized as a plain string).
+///
+/// Built-in core mode is `"chat"`. Pluggable domain drivers (such as `"solve"` from
+/// `harness-domain-cyber-web`) register additional mode IDs dynamically without modifying this type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionMode(pub String);
 
 impl SessionMode {
+    /// Canonical driver ID for direct multi-turn `ReAct` chat.
+    pub const CHAT: &'static str = "chat";
+
+    /// Creates the built-in `"chat"` session mode.
+    #[must_use]
+    pub fn chat() -> Self {
+        Self(Self::CHAT.to_owned())
+    }
+
+    /// Creates a custom session mode matching a registered [`super::driver::SessionDriver::id`].
+    #[must_use]
+    pub fn custom(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
     /// Returns the canonical [`super::driver::SessionDriver`] identifier for this mode.
     #[must_use]
-    pub const fn as_driver_id(self) -> &'static str {
-        match self {
-            Self::Solve => "solve",
-            Self::Chat => "chat",
-        }
+    pub fn as_driver_id(&self) -> &str {
+        &self.0
     }
 }
 
@@ -71,16 +80,15 @@ pub enum SteerIntent {
     Progress,
 }
 
-/// Runtime-mutable blackboard dispatcher tunables (editable from the Web UI without restart).
-/// Configurable worker role in the multi-agent topology roster.
+/// Configurable worker role in a multi-agent orchestration roster.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerRoleConfig {
-    /// Stable role identifier (e.g. `recon`, `solver`, `verifier`).
+    /// Stable role identifier (e.g. `worker-planner`, `worker-executor`).
     pub id: String,
     /// Human-readable role name.
     pub name: String,
-    /// Role category (`recon` | `solver` | `exploit` | `verifier` | `custom`).
+    /// Role category (e.g. `planner` | `executor` | `reviewer` | `custom`).
     pub role: String,
     /// Optional named provider slot override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,7 +96,7 @@ pub struct WorkerRoleConfig {
     /// Optional model override label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Preferred blackboard lane affinity.
+    /// Preferred execution lane affinity.
     #[serde(default)]
     pub lane: String,
     /// Max concurrency for this worker role.
@@ -110,42 +118,39 @@ const fn default_true() -> bool {
     true
 }
 
-fn default_worker_roster() -> Vec<WorkerRoleConfig> {
+fn default_generic_worker_roster() -> Vec<WorkerRoleConfig> {
     vec![
         WorkerRoleConfig {
-            id: "worker-recon".to_owned(),
-            name: "侦察枚举 (Recon)".to_owned(),
-            role: "recon".to_owned(),
+            id: "worker-planner".to_owned(),
+            name: "规划分析 (Planner)".to_owned(),
+            role: "planner".to_owned(),
             provider: None,
             model: None,
-            lane: "recon".to_owned(),
+            lane: "plan".to_owned(),
             concurrency: 1,
-            prompt_addon: "优先枚举端点、协议、版本与隐藏入口，并沉淀带原始证据的 Fact。"
-                .to_owned(),
+            prompt_addon: "拆解目标、盘点上下文并沉淀带有原始证据的结构化 Fact。".to_owned(),
             enabled: true,
         },
         WorkerRoleConfig {
-            id: "worker-solver".to_owned(),
-            name: "核心攻防 (Solver)".to_owned(),
-            role: "solver".to_owned(),
+            id: "worker-executor".to_owned(),
+            name: "任务执行 (Executor)".to_owned(),
+            role: "executor".to_owned(),
             provider: None,
             model: None,
-            lane: "exploit".to_owned(),
+            lane: "execute".to_owned(),
             concurrency: 2,
-            prompt_addon: "基于已确认的 Fact 构造可复现验证脚本与利用链，不重复走已作废假设。"
-                .to_owned(),
+            prompt_addon: "基于已确认的 Fact 执行验证与推进，避免重复走已作废假设。".to_owned(),
             enabled: true,
         },
         WorkerRoleConfig {
-            id: "worker-verifier".to_owned(),
-            name: "核验防误报 (Verifier)".to_owned(),
-            role: "verifier".to_owned(),
+            id: "worker-reviewer".to_owned(),
+            name: "复核校验 (Reviewer)".to_owned(),
+            role: "reviewer".to_owned(),
             provider: None,
             model: None,
-            lane: "verify".to_owned(),
+            lane: "review".to_owned(),
             concurrency: 1,
-            prompt_addon: "独立复现候选 Flag 与结论证据链，过滤假阳性并检查是否存在多 Flag。"
-                .to_owned(),
+            prompt_addon: "独立复核关键产出与结论证据链，过滤假阳性并确认目标完整性。".to_owned(),
             enabled: true,
         },
     ]
@@ -176,13 +181,13 @@ impl Default for ExecutionBackendConfig {
     }
 }
 
-/// Live blackboard dispatcher tunables and worker roster.
+/// Live orchestrator dispatcher tunables and worker roster (editable from the Web UI without restart).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatcherTunables {
     /// Whether to attempt a direct bootstrap pass before reasoning.
     pub bootstrap_enabled: bool,
-    /// Hard cap on worker tasks per solve session.
+    /// Hard cap on worker tasks per autonomous session.
     pub max_iterations: usize,
     /// Starting explore concurrency (enables immediate multi-worker fan-out).
     #[serde(default = "default_one_usize")]
@@ -204,30 +209,29 @@ pub struct DispatcherTunables {
     /// Optional named provider override for explore worker tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explore_provider: Option<String>,
-    /// Enable evidence-chain completion guard before accepting solve completion.
+    /// Enable evidence-chain completion guard before accepting completion.
     #[serde(default = "default_true")]
     pub verifier_enabled: bool,
     /// Multi-agent worker role roster configured via `/presets`.
-    #[serde(default = "default_worker_roster")]
+    #[serde(default = "default_generic_worker_roster")]
     pub worker_roster: Vec<WorkerRoleConfig>,
 }
 
 impl Default for DispatcherTunables {
     fn default() -> Self {
-        let base = DispatcherConfig::default();
         Self {
-            bootstrap_enabled: base.bootstrap_enabled,
-            max_iterations: base.max_iterations,
-            initial_parallel_explores: base.initial_parallel_explores,
-            max_parallel_explores: base.max_parallel_explores,
-            bootstrap_timeout_secs: base.bootstrap_timeout_secs.unwrap_or(180),
-            reason_timeout_secs: base.reason_timeout_secs.unwrap_or(120),
-            explore_timeout_secs: base.explore_timeout_secs.unwrap_or(420),
+            bootstrap_enabled: true,
+            max_iterations: 40,
+            initial_parallel_explores: 1,
+            max_parallel_explores: 1,
+            bootstrap_timeout_secs: 180,
+            reason_timeout_secs: 120,
+            explore_timeout_secs: 420,
             bootstrap_provider: None,
             reason_provider: None,
             explore_provider: None,
             verifier_enabled: true,
-            worker_roster: default_worker_roster(),
+            worker_roster: default_generic_worker_roster(),
         }
     }
 }
@@ -277,7 +281,10 @@ pub struct PluginRuntimeView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeConfigView {
-    /// Live blackboard dispatcher tunables.
+    /// Registered workbench session driver mode IDs (e.g. `["chat"]` or `["chat", "solve"]`).
+    #[serde(default)]
+    pub modes: Vec<String>,
+    /// Live orchestrator dispatcher tunables.
     pub dispatcher: DispatcherTunables,
     /// Active default provider slot name.
     pub default_provider: String,
@@ -483,7 +490,9 @@ pub struct ChatMessageRecord {
 }
 
 impl ChatMessageRecord {
-    pub(crate) fn user(
+    /// Builds a user chat message record stamped with the current Unix time.
+    #[must_use]
+    pub fn user(
         id: String,
         tag: Option<String>,
         text: String,
@@ -508,7 +517,9 @@ impl ChatMessageRecord {
         }
     }
 
-    pub(crate) fn assistant_text(id: String, tag: Option<String>, text: String) -> Self {
+    /// Builds an assistant text message record stamped with the current Unix time.
+    #[must_use]
+    pub fn assistant_text(id: String, tag: Option<String>, text: String) -> Self {
         let parts = if text.is_empty() {
             Vec::new()
         } else {
@@ -535,7 +546,7 @@ impl ChatMessageRecord {
 pub struct UploadedFileItem {
     /// Sanitized file name saved under `uploads/`.
     pub name: String,
-    /// Relative path inside the session workspace (e.g. `uploads/challenge.zip`).
+    /// Relative path inside the session workspace (e.g. `uploads/input.zip`).
     pub relative_path: String,
     /// File size in bytes.
     pub size: u64,
@@ -654,40 +665,6 @@ pub struct CompletionNodeItem {
     pub created_at_ms: i64,
 }
 
-/// Manual verification status for an extracted candidate flag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CandidateFlagStatus {
-    /// Awaiting user verification.
-    Pending,
-    /// Confirmed correct by the user.
-    Verified,
-    /// Rejected by the user and sent back to the AI.
-    Rejected,
-}
-
-/// Candidate flag extracted from blackboard facts, completion, or tool output.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CandidateFlagItem {
-    /// Stable flag identifier within the session.
-    pub id: String,
-    /// Extracted flag string (e.g. `flag{...}`).
-    pub value: String,
-    /// Provenance label (e.g. `fact:f3`, `completion`, `tool:call_1`).
-    pub source: String,
-    /// Current manual verification status.
-    pub status: CandidateFlagStatus,
-    /// Optional operator feedback note.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// Detection timestamp in Unix epoch milliseconds.
-    pub detected_at_ms: i64,
-    /// Optional review timestamp in Unix epoch milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewed_at_ms: Option<i64>,
-}
-
 /// Execution lane row rendered in the inspector drawer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -758,7 +735,7 @@ pub struct BoardSnapshot {
     pub lanes: Vec<LaneItem>,
     /// Open exploration intents (summary list).
     pub intents: Vec<String>,
-    /// Initial challenge/task origin text.
+    /// Initial task origin text.
     #[serde(default)]
     pub origin: String,
     /// Active board goal.
@@ -790,7 +767,7 @@ pub struct WorkbenchSession {
     pub mode: SessionMode,
     /// Lifecycle status.
     pub status: SessionStatus,
-    /// Optional target URL for `solve` mode.
+    /// Optional target URL for mode drivers that accept one.
     pub url: String,
     /// Completed step count.
     pub step: u32,
@@ -802,7 +779,7 @@ pub struct WorkbenchSession {
     pub updated_at: String,
     /// Conversation message list.
     pub messages: Vec<ChatMessageRecord>,
-    /// Blackboard projection.
+    /// Generic structured board projection.
     pub board: BoardSnapshot,
     /// Plan checklist.
     pub plan: Vec<PlanStep>,
@@ -812,21 +789,22 @@ pub struct WorkbenchSession {
     pub inbox: Vec<InboxItem>,
     /// Audit event log.
     pub audit: Vec<AuditItem>,
-    /// Extracted candidate flags awaiting or completing manual verification.
-    #[serde(default)]
-    pub candidate_flags: Vec<CandidateFlagItem>,
     /// Files uploaded into the session's isolated `workspace/uploads/` directory.
     #[serde(default)]
     pub uploads: Vec<UploadedFileItem>,
     /// Extensible per-mode structured state for pluggable `SessionDriver` implementations.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub mode_state: serde_json::Value,
+    /// Flattened domain extension fields serialized at top level for backward-compatible wire JSON
+    /// (e.g. `"candidateFlags"` managed exclusively by `harness-domain-cyber-web`).
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-/// Wire-format SSE event matching `web/src/types/protocol.ts`.
+/// Built-in core SSE event variants matching `web/src/types/protocol.ts`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type")]
-pub enum ServerSseEvent {
+pub enum CoreSseEvent {
     /// Incremental assistant text or reasoning chunk.
     #[serde(rename = "token.delta")]
     TokenDelta {
@@ -856,9 +834,9 @@ pub enum ServerSseEvent {
         session_id: String,
         /// Latest blackboard state.
         board: BoardSnapshot,
-        /// Projected plan steps from real blackboard intents.
+        /// Projected plan steps.
         plan: Vec<PlanStep>,
-        /// Active wait/job handles from real blackboard lanes.
+        /// Active wait/job handles.
         jobs: Vec<JobItem>,
         /// Current step index.
         step: u32,
@@ -891,14 +869,50 @@ pub enum ServerSseEvent {
         /// New lifecycle status.
         status: SessionStatus,
     },
-    /// Candidate flag list updated (extracted or reviewed).
-    #[serde(rename = "flags.updated")]
-    FlagsUpdated {
-        /// Owning session identifier.
-        session_id: String,
-        /// Complete candidate flag list for the session.
-        flags: Vec<CandidateFlagItem>,
-    },
+}
+
+/// Wire-format SSE event: either a built-in [`CoreSseEvent`] or a driver-defined JSON object.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum ServerSseEvent {
+    /// Core workbench SSE event.
+    Core(Box<CoreSseEvent>),
+    /// Pluggable driver/domain SSE event serialized directly as a JSON object with `"type"`.
+    Custom(serde_json::Value),
+}
+
+impl From<CoreSseEvent> for ServerSseEvent {
+    fn from(event: CoreSseEvent) -> Self {
+        Self::Core(Box::new(event))
+    }
+}
+
+impl ServerSseEvent {
+    /// Constructs a custom domain SSE event with `"type"` and `"session_id"` fields merged with `fields`.
+    #[must_use]
+    pub fn custom(
+        event_type: &str,
+        session_id: impl Into<String>,
+        fields: serde_json::Value,
+    ) -> Self {
+        let mut map = match fields {
+            serde_json::Value::Object(m) => m,
+            other => {
+                let mut m = serde_json::Map::new();
+                m.insert("payload".to_owned(), other);
+                m
+            }
+        };
+        map.insert(
+            "type".to_owned(),
+            serde_json::Value::String(event_type.to_owned()),
+        );
+        map.insert(
+            "session_id".to_owned(),
+            serde_json::Value::String(session_id.into()),
+        );
+        Self::Custom(serde_json::Value::Object(map))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -924,14 +938,4 @@ pub(crate) struct InboxRequest {
 #[derive(Debug, Deserialize)]
 pub(crate) struct ControlRequest {
     pub(crate) action: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ReviewFlagRequest {
-    pub(crate) action: String,
-    #[serde(default)]
-    pub(crate) continue_solving: Option<bool>,
-    #[serde(default)]
-    pub(crate) note: Option<String>,
 }

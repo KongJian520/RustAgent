@@ -13,6 +13,7 @@ use harness_protocol::{
     ToolRegistry, now_unix_ms,
 };
 
+use super::driver::WorkbenchContext;
 use super::runtime::{AppState, save_dispatcher_tunables};
 use super::types::{
     DiscoverModelsRequest, DiscoverModelsResponse, DispatcherTunables, ExecutionBackendConfig,
@@ -108,6 +109,7 @@ pub(crate) fn extract_runtime_config(
     profile: &ProfileDocument,
     dispatcher: &DispatcherTunables,
     state_dir: &std::path::Path,
+    modes: Vec<String>,
 ) -> RuntimeConfigView {
     let scope = kernel.root_scope();
     let (default_provider, providers) = extract_providers(&scope, profile);
@@ -196,6 +198,7 @@ pub(crate) fn extract_runtime_config(
     };
 
     RuntimeConfigView {
+        modes,
         dispatcher: dispatcher.clone(),
         default_provider,
         active_model,
@@ -225,6 +228,7 @@ pub(crate) async fn get_runtime_config(State(state): State<AppState>) -> Json<Ru
         &profile,
         &dispatcher,
         &state.state_dir,
+        state.modes.ids(),
     ))
 }
 
@@ -270,9 +274,10 @@ pub(crate) async fn patch_runtime_config(
             (StatusCode::BAD_REQUEST, err.to_string())
         })?;
 
-    // Re-register workbench-level tools (such as `report_flag`) in case `tools.local` reloaded.
+    // Re-register driver-level tools in case `tools.local` reloaded.
+    let ctx = WorkbenchContext::new(state.clone());
     for driver in state.modes.iter() {
-        driver.register_tools(&state);
+        driver.register_tools(&ctx);
     }
 
     // Only persist `profile.patch.toml` after `kernel.reconcile` succeeds.
@@ -288,8 +293,13 @@ pub(crate) async fn patch_runtime_config(
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let config =
-        extract_runtime_config(&state.kernel, &next_profile, &dispatcher, &state.state_dir);
+    let config = extract_runtime_config(
+        &state.kernel,
+        &next_profile,
+        &dispatcher,
+        &state.state_dir,
+        state.modes.ids(),
+    );
 
     let added: Vec<String> = report
         .added

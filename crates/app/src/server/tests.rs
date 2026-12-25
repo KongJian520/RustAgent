@@ -1,11 +1,9 @@
 //! Unit and HTTP integration smoke tests for the workbench server.
 
 use super::driver::ModeRegistry;
-use super::modes::solve::{extract_candidate_flags, summarize_solve_report};
 use super::*;
 use crate::boot_kernel;
 use harness_kernel::{PluginConfigEntry, PluginId, ProfileDocument};
-use harness_orch_blackboard::{Board, RunReport, StopReason};
 use harness_protocol::{CredentialInfo, CredentialSource, CredentialStore, now_unix_ms};
 use tokio_util::sync::CancellationToken;
 
@@ -56,124 +54,6 @@ async fn workbench_http_and_runtime_hot_reconcile_smoke_test() {
     let _ = server_task.await;
 
     let _ = std::fs::remove_dir_all(tmp_state);
-}
-
-#[test]
-fn extract_candidate_flags_filters_placeholders_and_detects_ctf_formats() {
-    let sample = "ignore flag{test} and json {foo:bar} but catch flag{real_ch1mera_1234} and DASCTF{s3cond_fl4g!} and picoCTF{alpha_beta}";
-    let found = extract_candidate_flags(sample);
-    assert_eq!(
-        found,
-        vec![
-            "flag{real_ch1mera_1234}".to_owned(),
-            "DASCTF{s3cond_fl4g!}".to_owned(),
-            "picoCTF{alpha_beta}".to_owned(),
-        ]
-    );
-}
-
-#[test]
-fn summarize_solve_report_surfaces_model_errors_instead_of_false_done() {
-    use harness_orch_blackboard::{TaskKind, TaskRecord};
-
-    let board = Board::new("sess-err", "origin", "goal");
-    let err_msg = "provider request failed: HTTP 503 Service Unavailable: no_healthy_account";
-    let report = RunReport {
-        board,
-        tasks: vec![
-            TaskRecord {
-                kind: TaskKind::Bootstrap,
-                intent_id: None,
-                ok: false,
-                error: Some(err_msg.to_owned()),
-                raw_output: None,
-                elapsed_ms: 120,
-            },
-            TaskRecord {
-                kind: TaskKind::Reason,
-                intent_id: None,
-                ok: false,
-                error: Some(err_msg.to_owned()),
-                raw_output: None,
-                elapsed_ms: 140,
-            },
-            TaskRecord {
-                kind: TaskKind::Reason,
-                intent_id: None,
-                ok: false,
-                error: Some(err_msg.to_owned()),
-                raw_output: None,
-                elapsed_ms: 160,
-            },
-        ],
-        stop_reason: StopReason::NoProgress,
-        elapsed_ms: 3420,
-    };
-
-    let outcome = summarize_solve_report(&report);
-    assert_eq!(outcome.status, SessionStatus::Error);
-    assert_eq!(outcome.progress, 0);
-    assert_eq!(outcome.message_tag.as_deref(), Some("错误"));
-    assert_eq!(outcome.audit_event, "SolveError");
-    assert!(
-        outcome
-            .summary_text
-            .contains("HTTP 503 Service Unavailable")
-    );
-    assert!(outcome.summary_text.contains("(×3)"));
-    assert!(
-        outcome
-            .audit_detail
-            .contains("HTTP 503 Service Unavailable")
-    );
-}
-
-#[test]
-fn summarize_solve_report_distinguishes_completed_and_paused_stops() {
-    use harness_orch_blackboard::{TaskKind, TaskRecord};
-
-    let mut done_board = Board::new("sess-ok", "origin", "goal");
-    done_board
-        .complete(vec!["f1".into()], "Found flag{ok_1234}", "worker")
-        .expect("complete board");
-    let done_report = RunReport {
-        board: done_board,
-        tasks: vec![TaskRecord {
-            kind: TaskKind::Bootstrap,
-            intent_id: None,
-            ok: true,
-            error: None,
-            raw_output: None,
-            elapsed_ms: 200,
-        }],
-        stop_reason: StopReason::Completed,
-        elapsed_ms: 200,
-    };
-    let done_outcome = summarize_solve_report(&done_report);
-    assert_eq!(done_outcome.status, SessionStatus::Done);
-    assert_eq!(done_outcome.progress, 100);
-    assert_eq!(done_outcome.audit_event, "SolveFinished");
-    assert_eq!(done_outcome.summary_text, "Found flag{ok_1234}");
-
-    let paused_board = Board::new("sess-paused", "origin", "goal");
-    let paused_report = RunReport {
-        board: paused_board,
-        tasks: vec![TaskRecord {
-            kind: TaskKind::Reason,
-            intent_id: None,
-            ok: true,
-            error: None,
-            raw_output: None,
-            elapsed_ms: 150,
-        }],
-        stop_reason: StopReason::MaxIterations,
-        elapsed_ms: 150,
-    };
-    let paused_outcome = summarize_solve_report(&paused_report);
-    assert_eq!(paused_outcome.status, SessionStatus::Paused);
-    assert_eq!(paused_outcome.progress, 0);
-    assert_eq!(paused_outcome.message_tag.as_deref(), Some("未收敛"));
-    assert_eq!(paused_outcome.audit_event, "SolveStopped");
 }
 
 #[tokio::test]
@@ -291,8 +171,8 @@ fn mode_registry_registers_default_and_custom_drivers_horizontally() {
         }
         fn on_create(
             &self,
-            _state: super::runtime::AppState,
-            _rt: std::sync::Arc<super::runtime::SessionRuntime>,
+            _ctx: WorkbenchContext,
+            _session: SessionHandle,
             _url: String,
             _prompt: String,
             _defer_start: bool,
@@ -300,15 +180,15 @@ fn mode_registry_registers_default_and_custom_drivers_horizontally() {
         }
         fn on_start(
             &self,
-            _state: super::runtime::AppState,
-            _rt: std::sync::Arc<super::runtime::SessionRuntime>,
+            _ctx: WorkbenchContext,
+            _session: SessionHandle,
             _attachments_notice: String,
         ) {
         }
         fn on_inbox(
             &self,
-            _state: super::runtime::AppState,
-            _rt: std::sync::Arc<super::runtime::SessionRuntime>,
+            _ctx: WorkbenchContext,
+            _session: SessionHandle,
             _intent: SteerIntent,
             _raw_content: String,
             _effective_content: String,
@@ -320,7 +200,7 @@ fn mode_registry_registers_default_and_custom_drivers_horizontally() {
     let mut registry = ModeRegistry::new();
     super::modes::register_default_modes(&mut registry);
     assert!(registry.get("chat").is_some());
-    assert!(registry.get("solve").is_some());
+    assert!(registry.get("solve").is_none());
     assert!(registry.get("research").is_none());
 
     registry.register(ResearchStubDriver);
@@ -341,6 +221,7 @@ async fn assert_runtime_config_and_credentials(
         .json()
         .await
         .expect("decode runtime config");
+    assert_eq!(cfg.modes, vec!["chat".to_owned()]);
     assert!(cfg.dispatcher.max_iterations > 0);
     assert_eq!(cfg.kernel_slots.len(), 6);
     assert!(
@@ -457,9 +338,10 @@ async fn assert_session_lifecycle(
     let created: WorkbenchSession = client
         .post(format!("{base}/api/sessions"))
         .json(&serde_json::json!({
-            "mode": "solve",
+            "mode": "chat",
             "url": "https://api.staging.acme.dev/v2/checkout",
-            "prompt": "diagnose 502"
+            "prompt": "diagnose 502",
+            "deferStart": true
         }))
         .send()
         .await
@@ -467,8 +349,8 @@ async fn assert_session_lifecycle(
         .json()
         .await
         .expect("decode created");
-    assert_eq!(created.mode, SessionMode::Solve);
-    assert!(tmp_state.join(&created.id).join("board.json").exists());
+    assert_eq!(created.mode, SessionMode::chat());
+    assert!(tmp_state.join(&created.id).join("session.json").exists());
 
     let inbox_status = client
         .post(format!("{base}/api/sessions/{}/inbox", created.id))

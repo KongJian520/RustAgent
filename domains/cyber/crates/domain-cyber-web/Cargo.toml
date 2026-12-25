@@ -1,0 +1,21 @@
+[package]
+name = "harness-domain-cyber-web"
+description = "Cyber SolveDriver (SessionDriver), report_flag tool, flag review HTTP routes, and security worker roster for ai-harness workbench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ai-harness = { workspace = true }
+axum = { workspace = true }
+harness-domain-cyber = { workspace = true }
+harness-orch-blackboard = { workspace = true }
+harness-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

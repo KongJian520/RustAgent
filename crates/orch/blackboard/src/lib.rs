@@ -33,5 +33,7 @@ pub use parse::{
 };
 pub use plugin::{BlackboardPlugin, PLUGIN_ID};
 pub use prompts::{
-    bootstrap_prompt, explore_prompt, reason_prompt, reason_prompt_with_skeptic, render_graph,
+    PromptAdvisor, bootstrap_prompt, explore_prompt, reason_prompt, reason_prompt_with_skeptic,
+    render_graph,
 };
+pub use provenance::FactProvenanceAuditor;

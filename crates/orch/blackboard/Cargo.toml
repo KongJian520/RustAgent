@@ -12,7 +12,6 @@ workspace = true
 [dependencies]
 harness-kernel = { workspace = true }
 harness-protocol = { workspace = true }
-harness-goal = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -23,4 +22,5 @@ toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+harness-goal = { workspace = true }
 tokio = { workspace = true }

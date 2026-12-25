@@ -1,12 +1,13 @@
-//! Built-in workbench session mode drivers.
+//! Built-in core workbench session mode drivers (`chat`).
 
 pub(crate) mod chat;
-pub(crate) mod solve;
 
 use super::driver::ModeRegistry;
 
-/// Registers the default workbench modes (`chat` and `solve`).
+/// Registers the built-in core workbench mode (`chat`).
+///
+/// Domain-specific modes (such as Cyber `solve`) are registered externally via
+/// [`super::WorkbenchBuilder::with_driver`].
 pub(crate) fn register_default_modes(registry: &mut ModeRegistry) {
     registry.register(chat::ChatDriver);
-    registry.register(solve::SolveDriver);
 }

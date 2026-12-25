@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness_goal::GoalTracker;
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_protocol::GoalMonitor;
 use harness_protocol::{
     AgentRunner, ProtocolError, SessionInbox, WorkspaceAccess, WorkspaceView, capability,
 };
@@ -98,12 +98,12 @@ impl Orchestrator for BlackboardOrchestrator {
             if owns_scope {
                 let goal = config.goal_tracker.clone().or_else(|| {
                     base_scope
-                        .resolve::<GoalTracker>()
-                        .map(|template| Arc::new(template.fork_fresh()))
+                        .resolve::<dyn GoalMonitor>()
+                        .map(|template| template.fork_isolated())
                 });
                 if let Some(goal) = goal {
                     base_scope
-                        .provide_local::<GoalTracker>(Arc::clone(&goal))
+                        .provide_local::<dyn GoalMonitor>(Arc::clone(&goal))
                         .map_err(ProtocolError::from)?;
                     effective.goal_tracker = Some(goal);
                 }
@@ -120,10 +120,14 @@ impl Orchestrator for BlackboardOrchestrator {
                 }
             } else {
                 if effective.goal_tracker.is_none() {
-                    effective.goal_tracker = base_scope.resolve::<GoalTracker>();
+                    effective.goal_tracker = base_scope.resolve::<dyn GoalMonitor>();
                 }
                 if effective.inbox.is_none() {
                     effective.inbox = base_scope.resolve::<SessionInbox>();
+                }
+                if effective.prompt_advisor.is_none() {
+                    effective.prompt_advisor =
+                        base_scope.resolve::<dyn crate::prompts::PromptAdvisor>();
                 }
             }
             let executor = RunnerTaskExecutor::new(base_scope.clone(), Arc::clone(&self.runner));
@@ -174,7 +178,7 @@ mod tests {
     use super::*;
 
     struct InspectRunner {
-        global_goal: Arc<GoalTracker>,
+        global_goal: Arc<dyn GoalMonitor>,
         global_inbox: Arc<SessionInbox>,
         distinct_goal: AtomicBool,
         distinct_inbox: AtomicBool,
@@ -191,7 +195,7 @@ mod tests {
             _input: TurnInput,
         ) -> BoxFuture<'a, Result<TurnOutcome, ProtocolError>> {
             Box::pin(async move {
-                if let Some(goal) = agent.scope.resolve::<GoalTracker>() {
+                if let Some(goal) = agent.scope.resolve::<dyn GoalMonitor>() {
                     self.distinct_goal
                         .store(!Arc::ptr_eq(&goal, &self.global_goal), Ordering::SeqCst);
                 }
@@ -211,7 +215,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_scoped_runs_take_isolated_goal_and_inbox_from_global_capabilities() {
         let root = Scope::root("blackboard-isolation-test");
-        let global_goal = Arc::new(GoalTracker::with_system_clock(
+        let global_goal: Arc<dyn GoalMonitor> = Arc::new(GoalTracker::with_system_clock(
             GoalSpec {
                 id: GoalId::new(),
                 statement: "shared template".into(),
@@ -225,7 +229,7 @@ mod tests {
             None,
         ));
         let global_inbox = Arc::new(SessionInbox::new(8));
-        root.provide::<GoalTracker>(Arc::clone(&global_goal))
+        root.provide::<dyn GoalMonitor>(Arc::clone(&global_goal))
             .expect("global goal");
         root.provide::<SessionInbox>(Arc::clone(&global_inbox))
             .expect("global inbox");

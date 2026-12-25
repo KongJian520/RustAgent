@@ -1,0 +1,28 @@
+[package]
+name = "ai-harness-cyber"
+description = "Cyber distribution of ai-harness: generic microkernel host + Cyber SolveDriver + security CLI tools + TSecBench evaluation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ai-harness = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+harness-bench-tsecbench = { workspace = true }
+harness-domain-cyber = { workspace = true }
+harness-domain-cyber-web = { workspace = true }
+harness-kernel = { workspace = true }
+harness-orch-blackboard = { workspace = true }
+harness-protocol = { workspace = true }
+harness-skills = { workspace = true }
+harness-tools-security-cli = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

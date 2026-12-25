@@ -37,7 +37,22 @@ max_steps_per_turn = 32
 [plugins."feedback.default"]
 enabled = false
 
-[plugins."app.capabilities"]
+[plugins."cap.inbox"]
+enabled = false
+
+[plugins."cap.effects"]
+enabled = false
+
+[plugins."cap.goal"]
+enabled = false
+
+[plugins."cap.plan"]
+enabled = false
+
+[plugins."cap.jobs"]
+enabled = false
+
+[plugins."cap.workbench"]
 enabled = false
 
 [plugins."context.model_compactor"]

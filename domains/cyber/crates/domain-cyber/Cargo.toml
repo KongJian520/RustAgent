@@ -1,0 +1,16 @@
+[package]
+name = "harness-domain-cyber"
+description = "Headless Cyber/CTF domain microkernel plugin: flag provenance auditor, tactical playbooks, and candidate flag extraction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+harness-kernel = { workspace = true }
+harness-orch-blackboard = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }

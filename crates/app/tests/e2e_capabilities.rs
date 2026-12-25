@@ -4,8 +4,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use harness_effect::EffectGuard;
-use harness_goal::GoalTracker;
 use harness_kernel::{
     BoxFuture, Kernel, KernelError, Plugin, PluginId, PluginManifest, ProfileDocument, Scope,
 };
@@ -163,9 +161,15 @@ async fn opt_in_profile_mounts_tools_and_runner_uses_goal_and_inbox() {
     let kernel = boot(provider, profile).await.expect("boot kernel");
     let root = kernel.root_scope();
 
-    assert!(root.resolve::<GoalTracker>().is_some());
+    assert!(
+        root.resolve::<dyn harness_protocol::GoalMonitor>()
+            .is_some()
+    );
     assert!(root.resolve::<SessionInbox>().is_some());
-    assert!(root.resolve::<EffectGuard>().is_some());
+    assert!(
+        root.resolve::<dyn harness_protocol::GuardedToolExecutor>()
+            .is_some()
+    );
     let registry = root.require::<dyn ToolRegistry>().expect("tool registry");
     let names: Vec<String> = registry.specs().into_iter().map(|spec| spec.name).collect();
     for expected in [
@@ -219,14 +223,10 @@ async fn opt_in_profile_mounts_tools_and_runner_uses_goal_and_inbox() {
     );
     assert!(workspace.join("note.txt").exists());
     assert!(inbox.is_empty());
-    assert!(
-        root.require::<GoalTracker>()
-            .expect("goal tracker")
-            .snapshot()
-            .consecutive_no_progress_turns
-            >= 1,
-        "tool activity without a confirmed progress signal must count as stalled"
-    );
+    let monitor = root
+        .require::<dyn harness_protocol::GoalMonitor>()
+        .expect("goal tracker");
+    assert!(monitor.consecutive_no_progress_turns() >= 1);
 }
 
 #[tokio::test]
@@ -311,9 +311,8 @@ async fn inbox_persists_through_sqlite_state_store_across_kernel_restart() {
 enabled = true
 db_path = "{}"
 
-[plugins."app.capabilities"]
+[plugins."cap.inbox"]
 enabled = true
-inbox = true
 "#,
         toml_path(&db_path)
     );
@@ -356,10 +355,12 @@ fn default_profile_keeps_optional_plugins_disabled() {
             "feedback.default",
             PluginId::from_static("feedback.default"),
         ),
-        (
-            "app.capabilities",
-            PluginId::from_static("app.capabilities"),
-        ),
+        ("cap.inbox", PluginId::from_static("cap.inbox")),
+        ("cap.effects", PluginId::from_static("cap.effects")),
+        ("cap.goal", PluginId::from_static("cap.goal")),
+        ("cap.plan", PluginId::from_static("cap.plan")),
+        ("cap.jobs", PluginId::from_static("cap.jobs")),
+        ("cap.workbench", PluginId::from_static("cap.workbench")),
         (
             "context.model_compactor",
             PluginId::from_static("context.model_compactor"),

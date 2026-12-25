@@ -17,123 +17,29 @@ Multiple recent explorations failed to produce new confirmed facts. Before propo
 2. Check whether any abandoned intent contradicts an earlier assumption recorded as a fact.\n\
 3. If any fact looks unverified, hallucinated, or disproven, include it in `retract` so future workers stop building on a false premise, then open fresh intents from reliable facts.";
 
-const PLAYBOOK_BINARY_KEYWORDS: &[&str] = &[
-    "elf",
-    "binary",
-    "pwn",
-    "rop",
-    "gdb",
-    "radare",
-    "objdump",
-    "reverse",
-    "decompile",
-    "shellcode",
-    "libc",
-    "overflow",
-    "netcat",
-    "二进制",
-    "逆向",
-    "反编译",
-    "溢出",
-    "授权引擎",
-    "嵌入式",
-];
-
-const PLAYBOOK_WEB_KEYWORDS: &[&str] = &[
-    "http://",
-    "https://",
-    "web",
-    "api",
-    "login",
-    "cookie",
-    "jwt",
-    "sqli",
-    "xss",
-    "ssrf",
-    "ssti",
-    "endpoint",
-    "nginx",
-    "apache",
-    "flask",
-    "php",
-    "网页",
-    "门户",
-    "管理后台",
-    "审批系统",
-    "文档",
-    "报表",
-    "接口",
-    "登录",
-    "上传",
-];
-
-const PLAYBOOK_LATERAL_KEYWORDS: &[&str] = &[
-    "ssh",
-    "sudo",
-    "suid",
-    "cron",
-    "docker",
-    "kubernetes",
-    "k8s",
-    "pivot",
-    "lateral",
-    "internal",
-    "subnet",
-    "kerberos",
-    "smb",
-    "ldap",
-    "privesc",
-    "privilege",
-    "内网",
-    "横向",
-    "跳板",
-    "渗透",
-    "提权",
-    "权限",
-    "多层防线",
-    "防火墙",
-    "资产探测",
-    "vpn",
-];
-
-fn matches_any_keyword(haystack: &str, keywords: &[&str]) -> bool {
-    keywords.iter().any(|kw| haystack.contains(kw))
+/// Optional domain-specific prompt advisor injected via `Scope` or `DispatcherConfig`.
+///
+/// Domain plugins (e.g. security playbooks, code-review checklists, research guides)
+/// implement this trait to append tactical guidance without hardcoding domain logic into
+/// the generic blackboard orchestrator.
+pub trait PromptAdvisor: std::fmt::Debug + Send + Sync + 'static {
+    /// Returns optional domain-specific guidance to append to bootstrap/explore prompts.
+    fn hints_for(&self, board: &Board) -> Option<String>;
 }
 
-fn detect_playbook_hints(board: &Board) -> String {
-    let context = format!("{} {}", board.origin, board.goal).to_ascii_lowercase();
-    let mut sections: Vec<&str> = Vec::new();
-    if matches_any_keyword(&context, PLAYBOOK_BINARY_KEYWORDS) {
-        sections.push(
-            "- **Binary / Reverse / Pwn**: Run `file`, `checksec`, `strings`, and `nm`/`objdump` \
-             first to map protections and symbols; keep interactive `gdb` or remote TCP sessions \
-             stateful when the available tools support it; verify offsets and addresses \
-             empirically before claiming exploitation.",
-        );
+/// Appends domain-specific tactical hints from `advisor` (if present and non-empty) to `prompt`.
+pub fn append_prompt_hints(
+    prompt: &mut String,
+    advisor: Option<&dyn PromptAdvisor>,
+    board: &Board,
+) {
+    if let Some(hints) = advisor.and_then(|a| a.hints_for(board))
+        && !hints.trim().is_empty()
+    {
+        prompt.push_str("\n\n");
+        prompt.push_str(hints.trim());
+        prompt.push('\n');
     }
-    if matches_any_keyword(&context, PLAYBOOK_WEB_KEYWORDS) {
-        sections.push(
-            "- **Web / HTTP**: Inspect status codes, response headers, cookies, redirects, and \
-             client source first; test auth/session boundaries and injection points systematically; \
-             cite exact reproducible request/response snippets as evidence.",
-        );
-    }
-    if matches_any_keyword(&context, PLAYBOOK_LATERAL_KEYWORDS) {
-        sections.push(
-            "- **Privilege Escalation / Lateral Movement**: Enumerate current user/groups, \
-             `sudo -l`, SUID/capabilities, cron jobs, env vars, and internal interfaces; tag \
-             confirmed credentials with `\"cred\"` and newly discovered hosts/ports with `\"asset\"`; \
-             keep stateful shells or SSH hops alive when suitable tools are available.",
-        );
-    }
-    if sections.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from("\n\n## Tactical playbook hints\n");
-    for section in sections {
-        let _ = writeln!(out, "{section}");
-    }
-    out
 }
 
 fn is_hint_tag(tag: &str) -> bool {
@@ -297,9 +203,7 @@ pub fn render_graph(board: &Board) -> String {
 /// Renders the initial direct-attempt prompt.
 #[must_use]
 pub fn bootstrap_prompt(board: &Board) -> String {
-    let mut rendered = BOOTSTRAP_TEMPLATE.replace("{graph}", &render_graph(board));
-    rendered.push_str(&detect_playbook_hints(board));
-    rendered
+    BOOTSTRAP_TEMPLATE.replace("{graph}", &render_graph(board))
 }
 
 /// Renders the graph-reasoning prompt.
@@ -329,13 +233,11 @@ pub fn explore_prompt(
     intent_from: &[String],
     description: &str,
 ) -> String {
-    let mut rendered = EXPLORE_TEMPLATE
+    EXPLORE_TEMPLATE
         .replace("{graph}", &render_graph(board))
         .replace("{intent_id}", intent_id)
         .replace("{intent_from}", &intent_from.join(", "))
-        .replace("{intent_description}", description);
-    rendered.push_str(&detect_playbook_hints(board));
-    rendered
+        .replace("{intent_description}", description)
 }
 
 #[cfg(test)]
@@ -382,37 +284,28 @@ mod tests {
         assert!(rendered.contains("[tags: asset]"));
     }
 
+    #[derive(Debug)]
+    struct StaticAdvisor;
+
+    impl PromptAdvisor for StaticAdvisor {
+        fn hints_for(&self, board: &Board) -> Option<String> {
+            board
+                .goal
+                .contains("audit")
+                .then(|| "## Domain hints\n- Verify assumptions".to_owned())
+        }
+    }
+
     #[test]
-    fn detect_playbook_hints_matches_domain_keywords_and_stays_quiet_otherwise() {
-        let web_board = Board::new(
-            "p-web",
-            "Target web app at http://10.0.0.5:8080/login",
-            "Bypass authentication and retrieve the flag",
-        );
-        let web_prompt = bootstrap_prompt(&web_board);
-        assert!(web_prompt.contains("## Tactical playbook hints"));
-        assert!(web_prompt.contains("Web / HTTP"));
-        assert!(!web_prompt.contains("Binary / Reverse / Pwn"));
+    fn append_prompt_hints_delegates_to_injected_advisor() {
+        let board = Board::new("p1", "origin", "run security audit");
+        let mut prompt = bootstrap_prompt(&board);
+        append_prompt_hints(&mut prompt, Some(&StaticAdvisor), &board);
+        assert!(prompt.contains("## Domain hints"));
 
-        let multi_board = Board::new(
-            "p-multi",
-            "SSH shell on jump host with an ELF binary",
-            "Escalate privilege via sudo and pivot to internal subnet",
-        );
-        let multi_hints = detect_playbook_hints(&multi_board);
-        assert!(multi_hints.contains("Binary / Reverse / Pwn"));
-        assert!(multi_hints.contains("Privilege Escalation / Lateral Movement"));
-
-        let zh_board = Board::new(
-            "p-zh",
-            "某企业内网渗透，存在跳板机与逆向授权引擎",
-            "获取全部 flag",
-        );
-        let zh_hints = detect_playbook_hints(&zh_board);
-        assert!(zh_hints.contains("Binary / Reverse / Pwn"));
-        assert!(zh_hints.contains("Privilege Escalation / Lateral Movement"));
-
-        let generic = Board::new("p-gen", "local workspace", "summarize notes");
-        assert_eq!(detect_playbook_hints(&generic), "");
+        let generic = Board::new("p2", "origin", "summarize notes");
+        let mut generic_prompt = bootstrap_prompt(&generic);
+        append_prompt_hints(&mut generic_prompt, Some(&StaticAdvisor), &generic);
+        assert!(!generic_prompt.contains("## Domain hints"));
     }
 }

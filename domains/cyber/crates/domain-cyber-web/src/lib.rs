@@ -1,52 +1,103 @@
-//! Autonomous Blackboard solve mode driver (`SolveDriver`), domain tools, and extra routes.
+//! Cyber web workbench extension: [`SolveDriver`], `report_flag` tool, candidate-flag
+//! review HTTP routes, and security-domain worker roster defaults.
+//!
+//! Interacts with `ai-harness` exclusively through the controlled capability handles
+//! [`WorkbenchContext`] and [`SessionHandle`] without accessing internal server locks.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ai_harness::server::{
+    BoardSnapshot, ChatMessageRecord, CompletionNodeItem, CoreSseEvent, DispatcherTunables,
+    FactItem, HintNodeItem, IntentNodeItem, JobItem, LaneItem, PlanStep, ServerSseEvent,
+    SessionDriver, SessionHandle, SessionMode, SessionStatus, SteerIntent, UploadedFileItem,
+    WorkbenchContext, WorkbenchSession, WorkerRoleConfig,
+};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
+use harness_domain_cyber::{CandidateFlagItem, CandidateFlagStatus, extract_candidate_flags};
 use harness_orch_blackboard::{
     Board, BoardObserver, CompletionGuard, CompletionVerdict, DispatcherConfig, FactStatus,
     IntentStatus, Orchestrator, RunReport, StopReason, load_board, save_board,
 };
 use harness_protocol::{
-    ConcurrencyClass, ControlMessage, ControlPriority, ControlSource, ProtocolError, Tool,
-    ToolExecContext, ToolInvocation, ToolMutability, ToolOutput, ToolRegistry, ToolSpec,
-    now_unix_ms,
+    ConcurrencyClass, ControlPriority, ProtocolError, Tool, ToolExecContext, ToolInvocation,
+    ToolMutability, ToolOutput, ToolSpec, now_unix_ms,
 };
+use serde::Deserialize;
 use tracing::Instrument;
 
-use super::super::driver::SessionDriver;
-use super::super::event_bus::{push_audit, resolve_target_session};
-use super::super::runtime::{
-    AppState, SessionRuntime, clear_active_solve_session, estimate_context_pct, finish_with_error,
-};
-use super::super::types::{
-    BoardSnapshot, CandidateFlagItem, CandidateFlagStatus, ChatMessageRecord, CompletionNodeItem,
-    FactItem, HintNodeItem, IntentNodeItem, JobItem, LaneItem, PlanStep, ReviewFlagRequest,
-    ServerSseEvent, SessionMode, SessionStatus, SteerIntent, UploadedFileItem, WorkbenchSession,
-};
+const CANDIDATE_FLAGS_KEY: &str = "candidateFlags";
 
-/// Workbench driver for autonomous blackboard problem solving (`mode = "solve"`).
-pub(crate) struct SolveDriver;
+/// Canonical driver mode identifier for Cyber autonomous blackboard solving.
+pub const SOLVE_MODE_ID: &str = "solve";
+
+/// Returns Cyber-oriented default [`DispatcherTunables`] with Recon/Solver/Verifier worker roles.
+#[must_use]
+pub fn cyber_default_dispatcher_tunables() -> DispatcherTunables {
+    DispatcherTunables {
+        worker_roster: vec![
+            WorkerRoleConfig {
+                id: "worker-recon".to_owned(),
+                name: "侦察枚举 (Recon)".to_owned(),
+                role: "recon".to_owned(),
+                provider: None,
+                model: None,
+                lane: "recon".to_owned(),
+                concurrency: 1,
+                prompt_addon: "优先枚举端点、协议、版本与隐藏入口，并沉淀带原始证据的 Fact。"
+                    .to_owned(),
+                enabled: true,
+            },
+            WorkerRoleConfig {
+                id: "worker-solver".to_owned(),
+                name: "核心攻防 (Solver)".to_owned(),
+                role: "solver".to_owned(),
+                provider: None,
+                model: None,
+                lane: "exploit".to_owned(),
+                concurrency: 2,
+                prompt_addon: "基于已确认的 Fact 构造可复现验证脚本与利用链，不重复走已作废假设。"
+                    .to_owned(),
+                enabled: true,
+            },
+            WorkerRoleConfig {
+                id: "worker-verifier".to_owned(),
+                name: "核验防误报 (Verifier)".to_owned(),
+                role: "verifier".to_owned(),
+                provider: None,
+                model: None,
+                lane: "verify".to_owned(),
+                concurrency: 1,
+                prompt_addon: "独立复现候选 Flag 与结论证据链，过滤假阳性并检查是否存在多 Flag。"
+                    .to_owned(),
+                enabled: true,
+            },
+        ],
+        ..DispatcherTunables::default()
+    }
+}
+
+/// Workbench driver for Cyber autonomous blackboard problem solving (`mode = "solve"`).
+pub struct SolveDriver;
 
 impl SessionDriver for SolveDriver {
     fn id(&self) -> &'static str {
-        "solve"
+        SOLVE_MODE_ID
     }
 
     fn initial_message_tag(&self) -> &'static str {
         "目标任务"
     }
 
-    fn register_tools(&self, state: &AppState) {
-        register_workbench_tools(state);
+    fn register_tools(&self, ctx: &WorkbenchContext) {
+        ctx.register_tool(Arc::new(ReportFlagTool { ctx: ctx.clone() }));
     }
 
-    fn extra_routes(&self) -> Router<AppState> {
+    fn extra_routes(&self, ctx: WorkbenchContext) -> Router {
         Router::new()
             .route(
                 "/sessions/{id}/lanes/{lane_id}/clear-wait",
@@ -56,6 +107,7 @@ impl SessionDriver for SolveDriver {
                 "/sessions/{id}/flags/{flag_id}/review",
                 post(review_candidate_flag),
             )
+            .with_state(ctx)
     }
 
     fn on_restore(&self, snap: &mut WorkbenchSession, session_dir: &Path) {
@@ -64,14 +116,17 @@ impl SessionDriver for SolveDriver {
             snap.board = project_board(&board);
             snap.plan = project_plan(&board);
             snap.jobs = project_jobs(&board);
-            let _ = merge_board_flags(&mut snap.candidate_flags, &board);
+            let mut flags = read_candidate_flags(snap);
+            if merge_board_flags(&mut flags, &board) {
+                write_candidate_flags(snap, &flags);
+            }
         }
     }
 
     fn on_create(
         &self,
-        state: AppState,
-        rt: Arc<SessionRuntime>,
+        ctx: WorkbenchContext,
+        session: SessionHandle,
         url: String,
         prompt: String,
         defer_start: bool,
@@ -90,18 +145,19 @@ impl SessionDriver for SolveDriver {
         } else {
             prompt
         };
-        let board = Board::new(rt.public_id.clone(), origin, goal);
-        let _ = save_board(&rt.board_path, &board);
+        let board = Board::new(session.public_id().to_owned(), origin, goal);
+        let _ = save_board(&board_path(&session), &board);
         if !defer_start {
-            spawn_solve_task(state, &rt, board);
+            spawn_solve_task(ctx, &session, board);
         }
     }
 
-    fn on_start(&self, state: AppState, rt: Arc<SessionRuntime>, attachments_notice: String) {
-        let snap = rt.read_snapshot();
-        let mut board = load_board(&rt.board_path).unwrap_or_else(|_| {
+    fn on_start(&self, ctx: WorkbenchContext, session: SessionHandle, attachments_notice: String) {
+        let snap = session.read_snapshot();
+        let path = board_path(&session);
+        let mut board = load_board(&path).unwrap_or_else(|_| {
             Board::new(
-                rt.public_id.clone(),
+                session.public_id().to_owned(),
                 snap.board.origin.clone(),
                 snap.board.goal.clone(),
             )
@@ -113,38 +169,43 @@ impl SessionDriver for SolveDriver {
                 board.origin = format!("{}\n\n{attachments_notice}", board.origin);
             }
             let _ = board.add_hint(attachments_notice, "user");
-            let _ = save_board(&rt.board_path, &board);
+            let _ = save_board(&path, &board);
         }
-        spawn_solve_task(state, &rt, board);
+        spawn_solve_task(ctx, &session, board);
     }
 
     fn on_inbox(
         &self,
-        state: AppState,
-        rt: Arc<SessionRuntime>,
+        ctx: WorkbenchContext,
+        session: SessionHandle,
         intent: SteerIntent,
         raw_content: String,
         effective_content: String,
         _attachments: Vec<UploadedFileItem>,
     ) {
-        let snap = rt.read_snapshot();
+        let snap = session.read_snapshot();
         if snap.status == SessionStatus::Running {
             return;
         }
-        let mut board = load_board(&rt.board_path).unwrap_or_else(|_| {
+        let path = board_path(&session);
+        let mut board = load_board(&path).unwrap_or_else(|_| {
             let origin = if snap.url.is_empty() {
                 effective_content.clone()
             } else {
                 snap.url.clone()
             };
-            Board::new(rt.public_id.clone(), origin, effective_content.clone())
+            Board::new(
+                session.public_id().to_owned(),
+                origin,
+                effective_content.clone(),
+            )
         });
         let was_completed = board.completion.is_some();
         board.completion = None;
         let released_claims = board.release_all_claimed();
         if !released_claims.is_empty() {
             tracing::info!(
-                session_id = %rt.public_id,
+                session_id = %session.public_id(),
                 ?released_claims,
                 "released stale claimed intents before re-opening solve session"
             );
@@ -158,20 +219,20 @@ impl SessionDriver for SolveDriver {
             effective_content
         };
         let _ = board.add_hint(hint_text, "user");
-        let _ = save_board(&rt.board_path, &board);
+        let _ = save_board(&path, &board);
 
         let projected = project_board(&board);
         let plan = project_plan(&board);
         let jobs = project_jobs(&board);
-        rt.update_snapshot(|s| {
+        session.update_snapshot(|s| {
             s.board = projected.clone();
             s.plan.clone_from(&plan);
             s.jobs.clone_from(&jobs);
             s.status = SessionStatus::Running;
         });
-        let snap_after = rt.read_snapshot();
-        rt.emit(ServerSseEvent::BoardSnapshot {
-            session_id: rt.public_id.clone(),
+        let snap_after = session.read_snapshot();
+        session.emit(CoreSseEvent::BoardSnapshot {
+            session_id: session.public_id().to_owned(),
             board: projected,
             plan,
             jobs,
@@ -179,48 +240,83 @@ impl SessionDriver for SolveDriver {
             progress: snap_after.progress,
             context_pct: snap_after.context_pct,
         });
-        rt.emit(ServerSseEvent::SessionStatus {
-            session_id: rt.public_id.clone(),
+        session.emit(CoreSseEvent::SessionStatus {
+            session_id: session.public_id().to_owned(),
             status: SessionStatus::Running,
         });
         tracing::info!(
-            session_id = %rt.public_id,
+            session_id = %session.public_id(),
             was_completed,
             ?intent,
             "re-opening solve session for follow-up instruction"
         );
-        push_audit(&rt, "SolveContinued", raw_content);
-        spawn_solve_task(state, &rt, board);
+        session.record_audit("SolveContinued", raw_content);
+        spawn_solve_task(ctx, &session, board);
     }
 
-    fn on_resume(&self, state: AppState, rt: Arc<SessionRuntime>) {
-        if let Ok(mut board) = load_board(&rt.board_path) {
+    fn on_resume(&self, ctx: WorkbenchContext, session: SessionHandle) {
+        let path = board_path(&session);
+        if let Ok(mut board) = load_board(&path) {
             let released = board.release_all_claimed();
             if !released.is_empty() {
-                let _ = save_board(&rt.board_path, &board);
+                let _ = save_board(&path, &board);
             }
-            spawn_solve_task(state, &rt, board);
+            spawn_solve_task(ctx, &session, board);
         }
     }
 
-    fn on_deactivate(&self, state: &AppState, session_id: &str) {
-        clear_active_solve_session(state, session_id);
+    fn on_deactivate(&self, ctx: &WorkbenchContext, session_id: &str) {
+        ctx.clear_active_background_session(session_id);
     }
 
-    fn on_output_text(&self, rt: &SessionRuntime, text: &str, source: &str) {
+    fn on_output_text(&self, session: &SessionHandle, text: &str, source: &str) {
         let mut new_flags = None;
-        rt.update_snapshot(|s| {
-            if merge_text_flags(&mut s.candidate_flags, text, source) {
-                new_flags = Some(s.candidate_flags.clone());
+        session.update_snapshot(|s| {
+            let mut flags = read_candidate_flags(s);
+            if merge_text_flags(&mut flags, text, source) {
+                write_candidate_flags(s, &flags);
+                new_flags = Some(flags);
             }
         });
         if let Some(flags) = new_flags {
-            rt.emit(ServerSseEvent::FlagsUpdated {
-                session_id: rt.public_id.clone(),
-                flags,
-            });
+            emit_flags_updated(session, &flags);
         }
     }
+}
+
+fn board_path(session: &SessionHandle) -> PathBuf {
+    session.session_dir().join("board.json")
+}
+
+fn read_candidate_flags(snap: &WorkbenchSession) -> Vec<CandidateFlagItem> {
+    snap.extra
+        .get(CANDIDATE_FLAGS_KEY)
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+fn write_candidate_flags(snap: &mut WorkbenchSession, flags: &[CandidateFlagItem]) {
+    if let Ok(val) = serde_json::to_value(flags) {
+        snap.extra.insert(CANDIDATE_FLAGS_KEY.to_owned(), val);
+    }
+}
+
+fn emit_flags_updated(session: &SessionHandle, flags: &[CandidateFlagItem]) {
+    session.emit(ServerSseEvent::custom(
+        "flags.updated",
+        session.public_id(),
+        serde_json::json!({ "flags": flags }),
+    ));
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewFlagRequest {
+    action: String,
+    #[serde(default)]
+    continue_solving: Option<bool>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Debug)]
@@ -228,7 +324,6 @@ struct EvidenceCompletionGuard;
 
 impl CompletionGuard for EvidenceCompletionGuard {
     fn validate_completion(&self, board: &Board) -> CompletionVerdict {
-        // Allow 1-shot bootstrap completion when only the initial seed fact (`f1`) exists.
         if board.facts.len() <= 1 {
             return CompletionVerdict::Allow;
         }
@@ -246,32 +341,24 @@ impl CompletionGuard for EvidenceCompletionGuard {
 }
 
 struct ReportFlagTool {
-    state: AppState,
+    ctx: WorkbenchContext,
 }
 
 impl Tool for ReportFlagTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "report_flag".to_owned(),
-            description: "Explicitly report a discovered CTF flag with its exact value and reproducible evidence to the user for manual verification. Call this immediately whenever you obtain a candidate flag instead of only printing it in text.".to_owned(),
+            description: "Report a discovered candidate flag to the workbench user for manual verification. Call this immediately whenever you uncover a real flag (e.g. flag{...}, CTF{...}, DASCTF{...}) from actual command/HTTP/file output. Do NOT submit placeholder examples.".to_owned(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "flag": {
                         "type": "string",
-                        "description": "Exact discovered flag string, e.g. flag{...}"
-                    },
-                    "evidence": {
-                        "type": "string",
-                        "description": "Reproducible command, HTTP request/response, or output excerpt proving how the flag was obtained"
+                        "description": "The exact flag string recovered from the target (e.g. flag{...})."
                     },
                     "source": {
                         "type": "string",
-                        "description": "Optional short source label (e.g. bootstrap, intent:i2, /flag.php)"
-                    },
-                    "note": {
-                        "type": "string",
-                        "description": "Optional brief context or note about whether additional flags may exist"
+                        "description": "Short provenance note explaining how this flag was obtained (e.g. SQLi dump of flags table, /flag file read)."
                     }
                 },
                 "required": ["flag"]
@@ -283,30 +370,29 @@ impl Tool for ReportFlagTool {
 
     fn execute(
         &self,
-        call: ToolInvocation,
-        ctx: ToolExecContext,
-    ) -> harness_kernel::BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
+        invocation: ToolInvocation,
+        exec_ctx: ToolExecContext,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ToolOutput, ProtocolError>> + Send>,
+    > {
+        let ctx = self.ctx.clone();
+        let session_id = exec_ctx.session_id;
         Box::pin(async move {
-            let flag_value = call
+            let raw_flag = invocation
                 .arguments
                 .get("flag")
                 .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default()
-                .to_owned();
-            if flag_value.is_empty() {
+                .map_or("", str::trim);
+            if raw_flag.is_empty() {
                 return Ok(ToolOutput::error(
                     "report_flag requires a non-empty 'flag' string argument.",
                 ));
             }
-            let evidence = call
-                .arguments
-                .get("evidence")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
-            let source_label = call
+            let flag_value = extract_candidate_flags(raw_flag)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| raw_flag.to_owned());
+            let source_label = invocation
                 .arguments
                 .get("source")
                 .and_then(serde_json::Value::as_str)
@@ -316,58 +402,41 @@ impl Tool for ReportFlagTool {
                     || "tool:report_flag".to_owned(),
                     |s| format!("report_flag:{s}"),
                 );
-            let note_raw = call
-                .arguments
-                .get("note")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
-
-            let combined_note = match (note_raw, evidence) {
-                (Some(n), Some(ev)) => Some(format!("{n}\n证据: {ev}")),
-                (Some(n), None) => Some(n),
-                (None, Some(ev)) => Some(format!("证据: {ev}")),
-                (None, None) => None,
-            };
 
             let mut already_reported = false;
-            if let Some(rt) = resolve_target_session(&self.state, Some(ctx.session_id)) {
+            if let Some(session) = ctx.resolve_session(Some(session_id)) {
                 let mut updated_flags: Option<Vec<CandidateFlagItem>> = None;
-                rt.update_snapshot(|s| {
-                    if let Some(existing) =
-                        s.candidate_flags.iter_mut().find(|f| f.value == flag_value)
-                    {
+                let now = now_unix_ms();
+                session.update_snapshot(|s| {
+                    let mut flags = read_candidate_flags(s);
+                    if let Some(existing) = flags.iter_mut().find(|f| f.value == flag_value) {
                         already_reported = true;
-                        if existing.note.is_none() && combined_note.is_some() {
-                            existing.note.clone_from(&combined_note);
-                            updated_flags = Some(s.candidate_flags.clone());
+                        if existing.status == CandidateFlagStatus::Rejected {
+                            existing.status = CandidateFlagStatus::Pending;
+                            existing.source.clone_from(&source_label);
+                            existing.detected_at_ms = now;
+                            write_candidate_flags(s, &flags);
+                            updated_flags = Some(flags);
                         }
                     } else {
-                        let next_idx = s.candidate_flags.len() + 1;
-                        s.candidate_flags.push(CandidateFlagItem {
-                            id: format!("flag-{next_idx}-{}", now_unix_ms()),
+                        let next_idx = flags.len() + 1;
+                        flags.push(CandidateFlagItem {
+                            id: format!("flag-{next_idx}-{now}"),
                             value: flag_value.clone(),
                             source: source_label.clone(),
                             status: CandidateFlagStatus::Pending,
-                            note: combined_note.clone(),
-                            detected_at_ms: now_unix_ms(),
+                            note: None,
+                            detected_at_ms: now,
                             reviewed_at_ms: None,
                         });
-                        updated_flags = Some(s.candidate_flags.clone());
+                        write_candidate_flags(s, &flags);
+                        updated_flags = Some(flags);
                     }
                 });
                 if let Some(flags) = updated_flags {
-                    rt.emit(ServerSseEvent::FlagsUpdated {
-                        session_id: rt.public_id.clone(),
-                        flags,
-                    });
+                    emit_flags_updated(&session, &flags);
                 }
-                push_audit(
-                    &rt,
-                    "FlagReported",
-                    format!("{flag_value} ({source_label})"),
-                );
+                session.record_audit("FlagReported", format!("{flag_value} ({source_label})"));
             }
 
             let msg = if already_reported {
@@ -384,33 +453,21 @@ impl Tool for ReportFlagTool {
     }
 }
 
-fn register_workbench_tools(state: &AppState) {
-    if let Some(registry) = state.kernel.root_scope().resolve::<dyn ToolRegistry>() {
-        let _ = registry.unregister("report_flag");
-        if let Err(err) = registry.register(Arc::new(ReportFlagTool {
-            state: state.clone(),
-        })) {
-            tracing::warn!(error = %err, "failed to register report_flag workbench tool");
-        }
-    }
-}
-
-/// Runtime view of a single configured OpenAI-compatible provider slot.
 struct LiveBoardObserver {
-    rt: Arc<SessionRuntime>,
+    session: SessionHandle,
 }
 
 impl std::fmt::Debug for LiveBoardObserver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveBoardObserver")
-            .field("session_id", &self.rt.public_id)
+            .field("session_id", &self.session.public_id())
             .finish()
     }
 }
 
 impl BoardObserver for LiveBoardObserver {
     fn on_board(&self, board: &Board) {
-        let _ = save_board(&self.rt.board_path, board);
+        let _ = save_board(&board_path(&self.session), board);
         let projected = project_board(board);
         let plan = project_plan(board);
         let jobs = project_jobs(board);
@@ -430,19 +487,21 @@ impl BoardObserver for LiveBoardObserver {
         let step = u32::try_from(board.revision).unwrap_or(u32::MAX);
         let mut ctx_pct = 0;
         let mut updated_flags: Option<Vec<CandidateFlagItem>> = None;
-        self.rt.update_snapshot(|s| {
+        self.session.update_snapshot(|s| {
             s.board = projected.clone();
             s.plan.clone_from(&plan);
             s.jobs.clone_from(&jobs);
             s.step = step;
             s.progress = progress;
-            if merge_board_flags(&mut s.candidate_flags, board) {
-                updated_flags = Some(s.candidate_flags.clone());
+            let mut flags = read_candidate_flags(s);
+            if merge_board_flags(&mut flags, board) {
+                write_candidate_flags(s, &flags);
+                updated_flags = Some(flags);
             }
-            ctx_pct = estimate_context_pct(s);
+            ctx_pct = SessionHandle::estimate_context_pct(s);
         });
-        self.rt.emit(ServerSseEvent::BoardSnapshot {
-            session_id: self.rt.public_id.clone(),
+        self.session.emit(CoreSseEvent::BoardSnapshot {
+            session_id: self.session.public_id().to_owned(),
             board: projected,
             plan,
             jobs,
@@ -451,96 +510,9 @@ impl BoardObserver for LiveBoardObserver {
             context_pct: ctx_pct,
         });
         if let Some(flags) = updated_flags {
-            self.rt.emit(ServerSseEvent::FlagsUpdated {
-                session_id: self.rt.public_id.clone(),
-                flags,
-            });
+            emit_flags_updated(&self.session, &flags);
         }
     }
-}
-
-fn is_known_flag_prefix(prefix: &str) -> bool {
-    let lower = prefix.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "flag" | "f1ag" | "ctf" | "htb" | "thm" | "syc" | "qwb" | "ciscn" | "iscc" | "minil"
-    ) {
-        return true;
-    }
-    lower.ends_with("ctf") && lower.len() <= 20
-}
-
-fn is_placeholder_flag_body(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    lower.contains("...")
-        || matches!(
-            lower.as_str(),
-            "test"
-                | "example"
-                | "redacted"
-                | "your_flag_here"
-                | "flag_here"
-                | "xxx"
-                | "xxxx"
-                | "placeholder"
-        )
-}
-
-pub(crate) fn extract_candidate_flags(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut found = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'{' {
-            let mut start = i;
-            while start > 0 {
-                let b = bytes[start - 1];
-                if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
-                    start -= 1;
-                } else {
-                    break;
-                }
-            }
-            let prefix = &text[start..i];
-            if !prefix.is_empty() && is_known_flag_prefix(prefix) {
-                let mut end = i + 1;
-                let mut valid = true;
-                while end < bytes.len() && bytes[end] != b'}' {
-                    let b = bytes[end];
-                    if b.is_ascii_whitespace()
-                        || b == b'{'
-                        || b == b'"'
-                        || b == b'\''
-                        || b == b'\\'
-                        || b == b'`'
-                        || b < 0x20
-                        || b == 0x7f
-                    {
-                        valid = false;
-                        break;
-                    }
-                    if end - (i + 1) > 180 {
-                        valid = false;
-                        break;
-                    }
-                    end += 1;
-                }
-                if valid && end < bytes.len() && bytes[end] == b'}' {
-                    let body = &text[i + 1..end];
-                    if body.len() >= 4 && !is_placeholder_flag_body(body) {
-                        let candidate = text[start..=end].to_owned();
-                        if !found.contains(&candidate) {
-                            found.push(candidate);
-                        }
-                    }
-                    i = end + 1;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-    found
 }
 
 fn merge_text_flags(target: &mut Vec<CandidateFlagItem>, text: &str, source: &str) -> bool {
@@ -729,11 +701,11 @@ fn project_jobs(board: &Board) -> Vec<JobItem> {
 }
 
 fn build_dispatcher_config(
-    rt_task: &Arc<SessionRuntime>,
-    tunables: &super::super::types::DispatcherTunables,
+    session: &SessionHandle,
+    tunables: &DispatcherTunables,
 ) -> DispatcherConfig {
     let observer: Arc<dyn BoardObserver> = Arc::new(LiveBoardObserver {
-        rt: Arc::clone(rt_task),
+        session: session.clone(),
     });
     let max_p = tunables.max_parallel_explores.max(1);
     let init_p = tunables.initial_parallel_explores.clamp(1, max_p);
@@ -760,22 +732,22 @@ fn build_dispatcher_config(
             .explore_provider
             .clone()
             .filter(|s| !s.trim().is_empty()),
-        workspace_root: Some(rt_task.workspace_dir.clone()),
+        workspace_root: Some(session.workspace_dir().to_path_buf()),
         completion_guard,
-        inbox: Some(Arc::clone(&rt_task.inbox)),
+        inbox: Some(session.inbox()),
         board_observer: Some(observer),
         ..DispatcherConfig::default()
     }
 }
 
-fn apply_solve_report(rt_task: &SessionRuntime, report: &RunReport) {
-    let _ = save_board(&rt_task.board_path, &report.board);
+fn apply_solve_report(session: &SessionHandle, report: &RunReport) {
+    let _ = save_board(&board_path(session), &report.board);
     let projected = project_board(&report.board);
     let plan = project_plan(&report.board);
     let outcome = summarize_solve_report(report);
     if outcome.status == SessionStatus::Error {
         tracing::error!(
-            session_id = %rt_task.public_id,
+            session_id = %session.public_id(),
             stop_reason = ?report.stop_reason,
             detail = %outcome.audit_detail,
             "blackboard solve terminated with upstream or task error"
@@ -791,13 +763,15 @@ fn apply_solve_report(rt_task: &SessionRuntime, report: &RunReport) {
         now_unix_ms()
     );
     let mut updated_flags: Option<Vec<CandidateFlagItem>> = None;
-    rt_task.update_snapshot(|s| {
+    session.update_snapshot(|s| {
         s.board = projected.clone();
         s.plan = plan;
         s.status = outcome.status;
         s.progress = outcome.progress;
-        if merge_board_flags(&mut s.candidate_flags, &report.board) {
-            updated_flags = Some(s.candidate_flags.clone());
+        let mut flags = read_candidate_flags(s);
+        if merge_board_flags(&mut flags, &report.board) {
+            write_candidate_flags(s, &flags);
+            updated_flags = Some(flags);
         }
         s.messages.push(ChatMessageRecord::assistant_text(
             msg_id.clone(),
@@ -805,9 +779,9 @@ fn apply_solve_report(rt_task: &SessionRuntime, report: &RunReport) {
             outcome.summary_text.clone(),
         ));
     });
-    let snap_after = rt_task.read_snapshot();
-    rt_task.emit(ServerSseEvent::BoardSnapshot {
-        session_id: rt_task.public_id.clone(),
+    let snap_after = session.read_snapshot();
+    session.emit(CoreSseEvent::BoardSnapshot {
+        session_id: session.public_id().to_owned(),
         board: projected,
         plan: snap_after.plan,
         jobs: snap_after.jobs,
@@ -815,85 +789,71 @@ fn apply_solve_report(rt_task: &SessionRuntime, report: &RunReport) {
         progress: outcome.progress,
         context_pct: snap_after.context_pct,
     });
-    rt_task.emit(ServerSseEvent::TokenDelta {
-        session_id: rt_task.public_id.clone(),
+    session.emit(CoreSseEvent::TokenDelta {
+        session_id: session.public_id().to_owned(),
         message_id: msg_id,
         delta: outcome.summary_text,
         channel: "text",
     });
     if let Some(flags) = updated_flags {
-        rt_task.emit(ServerSseEvent::FlagsUpdated {
-            session_id: rt_task.public_id.clone(),
-            flags,
-        });
+        emit_flags_updated(session, &flags);
     }
-    rt_task.emit(ServerSseEvent::SessionStatus {
-        session_id: rt_task.public_id.clone(),
+    session.emit(CoreSseEvent::SessionStatus {
+        session_id: session.public_id().to_owned(),
         status: outcome.status,
     });
-    push_audit(rt_task, outcome.audit_event, outcome.audit_detail);
+    session.record_audit(outcome.audit_event, outcome.audit_detail);
 }
 
-fn spawn_solve_task(state: AppState, rt: &Arc<SessionRuntime>, mut board: Board) {
-    let _ = rt.abort_active_task();
-    let cancel = rt.reset_cancel();
-    {
-        *state
-            .active_solve_session
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rt.public_id.clone());
-    }
-    let tunables = state
-        .dispatcher_defaults
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+fn spawn_solve_task(ctx: WorkbenchContext, session: &SessionHandle, mut board: Board) {
+    let _ = session.abort_active_task();
+    let cancel = session.reset_cancel();
+    ctx.set_active_background_session(session.public_id().to_owned());
+    let tunables = ctx.dispatcher_defaults();
 
-    let span = tracing::info_span!("solve_session", session_id = %rt.public_id);
-    let rt_task = Arc::clone(rt);
+    let span = tracing::info_span!("solve_session", session_id = %session.public_id());
+    let session_task = session.clone();
     let handle = tokio::spawn(
         async move {
             tracing::info!("starting blackboard solve session");
-            let Some(orchestrator) = state.kernel.root_scope().resolve::<dyn Orchestrator>() else {
-                clear_active_solve_session(&state, &rt_task.public_id);
-                rt_task.clear_task_handle();
-                finish_with_error(
-                    &rt_task,
-                    "orch.blackboard plugin is not enabled in current profile",
-                );
+            let Some(orchestrator) = ctx.root_scope().resolve::<dyn Orchestrator>() else {
+                ctx.clear_active_background_session(session_task.public_id());
+                session_task.clear_task_handle();
+                session_task
+                    .finish_with_error("orch.blackboard plugin is not enabled in current profile");
                 return;
             };
 
-            let config = build_dispatcher_config(&rt_task, &tunables);
+            let config = build_dispatcher_config(&session_task, &tunables);
             let result = tokio::select! {
                 () = cancel.cancelled() => {
-                    let _ = save_board(&rt_task.board_path, &board);
-                    clear_active_solve_session(&state, &rt_task.public_id);
-                    rt_task.clear_task_handle();
-                    if rt_task.read_snapshot().status != SessionStatus::Stopped {
-                        rt_task.update_snapshot(|s| s.status = SessionStatus::Paused);
-                        rt_task.emit(ServerSseEvent::SessionStatus {
-                            session_id: rt_task.public_id.clone(),
+                    let _ = save_board(&board_path(&session_task), &board);
+                    ctx.clear_active_background_session(session_task.public_id());
+                    session_task.clear_task_handle();
+                    if session_task.read_snapshot().status != SessionStatus::Stopped {
+                        session_task.update_snapshot(|s| s.status = SessionStatus::Paused);
+                        session_task.emit(CoreSseEvent::SessionStatus {
+                            session_id: session_task.public_id().to_owned(),
                             status: SessionStatus::Paused,
                         });
-                        push_audit(&rt_task, "SolvePaused", "snapshot saved; ready to resume".to_owned());
+                        session_task.record_audit("SolvePaused", "snapshot saved; ready to resume");
                     }
                     return;
                 }
                 res = orchestrator.run(&mut board, &config) => res,
             };
 
-            clear_active_solve_session(&state, &rt_task.public_id);
-            rt_task.clear_task_handle();
+            ctx.clear_active_background_session(session_task.public_id());
+            session_task.clear_task_handle();
 
             match result {
-                Ok(report) => apply_solve_report(&rt_task, &report),
-                Err(err) => finish_with_error(&rt_task, &err.to_string()),
+                Ok(report) => apply_solve_report(&session_task, &report),
+                Err(err) => session_task.finish_with_error(&err.to_string()),
             }
         }
         .instrument(span),
     );
-    rt.set_task_handle(handle);
+    session.set_task_handle(handle);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1007,70 +967,52 @@ pub(crate) fn summarize_solve_report(report: &RunReport) -> SolveOutcomeSummary 
 }
 
 async fn clear_lane_wait(
-    State(state): State<AppState>,
+    State(ctx): State<WorkbenchContext>,
     AxumPath((id, lane_id)): AxumPath<(String, String)>,
 ) -> Result<StatusCode, StatusCode> {
-    let rt = {
-        let sessions = state
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.get(&id).cloned()
-    }
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let session = ctx.session(&id).ok_or(StatusCode::NOT_FOUND)?;
 
     let target_lane = lane_id.strip_prefix("lane-").unwrap_or(&lane_id);
-    if let Ok(mut persisted) = load_board(&rt.board_path) {
+    let path = board_path(&session);
+    if let Ok(mut persisted) = load_board(&path) {
         for intent in &mut persisted.intents {
             let matches_lane = intent.lane.as_deref().unwrap_or("default") == target_lane;
             if matches_lane && intent.waiting_on.is_some() {
                 intent.waiting_on = None;
             }
         }
-        let _ = save_board(&rt.board_path, &persisted);
+        let _ = save_board(&path, &persisted);
     }
 
-    let (board, step, progress) = {
-        let mut guard = rt
-            .snapshot
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for lane in &mut guard.board.lanes {
+    session.update_snapshot(|s| {
+        for lane in &mut s.board.lanes {
             if lane.id == lane_id {
                 lane.waiting_on = None;
                 "ready".clone_into(&mut lane.status);
             }
         }
-        (guard.board.clone(), guard.step, guard.progress)
-    };
+    });
 
-    let snap_after = rt.read_snapshot();
-    rt.emit(ServerSseEvent::BoardSnapshot {
-        session_id: rt.public_id.clone(),
-        board,
+    let snap_after = session.read_snapshot();
+    session.emit(CoreSseEvent::BoardSnapshot {
+        session_id: session.public_id().to_owned(),
+        board: snap_after.board,
         plan: snap_after.plan,
         jobs: snap_after.jobs,
-        step,
-        progress,
+        step: snap_after.step,
+        progress: snap_after.progress,
         context_pct: snap_after.context_pct,
     });
-    push_audit(&rt, "WaitCleared", format!("lane={lane_id}"));
+    session.record_audit("WaitCleared", format!("lane={lane_id}"));
     Ok(StatusCode::OK)
 }
 
 async fn review_candidate_flag(
-    State(state): State<AppState>,
+    State(ctx): State<WorkbenchContext>,
     AxumPath((id, flag_id)): AxumPath<(String, String)>,
     Json(req): Json<ReviewFlagRequest>,
 ) -> Result<Json<Vec<CandidateFlagItem>>, StatusCode> {
-    let rt = {
-        let sessions = state
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.get(&id).cloned()
-    }
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let session = ctx.session(&id).ok_or(StatusCode::NOT_FOUND)?;
 
     let action = req.action.trim().to_ascii_lowercase();
     if action != "verify" && action != "reject" {
@@ -1087,13 +1029,14 @@ async fn review_candidate_flag(
 
     let mut target_flag: Option<CandidateFlagItem> = None;
     let mut all_flags: Vec<CandidateFlagItem> = Vec::new();
-    let mut session_mode = SessionMode::Solve;
+    let mut session_mode = SessionMode::custom(SOLVE_MODE_ID);
     let mut session_status = SessionStatus::Running;
 
-    rt.update_snapshot(|s| {
-        session_mode = s.mode;
+    session.update_snapshot(|s| {
+        session_mode = s.mode.clone();
         session_status = s.status;
-        if let Some(flag) = s.candidate_flags.iter_mut().find(|f| f.id == flag_id) {
+        let mut flags = read_candidate_flags(s);
+        if let Some(flag) = flags.iter_mut().find(|f| f.id == flag_id) {
             flag.status = if action == "verify" {
                 CandidateFlagStatus::Verified
             } else {
@@ -1102,36 +1045,34 @@ async fn review_candidate_flag(
             flag.note.clone_from(&note);
             flag.reviewed_at_ms = Some(now);
             target_flag = Some(flag.clone());
+            write_candidate_flags(s, &flags);
         }
-        all_flags.clone_from(&s.candidate_flags);
+        all_flags = flags;
     });
 
     let Some(flag) = target_flag else {
         return Err(StatusCode::NOT_FOUND);
     };
 
-    rt.emit(ServerSseEvent::FlagsUpdated {
-        session_id: rt.public_id.clone(),
-        flags: all_flags.clone(),
-    });
+    emit_flags_updated(&session, &all_flags);
 
     if action == "verify" {
         handle_verified_flag(
-            state,
-            &rt,
+            ctx,
+            &session,
             flag,
             note.as_deref(),
             req.continue_solving.unwrap_or(true),
-            session_mode,
+            &session_mode,
             session_status,
         );
     } else {
         handle_rejected_flag(
-            state,
-            &rt,
+            ctx,
+            &session,
             flag,
             note.as_deref(),
-            session_mode,
+            &session_mode,
             session_status,
         );
     }
@@ -1177,16 +1118,16 @@ fn collect_task_errors(
 }
 
 fn push_board_update_and_maybe_restart(
-    state: AppState,
-    rt: &Arc<SessionRuntime>,
+    ctx: WorkbenchContext,
+    session: &SessionHandle,
     board: Board,
     should_restart: bool,
 ) {
-    let _ = save_board(&rt.board_path, &board);
+    let _ = save_board(&board_path(session), &board);
     let projected = project_board(&board);
     let plan = project_plan(&board);
     let jobs = project_jobs(&board);
-    rt.update_snapshot(|s| {
+    session.update_snapshot(|s| {
         s.board = projected.clone();
         s.plan.clone_from(&plan);
         s.jobs.clone_from(&jobs);
@@ -1194,9 +1135,9 @@ fn push_board_update_and_maybe_restart(
             s.status = SessionStatus::Running;
         }
     });
-    let snap = rt.read_snapshot();
-    rt.emit(ServerSseEvent::BoardSnapshot {
-        session_id: rt.public_id.clone(),
+    let snap = session.read_snapshot();
+    session.emit(CoreSseEvent::BoardSnapshot {
+        session_id: session.public_id().to_owned(),
         board: projected,
         plan,
         jobs,
@@ -1205,21 +1146,21 @@ fn push_board_update_and_maybe_restart(
         context_pct: snap.context_pct,
     });
     if should_restart {
-        rt.emit(ServerSseEvent::SessionStatus {
-            session_id: rt.public_id.clone(),
+        session.emit(CoreSseEvent::SessionStatus {
+            session_id: session.public_id().to_owned(),
             status: SessionStatus::Running,
         });
-        spawn_solve_task(state, rt, board);
+        spawn_solve_task(ctx, session, board);
     }
 }
 
 fn handle_verified_flag(
-    state: AppState,
-    rt: &Arc<SessionRuntime>,
+    ctx: WorkbenchContext,
+    session: &SessionHandle,
     flag: CandidateFlagItem,
     note: Option<&str>,
     continue_solving: bool,
-    session_mode: SessionMode,
+    session_mode: &SessionMode,
     session_status: SessionStatus,
 ) {
     let msg_text = if continue_solving {
@@ -1230,32 +1171,27 @@ fn handle_verified_flag(
     } else {
         format!("已确认 Flag 正确：`{}`，任务已由人工完结。", flag.value)
     };
-    let msg_id = format!("u-{}", now_unix_ms());
-    rt.update_snapshot(|s| {
-        s.messages.push(ChatMessageRecord::user(
-            msg_id.clone(),
-            Some(if continue_solving {
-                "Flag 已确认 · 继续作战".to_owned()
-            } else {
-                "Flag 已确认 · 完结".to_owned()
-            }),
-            msg_text.clone(),
-            Vec::new(),
-        ));
-    });
+    session.inject_user_message(
+        Some(if continue_solving {
+            "Flag 已确认 · 继续作战".to_owned()
+        } else {
+            "Flag 已确认 · 完结".to_owned()
+        }),
+        msg_text,
+    );
 
     if !continue_solving {
-        let _ = rt.abort_active_task();
-        clear_active_solve_session(&state, &rt.public_id);
-        rt.update_snapshot(|s| {
+        let _ = session.abort_active_task();
+        ctx.clear_active_background_session(session.public_id());
+        session.update_snapshot(|s| {
             s.status = SessionStatus::Done;
             s.progress = 100;
         });
-        rt.emit(ServerSseEvent::SessionStatus {
-            session_id: rt.public_id.clone(),
+        session.emit(CoreSseEvent::SessionStatus {
+            session_id: session.public_id().to_owned(),
             status: SessionStatus::Done,
         });
-        push_audit(rt, "FlagVerifiedComplete", flag.value);
+        session.record_audit("FlagVerifiedComplete", flag.value);
         return;
     }
 
@@ -1269,31 +1205,26 @@ fn handle_verified_flag(
             flag.value
         ),
     };
-    rt.inbox.enqueue(ControlMessage::new(
-        ControlSource::User,
-        ControlPriority::Normal,
-        hint_text.clone(),
-        now_unix_ms(),
-    ));
-    if session_mode == SessionMode::Solve
-        && let Ok(mut board) = load_board(&rt.board_path)
+    session.enqueue_hint(ControlPriority::Normal, hint_text.clone());
+    if session_mode.as_driver_id() == SOLVE_MODE_ID
+        && let Ok(mut board) = load_board(&board_path(session))
     {
         let _ = board.add_hint(hint_text, "user");
         let should_restart = !matches!(session_status, SessionStatus::Running);
         if should_restart {
             board.completion = None;
         }
-        push_board_update_and_maybe_restart(state, rt, board, should_restart);
+        push_board_update_and_maybe_restart(ctx, session, board, should_restart);
     }
-    push_audit(rt, "FlagVerifiedContinue", flag.value);
+    session.record_audit("FlagVerifiedContinue", flag.value);
 }
 
 fn handle_rejected_flag(
-    state: AppState,
-    rt: &Arc<SessionRuntime>,
+    ctx: WorkbenchContext,
+    session: &SessionHandle,
     flag: CandidateFlagItem,
     note: Option<&str>,
-    session_mode: SessionMode,
+    session_mode: &SessionMode,
     session_status: SessionStatus,
 ) {
     let feedback = match note {
@@ -1306,24 +1237,11 @@ fn handle_rejected_flag(
             flag.value
         ),
     };
-    rt.inbox.enqueue(ControlMessage::new(
-        ControlSource::User,
-        ControlPriority::High,
-        feedback.clone(),
-        now_unix_ms(),
-    ));
-    let msg_id = format!("u-{}", now_unix_ms());
-    rt.update_snapshot(|s| {
-        s.messages.push(ChatMessageRecord::user(
-            msg_id.clone(),
-            Some("Flag 打回 · 自动重试".to_owned()),
-            feedback.clone(),
-            Vec::new(),
-        ));
-    });
+    session.enqueue_hint(ControlPriority::High, feedback.clone());
+    session.inject_user_message(Some("Flag 打回 · 自动重试".to_owned()), feedback.clone());
 
-    if session_mode == SessionMode::Solve
-        && let Ok(mut board) = load_board(&rt.board_path)
+    if session_mode.as_driver_id() == SOLVE_MODE_ID
+        && let Ok(mut board) = load_board(&board_path(session))
     {
         if let Some(fact_id) = flag.source.strip_prefix("fact:") {
             let _ = board.retire_fact(fact_id, format!("用户打回错误 flag: {}", flag.value), None);
@@ -1331,7 +1249,108 @@ fn handle_rejected_flag(
         board.completion = None;
         let _ = board.add_hint(feedback, "user");
         let should_restart = !matches!(session_status, SessionStatus::Running);
-        push_board_update_and_maybe_restart(state, rt, board, should_restart);
+        push_board_update_and_maybe_restart(ctx, session, board, should_restart);
     }
-    push_audit(rt, "FlagRejected", flag.value);
+    session.record_audit("FlagRejected", flag.value);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harness_orch_blackboard::{TaskKind, TaskRecord};
+
+    #[test]
+    fn summarize_solve_report_surfaces_model_errors_instead_of_false_done() {
+        let board = Board::new("sess-err", "origin", "goal");
+        let err_msg = "provider request failed: HTTP 503 Service Unavailable: no_healthy_account";
+        let report = RunReport {
+            board,
+            tasks: vec![
+                TaskRecord {
+                    kind: TaskKind::Bootstrap,
+                    intent_id: None,
+                    ok: false,
+                    error: Some(err_msg.to_owned()),
+                    raw_output: None,
+                    elapsed_ms: 120,
+                },
+                TaskRecord {
+                    kind: TaskKind::Reason,
+                    intent_id: None,
+                    ok: false,
+                    error: Some(err_msg.to_owned()),
+                    raw_output: None,
+                    elapsed_ms: 140,
+                },
+                TaskRecord {
+                    kind: TaskKind::Reason,
+                    intent_id: None,
+                    ok: false,
+                    error: Some(err_msg.to_owned()),
+                    raw_output: None,
+                    elapsed_ms: 160,
+                },
+            ],
+            stop_reason: StopReason::NoProgress,
+            elapsed_ms: 3420,
+        };
+
+        let outcome = summarize_solve_report(&report);
+        assert_eq!(outcome.status, SessionStatus::Error);
+        assert_eq!(outcome.progress, 0);
+        assert_eq!(outcome.message_tag.as_deref(), Some("错误"));
+        assert_eq!(outcome.audit_event, "SolveError");
+        assert!(
+            outcome
+                .summary_text
+                .contains("HTTP 503 Service Unavailable")
+        );
+        assert!(outcome.summary_text.contains("(×3)"));
+    }
+
+    #[test]
+    fn summarize_solve_report_distinguishes_completed_and_paused_stops() {
+        let mut done_board = Board::new("sess-ok", "origin", "goal");
+        done_board
+            .complete(vec!["f1".into()], "Found flag{ok_1234}", "worker")
+            .expect("complete board");
+        let done_report = RunReport {
+            board: done_board,
+            tasks: vec![TaskRecord {
+                kind: TaskKind::Bootstrap,
+                intent_id: None,
+                ok: true,
+                error: None,
+                raw_output: None,
+                elapsed_ms: 200,
+            }],
+            stop_reason: StopReason::Completed,
+            elapsed_ms: 200,
+        };
+        let done_outcome = summarize_solve_report(&done_report);
+        assert_eq!(done_outcome.status, SessionStatus::Done);
+        assert_eq!(done_outcome.progress, 100);
+        assert_eq!(done_outcome.audit_event, "SolveFinished");
+        assert_eq!(done_outcome.summary_text, "Found flag{ok_1234}");
+
+        let paused_board = Board::new("sess-paused", "origin", "goal");
+        let paused_report = RunReport {
+            board: paused_board,
+            tasks: vec![TaskRecord {
+                kind: TaskKind::Reason,
+                intent_id: None,
+                ok: true,
+                error: None,
+                raw_output: None,
+                elapsed_ms: 150,
+            }],
+            stop_reason: StopReason::MaxIterations,
+            elapsed_ms: 150,
+        };
+        let paused_outcome = summarize_solve_report(&paused_report);
+        assert_eq!(paused_outcome.status, SessionStatus::Paused);
+        assert_eq!(paused_outcome.progress, 0);
+        assert_eq!(paused_outcome.message_tag.as_deref(), Some("未收敛"));
+        assert_eq!(paused_outcome.audit_event, "SolveStopped");
+    }
 }

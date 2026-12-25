@@ -12,6 +12,7 @@ mod control;
 mod credentials;
 mod error;
 mod event;
+mod goal;
 mod hooks;
 mod id;
 mod model;
@@ -58,6 +59,16 @@ pub mod capability {
     pub const POST_TOOL_FEEDBACK: &str = "harness.feedback.post_tool";
     /// Interface key for [`crate::CredentialStore`].
     pub const CREDENTIAL_STORE: &str = "harness.credential.store";
+    /// Interface key for [`crate::GoalMonitor`].
+    pub const GOAL_MONITOR: &str = "harness.goal.monitor";
+    /// Interface key for [`crate::GuardedToolExecutor`].
+    pub const EFFECT_GUARD: &str = "harness.effect.guard";
+    /// Interface key for plan management tools.
+    pub const PLAN_TOOLS: &str = "harness.tools.plan";
+    /// Interface key for background job management tools.
+    pub const JOB_TOOLS: &str = "harness.tools.jobs";
+    /// Interface key for workbench script execution tools.
+    pub const WORKBENCH_TOOLS: &str = "harness.tools.workbench";
 
     /// Helper building a default-slot [`CapabilityKey`] for a well-known interface constant.
     #[must_use]
@@ -88,6 +99,7 @@ pub use control::{ControlMessage, ControlPriority, ControlSource, SessionInbox};
 pub use credentials::{CredentialInfo, CredentialSource, CredentialStore, mask_secret_preview};
 pub use error::{ProtocolError, ProviderErrorKind};
 pub use event::{EventEnvelope, HarnessEvent, now_unix_ms};
+pub use goal::{GoalContinuationDecision, GoalMonitor};
 pub use hooks::{
     AfterModelHook, AfterToolHook, BeforeAssembleHook, BeforeModelHook, BeforeToolHook,
     OnCompactionHook, ToolResultContext,
