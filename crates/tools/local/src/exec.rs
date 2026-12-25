@@ -24,7 +24,7 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
 
-use crate::settings::ToolSettings;
+use crate::settings::{ExecutionBackend, ToolSettings};
 
 const SHELL_PROGRAMS: &[&str] = &[
     "sh", "bash", "dash", "zsh", "ash", "ksh", "fish", "csh", "tcsh",
@@ -132,10 +132,36 @@ impl ExecCommandTool {
             .min(self.settings.max_timeout)
             .max(Duration::from_secs(1));
 
-        let mut command = tokio::process::Command::new(&args.program);
+        let mut command = match &self.settings.execution_backend {
+            ExecutionBackend::Local => {
+                let mut c = tokio::process::Command::new(&args.program);
+                c.args(&args.args).current_dir(cwd);
+                c
+            }
+            ExecutionBackend::Docker {
+                image,
+                network,
+                read_only_root,
+            } => {
+                let mut c = tokio::process::Command::new("docker");
+                c.arg("run").arg("--rm").arg("-i");
+                if !network.is_empty() {
+                    c.arg("--network").arg(network);
+                }
+                if *read_only_root {
+                    c.arg("--read-only");
+                }
+                c.arg("-v")
+                    .arg(format!("{}:/workspace", cwd.display()))
+                    .arg("-w")
+                    .arg("/workspace")
+                    .arg(image)
+                    .arg(&args.program)
+                    .args(&args.args);
+                c
+            }
+        };
         command
-            .args(&args.args)
-            .current_dir(cwd)
             .stdin(if args.stdin.is_some() {
                 Stdio::piped()
             } else {

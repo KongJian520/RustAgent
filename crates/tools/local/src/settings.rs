@@ -5,6 +5,23 @@ use std::time::Duration;
 
 use harness_protocol::{ToolCallId, ToolOutput, ToolStatus};
 
+/// Command execution backend for `exec_command`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ExecutionBackend {
+    /// Run processes directly on the host OS inside the workspace.
+    #[default]
+    Local,
+    /// Run processes inside an ephemeral Docker container with the workspace mounted at `/workspace`.
+    Docker {
+        /// Docker image name (e.g. `ubuntu:24.04`, `kalilinux/kali-rolling`).
+        image: String,
+        /// Docker network mode (e.g. `bridge`, `host`, `none`).
+        network: String,
+        /// Mount container root filesystem read-only (workspace remains writable).
+        read_only_root: bool,
+    },
+}
+
 /// Runtime limits shared by every local tool instance.
 #[derive(Debug, Clone)]
 pub struct ToolSettings {
@@ -24,6 +41,8 @@ pub struct ToolSettings {
     pub max_search_results: usize,
     /// Maximum size of a single file scanned by `fs_search`.
     pub max_search_file_bytes: u64,
+    /// Process execution backend (`Local` or `Docker`).
+    pub execution_backend: ExecutionBackend,
 }
 
 /// Stable directory name for a worker's challenge workspace root. Artifacts are stored

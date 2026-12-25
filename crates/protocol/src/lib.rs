@@ -9,6 +9,7 @@ pub mod audit;
 mod clock;
 mod context;
 mod control;
+mod credentials;
 mod error;
 mod event;
 mod hooks;
@@ -55,6 +56,8 @@ pub mod capability {
     pub const SESSION_INBOX: &str = "harness.control.inbox";
     /// Interface key for the post-tool feedback plugin.
     pub const POST_TOOL_FEEDBACK: &str = "harness.feedback.post_tool";
+    /// Interface key for [`crate::CredentialStore`].
+    pub const CREDENTIAL_STORE: &str = "harness.credential.store";
 
     /// Helper building a default-slot [`CapabilityKey`] for a well-known interface constant.
     #[must_use]
@@ -82,6 +85,7 @@ pub use context::{
     ContextSection, ContextSectionKind, TokenCountSource,
 };
 pub use control::{ControlMessage, ControlPriority, ControlSource, SessionInbox};
+pub use credentials::{CredentialInfo, CredentialSource, CredentialStore, mask_secret_preview};
 pub use error::{ProtocolError, ProviderErrorKind};
 pub use event::{EventEnvelope, HarnessEvent, now_unix_ms};
 pub use hooks::{

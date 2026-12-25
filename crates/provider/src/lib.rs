@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SlotName};
 use harness_protocol::{
-    ChatMessage, ChatRequest, FinishReason, MessageOrigin, MessageRole, ModelDelta,
-    ModelEventStream, ModelProvider, ProtocolError, ProviderErrorKind, ToolSpec, capability,
+    ChatMessage, ChatRequest, CredentialStore, FinishReason, MessageOrigin, MessageRole,
+    ModelDelta, ModelEventStream, ModelProvider, ProtocolError, ProviderErrorKind, ToolSpec,
+    capability,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, mpsc};
@@ -58,6 +59,9 @@ pub struct ProviderEntryConfig {
     /// Default model identifier used when requests omit `model`.
     #[serde(default)]
     pub default_model: Option<String>,
+    /// Enabled model identifiers exposed by this provider (used by UI model pickers & fallback).
+    #[serde(default)]
+    pub models: Vec<String>,
     /// Environment variable name holding the bearer API key.
     #[serde(default)]
     pub api_key_env: Option<String>,
@@ -205,8 +209,16 @@ fn resolve_providers(
         }
         let base_url =
             base_url.ok_or_else(|| format!("provider `{name}` is missing `base_url`"))?;
-        let default_model =
-            default_model.ok_or_else(|| format!("provider `{name}` is missing `default_model`"))?;
+        let default_model = default_model
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                entry
+                    .models
+                    .iter()
+                    .find(|m| !m.trim().is_empty())
+                    .cloned()
+            })
+            .unwrap_or_default();
         let api_key_env = api_key_env.unwrap_or_else(default_api_key_env);
         let slot = SlotName::try_new(name.clone())
             .map_err(|err| format!("invalid provider name `{name}`: {err}"))?;
@@ -245,6 +257,7 @@ pub struct OpenAiModelProvider {
     config: OpenAiModelConfig,
     client: reqwest::Client,
     semaphore: Option<Arc<Semaphore>>,
+    credentials: Option<Arc<dyn CredentialStore>>,
 }
 
 impl fmt::Debug for OpenAiModelProvider {
@@ -262,6 +275,18 @@ impl OpenAiModelProvider {
     ///
     /// Returns [`ProtocolError::Model`] if constructing the underlying HTTP client fails.
     pub fn new(config: OpenAiModelConfig) -> Result<Self, ProtocolError> {
+        Self::new_with_credentials(config, None)
+    }
+
+    /// Builds a new OpenAI-compatible streaming provider wired to an optional [`CredentialStore`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProtocolError::Model`] if constructing the underlying HTTP client fails.
+    pub fn new_with_credentials(
+        config: OpenAiModelConfig,
+        credentials: Option<Arc<dyn CredentialStore>>,
+    ) -> Result<Self, ProtocolError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs.max(1)))
             .build()
@@ -277,6 +302,7 @@ impl OpenAiModelProvider {
             config,
             client,
             semaphore,
+            credentials,
         })
     }
 
@@ -285,6 +311,12 @@ impl OpenAiModelProvider {
             && !explicit.trim().is_empty()
         {
             return Some(explicit.clone());
+        }
+        if let Some(store) = &self.credentials
+            && let Some(val) = store.resolve(&self.config.api_key_env)
+            && !val.trim().is_empty()
+        {
+            return Some(val);
         }
         std::env::var(&self.config.api_key_env)
             .ok()
@@ -388,6 +420,13 @@ impl OpenAiModelProvider {
                     let body = resp.text().await.unwrap_or_default();
                     let error = classify_http_error(status, &body);
                     if !retryable || attempt + 1 >= max_attempts {
+                        tracing::warn!(
+                            url = %url,
+                            status = %status,
+                            attempt = attempt + 1,
+                            error = %error,
+                            "model HTTP request failed permanently"
+                        );
                         return Err(error);
                     }
                     last_error = Some(error);
@@ -399,6 +438,12 @@ impl OpenAiModelProvider {
                         retryable,
                     };
                     if !retryable || attempt + 1 >= max_attempts {
+                        tracing::warn!(
+                            url = %url,
+                            attempt = attempt + 1,
+                            error = %error,
+                            "model transport request failed permanently"
+                        );
                         return Err(error);
                     }
                     last_error = Some(error);
@@ -572,8 +617,9 @@ impl Plugin for OpenAiModelPlugin {
                 })?;
         let (providers, _default) = resolve_providers(&cfg)
             .map_err(|message| provider_config_error(id.clone(), message))?;
-        let mut manifest =
-            PluginManifest::new(id).provides(capability::key(capability::MODEL_PROVIDER));
+        let mut manifest = PluginManifest::new(id)
+            .provides(capability::key(capability::MODEL_PROVIDER))
+            .optional(capability::key(capability::CREDENTIAL_STORE));
         for provider in &providers {
             manifest = manifest.provides(capability::named(
                 capability::MODEL_PROVIDER,
@@ -599,6 +645,7 @@ impl Plugin for OpenAiModelPlugin {
                     })?;
             let (providers, default_name) = resolve_providers(&cfg)
                 .map_err(|message| provider_config_error(id.clone(), message))?;
+            let credentials = scope.resolve::<dyn CredentialStore>();
             for entry in providers {
                 let is_default = entry.name == default_name;
                 tracing::info!(
@@ -609,7 +656,7 @@ impl Plugin for OpenAiModelPlugin {
                     "mounted provider.openai instance"
                 );
                 let provider: Arc<dyn ModelProvider> = Arc::new(
-                    OpenAiModelProvider::new(entry.config)
+                    OpenAiModelProvider::new_with_credentials(entry.config, credentials.clone())
                         .map_err(|err| KernelError::mount_failed(id.clone(), err))?,
                 );
                 if is_default {
@@ -799,6 +846,7 @@ mod tests {
             preset: None,
             base_url: None,
             default_model: None,
+            models: Vec::new(),
             api_key_env: None,
             api_key: None,
             timeout_secs: default_timeout_secs(),

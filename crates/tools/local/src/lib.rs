@@ -33,7 +33,7 @@ pub use session::{
     SESSION_CLOSE, SESSION_READ, SESSION_SEND, SESSION_START, SessionCloseTool, SessionManager,
     SessionReadTool, SessionSendTool, SessionStartTool,
 };
-pub use settings::ToolSettings;
+pub use settings::{ExecutionBackend, ToolSettings};
 pub use workspace::LocalWorkspace;
 
 /// Canonical plugin identifier for the local tools plugin.
@@ -101,6 +101,14 @@ pub struct LocalToolsConfig {
     /// Keep `false` outside trusted sandbox/benchmark environments because interactive stdin
     /// bypasses command-level policy rules after `session_start`.
     pub enable_sessions: bool,
+    /// Process execution backend (`local` | `docker`).
+    pub execution_backend: String,
+    /// Docker image used when `execution_backend = "docker"`.
+    pub docker_image: String,
+    /// Docker network mode used when `execution_backend = "docker"`.
+    pub docker_network: String,
+    /// Mount container rootfs read-only when `execution_backend = "docker"`.
+    pub docker_read_only_root: bool,
 }
 
 impl Default for LocalToolsConfig {
@@ -116,6 +124,10 @@ impl Default for LocalToolsConfig {
             max_search_results: default_max_search_results(),
             max_search_file_bytes: default_max_search_file_bytes(),
             enable_sessions: false,
+            execution_backend: "local".into(),
+            docker_image: "ubuntu:24.04".into(),
+            docker_network: "bridge".into(),
+            docker_read_only_root: false,
         }
     }
 }
@@ -182,6 +194,23 @@ impl Plugin for LocalToolsPlugin {
                 max_line_chars: cfg.max_line_chars.max(80),
                 max_search_results: cfg.max_search_results.max(1),
                 max_search_file_bytes: cfg.max_search_file_bytes.max(1024),
+                execution_backend: if cfg.execution_backend.eq_ignore_ascii_case("docker") {
+                    ExecutionBackend::Docker {
+                        image: if cfg.docker_image.trim().is_empty() {
+                            "ubuntu:24.04".into()
+                        } else {
+                            cfg.docker_image.trim().to_owned()
+                        },
+                        network: if cfg.docker_network.trim().is_empty() {
+                            "bridge".into()
+                        } else {
+                            cfg.docker_network.trim().to_owned()
+                        },
+                        read_only_root: cfg.docker_read_only_root,
+                    }
+                } else {
+                    ExecutionBackend::Local
+                },
             });
 
             let mut tools: Vec<Arc<dyn Tool>> = vec![

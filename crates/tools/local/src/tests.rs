@@ -70,6 +70,7 @@ fn harness(root: &Path) -> (Arc<LocalWorkspace>, ToolSettings) {
         max_line_chars: 500,
         max_search_results: 20,
         max_search_file_bytes: 1024 * 1024,
+        execution_backend: crate::ExecutionBackend::Local,
     };
     std::fs::create_dir_all(&settings.artifacts_dir).expect("artifacts dir");
     (ws, settings)
