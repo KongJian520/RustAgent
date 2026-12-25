@@ -54,6 +54,32 @@ impl MessageOrigin {
     }
 }
 
+/// Input modality supported by a model (e.g. `text`, `image`).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputModality {
+    /// Standard text prompts and tool outputs.
+    Text,
+    /// Visual image inputs (encoded as OpenAI-compatible `image_url` data URIs on the wire).
+    Image,
+}
+
+/// Reference to a local workspace image attached to a message.
+///
+/// Session logs store only this lightweight reference; raw base64 bytes are encoded
+/// on demand at the provider wire boundary when the target model supports [`InputModality::Image`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAttachment {
+    /// Absolute path to the image file on disk.
+    pub path: PathBuf,
+    /// MIME type of the image (e.g. `"image/png"`, `"image/jpeg"`).
+    pub mime: String,
+    /// Optional human-readable display name (e.g. original filename).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 /// Structured tool invocation emitted by an assistant turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCallRequest {
@@ -76,6 +102,9 @@ pub struct ChatMessage {
     /// Primary text content.
     #[serde(default)]
     pub content: String,
+    /// Optional image attachments referenced by this message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
     /// Optional chain-of-thought / reasoning content (e.g. DeepSeek-R1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
@@ -98,6 +127,7 @@ impl ChatMessage {
             role: MessageRole::System,
             origin: MessageOrigin::User,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -112,6 +142,22 @@ impl ChatMessage {
             role: MessageRole::User,
             origin: MessageOrigin::User,
             content: content.into(),
+            images: Vec::new(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            artifact_path: None,
+        }
+    }
+
+    /// Constructs a user-authored message with image attachment references.
+    #[must_use]
+    pub fn user_with_images(content: impl Into<String>, images: Vec<ImageAttachment>) -> Self {
+        Self {
+            role: MessageRole::User,
+            origin: MessageOrigin::User,
+            content: content.into(),
+            images,
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -126,6 +172,7 @@ impl ChatMessage {
             role: MessageRole::User,
             origin: MessageOrigin::Continuation,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -140,6 +187,7 @@ impl ChatMessage {
             role: MessageRole::User,
             origin: MessageOrigin::Control,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -154,6 +202,7 @@ impl ChatMessage {
             role: MessageRole::User,
             origin: MessageOrigin::CompactionSummary,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -168,6 +217,7 @@ impl ChatMessage {
             role: MessageRole::Assistant,
             origin: MessageOrigin::User,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -182,6 +232,7 @@ impl ChatMessage {
             role: MessageRole::Tool,
             origin: MessageOrigin::User,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: Some(call_id),
@@ -200,6 +251,7 @@ impl ChatMessage {
             role: MessageRole::Tool,
             origin: MessageOrigin::User,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: Some(call_id),
@@ -320,6 +372,16 @@ pub trait ModelProvider: Send + Sync + 'static {
 
     /// Default model name configured for this provider.
     fn default_model(&self) -> &str;
+
+    /// Returns the input modalities supported by `model` (defaults to `self.default_model()`).
+    fn input_modalities(&self, _model: Option<&str>) -> Vec<InputModality> {
+        vec![InputModality::Text]
+    }
+
+    /// Returns `true` when `model` is configured to accept image inputs.
+    fn supports_vision(&self, model: Option<&str>) -> bool {
+        self.input_modalities(model).contains(&InputModality::Image)
+    }
 
     /// Initiates a streaming chat completion request.
     fn stream_chat(

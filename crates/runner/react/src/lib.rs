@@ -140,7 +140,7 @@ impl AgentRunner for ReactRunner {
                 })
                 .await?;
 
-            let user_msg = ChatMessage::user(input.prompt.clone());
+            let user_msg = ChatMessage::user_with_images(input.prompt.clone(), input.images);
             tracker
                 .record_durable(HarnessEvent::MessageRecorded {
                     turn_id: input.turn_id,
@@ -818,6 +818,7 @@ async fn stream_from_provider(
         role: MessageRole::Assistant,
         origin: MessageOrigin::User,
         content,
+        images: Vec::new(),
         reasoning: (!reasoning.is_empty()).then_some(reasoning),
         tool_calls,
         tool_call_id: None,
@@ -1252,6 +1253,7 @@ max_steps_per_turn = 8
                     TurnInput {
                         turn_id: TurnId::new(),
                         prompt: prompt.into(),
+                        images: Vec::new(),
                         metadata: BTreeMap::new(),
                     },
                 )

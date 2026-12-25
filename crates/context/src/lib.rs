@@ -1012,6 +1012,7 @@ mod tests {
                 role: MessageRole::Assistant,
                 origin: MessageOrigin::User,
                 content: String::new(),
+                images: Vec::new(),
                 reasoning: None,
                 tool_calls: vec![harness_protocol::ToolCallRequest {
                     id: id.clone(),

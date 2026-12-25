@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ProtocolError;
 use crate::id::{AgentId, SessionId, TurnId};
-use crate::model::TokenUsage;
+use crate::model::{ImageAttachment, TokenUsage};
 
 /// Lifecycle state of an agent instance tracked by [`AgentDirectory`].
 #[non_exhaustive]
@@ -58,6 +58,9 @@ pub struct TurnInput {
     pub turn_id: TurnId,
     /// Primary prompt or instruction text.
     pub prompt: String,
+    /// Optional image attachments passed into this turn's user message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
     /// Optional structured metadata attached by an orchestrator (e.g. DAG node id).
     #[serde(default)]
     pub metadata: BTreeMap<String, serde_json::Value>,

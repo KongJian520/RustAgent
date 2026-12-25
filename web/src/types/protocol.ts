@@ -46,12 +46,15 @@ export interface CredentialInfo {
   writable: boolean;
 }
 
+export type ModelModality = "text" | "image";
+
 export interface ProviderEntryView {
   name: string;
   preset: string;
   baseUrl: string;
   defaultModel: string;
   models: string[];
+  modelModalities?: Record<string, ModelModality[]>;
   apiKeyEnv: string;
   timeoutSecs: number;
   maxConcurrency?: number | null;
@@ -65,6 +68,7 @@ export interface ProviderEntryPatch {
   baseUrl?: string;
   defaultModel?: string;
   models?: string[];
+  modelModalities?: Record<string, ModelModality[]>;
   apiKeyEnv?: string;
   apiKey?: string;
   timeoutSecs?: number;

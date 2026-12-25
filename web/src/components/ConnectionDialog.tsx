@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Plus,
@@ -23,6 +24,7 @@ import { toast } from "./GlobalToaster";
 import type {
   CredentialInfo,
   DispatcherTunables,
+  ModelModality,
   ProviderEntryPatch,
   ProviderEntryView,
 } from "../types/protocol";
@@ -40,6 +42,7 @@ interface ProviderDraft {
   preset: string;
   baseUrl: string;
   models: string[];
+  modelModalities: Record<string, ModelModality[]>;
   defaultModel: string;
   apiKeyEnv: string;
   timeoutSecs: number;
@@ -128,11 +131,37 @@ function resolveInternalKeyRef(prov: ProviderDraft): string {
   return generateHarnessCredId();
 }
 
+function inferDefaultModalities(modelName: string): ModelModality[] {
+  if (
+    /gpt-4o|gpt-4\.1|gpt-5|claude|gemini|vision|\bvl\b|-vl|qwen.*vl|pixtral|llava|glm-4v|minicpm-v|internvl|\bo3\b|\bo4\b/i.test(
+      modelName,
+    )
+  ) {
+    return ["text", "image"];
+  }
+  return ["text"];
+}
+
+function normalizeModalities(raw?: ModelModality[]): ModelModality[] {
+  if (!raw || raw.length === 0) return ["text"];
+  return raw.includes("image") ? ["text", "image"] : ["text"];
+}
+
 function toProviderDrafts(entries: ProviderEntryView[]): ProviderDraft[] {
   const seenRefs = new Set<string>();
   return entries.map((entry) => {
     const models =
       entry.models.length > 0 ? entry.models : entry.defaultModel ? [entry.defaultModel] : [];
+    const modelModalities: Record<string, ModelModality[]> = {};
+    const existingMap = entry.modelModalities ?? {};
+    for (const m of models) {
+      modelModalities[m] = existingMap[m] ? normalizeModalities(existingMap[m]) : ["text"];
+    }
+    for (const [m, mods] of Object.entries(existingMap)) {
+      if (!modelModalities[m]) {
+        modelModalities[m] = normalizeModalities(mods);
+      }
+    }
     const rawRef = entry.apiKeyEnv.trim();
     const hasCollision = !rawRef || seenRefs.has(rawRef);
     const keyRef = hasCollision ? generateHarnessCredId() : rawRef;
@@ -152,6 +181,7 @@ function toProviderDrafts(entries: ProviderEntryView[]): ProviderDraft[] {
       preset: entry.preset,
       baseUrl: entry.baseUrl,
       models,
+      modelModalities,
       defaultModel: entry.defaultModel,
       apiKeyEnv: keyRef,
       timeoutSecs: entry.timeoutSecs || 120,
@@ -268,7 +298,28 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
         if (p.uid !== uid) return p;
         const exists = p.models.includes(clean);
         const models = exists ? p.models.filter((m) => m !== clean) : [...p.models, clean];
-        return { ...p, models };
+        const modelModalities = { ...p.modelModalities };
+        if (!exists && !modelModalities[clean]) {
+          modelModalities[clean] = inferDefaultModalities(clean);
+        }
+        return { ...p, models, modelModalities };
+      }),
+    );
+  };
+
+  const toggleModelImageModality = (uid: string, modelId: string) => {
+    setProviders((prev) =>
+      prev.map((p) => {
+        if (p.uid !== uid) return p;
+        const current = normalizeModalities(p.modelModalities[modelId]);
+        const next: ModelModality[] = current.includes("image") ? ["text"] : ["text", "image"];
+        return {
+          ...p,
+          modelModalities: {
+            ...p.modelModalities,
+            [modelId]: next,
+          },
+        };
       }),
     );
   };
@@ -277,12 +328,17 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
     const nextName = uniqueProviderName(tpl.defaultName, providers);
     const uid = `${nextName}-${Date.now()}`;
     const keyRef = generateHarnessCredId();
+    const modelModalities: Record<string, ModelModality[]> = {};
+    for (const m of tpl.models) {
+      modelModalities[m] = inferDefaultModalities(m);
+    }
     const draft: ProviderDraft = {
       uid,
       name: nextName,
       preset: tpl.preset,
       baseUrl: tpl.baseUrl,
       models: [...tpl.models],
+      modelModalities,
       defaultModel: tpl.models[0] ?? "",
       apiKeyEnv: keyRef,
       timeoutSecs: 120,
@@ -372,12 +428,17 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
       const effectiveDefault =
         p.models.includes(p.defaultModel) ? p.defaultModel : (p.models[0] ?? p.defaultModel);
       const typedKey = (keyDrafts[p.uid] ?? "").trim();
+      const modelModalities: Record<string, ModelModality[]> = {};
+      for (const m of p.models) {
+        modelModalities[m] = normalizeModalities(p.modelModalities[m]);
+      }
       return {
         name: p.name.trim(),
         preset: p.preset.trim() || undefined,
         baseUrl: p.baseUrl.trim() || undefined,
         defaultModel: effectiveDefault || undefined,
         models: p.models,
+        modelModalities,
         apiKeyEnv: resolveInternalKeyRef(p),
         apiKey: typedKey || undefined,
         timeoutSecs: Math.max(5, Number(p.timeoutSecs) || 120),
@@ -812,31 +873,77 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                 </button>
                                               </div>
 
-                                              {/* Selected models chips */}
+                                              {/* Selected models with per-model input modalities (text / image) */}
                                               {prov.models.length > 0 && (
-                                                <div className="flex flex-wrap gap-1.5">
-                                                  {prov.models.map((m) => (
-                                                    <span
-                                                      key={m}
-                                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono"
-                                                      style={{
-                                                        background: "var(--accent-solid)",
-                                                        color: "var(--accent-solid-text)",
-                                                      }}
-                                                    >
-                                                      <span>{m}</span>
-                                                      <button
-                                                        type="button"
-                                                        onClick={() =>
-                                                          toggleModelEnabled(prov.uid, m)
-                                                        }
-                                                        className="opacity-75 hover:opacity-100"
-                                                        aria-label={`移除模型 ${m}`}
+                                                <div className="space-y-1.5">
+                                                  {prov.models.map((m) => {
+                                                    const mods = normalizeModalities(
+                                                      prov.modelModalities[m],
+                                                    );
+                                                    const hasImage = mods.includes("image");
+                                                    return (
+                                                      <div
+                                                        key={m}
+                                                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border"
+                                                        style={{
+                                                          borderColor: "var(--border-hairline)",
+                                                          background: "var(--bg-surface)",
+                                                        }}
                                                       >
-                                                        <X className="w-3 h-3" />
-                                                      </button>
-                                                    </span>
-                                                  ))}
+                                                        <span className="text-[11.5px] font-mono truncate">
+                                                          {m}
+                                                        </span>
+                                                        <div className="flex items-center gap-1.5 shrink-0">
+                                                          <span
+                                                            className="px-1.5 py-0.5 rounded text-[10.5px] font-medium select-none"
+                                                            style={{
+                                                              background: "var(--bg-subtle)",
+                                                              color: "var(--text-secondary)",
+                                                            }}
+                                                            title="所有模型默认支持文本输入"
+                                                          >
+                                                            文本
+                                                          </span>
+                                                          <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                              toggleModelImageModality(prov.uid, m)
+                                                            }
+                                                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium border transition-colors"
+                                                            style={{
+                                                              borderColor: hasImage
+                                                                ? "var(--accent-solid)"
+                                                                : "var(--border-hairline)",
+                                                              background: hasImage
+                                                                ? "var(--accent-solid)"
+                                                                : "transparent",
+                                                              color: hasImage
+                                                                ? "var(--accent-solid-text)"
+                                                                : "var(--text-muted)",
+                                                            }}
+                                                            title={
+                                                              hasImage
+                                                                ? "已开启图像输入：上传图片将以多模态发送给该模型"
+                                                                : "点击开启图像输入（仅限视觉多模态模型）"
+                                                            }
+                                                          >
+                                                            <ImageIcon className="w-3 h-3" />
+                                                            <span>图像</span>
+                                                          </button>
+                                                          <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                              toggleModelEnabled(prov.uid, m)
+                                                            }
+                                                            className="p-0.5 opacity-60 hover:opacity-100"
+                                                            aria-label={`移除模型 ${m}`}
+                                                          >
+                                                            <X className="w-3.5 h-3.5" />
+                                                          </button>
+                                                        </div>
+                                                      </div>
+                                                    );
+                                                  })}
                                                 </div>
                                               )}
 

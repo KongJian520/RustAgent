@@ -289,6 +289,7 @@ impl RunnerTaskExecutor {
         let input = TurnInput {
             turn_id: TurnId::new(),
             prompt,
+            images: Vec::new(),
             metadata: BTreeMap::new(),
         };
         let result =
@@ -426,6 +427,7 @@ impl TaskExecutor for RunnerTaskExecutor {
             let turn = TurnInput {
                 turn_id: TurnId::new(),
                 prompt: request.prompt,
+                images: Vec::new(),
                 metadata,
             };
             let meta = OutcomeMeta {

@@ -287,6 +287,7 @@ async fn run_scripted_turn(kernel: &Kernel, prompt: &str) -> (TurnOutcome, Sessi
             TurnInput {
                 turn_id: TurnId::new(),
                 prompt: prompt.into(),
+                images: Vec::new(),
                 metadata: BTreeMap::new(),
             },
         )

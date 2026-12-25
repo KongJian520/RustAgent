@@ -26,9 +26,10 @@ use harness_orch_blackboard::{
 use harness_protocol::{
     AgentContext, AgentId, AgentRunner, ConcurrencyClass, ControlMessage, ControlPriority,
     ControlSource, CredentialInfo, CredentialSource, CredentialStore, EventEnvelope, HarnessEvent,
-    MessageRole, ModelDelta, ModelProvider, ProtocolError, SessionId, SessionInbox, StateStore,
-    Tool, ToolExecContext, ToolInvocation, ToolMutability, ToolOutput, ToolRegistry, ToolSpec,
-    ToolStatus, TurnId, TurnInput, TurnOutcome, WorkspaceAccess, WorkspaceView, now_unix_ms,
+    ImageAttachment, MessageRole, ModelDelta, ModelProvider, ProtocolError, SessionId,
+    SessionInbox, StateStore, Tool, ToolExecContext, ToolInvocation, ToolMutability, ToolOutput,
+    ToolRegistry, ToolSpec, ToolStatus, TurnId, TurnInput, TurnOutcome, WorkspaceAccess,
+    WorkspaceView, now_unix_ms,
 };
 use harness_tools_local::LocalWorkspace;
 use serde::{Deserialize, Serialize};
@@ -432,6 +433,9 @@ pub struct ProviderEntryView {
     /// Enabled model identifiers configured for this provider.
     #[serde(default)]
     pub models: Vec<String>,
+    /// Per-model supported input modalities (e.g. `["text", "image"]`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_modalities: BTreeMap<String, Vec<String>>,
     /// Environment variable / managed credential reference name (e.g. `DEEPSEEK_API_KEY`).
     pub api_key_env: String,
     /// Per-request timeout in seconds.
@@ -528,6 +532,8 @@ struct ProviderEntryPatch {
     default_model: Option<String>,
     #[serde(default)]
     models: Option<Vec<String>>,
+    #[serde(default)]
+    model_modalities: Option<BTreeMap<String, Vec<String>>>,
     #[serde(default)]
     api_key_env: Option<String>,
     #[serde(default)]
@@ -1659,6 +1665,17 @@ fn persist_profile_patch(
     Ok(())
 }
 
+fn normalize_modality_list(raw: &[String]) -> Vec<String> {
+    let mut out = vec!["text".to_owned()];
+    if raw
+        .iter()
+        .any(|m| m.trim().eq_ignore_ascii_case("image"))
+    {
+        out.push("image".to_owned());
+    }
+    out
+}
+
 fn extract_runtime_config(
     kernel: &Kernel,
     profile: &ProfileDocument,
@@ -1744,6 +1761,26 @@ fn extract_runtime_config(
                     .get("max_concurrency")
                     .and_then(toml::Value::as_integer)
                     .and_then(|v| usize::try_from(v).ok());
+                let mut model_modalities = BTreeMap::new();
+                if let Some(mod_tbl) = tbl
+                    .get("model_modalities")
+                    .and_then(toml::Value::as_table)
+                {
+                    for (model_id, val) in mod_tbl {
+                        let key = model_id.trim();
+                        if key.is_empty() {
+                            continue;
+                        }
+                        if let Some(items) = val.as_array() {
+                            let raw: Vec<String> = items
+                                .iter()
+                                .filter_map(toml::Value::as_str)
+                                .map(ToOwned::to_owned)
+                                .collect();
+                            model_modalities.insert(key.to_owned(), normalize_modality_list(&raw));
+                        }
+                    }
+                }
                 let credential = inspect_credential(&scope, &api_key_env);
                 providers.push(ProviderEntryView {
                     is_default: !default_provider.is_empty() && name == default_provider,
@@ -1752,6 +1789,7 @@ fn extract_runtime_config(
                     base_url,
                     default_model,
                     models,
+                    model_modalities,
                     api_key_env,
                     timeout_secs,
                     max_concurrency,
@@ -2294,6 +2332,25 @@ async fn patch_runtime_config(
                                 .collect(),
                         ),
                     );
+                }
+                if let Some(modalities_map) = prov.model_modalities {
+                    let mut mod_tbl = toml::Table::new();
+                    for (model_id, raw_mods) in modalities_map {
+                        let key = model_id.trim();
+                        if key.is_empty() {
+                            continue;
+                        }
+                        let normalized = normalize_modality_list(&raw_mods);
+                        mod_tbl.insert(
+                            key.to_owned(),
+                            toml::Value::Array(
+                                normalized.into_iter().map(toml::Value::String).collect(),
+                            ),
+                        );
+                    }
+                    if !mod_tbl.is_empty() {
+                        tbl.insert("model_modalities".into(), toml::Value::Table(mod_tbl));
+                    }
                 }
                 let effective_default_model = prov
                     .default_model
@@ -3226,7 +3283,7 @@ async fn create_session(
             spawn_solve_task(state, Arc::clone(&rt), board);
         }
     } else if !req.defer_start {
-        spawn_chat_turn(state, Arc::clone(&rt), prompt);
+        spawn_chat_turn(state, Arc::clone(&rt), prompt, Vec::new());
     }
 
     Json(initial)
@@ -3527,7 +3584,12 @@ fn summarize_solve_report(report: &RunReport) -> SolveOutcomeSummary {
     }
 }
 
-fn spawn_chat_turn(state: AppState, rt: Arc<SessionRuntime>, prompt: String) {
+fn spawn_chat_turn(
+    state: AppState,
+    rt: Arc<SessionRuntime>,
+    prompt: String,
+    images: Vec<ImageAttachment>,
+) {
     let _ = rt.abort_active_task();
     let cancel = rt.reset_cancel();
     let span = tracing::info_span!("chat_turn", session_id = %rt.public_id);
@@ -3574,6 +3636,7 @@ fn spawn_chat_turn(state: AppState, rt: Arc<SessionRuntime>, prompt: String) {
         let input = TurnInput {
             turn_id: TurnId::new(),
             prompt,
+            images,
             metadata: BTreeMap::new(),
         };
 
@@ -3801,10 +3864,54 @@ fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
+fn is_image_attachment(item: &UploadedFileItem) -> bool {
+    if item.mime.to_ascii_lowercase().starts_with("image/") {
+        return true;
+    }
+    let ext = std::path::Path::new(&item.relative_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "gif"))
+}
+
+fn resolve_image_mime(item: &UploadedFileItem) -> String {
+    let lower = item.mime.trim().to_ascii_lowercase();
+    if lower.starts_with("image/") {
+        return lower;
+    }
+    let ext = std::path::Path::new(&item.relative_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("jpg" | "jpeg") => "image/jpeg".to_owned(),
+        Some("webp") => "image/webp".to_owned(),
+        Some("gif") => "image/gif".to_owned(),
+        _ => "image/png".to_owned(),
+    }
+}
+
+fn extract_image_attachments(
+    workspace_dir: &std::path::Path,
+    files: &[UploadedFileItem],
+) -> Vec<ImageAttachment> {
+    files
+        .iter()
+        .filter(|item| is_image_attachment(item))
+        .map(|item| ImageAttachment {
+            path: workspace_dir.join(&item.relative_path),
+            mime: resolve_image_mime(item),
+            label: Some(item.relative_path.clone()),
+        })
+        .collect()
+}
+
 fn format_attachments_notice(files: &[UploadedFileItem]) -> String {
     if files.is_empty() {
         return String::new();
     }
+    let has_images = files.iter().any(is_image_attachment);
     let mut out = String::from("[用户上传附件（已保存到当前会话工作区）]");
     for f in files {
         out.push_str(&format!(
@@ -3814,7 +3921,13 @@ fn format_attachments_notice(files: &[UploadedFileItem]) -> String {
             f.mime
         ));
     }
-    out.push_str("\n请直接使用 read_file 或 exec_command 读取/分析上述相对路径。");
+    if has_images {
+        out.push_str(
+            "\n图片附件在当前模型支持视觉输入时已随本轮消息直接附带；所有附件亦保存在上述相对路径下，必要时可用 read_file 或 exec_command 检查。",
+        );
+    } else {
+        out.push_str("\n请直接使用 read_file 或 exec_command 读取/分析上述相对路径。");
+    }
     out
 }
 
@@ -3975,7 +4088,8 @@ async fn post_session_inbox(
     let snap = rt.read_snapshot();
     match snap.mode {
         SessionMode::Chat => {
-            spawn_chat_turn(state, rt, effective_content);
+            let images = extract_image_attachments(&rt.workspace_dir, &req.attachments);
+            spawn_chat_turn(state, rt, effective_content, images);
         }
         SessionMode::Solve => {
             if snap.status != SessionStatus::Running {
@@ -4229,7 +4343,8 @@ async fn control_session(
                     } else {
                         format!("{base_prompt}\n\n{notice}")
                     };
-                    spawn_chat_turn(state, Arc::clone(&rt), full_prompt);
+                    let images = extract_image_attachments(&rt.workspace_dir, &snap.uploads);
+                    spawn_chat_turn(state, Arc::clone(&rt), full_prompt, images);
                 }
             }
             push_audit(&rt, "Control", "start".to_owned());
@@ -4588,6 +4703,10 @@ mod tests {
                         "name": "custom-test",
                         "baseUrl": "https://api.example.com/v1",
                         "defaultModel": "test-model-1",
+                        "models": ["test-model-1"],
+                        "modelModalities": {
+                            "test-model-1": ["text", "image"]
+                        },
                         "apiKeyEnv": "CUSTOM_TEST_API_KEY",
                         "timeoutSecs": 90
                     }
@@ -4613,6 +4732,12 @@ mod tests {
         assert_eq!(patched.config.default_provider, "custom-test");
         assert_eq!(patched.config.providers.len(), 1);
         assert_eq!(patched.config.providers[0].default_model, "test-model-1");
+        assert_eq!(
+            patched.config.providers[0]
+                .model_modalities
+                .get("test-model-1"),
+            Some(&vec!["text".to_owned(), "image".to_owned()])
+        );
         assert!(patched.config.providers[0].credential.configured);
         assert!(patched.added.iter().any(|p| p == "context.default"));
 
@@ -4620,6 +4745,8 @@ mod tests {
         let patch_toml = std::fs::read_to_string(tmp_state.join("profile.patch.toml"))
             .expect("profile.patch.toml should exist");
         assert!(patch_toml.contains(r#"default_model = "test-model-1""#));
+        assert!(patch_toml.contains("model_modalities"));
+        assert!(patch_toml.contains("image"));
         assert!(!patch_toml.contains("sk-proj-1234567890abcdef9876"));
 
         let del_cred: CredentialInfo = client

@@ -4,15 +4,16 @@
 mod demo;
 mod sse;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SlotName};
 use harness_protocol::{
-    ChatMessage, ChatRequest, CredentialStore, FinishReason, MessageOrigin, MessageRole,
-    ModelDelta, ModelEventStream, ModelProvider, ProtocolError, ProviderErrorKind, ToolSpec,
-    capability,
+    ChatMessage, ChatRequest, CredentialStore, FinishReason, ImageAttachment, InputModality,
+    MessageOrigin, MessageRole, ModelDelta, ModelEventStream, ModelProvider, ProtocolError,
+    ProviderErrorKind, ToolSpec, capability,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, mpsc};
@@ -62,6 +63,9 @@ pub struct ProviderEntryConfig {
     /// Enabled model identifiers exposed by this provider (used by UI model pickers & fallback).
     #[serde(default)]
     pub models: Vec<String>,
+    /// Per-model supported input modalities (e.g. `["text", "image"]`; defaults to `["text"]`).
+    #[serde(default)]
+    pub model_modalities: BTreeMap<String, Vec<InputModality>>,
     /// Environment variable name holding the bearer API key.
     #[serde(default)]
     pub api_key_env: Option<String>,
@@ -98,6 +102,9 @@ pub struct OpenAiModelConfig {
     pub base_url: String,
     /// Default model identifier used when requests omit `model`.
     pub default_model: String,
+    /// Per-model supported input modalities (e.g. `["text", "image"]`; defaults to `["text"]`).
+    #[serde(default)]
+    pub model_modalities: BTreeMap<String, Vec<InputModality>>,
     /// Environment variable name holding the bearer API key.
     #[serde(default = "default_api_key_env")]
     pub api_key_env: String,
@@ -123,6 +130,7 @@ impl fmt::Debug for OpenAiModelConfig {
         f.debug_struct("OpenAiModelConfig")
             .field("base_url", &self.base_url)
             .field("default_model", &self.default_model)
+            .field("model_modalities", &self.model_modalities)
             .field("api_key_env", &self.api_key_env)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("timeout_secs", &self.timeout_secs)
@@ -138,6 +146,7 @@ impl Default for OpenAiModelConfig {
         Self {
             base_url: "https://api.deepseek.com/v1".into(),
             default_model: "deepseek-reasoner".into(),
+            model_modalities: BTreeMap::new(),
             api_key_env: "DEEPSEEK_API_KEY".into(),
             api_key: None,
             timeout_secs: default_timeout_secs(),
@@ -228,6 +237,7 @@ fn resolve_providers(
             config: OpenAiModelConfig {
                 base_url,
                 default_model,
+                model_modalities: entry.model_modalities.clone(),
                 api_key_env,
                 api_key: entry.api_key.clone(),
                 timeout_secs: entry.timeout_secs,
@@ -490,6 +500,22 @@ impl ModelProvider for OpenAiModelProvider {
         &self.config.default_model
     }
 
+    fn input_modalities(&self, model: Option<&str>) -> Vec<InputModality> {
+        let target = model
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or(&self.config.default_model);
+        let mut modalities = self
+            .config
+            .model_modalities
+            .get(target)
+            .cloned()
+            .unwrap_or_default();
+        if !modalities.contains(&InputModality::Text) {
+            modalities.insert(0, InputModality::Text);
+        }
+        modalities
+    }
+
     fn stream_chat(
         &self,
         request: ChatRequest,
@@ -502,8 +528,9 @@ impl ModelProvider for OpenAiModelProvider {
                 .clone()
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| self.config.default_model.clone());
+            let supports_vision = self.supports_vision(Some(&model));
 
-            let wire_request = WireChatRequest::from_protocol(&request, model);
+            let wire_request = WireChatRequest::from_protocol(&request, model, supports_vision);
             let url = self.completions_url();
 
             let (response, permit) = self
@@ -669,10 +696,10 @@ impl Plugin for OpenAiModelPlugin {
     }
 }
 
-/// Projects a protocol [`ChatRequest`] into its OpenAI-compatible wire JSON representation.
-///
-/// This is the single projection boundary used for both outbound HTTP requests and regression
-/// tests verifying wire role mapping, origin stripping, and prompt-cache prefix stability.
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Projects a protocol [`ChatRequest`] into its OpenAI-compatible wire JSON representation
+/// (text-only mode).
 ///
 /// # Errors
 ///
@@ -681,7 +708,91 @@ pub fn project_wire_request_json(
     req: &ChatRequest,
     model: &str,
 ) -> Result<serde_json::Value, serde_json::Error> {
-    serde_json::to_value(WireChatRequest::from_protocol(req, model.to_owned()))
+    project_wire_request_json_with_vision(req, model, false)
+}
+
+/// Projects a protocol [`ChatRequest`] into its OpenAI-compatible wire JSON representation,
+/// optionally encoding attached images as `image_url` data URIs when `supports_vision` is `true`.
+///
+/// # Errors
+///
+/// Returns [`serde_json::Error`] if serializing the wire DTO fails.
+pub fn project_wire_request_json_with_vision(
+    req: &ChatRequest,
+    model: &str,
+    supports_vision: bool,
+) -> Result<serde_json::Value, serde_json::Error> {
+    serde_json::to_value(WireChatRequest::from_protocol(
+        req,
+        model.to_owned(),
+        supports_vision,
+    ))
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(TABLE[((triple >> 18) & 0x3f) as usize]));
+        out.push(char::from(TABLE[((triple >> 12) & 0x3f) as usize]));
+        if chunk.len() > 1 {
+            out.push(char::from(TABLE[((triple >> 6) & 0x3f) as usize]));
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(char::from(TABLE[(triple & 0x3f) as usize]));
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn detect_image_mime(bytes: &[u8], fallback: &str) -> String {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png".into();
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg".into();
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif".into();
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "image/webp".into();
+    }
+    if fallback.starts_with("image/") {
+        fallback.to_owned()
+    } else {
+        "application/octet-stream".into()
+    }
+}
+
+fn load_image_data_uri(img: &ImageAttachment) -> Result<String, String> {
+    let meta = std::fs::metadata(&img.path)
+        .map_err(|err| format!("failed to stat {}: {err}", img.path.display()))?;
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "image {} exceeds {} MiB limit",
+            img.path.display(),
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(&img.path)
+        .map_err(|err| format!("failed to read {}: {err}", img.path.display()))?;
+    let mime = detect_image_mime(&bytes, &img.mime);
+    if !mime.starts_with("image/") {
+        return Err(format!(
+            "file {} is not a supported image format",
+            img.path.display()
+        ));
+    }
+    Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
 }
 
 #[derive(Debug, Serialize)]
@@ -706,9 +817,28 @@ struct WireStreamOptions {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum WireContent {
+    Text(String),
+    Parts(Vec<WireContentPart>),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireContentPart {
+    Text { text: String },
+    ImageUrl { image_url: WireImageUrl },
+}
+
+#[derive(Debug, Serialize)]
+struct WireImageUrl {
+    url: String,
+}
+
+#[derive(Debug, Serialize)]
 struct WireMessage {
     role: &'static str,
-    content: String,
+    content: WireContent,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tool_calls: Vec<WireToolCall>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -744,14 +874,14 @@ struct WireFunctionDef {
 }
 
 impl WireChatRequest {
-    fn from_protocol(req: &ChatRequest, model: String) -> Self {
+    fn from_protocol(req: &ChatRequest, model: String, supports_vision: bool) -> Self {
         Self {
             model,
             messages: req
                 .messages
                 .iter()
                 .enumerate()
-                .map(|(idx, msg)| WireMessage::from_protocol(msg, idx == 0))
+                .map(|(idx, msg)| WireMessage::from_protocol(msg, idx == 0, supports_vision))
                 .collect(),
             stream: true,
             stream_options: WireStreamOptions {
@@ -773,9 +903,70 @@ fn prefix_with_origin_tag(tag: &str, content: &str) -> String {
     }
 }
 
+fn build_user_wire_content(
+    base_text: String,
+    images: &[ImageAttachment],
+    supports_vision: bool,
+) -> WireContent {
+    if images.is_empty() {
+        return WireContent::Text(base_text);
+    }
+    if !supports_vision {
+        let labels: Vec<String> = images
+            .iter()
+            .map(|img| {
+                img.label
+                    .clone()
+                    .unwrap_or_else(|| img.path.display().to_string())
+            })
+            .collect();
+        let note = format!(
+            "[注意：用户附带了 {} 张图片（{}），但当前模型仅配置为支持文本输入，未以视觉方式传入图片像素。]",
+            images.len(),
+            labels.join(", ")
+        );
+        let combined = if base_text.trim().is_empty() {
+            note
+        } else {
+            format!("{base_text}\n\n{note}")
+        };
+        return WireContent::Text(combined);
+    }
+
+    let mut parts = Vec::with_capacity(images.len() + 1);
+    let mut warnings = Vec::new();
+    let mut image_parts = Vec::new();
+    for img in images {
+        match load_image_data_uri(img) {
+            Ok(url) => image_parts.push(WireContentPart::ImageUrl {
+                image_url: WireImageUrl { url },
+            }),
+            Err(err) => {
+                tracing::warn!(error = %err, "skipping unreadable image attachment");
+                warnings.push(format!("[图片加载失败：{err}]"));
+            }
+        }
+    }
+    let mut text = base_text;
+    if !warnings.is_empty() {
+        if !text.trim().is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&warnings.join("\n"));
+    }
+    if image_parts.is_empty() {
+        return WireContent::Text(text);
+    }
+    if !text.is_empty() {
+        parts.push(WireContentPart::Text { text });
+    }
+    parts.extend(image_parts);
+    WireContent::Parts(parts)
+}
+
 impl WireMessage {
-    fn from_protocol(msg: &ChatMessage, is_leading: bool) -> Self {
-        let (role, content) = match msg.role {
+    fn from_protocol(msg: &ChatMessage, is_leading: bool, supports_vision: bool) -> Self {
+        let (role, text_content) = match msg.role {
             MessageRole::Assistant => ("assistant", msg.content.clone()),
             MessageRole::Tool => ("tool", msg.content.clone()),
             _ => match msg.origin {
@@ -799,6 +990,11 @@ impl WireMessage {
                     (wire_role, msg.content.clone())
                 }
             },
+        };
+        let content = if role == "user" && !msg.images.is_empty() {
+            build_user_wire_content(text_content, &msg.images, supports_vision)
+        } else {
+            WireContent::Text(text_content)
         };
         let tool_calls = msg
             .tool_calls
@@ -847,6 +1043,7 @@ mod tests {
             base_url: None,
             default_model: None,
             models: Vec::new(),
+            model_modalities: BTreeMap::new(),
             api_key_env: None,
             api_key: None,
             timeout_secs: default_timeout_secs(),
@@ -854,6 +1051,64 @@ mod tests {
             max_retries: default_max_retries(),
             retry_base_ms: default_retry_base_ms(),
         }
+    }
+
+    #[test]
+    fn base64_encoder_matches_rfc4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn wire_projection_encodes_images_for_vision_models_and_degrades_for_text_only() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "harness-vision-test-{}.png",
+            std::process::id()
+        ));
+        let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        std::fs::write(&tmp_path, png_bytes).expect("write temp png");
+
+        let req = ChatRequest {
+            model: Some("gpt-4o".into()),
+            messages: vec![ChatMessage::user_with_images(
+                "看下这张图",
+                vec![ImageAttachment {
+                    path: tmp_path.clone(),
+                    mime: "application/octet-stream".into(),
+                    label: Some("shot.png".into()),
+                }],
+            )],
+            tools: Vec::new(),
+            tool_choice: None,
+            max_tokens: None,
+            temperature: None,
+        };
+
+        let vision_wire = project_wire_request_json_with_vision(&req, "gpt-4o", true)
+            .expect("project vision wire");
+        let parts = vision_wire["messages"][0]["content"]
+            .as_array()
+            .expect("multipart array content");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "看下这张图");
+        assert_eq!(parts[1]["type"], "image_url");
+        let url = parts[1]["image_url"]["url"].as_str().expect("data uri");
+        assert!(url.starts_with("data:image/png;base64,"), "got {url}");
+
+        let text_wire = project_wire_request_json_with_vision(&req, "deepseek-chat", false)
+            .expect("project text wire");
+        let content = text_wire["messages"][0]["content"]
+            .as_str()
+            .expect("plain string content for text-only model");
+        assert!(content.contains("看下这张图"));
+        assert!(content.contains("shot.png"));
+        assert!(content.contains("仅配置为支持文本输入"));
+
+        let _ = std::fs::remove_file(&tmp_path);
     }
 
     #[test]

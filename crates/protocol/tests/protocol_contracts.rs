@@ -108,6 +108,7 @@ async fn removable_runner_and_policy_hook_compose_through_kernel_scope() {
             TurnInput {
                 turn_id: TurnId::new(),
                 prompt: "cargo test".into(),
+                images: Vec::new(),
                 metadata: BTreeMap::new(),
             },
         )
@@ -125,6 +126,7 @@ async fn removable_runner_and_policy_hook_compose_through_kernel_scope() {
             TurnInput {
                 turn_id: TurnId::new(),
                 prompt: "rm -rf /".into(),
+                images: Vec::new(),
                 metadata: BTreeMap::new(),
             },
         )
@@ -145,6 +147,7 @@ async fn removable_runner_and_policy_hook_compose_through_kernel_scope() {
             TurnInput {
                 turn_id: TurnId::new(),
                 prompt: "rm -rf /".into(),
+                images: Vec::new(),
                 metadata: BTreeMap::new(),
             },
         )

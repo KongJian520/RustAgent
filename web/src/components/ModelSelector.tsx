@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { motion } from "motion/react";
-import { Check, ChevronDown, Cpu, Loader2, Search } from "lucide-react";
+import { Check, ChevronDown, Cpu, Image as ImageIcon, Loader2, Search } from "lucide-react";
 import { useWorkbenchStore } from "../store/workbenchStore";
 
 interface ModelSelectorProps {
@@ -17,6 +17,14 @@ export function ModelSelector({ compact = false }: ModelSelectorProps) {
   const providers = runtimeConfig?.providers ?? [];
   const activeProvider = runtimeConfig?.defaultProvider ?? "";
   const activeModel = runtimeConfig?.activeModel ?? "";
+
+  const activeProviderEntry = useMemo(
+    () => providers.find((p) => p.name === activeProvider),
+    [providers, activeProvider],
+  );
+  const activeSupportsVision = Boolean(
+    activeModel && activeProviderEntry?.modelModalities?.[activeModel]?.includes("image"),
+  );
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -36,7 +44,7 @@ export function ModelSelector({ compact = false }: ModelSelectorProps) {
   const totalModels = useMemo(
     () =>
       providers.reduce(
-        (acc, p) => acc + (p.models.length > 0 ? p.models.length : p.defaultModel ? 1 : 0),
+        (acc, p) => acc + (p.models.length > 0 ? p.models : p.defaultModel ? [p.defaultModel] : []).length,
         0,
       ),
     [providers],
@@ -72,7 +80,11 @@ export function ModelSelector({ compact = false }: ModelSelectorProps) {
           borderColor: "var(--border-hairline)",
           color: "var(--text-secondary)",
         }}
-        title={activeProvider && activeModel ? `${activeProvider} / ${activeModel}` : label}
+        title={
+          activeProvider && activeModel
+            ? `${activeProvider} / ${activeModel}${activeSupportsVision ? " · 支持图像输入" : " · 仅文本"}`
+            : label
+        }
       >
         {switching ? (
           <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
@@ -80,6 +92,15 @@ export function ModelSelector({ compact = false }: ModelSelectorProps) {
           <Cpu className="w-3.5 h-3.5 shrink-0" />
         )}
         <span className="truncate">{label}</span>
+        {connected && activeSupportsVision && (
+          <span
+            className="inline-flex items-center shrink-0"
+            style={{ color: "var(--status-run)" }}
+            title="支持图像输入"
+          >
+            <ImageIcon className="w-3 h-3" />
+          </span>
+        )}
         {connected && totalModels > 0 && (
           <ChevronDown className="w-3 h-3 shrink-0 opacity-65" />
         )}
@@ -124,6 +145,7 @@ export function ModelSelector({ compact = false }: ModelSelectorProps) {
                     </div>
                     {models.map((m) => {
                       const selected = provider.name === activeProvider && m === activeModel;
+                      const hasVision = Boolean(provider.modelModalities?.[m]?.includes("image"));
                       return (
                         <button
                           key={`${provider.name}:${m}`}
@@ -136,12 +158,26 @@ export function ModelSelector({ compact = false }: ModelSelectorProps) {
                           }}
                         >
                           <span className="truncate">{m}</span>
-                          {selected && (
-                            <Check
-                              className="w-3.5 h-3.5 shrink-0"
-                              style={{ color: "var(--status-run)" }}
-                            />
-                          )}
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            {hasVision && (
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[10px]"
+                                style={{
+                                  background: "var(--bg-surface)",
+                                  color: "var(--status-run)",
+                                }}
+                                title="支持图像输入"
+                              >
+                                <ImageIcon className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                            {selected && (
+                              <Check
+                                className="w-3.5 h-3.5 shrink-0"
+                                style={{ color: "var(--status-run)" }}
+                              />
+                            )}
+                          </span>
                         </button>
                       );
                     })}

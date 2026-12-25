@@ -97,8 +97,9 @@ pub use id::{
     StepId, TaskId, ToolCallId, TurnId, WaitSignalId,
 };
 pub use model::{
-    ChatMessage, ChatRequest, FinishReason, MessageOrigin, MessageRole, ModelDelta,
-    ModelEventStream, ModelProvider, ModelResponse, TokenUsage, ToolCallRequest,
+    ChatMessage, ChatRequest, FinishReason, ImageAttachment, InputModality, MessageOrigin,
+    MessageRole, ModelDelta, ModelEventStream, ModelProvider, ModelResponse, TokenUsage,
+    ToolCallRequest,
 };
 pub use policy::PolicyVerdict;
 pub use storage::{EventLogStore, SessionMeta, StateStore};
@@ -121,6 +122,8 @@ const _: () = {
     assert_send_sync::<ContextAssembleRequest>();
     assert_send_sync::<CorrelationIds>();
     assert_send_sync::<MessageOrigin>();
+    assert_send_sync::<InputModality>();
+    assert_send_sync::<ImageAttachment>();
     assert_send_sync::<SystemClock>();
     assert_send_sync::<ToolCapability>();
     assert_send_sync::<SessionInbox>();
