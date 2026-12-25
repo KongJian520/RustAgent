@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import { useWorkbenchStore } from "../store/workbenchStore";
 import { ComposerAttachmentsStrip, MessageAttachmentList } from "./AttachmentChips";
+import { ContextMeter } from "./ContextMeter";
 import { FlagReviewBar } from "./FlagReviewBar";
 import { ModelSelector } from "./ModelSelector";
 import type { SteerIntent, UploadedFileItem } from "../types/protocol";
@@ -931,8 +932,9 @@ export function ThreadView({
   const { sessions, activeSessionId, steerIntent, setSteerIntent, stopSession } = useWorkbenchStore();
   const sess = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const isRunning = sess?.status === "running";
+  const isChatMode = sess?.mode === "chat";
 
-  const placeholders: Record<SteerIntent, string> = isRunning
+  const solvePlaceholders: Record<SteerIntent, string> = isRunning
     ? {
         hint: "运行中：输入线索实时注入 SessionInbox，不打断当前步骤…",
         dispatch: "输入明确指令，立即派发一条新的执行步骤…",
@@ -962,9 +964,19 @@ export function ThreadView({
             progress: "回车汇总本次任务的最终结论与产出…",
           };
 
+  const chatPlaceholder = isRunning
+    ? "回复生成中：输入补充内容可继续对话…"
+    : sess?.status === "error"
+      ? "上次回复出错：输入内容重试，或切换模型后再发…"
+      : sess?.status === "stopped"
+        ? "已停止生成：输入消息继续对话…"
+        : "输入消息，按 Enter 发送…";
+
+  const composerPlaceholder = isChatMode ? chatPlaceholder : solvePlaceholders[steerIntent];
+
   return (
     <ThreadPrimitive.Root className="flex-1 min-h-0 flex flex-col">
-      {!hideUrlBar && sess?.url && (
+      {!hideUrlBar && !isChatMode && sess?.url && (
         <div
           className="px-4 py-2 border-b flex items-center justify-center shrink-0"
           style={{ borderColor: "var(--border-hairline)" }}
@@ -983,7 +995,7 @@ export function ThreadView({
         </div>
       )}
 
-      {!hideFlagsBar && <FlagReviewBar flags={sess?.candidateFlags ?? []} compact={compact} />}
+      {!hideFlagsBar && !isChatMode && <FlagReviewBar flags={sess?.candidateFlags ?? []} compact={compact} />}
 
       <ThreadPrimitive.Viewport className={`flex-1 overflow-y-auto thin-scroll ${compact ? "px-3.5 py-4" : "px-4 py-6"}`}>
         <div className={`w-full ${compact ? "space-y-4 pb-3" : "max-w-[740px] mx-auto space-y-6 pb-4"}`}>
@@ -1003,64 +1015,68 @@ export function ThreadView({
             <ComposerAttachmentsStrip className="px-2 pb-1.5" />
             <ComposerPrimitive.Input
               rows={2}
-              placeholder={placeholders[steerIntent]}
+              placeholder={composerPlaceholder}
               className="w-full bg-transparent outline-none resize-none text-[14px] leading-relaxed px-2 py-1"
             />
             <div className="flex items-center justify-between gap-2 pt-1.5 px-1 flex-wrap">
-              <Tabs.Root
-                value={steerIntent}
-                onValueChange={(v) => setSteerIntent(v as SteerIntent)}
-              >
-                <Tabs.List
-                  className="relative inline-flex p-0.5 rounded-lg text-[11.5px] font-medium"
-                  style={{ background: "var(--bg-subtle)" }}
+              {isChatMode ? (
+                <div className="flex items-center gap-2">
+                  <ModelSelector compact />
+                </div>
+              ) : (
+                <Tabs.Root
+                  value={steerIntent}
+                  onValueChange={(v) => setSteerIntent(v as SteerIntent)}
                 >
-                  {(
-                    [
-                      { id: "hint" as const, label: "线索 Hint" },
-                      { id: "dispatch" as const, label: "派发步骤" },
-                      { id: "progress" as const, label: "询问进度" },
-                    ] as const
-                  ).map((item) => {
-                    const selected = steerIntent === item.id;
-                    return (
-                      <Tabs.Tab
-                        key={item.id}
-                        value={item.id}
-                        className="relative z-10 px-2.5 py-1 rounded-md transition-colors outline-none"
-                        style={{ color: selected ? "var(--text-primary)" : "var(--text-muted)" }}
-                      >
-                        {selected && (
-                          <motion.span
-                            layoutId="composer-intent-pill"
-                            transition={{ type: "spring", stiffness: 460, damping: 34 }}
-                            className="absolute inset-0 rounded-md -z-10 shadow-sm"
-                            style={{ background: "var(--bg-surface)" }}
-                          />
-                        )}
-                        {item.label}
-                      </Tabs.Tab>
-                    );
-                  })}
-                </Tabs.List>
-              </Tabs.Root>
+                  <Tabs.List
+                    className="relative inline-flex p-0.5 rounded-lg text-[11.5px] font-medium"
+                    style={{ background: "var(--bg-subtle)" }}
+                  >
+                    {(
+                      [
+                        { id: "hint" as const, label: "线索 Hint" },
+                        { id: "dispatch" as const, label: "派发步骤" },
+                        { id: "progress" as const, label: "询问进度" },
+                      ] as const
+                    ).map((item) => {
+                      const selected = steerIntent === item.id;
+                      return (
+                        <Tabs.Tab
+                          key={item.id}
+                          value={item.id}
+                          className="relative z-10 px-2.5 py-1 rounded-md transition-colors outline-none"
+                          style={{ color: selected ? "var(--text-primary)" : "var(--text-muted)" }}
+                        >
+                          {selected && (
+                            <motion.span
+                              layoutId="composer-intent-pill"
+                              transition={{ type: "spring", stiffness: 460, damping: 34 }}
+                              className="absolute inset-0 rounded-md -z-10 shadow-sm"
+                              style={{ background: "var(--bg-surface)" }}
+                            />
+                          )}
+                          {item.label}
+                        </Tabs.Tab>
+                      );
+                    })}
+                  </Tabs.List>
+                </Tabs.Root>
+              )}
 
               <div className="flex items-center gap-2">
-                <ModelSelector compact />
-                <span className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
-                  ctx {sess?.contextPct ?? 0}%
-                </span>
+                {!isChatMode && <ModelSelector compact />}
+                <ContextMeter session={sess} side="top" />
                 {isRunning && (
                   <button
                     type="button"
                     onClick={() => void stopSession()}
-                    title="强制终止当前任务"
-                    aria-label="强制终止"
+                    title={isChatMode ? "停止当前回复" : "强制终止当前任务"}
+                    aria-label={isChatMode ? "停止回复" : "强制终止"}
                     className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[11.5px] font-medium transition-opacity hover:opacity-90"
                     style={{ background: "#dc2626", color: "#ffffff" }}
                   >
                     <Square className="w-3 h-3 fill-current" />
-                    <span>终止</span>
+                    <span>{isChatMode ? "停止" : "终止"}</span>
                   </button>
                 )}
                 <ComposerPrimitive.AddAttachment

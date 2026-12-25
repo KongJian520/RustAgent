@@ -30,6 +30,7 @@ import {
   Square,
 } from "lucide-react";
 import { ComposerAttachmentsStrip } from "./AttachmentChips";
+import { ContextMeter } from "./ContextMeter";
 import { useWorkbenchStore } from "../store/workbenchStore";
 import { BlackboardGraph } from "./BlackboardGraph";
 import { EvidenceAssetLedgerView } from "./EvidenceAssetLedgerView";
@@ -522,12 +523,7 @@ export function SolveWarRoomView({
                   <div className="flex items-center gap-1.5 shrink-0" ref={settingsRef}>
                     <div className="hidden sm:flex items-center gap-1.5 mr-1">
                       <ModelSelector compact />
-                      <span
-                        className="text-[10.5px] font-mono"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        ctx {session.contextPct ?? 0}%
-                      </span>
+                      <ContextMeter session={session} compact side="bottom" />
                       {isRunning && (
                         <button
                           type="button"
