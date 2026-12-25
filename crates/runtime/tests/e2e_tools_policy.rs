@@ -454,7 +454,7 @@ action = "allow"
 async fn builtin_audit_records_model_tool_and_policy_block_events() {
     let env = TestEnv::new("audit");
     let audit_path = env.root.join("audit.jsonl");
-    ai_harness::init_builtin_audit(&audit_path).expect("init builtin audit");
+    harness_runtime::init_builtin_audit(&audit_path).expect("init builtin audit");
 
     let model = ScriptedModel::new(vec![
         ScriptStep::Call {

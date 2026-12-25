@@ -1,6 +1,6 @@
 [package]
 name = "harness-domain-cyber-web"
-description = "Cyber SolveDriver (SessionDriver), report_flag tool, flag review HTTP routes, and security worker roster for ai-harness workbench"
+description = "Cyber SolveDriver (SessionDriver), report_flag tool, flag review HTTP routes, and security worker roster for harness workbench"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-ai-harness = { workspace = true }
+harness-server = { workspace = true }
 axum = { workspace = true }
 harness-domain-cyber = { workspace = true }
 harness-orch-blackboard = { workspace = true }

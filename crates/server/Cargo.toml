@@ -1,0 +1,35 @@
+[package]
+name = "harness-server"
+description = "Extensible HTTP + SSE workbench server and shared CLI launch helpers for harness distributions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+harness-kernel = { workspace = true }
+harness-orch-blackboard = { workspace = true }
+harness-protocol = { workspace = true }
+harness-provider = { workspace = true }
+harness-runtime = { workspace = true }
+harness-skills = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tokio-stream = { workspace = true }

@@ -19,6 +19,8 @@ members = [
     "crates/orch/blackboard",
     "crates/runner/react",
     "crates/testing",
+    "crates/runtime",
+    "crates/server",
     "crates/app",
     "domains/cyber/crates/domain-cyber",
     "domains/cyber/crates/domain-cyber-web",
@@ -35,7 +37,8 @@ rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-ai-harness = { path = "crates/app" }
+harness-runtime = { path = "crates/runtime" }
+harness-server = { path = "crates/server" }
 harness-kernel = { path = "crates/kernel" }
 harness-protocol = { path = "crates/protocol" }
 harness-storage-jsonl = { path = "crates/storage/jsonl" }

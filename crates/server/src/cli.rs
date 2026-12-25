@@ -1,4 +1,4 @@
-//! Shared CLI launch helpers for `ai-harness` workbench binaries.
+//! Shared CLI launch helpers for `harness` workbench binaries.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -11,13 +11,14 @@ use harness_skills::SkillsPlugin;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use crate::server::ServerConfig;
-use crate::{
+use harness_runtime::{
     CREDENTIAL_PLUGIN_ID, InboxCapabilityPlugin, boot_kernel_with_catalog, init_builtin_audit,
     prune_unknown_plugins, wait_for_shutdown_signal,
 };
 
-/// Reusable `serve` CLI flags shared across `ai-harness` and domain distributions.
+use crate::ServerConfig;
+
+/// Reusable `serve` CLI flags shared across `harness` and domain distributions.
 #[derive(Debug, Args)]
 pub struct WorkbenchLaunchArgs {
     /// Layer a TOML profile (repeatable)

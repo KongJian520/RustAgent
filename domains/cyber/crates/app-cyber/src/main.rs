@@ -1,28 +1,28 @@
-//! Cyber workbench binary (`ai-harness-cyber`) composing the generic `ai-harness`
-//! microkernel host with `harness-domain-cyber`, `harness-domain-cyber-web` (`SolveDriver`),
+//! Cyber workbench binary (`harness-cyber`) composing `harness-runtime` and `harness-server`
+//! with `harness-domain-cyber`, `harness-domain-cyber-web` (`SolveDriver`),
 //! and `harness-tools-security-cli`.
 //!
 //! For headless `TSecBench` automated evaluation (zero HTTP/web dependencies), use
-//! `tsecbench-runner` (`domains/cyber/crates/tsecbench-cli`).
+//! `harness-tsecbench` (`domains/cyber/crates/tsecbench-cli`).
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ai_harness::server::WorkbenchBuilder;
-use ai_harness::{WorkbenchLaunchArgs, default_catalog};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use harness_domain_cyber::CyberDomainPlugin;
 use harness_domain_cyber_web::{SolveDriver, cyber_default_dispatcher_tunables};
 use harness_kernel::{PluginCatalog, ReloadMode};
 use harness_orch_blackboard::BlackboardPlugin;
+use harness_runtime::default_catalog;
+use harness_server::{WorkbenchBuilder, WorkbenchLaunchArgs};
 use harness_tools_security_cli::SecurityCliToolsPlugin;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "ai-harness-cyber",
+    name = "harness-cyber",
     version,
-    about = "ai-harness Cyber distribution — autonomous security workbench server"
+    about = "harness Cyber distribution — autonomous security workbench server"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -46,7 +46,7 @@ impl Cli {
                     CyberDomainPlugin::plugin_id(),
                 ];
                 let (kernel, profile) = args
-                    .boot_kernel(catalog, &state_dir, &extra_plugins, "ai-harness-cyber")
+                    .boot_kernel(catalog, &state_dir, &extra_plugins, "harness-cyber")
                     .await?;
                 let cancel = WorkbenchLaunchArgs::spawn_shutdown_handler("cyber workbench server");
                 let result = WorkbenchBuilder::new(
@@ -81,10 +81,10 @@ impl Cli {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     WorkbenchLaunchArgs::init_tracing_and_audit(
-        "info,ai_harness=info,ai_harness_cyber=info,harness_kernel=info,\
-         harness_orch_blackboard=info,harness_domain_cyber_web=info",
+        "info,harness_cyber_app=info,harness_runtime=info,harness_server=info,\
+         harness_kernel=info,harness_orch_blackboard=info,harness_domain_cyber_web=info",
     )?;
     let result = cli.run().await;
-    ai_harness::flush_builtin_audit();
+    harness_runtime::flush_builtin_audit();
     result
 }

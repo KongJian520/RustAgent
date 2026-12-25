@@ -6,6 +6,7 @@ use axum::Json;
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
 use harness_protocol::{ImageAttachment, now_unix_ms};
+use tokio::io::AsyncWriteExt;
 
 use super::event_bus::push_audit;
 use super::runtime::AppState;
@@ -185,25 +186,52 @@ pub(crate) async fn upload_session_files(
             .content_type()
             .unwrap_or("application/octet-stream")
             .to_owned();
-        let data = field.bytes().await.map_err(|err| {
-            (
-                StatusCode::BAD_REQUEST,
-                format!("failed to read uploaded file: {err}"),
-            )
-        })?;
         let safe_name = sanitize_upload_filename(&raw_name);
         let final_name = dedupe_upload_name(&uploads_dir, &safe_name).await;
         let target = uploads_dir.join(&final_name);
-        tokio::fs::write(&target, &data).await.map_err(|err| {
+        let mut file = tokio::fs::File::create(&target).await.map_err(|err| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("failed to save uploaded file `{final_name}`: {err}"),
+                format!("failed to create uploaded file `{final_name}`: {err}"),
             )
         })?;
+        let mut size: u64 = 0;
+        let mut field = field;
+        loop {
+            let chunk = match field.chunk().await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(err) => {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&target).await;
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        format!("failed to read uploaded file `{final_name}`: {err}"),
+                    ));
+                }
+            };
+            if let Err(err) = file.write_all(&chunk).await {
+                drop(file);
+                let _ = tokio::fs::remove_file(&target).await;
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to save uploaded file `{final_name}`: {err}"),
+                ));
+            }
+            size = size.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        }
+        if let Err(err) = file.flush().await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&target).await;
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to flush uploaded file `{final_name}`: {err}"),
+            ));
+        }
         let item = UploadedFileItem {
             name: final_name.clone(),
             relative_path: format!("uploads/{final_name}"),
-            size: u64::try_from(data.len()).unwrap_or(u64::MAX),
+            size,
             mime,
             uploaded_at_ms: now_unix_ms(),
         };

@@ -1,7 +1,7 @@
-//! Headless `TSecBench` automated evaluation binary (`tsecbench-runner`).
+//! Headless `TSecBench` automated evaluation binary (`harness-tsecbench`).
 //!
 //! Compiles with zero HTTP server (`axum` / `tower-http`) and zero frontend dependencies,
-//! mounting only the core microkernel plugins plus `harness-domain-cyber` and
+//! extending [`harness_runtime::default_catalog`] with `harness-domain-cyber` and
 //! `harness-tools-security-cli`.
 
 use std::path::PathBuf;
@@ -11,28 +11,23 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use harness_bench_tsecbench::{TSecBenchClient, TsecBenchConfig, TsecBenchDriver, save_summary};
-use harness_context::ContextPlugin;
 use harness_domain_cyber::CyberDomainPlugin;
-use harness_feedback::FeedbackPlugin;
 use harness_kernel::{Kernel, PluginCatalog, PluginConfigEntry, ProfileDocument, ReloadMode};
-use harness_orch_blackboard::{BlackboardPlugin, Orchestrator};
-use harness_policy::PolicyPlugin;
+use harness_orch_blackboard::Orchestrator;
 use harness_protocol::ToolRegistry;
-use harness_provider::{DemoModelPlugin, OpenAiModelPlugin};
-use harness_runner_react::ReactRunnerPlugin;
+use harness_runtime::{
+    default_catalog, flush_builtin_audit, init_builtin_audit, wait_for_shutdown_signal,
+};
 use harness_skills::SkillsPlugin;
-use harness_storage_jsonl::{JsonlAuditSink, JsonlStoragePlugin};
-use harness_storage_sqlite::SqliteStoragePlugin;
-use harness_tools_local::LocalToolsPlugin;
 use harness_tools_security_cli::SecurityCliToolsPlugin;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser, Default)]
 #[command(
-    name = "tsecbench-runner",
+    name = "harness-tsecbench",
     version,
-    about = "Headless TSecBench automated evaluation runner powered by ai-harness microkernel"
+    about = "Headless TSecBench automated evaluation runner powered by harness-runtime"
 )]
 struct TsecArgs {
     /// Layer a TOML profile (repeatable)
@@ -113,29 +108,10 @@ struct TsecArgs {
 }
 
 fn build_headless_catalog() -> Result<PluginCatalog> {
-    let mut catalog = PluginCatalog::new();
-    catalog.register_fn(JsonlStoragePlugin::plugin_id(), || {
-        Box::new(JsonlStoragePlugin)
-    })?;
-    catalog.register_fn(SqliteStoragePlugin::plugin_id(), || {
-        Box::new(SqliteStoragePlugin)
-    })?;
-    catalog.register_fn(ContextPlugin::plugin_id(), || Box::new(ContextPlugin))?;
-    catalog.register_fn(SkillsPlugin::plugin_id(), || Box::new(SkillsPlugin))?;
-    catalog.register_fn(LocalToolsPlugin::plugin_id(), || Box::new(LocalToolsPlugin))?;
+    let mut catalog = default_catalog()?;
     catalog.register_fn(SecurityCliToolsPlugin::plugin_id(), || {
         Box::new(SecurityCliToolsPlugin)
     })?;
-    catalog.register_fn(PolicyPlugin::plugin_id(), || Box::new(PolicyPlugin))?;
-    catalog.register_fn(BlackboardPlugin::plugin_id(), || Box::new(BlackboardPlugin))?;
-    catalog.register_fn(OpenAiModelPlugin::plugin_id(), || {
-        Box::new(OpenAiModelPlugin)
-    })?;
-    catalog.register_fn(DemoModelPlugin::plugin_id(), || Box::new(DemoModelPlugin))?;
-    catalog.register_fn(ReactRunnerPlugin::plugin_id(), || {
-        Box::new(ReactRunnerPlugin)
-    })?;
-    catalog.register_fn(FeedbackPlugin::plugin_id(), || Box::new(FeedbackPlugin))?;
     catalog.register_fn(CyberDomainPlugin::plugin_id(), || {
         Box::new(CyberDomainPlugin)
     })?;
@@ -174,30 +150,6 @@ fn tsec_config_from_args(opts: &TsecArgs, state_dir: PathBuf) -> TsecBenchConfig
         explore_provider: opts.explore_provider.clone(),
         overall_time_budget_secs: opts.overall_time_budget,
         ..TsecBenchConfig::default()
-    }
-}
-
-async fn wait_for_shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(err) => {
-                tracing::warn!(%err, "cannot listen for SIGTERM");
-                std::future::pending::<()>().await;
-            }
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
     }
 }
 
@@ -250,8 +202,8 @@ async fn main() -> Result<()> {
     let opts = TsecArgs::parse();
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(
-            "info,tsecbench_cli=info,harness_kernel=info,harness_orch_blackboard=info,\
-             harness_bench_tsecbench=info",
+            "info,harness_tsecbench_cli=info,harness_runtime=info,harness_kernel=info,\
+             harness_orch_blackboard=info,harness_bench_tsecbench=info",
         )
     });
     let _ = tracing_subscriber::fmt()
@@ -261,10 +213,7 @@ async fn main() -> Result<()> {
 
     let audit_path = std::env::var_os("AI_HARNESS_AUDIT_LOG")
         .map_or_else(|| PathBuf::from(".harness/audit.jsonl"), PathBuf::from);
-    if !harness_protocol::audit_sink_installed() {
-        let sink = JsonlAuditSink::open(audit_path).context("failed to open audit sink")?;
-        let _ = harness_protocol::install_audit_sink(Arc::new(sink));
-    }
+    init_builtin_audit(audit_path).context("failed to open audit sink")?;
 
     let profile = load_tsec_profile(&opts)?;
 
@@ -333,6 +282,6 @@ async fn main() -> Result<()> {
     kernel
         .shutdown(ReloadMode::Drain(Duration::from_secs(5)))
         .await;
-    harness_protocol::audit::flush_audit_sink();
+    flush_builtin_audit();
     Ok(())
 }

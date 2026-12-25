@@ -1,9 +1,10 @@
-//! Embedded HTTP + SSE workbench server for `ai-harness`.
+//! Embedded HTTP + SSE workbench server for `harness` distributions.
 //!
 //! Structured around a domain-agnostic core shell plus pluggable [`SessionDriver`]
 //! implementations. Out of the box only the core `chat` driver is registered; domain
-//! distributions (such as `ai-harness-cyber`) register additional drivers via [`WorkbenchBuilder`].
+//! distributions (such as `harness-cyber`) register additional drivers via [`WorkbenchBuilder`].
 
+mod cli;
 mod config;
 mod driver;
 mod event_bus;
@@ -21,12 +22,15 @@ use std::sync::{Arc, RwLock};
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::http::HeaderValue;
 use axum::routing::{delete, get, post, put};
 use harness_kernel::{Kernel, ProfileDocument};
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
+
+pub use cli::WorkbenchLaunchArgs;
 
 pub use driver::{SessionDriver, SessionHandle, WorkbenchContext};
 pub use types::{
@@ -114,8 +118,11 @@ impl WorkbenchBuilder {
         }
         spawn_event_bus_bridge(state.clone());
 
+        let extra_origins = parse_extra_cors_origins();
         let cors = CorsLayer::new()
-            .allow_origin(Any)
+            .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
+                is_allowed_origin(origin, &extra_origins)
+            }))
             .allow_methods(Any)
             .allow_headers(Any);
 
@@ -178,7 +185,7 @@ impl WorkbenchBuilder {
             bind = %bind,
             url = %format!("http://{bind}"),
             state_dir = %state_dir.display(),
-            "ai-harness web workbench listening"
+            "harness web workbench listening"
         );
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
@@ -187,6 +194,46 @@ impl WorkbenchBuilder {
             .await?;
         Ok(())
     }
+}
+
+/// Parses optional comma-separated extra allowed CORS origins from `HARNESS_CORS_ALLOW_ORIGINS`.
+fn parse_extra_cors_origins() -> Vec<String> {
+    std::env::var("HARNESS_CORS_ALLOW_ORIGINS")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Returns `true` when `origin` is a loopback HTTP origin (with optional port) or matches an
+/// explicit entry in `extra_origins`.
+pub(crate) fn is_allowed_origin(origin: &HeaderValue, extra_origins: &[String]) -> bool {
+    let Ok(raw) = origin.to_str() else {
+        return false;
+    };
+    let trimmed = raw.trim_end_matches('/');
+    if extra_origins
+        .iter()
+        .any(|allowed| allowed.trim_end_matches('/') == trimmed)
+    {
+        return true;
+    }
+    ["http://localhost", "http://127.0.0.1", "http://[::1]"]
+        .iter()
+        .any(|prefix| {
+            trimmed == *prefix
+                || trimmed
+                    .strip_prefix(prefix)
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .is_some_and(|port| {
+                        !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+                    })
+        })
 }
 
 /// Convenience helper building a core-only router (with only the built-in `chat` driver).

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Entrypoint for the headless TSecBench evaluation image (`tsecbench-runner`).
+# Entrypoint for the headless TSecBench evaluation image (`harness-tsecbench`).
 #
 # Required (injected by the platform or supplied with docker run -e):
 #   BENCHMARK_BASE_URL, BENCHMARK_TOKEN
@@ -11,7 +11,7 @@
 #   AI_HARNESS_API_KEY         API key; exported as DEEPSEEK_API_KEY for provider.openai
 #                              (you may also pass DEEPSEEK_API_KEY directly)
 #
-# Extra arguments are forwarded to `tsecbench-runner` (e.g. --challenge e1-01 --limit 1).
+# Extra arguments are forwarded to `harness-tsecbench` (e.g. --challenge e1-01 --limit 1).
 
 set -eu
 
@@ -79,7 +79,7 @@ case " $* " in
   *) set -- "$@" --state-dir /var/lib/ai-harness/tsecbench ;;
 esac
 
-exec tsecbench-runner \
+exec harness-tsecbench \
   -p /app/profiles/base.toml \
   -p /app/profiles/local-coding.toml \
   -p /app/profiles/tsecbench.toml \

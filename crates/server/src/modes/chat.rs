@@ -7,7 +7,7 @@ use harness_protocol::{
     AgentContext, AgentId, AgentRunner, ImageAttachment, SessionInbox, TurnId, TurnInput,
     TurnOutcome, WorkspaceAccess, WorkspaceView, now_unix_ms,
 };
-use harness_tools_local::LocalWorkspace;
+use harness_runtime::LocalWorkspace;
 use tracing::Instrument;
 
 use super::super::driver::{SessionDriver, SessionHandle, WorkbenchContext};

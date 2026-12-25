@@ -1,5 +1,5 @@
 [package]
-name = "tsecbench-cli"
+name = "harness-tsecbench-cli"
 description = "Headless TSecBench automated evaluation runner (zero web server or frontend dependencies)"
 version.workspace = true
 edition.workspace = true
@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "tsecbench-runner"
+name = "harness-tsecbench"
 path = "src/main.rs"
 
 [lints]
@@ -17,19 +17,12 @@ workspace = true
 anyhow = { workspace = true }
 clap = { workspace = true }
 harness-bench-tsecbench = { workspace = true }
-harness-context = { workspace = true }
 harness-domain-cyber = { workspace = true }
-harness-feedback = { workspace = true }
 harness-kernel = { workspace = true }
 harness-orch-blackboard = { workspace = true }
-harness-policy = { workspace = true }
 harness-protocol = { workspace = true }
-harness-provider = { workspace = true }
-harness-runner-react = { workspace = true }
+harness-runtime = { workspace = true }
 harness-skills = { workspace = true }
-harness-storage-jsonl = { workspace = true }
-harness-storage-sqlite = { workspace = true }
-harness-tools-local = { workspace = true }
 harness-tools-security-cli = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

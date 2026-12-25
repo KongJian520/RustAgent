@@ -25,64 +25,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ai-harness"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "clap",
- "futures-util",
- "harness-context",
- "harness-effect",
- "harness-feedback",
- "harness-goal",
- "harness-kernel",
- "harness-orch-blackboard",
- "harness-plan",
- "harness-policy",
- "harness-protocol",
- "harness-provider",
- "harness-runner-react",
- "harness-skills",
- "harness-storage-jsonl",
- "harness-storage-sqlite",
- "harness-testing",
- "harness-tools-jobs",
- "harness-tools-local",
- "harness-tools-workbench",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "toml",
- "tower-http",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "ai-harness-cyber"
-version = "0.1.0"
-dependencies = [
- "ai-harness",
- "anyhow",
- "clap",
- "harness-domain-cyber",
- "harness-domain-cyber-web",
- "harness-kernel",
- "harness-orch-blackboard",
- "harness-skills",
- "harness-tools-security-cli",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -531,6 +473,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "harness-kernel",
+ "harness-runtime",
+ "harness-server",
+ "tokio",
+]
+
+[[package]]
 name = "harness-bench-tsecbench"
 version = "0.1.0"
 dependencies = [
@@ -553,14 +507,32 @@ dependencies = [
 name = "harness-context"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "harness-kernel",
  "harness-protocol",
  "serde",
  "serde_json",
  "tiktoken-rs",
  "tokio",
+ "tokio-util",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "harness-cyber-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "harness-domain-cyber",
+ "harness-domain-cyber-web",
+ "harness-kernel",
+ "harness-orch-blackboard",
+ "harness-runtime",
+ "harness-server",
+ "harness-tools-security-cli",
+ "tokio",
 ]
 
 [[package]]
@@ -577,11 +549,11 @@ dependencies = [
 name = "harness-domain-cyber-web"
 version = "0.1.0"
 dependencies = [
- "ai-harness",
  "axum",
  "harness-domain-cyber",
  "harness-orch-blackboard",
  "harness-protocol",
+ "harness-server",
  "serde",
  "serde_json",
  "tokio",
@@ -599,6 +571,8 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -624,6 +598,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -665,6 +640,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -731,6 +707,62 @@ dependencies = [
  "tokio-stream",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "harness-runtime"
+version = "0.1.0"
+dependencies = [
+ "harness-context",
+ "harness-effect",
+ "harness-feedback",
+ "harness-goal",
+ "harness-kernel",
+ "harness-orch-blackboard",
+ "harness-plan",
+ "harness-policy",
+ "harness-protocol",
+ "harness-provider",
+ "harness-runner-react",
+ "harness-skills",
+ "harness-storage-jsonl",
+ "harness-storage-sqlite",
+ "harness-testing",
+ "harness-tools-jobs",
+ "harness-tools-local",
+ "harness-tools-workbench",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "harness-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "harness-kernel",
+ "harness-orch-blackboard",
+ "harness-protocol",
+ "harness-provider",
+ "harness-runtime",
+ "harness-skills",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "toml",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -804,6 +836,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
 ]
 
@@ -846,8 +879,30 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "harness-tsecbench-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "harness-bench-tsecbench",
+ "harness-domain-cyber",
+ "harness-kernel",
+ "harness-orch-blackboard",
+ "harness-protocol",
+ "harness-runtime",
+ "harness-skills",
+ "harness-tools-security-cli",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2042,34 +2097,6 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
-
-[[package]]
-name = "tsecbench-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "harness-bench-tsecbench",
- "harness-context",
- "harness-domain-cyber",
- "harness-feedback",
- "harness-kernel",
- "harness-orch-blackboard",
- "harness-policy",
- "harness-protocol",
- "harness-provider",
- "harness-runner-react",
- "harness-skills",
- "harness-storage-jsonl",
- "harness-storage-sqlite",
- "harness-tools-local",
- "harness-tools-security-cli",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
- "tracing-subscriber",
-]
 
 [[package]]
 name = "unicase"

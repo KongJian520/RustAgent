@@ -1,0 +1,69 @@
+//! Persistent control inbox capability plugin (`cap.inbox`).
+
+use std::sync::Arc;
+
+use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_protocol::{SessionInbox, StateStore, capability, now_unix_ms};
+use serde::Deserialize;
+
+/// Plugin ID for the persistent control inbox capability.
+pub const CAP_INBOX_PLUGIN_ID: &str = "cap.inbox";
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyConfig {}
+
+fn parse_table<T: for<'de> Deserialize<'de>>(
+    plugin_id: &PluginId,
+    config: &toml::Table,
+) -> Result<T, KernelError> {
+    toml::Value::Table(config.clone())
+        .try_into()
+        .map_err(|source| KernelError::InvalidPluginConfig {
+            plugin_id: plugin_id.clone(),
+            source,
+        })
+}
+
+/// Microkernel plugin mounting [`SessionInbox`] with optional [`StateStore`] persistence.
+#[derive(Debug, Default)]
+pub struct InboxCapabilityPlugin;
+
+impl InboxCapabilityPlugin {
+    /// Returns the canonical [`PluginId`] (`cap.inbox`).
+    #[must_use]
+    pub fn plugin_id() -> PluginId {
+        PluginId::from_static(CAP_INBOX_PLUGIN_ID)
+    }
+}
+
+impl Plugin for InboxCapabilityPlugin {
+    fn manifest(&self, config: &toml::Table) -> Result<PluginManifest, KernelError> {
+        let id = Self::plugin_id();
+        let _: EmptyConfig = parse_table(&id, config)?;
+        Ok(PluginManifest::new(id)
+            .provides(capability::key(capability::SESSION_INBOX))
+            .optional(capability::key(capability::STATE_STORE)))
+    }
+
+    fn mount<'a>(
+        &'a self,
+        scope: &'a Scope,
+        config: &'a toml::Table,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let plugin_id = Self::plugin_id();
+            let _: EmptyConfig = parse_table(&plugin_id, config)?;
+            let inbox = Arc::new(SessionInbox::default());
+            if let Some(store) = scope.resolve::<dyn StateStore>() {
+                inbox.attach_persistence(store, "runtime", "session_inbox");
+                if let Err(err) = inbox.restore_persisted(now_unix_ms()).await {
+                    tracing::warn!(error = %err, "failed to restore persisted inbox; starting empty");
+                }
+            }
+            scope
+                .provide::<SessionInbox>(inbox)
+                .map_err(|err| KernelError::mount_failed(plugin_id, err))
+        })
+    }
+}

@@ -1,15 +1,15 @@
 //! Candidate flag persistence, extraction, `report_flag` tool, and human review workflow.
 
-use ai_harness::server::{
-    CoreSseEvent, ServerSseEvent, SessionHandle, SessionMode, SessionStatus, WorkbenchContext,
-    WorkbenchSession,
-};
 use axum::http::StatusCode;
 use harness_domain_cyber::{CandidateFlagItem, CandidateFlagStatus, extract_candidate_flags};
 use harness_orch_blackboard::{Board, FactStatus, load_board};
 use harness_protocol::{
     ConcurrencyClass, ControlPriority, ProtocolError, Tool, ToolExecContext, ToolInvocation,
     ToolMutability, ToolOutput, ToolSpec, now_unix_ms,
+};
+use harness_server::{
+    CoreSseEvent, ServerSseEvent, SessionHandle, SessionMode, SessionStatus, WorkbenchContext,
+    WorkbenchSession,
 };
 use serde::Deserialize;
 

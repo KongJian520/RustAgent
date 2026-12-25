@@ -3,7 +3,7 @@
 //! External domain crates (such as `harness-domain-cyber-web`) implement [`SessionDriver`]
 //! and interact with the core workbench server exclusively through the narrow capability handles
 //! [`WorkbenchContext`] and [`SessionHandle`]. Internal server state (`AppState`, `SessionRuntime`)
-//! remains strictly private to `ai-harness`.
+//! remains strictly private to `harness-server`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

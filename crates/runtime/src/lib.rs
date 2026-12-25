@@ -1,4 +1,4 @@
-//! Domain-agnostic application host assembling built-in [`PluginCatalog`] plugins and booting [`Kernel`].
+//! Headless microkernel runtime host assembling built-in [`PluginCatalog`] plugins and booting [`Kernel`].
 
 use std::path::Path;
 use std::sync::Arc;
@@ -16,21 +16,45 @@ use harness_storage_jsonl::{JsonlAuditSink, JsonlStoragePlugin};
 use harness_storage_sqlite::SqliteStoragePlugin;
 use harness_tools_local::LocalToolsPlugin;
 
-mod capabilities;
-pub mod cli;
-mod compaction;
 pub mod credentials;
-pub mod server;
+mod inbox;
 
-pub use capabilities::{
-    CAP_EFFECTS_PLUGIN_ID, CAP_GOAL_PLUGIN_ID, CAP_INBOX_PLUGIN_ID, CAP_JOBS_PLUGIN_ID,
-    CAP_PLAN_PLUGIN_ID, CAP_WORKBENCH_PLUGIN_ID, EffectsCapabilityPlugin, GoalCapabilityPlugin,
-    InboxCapabilityPlugin, JobsCapabilityPlugin, PlanCapabilityPlugin, WorkbenchCapabilityPlugin,
-    register_capability_plugins,
-};
-pub use cli::WorkbenchLaunchArgs;
-pub use compaction::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
 pub use credentials::{CREDENTIAL_PLUGIN_ID, LocalCredentialPlugin, LocalCredentialStore};
+pub use harness_context::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
+pub use harness_effect::{CAP_EFFECTS_PLUGIN_ID, EffectsCapabilityPlugin};
+pub use harness_goal::{CAP_GOAL_PLUGIN_ID, GoalCapabilityPlugin};
+pub use harness_plan::{CAP_PLAN_PLUGIN_ID, PlanCapabilityPlugin};
+pub use harness_tools_jobs::{CAP_JOBS_PLUGIN_ID, JobsCapabilityPlugin};
+pub use harness_tools_local::LocalWorkspace;
+pub use harness_tools_workbench::{CAP_WORKBENCH_PLUGIN_ID, WorkbenchCapabilityPlugin};
+pub use inbox::{CAP_INBOX_PLUGIN_ID, InboxCapabilityPlugin};
+
+/// Registers all 6 fine-grained capability plugins (`cap.*`) into `catalog`.
+///
+/// # Errors
+///
+/// Returns [`KernelError`] if a duplicate plugin ID is already registered.
+pub fn register_capability_plugins(catalog: &mut PluginCatalog) -> Result<(), KernelError> {
+    catalog.register_fn(InboxCapabilityPlugin::plugin_id(), || {
+        Box::new(InboxCapabilityPlugin)
+    })?;
+    catalog.register_fn(EffectsCapabilityPlugin::plugin_id(), || {
+        Box::new(EffectsCapabilityPlugin)
+    })?;
+    catalog.register_fn(GoalCapabilityPlugin::plugin_id(), || {
+        Box::new(GoalCapabilityPlugin)
+    })?;
+    catalog.register_fn(PlanCapabilityPlugin::plugin_id(), || {
+        Box::new(PlanCapabilityPlugin)
+    })?;
+    catalog.register_fn(JobsCapabilityPlugin::plugin_id(), || {
+        Box::new(JobsCapabilityPlugin)
+    })?;
+    catalog.register_fn(WorkbenchCapabilityPlugin::plugin_id(), || {
+        Box::new(WorkbenchCapabilityPlugin)
+    })?;
+    Ok(())
+}
 
 /// Installs the always-on built-in audit trail (not a plugin; cannot be disabled by a profile).
 ///
@@ -56,8 +80,9 @@ pub fn flush_builtin_audit() {
 
 /// Registers all domain-agnostic built-in plugins into a fresh [`PluginCatalog`].
 ///
-/// Domain distributions (such as `ai-harness-cyber`) call this first and then register their
-/// domain-specific plugins into the returned catalog before invoking [`boot_kernel_with_catalog`].
+/// Domain distributions (such as `harness-cyber` and `harness-tsecbench`) call this first
+/// and then register their domain-specific plugins into the returned catalog before invoking
+/// [`boot_kernel_with_catalog`].
 ///
 /// # Errors
 ///
@@ -97,7 +122,7 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
 /// returning the pruned identifiers so callers can log a warning.
 ///
 /// This keeps persisted `profile.patch.toml` overlays resilient across distribution switches
-/// (e.g. `ai-harness-cyber` -> `ai-harness`) and legacy plugin renames/splits.
+/// (e.g. `harness-cyber` -> `harness`) and legacy plugin renames/splits.
 pub fn prune_unknown_plugins(
     catalog: &PluginCatalog,
     profile: &mut ProfileDocument,

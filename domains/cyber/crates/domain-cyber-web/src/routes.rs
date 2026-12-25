@@ -2,13 +2,13 @@
 
 use std::future::{Ready, ready};
 
-use ai_harness::server::{CoreSseEvent, LaneStatus, WorkbenchContext};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use harness_domain_cyber::CandidateFlagItem;
 use harness_orch_blackboard::{load_board, save_board};
+use harness_server::{CoreSseEvent, LaneStatus, WorkbenchContext};
 
 use crate::flags::{FlagReviewer, ReviewFlagRequest};
 use crate::solve::SolveRunner;
@@ -53,7 +53,9 @@ impl CyberRoutes {
                     intent.waiting_on = None;
                 }
             }
-            let _ = save_board(&path, &persisted);
+            if let Err(err) = save_board(&path, &persisted) {
+                tracing::warn!(error = %err, "failed to persist blackboard snapshot");
+            }
         }
 
         session.update_snapshot(|s| {

@@ -3,16 +3,16 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ai_harness::server::{
-    ChatMessageRecord, CoreSseEvent, DispatcherTunables, SessionHandle, SessionStatus,
-    WorkbenchContext,
-};
 use harness_domain_cyber::CandidateFlagItem;
 use harness_orch_blackboard::{
     Board, BoardObserver, CompletionGuard, CompletionVerdict, DispatcherConfig, FactStatus,
     Orchestrator, RunReport, StopReason, TaskRecord, save_board,
 };
 use harness_protocol::now_unix_ms;
+use harness_server::{
+    ChatMessageRecord, CoreSseEvent, DispatcherTunables, SessionHandle, SessionStatus,
+    WorkbenchContext,
+};
 use tracing::Instrument;
 
 use crate::flags::CandidateFlagStore;
@@ -53,7 +53,9 @@ impl std::fmt::Debug for LiveBoardObserver {
 
 impl BoardObserver for LiveBoardObserver {
     fn on_board(&self, board: &Board) {
-        let _ = save_board(&SolveRunner::board_path(&self.session), board);
+        if let Err(err) = save_board(&SolveRunner::board_path(&self.session), board) {
+            tracing::warn!(error = %err, "failed to persist blackboard snapshot");
+        }
         let projected = BoardProjector::board(board);
         let plan = BoardProjector::plan(board);
         let jobs = BoardProjector::jobs(board);
@@ -125,7 +127,9 @@ impl SolveRunner {
                 let config = Self::build_dispatcher_config(&session_task, &tunables);
                 let result = tokio::select! {
                     () = cancel.cancelled() => {
-                        let _ = save_board(&Self::board_path(&session_task), &board);
+                        if let Err(err) = save_board(&Self::board_path(&session_task), &board) {
+                            tracing::warn!(error = %err, "failed to persist blackboard snapshot");
+                        }
                         ctx.clear_active_background_session(session_task.public_id());
                         session_task.clear_task_handle();
                         if session_task.read_snapshot().status != SessionStatus::Stopped {
@@ -160,7 +164,9 @@ impl SolveRunner {
         board: Board,
         should_restart: bool,
     ) {
-        let _ = save_board(&Self::board_path(session), &board);
+        if let Err(err) = save_board(&Self::board_path(session), &board) {
+            tracing::warn!(error = %err, "failed to persist blackboard snapshot");
+        }
         let projected = BoardProjector::board(&board);
         let plan = BoardProjector::plan(&board);
         let jobs = BoardProjector::jobs(&board);
@@ -232,7 +238,9 @@ impl SolveRunner {
     }
 
     fn apply_report(session: &SessionHandle, report: &RunReport) {
-        let _ = save_board(&Self::board_path(session), &report.board);
+        if let Err(err) = save_board(&Self::board_path(session), &report.board) {
+            tracing::warn!(error = %err, "failed to persist blackboard snapshot");
+        }
         let projected = BoardProjector::board(&report.board);
         let plan = BoardProjector::plan(&report.board);
         let outcome = SolveOutcomeSummary::from_report(report);

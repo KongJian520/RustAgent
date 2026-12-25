@@ -1,7 +1,7 @@
 //! Cyber web workbench extension: [`SolveDriver`], `report_flag` tool, candidate-flag
 //! review HTTP routes, and security-domain worker roster defaults.
 //!
-//! Interacts with `ai-harness` exclusively through the controlled capability handles
+//! Interacts with `harness-server` exclusively through the controlled capability handles
 //! [`WorkbenchContext`] and [`SessionHandle`] without accessing internal server locks.
 
 mod flags;
@@ -12,12 +12,12 @@ mod solve;
 use std::path::Path;
 use std::sync::Arc;
 
-use ai_harness::server::{
+use axum::Router;
+use harness_orch_blackboard::{Board, load_board, save_board};
+use harness_server::{
     CoreSseEvent, DispatcherTunables, SessionDriver, SessionHandle, SessionStatus, SteerIntent,
     UploadedFileItem, WorkbenchContext, WorkbenchSession, WorkerRoleConfig,
 };
-use axum::Router;
-use harness_orch_blackboard::{Board, load_board, save_board};
 
 use crate::flags::{CandidateFlagStore, ReportFlagTool};
 use crate::projection::BoardProjector;
@@ -129,7 +129,9 @@ impl SessionDriver for SolveDriver {
             prompt
         };
         let board = Board::new(session.public_id().to_owned(), origin, goal);
-        let _ = save_board(&SolveRunner::board_path(&session), &board);
+        if let Err(err) = save_board(&SolveRunner::board_path(&session), &board) {
+            tracing::warn!(error = %err, "failed to persist blackboard snapshot");
+        }
         if !defer_start {
             SolveRunner::spawn(ctx, &session, board);
         }
@@ -152,7 +154,9 @@ impl SessionDriver for SolveDriver {
                 board.origin = format!("{}\n\n{attachments_notice}", board.origin);
             }
             let _ = board.add_hint(attachments_notice, "user");
-            let _ = save_board(&path, &board);
+            if let Err(err) = save_board(&path, &board) {
+                tracing::warn!(error = %err, "failed to persist blackboard snapshot");
+            }
         }
         SolveRunner::spawn(ctx, &session, board);
     }
@@ -202,7 +206,9 @@ impl SessionDriver for SolveDriver {
             effective_content
         };
         let _ = board.add_hint(hint_text, "user");
-        let _ = save_board(&path, &board);
+        if let Err(err) = save_board(&path, &board) {
+            tracing::warn!(error = %err, "failed to persist blackboard snapshot");
+        }
 
         let projected = BoardProjector::board(&board);
         let plan = BoardProjector::plan(&board);
@@ -241,8 +247,10 @@ impl SessionDriver for SolveDriver {
         let path = SolveRunner::board_path(&session);
         if let Ok(mut board) = load_board(&path) {
             let released = board.release_all_claimed();
-            if !released.is_empty() {
-                let _ = save_board(&path, &board);
+            if !released.is_empty()
+                && let Err(err) = save_board(&path, &board)
+            {
+                tracing::warn!(error = %err, "failed to persist blackboard snapshot");
             }
             SolveRunner::spawn(ctx, &session, board);
         }

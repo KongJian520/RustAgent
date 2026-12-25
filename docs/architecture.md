@@ -1,8 +1,7 @@
 # ai-harness-rs 架构（当前实现）
 
-本仓库是一个以 `harness-kernel` 为微内核的模块化 Rust Agent Harness（25 个工作区 crate，Edition 2024，MSRV 1.85）。
-插件通过 TOML Profile 声明式组合，`Scope` 树提供 capability 解析、拦截器、取消与生命周期管理；通用宿主 `ai-harness`
-内嵌 Axum HTTP/SSE Workbench 服务与可插拔 `SessionDriver`，垂直领域（如 Cyber）作为独立工作区包扩展。
+本仓库是一个以 `harness-kernel` 为微内核的模块化 Rust Agent Harness（27 个 `harness-*` 工作区 crate，Edition 2024，MSRV 1.85）。
+插件通过 TOML Profile 声明式组合，`Scope` 树提供 capability 解析、拦截器、取消与生命周期管理；`harness-runtime` 负责无头内核装配与启动，`harness-server` 提供内嵌 Axum HTTP/SSE Workbench 服务与可插拔 `SessionDriver`，垂直领域（如 Cyber）作为独立工作区包扩展。
 
 ## crate 分层
 
@@ -29,26 +28,28 @@
 - `crates/runner/react` — 默认 ReAct 循环、并发/串行工具调度与 usage 预算/收尾
 - `crates/orch/blackboard` — Fact/Intent/Hint 黑板编排（Bootstrap / Reason / Explore）、质疑复核、循环打断与证据溯源审计
 
-### 应用宿主与测试
-- `crates/app` (`ai-harness`) — 通用组合根、CLI 与 Axum HTTP/SSE Workbench 服务（默认注册 `chat` 驱动）
+### 运行时、服务宿主与测试
+- `crates/runtime` (`harness-runtime`) — 无头微内核运行时宿主：`default_catalog`、`boot_kernel`、`prune_unknown_plugins`、凭据存储（`credentials.local`）、`cap.inbox` 以及内建审计初始化/刷新（`cap.effects` / `cap.goal` / `cap.plan` / `cap.jobs` / `cap.workbench` 与 `context.model_compactor` 由各自 crate 持有并在此重导出）
+- `crates/server` (`harness-server`) — 可扩展 Axum HTTP/SSE Workbench 服务、收紧的回环/白名单 CORS（`HARNESS_CORS_ALLOW_ORIGINS`）、流式文件上传与共享 `WorkbenchLaunchArgs`
+- `crates/app` (`harness-app`, bin `harness`) — 通用瘦 CLI 二进制（仅依赖 `harness-kernel`、`harness-runtime`、`harness-server`）
 - `crates/testing` — 跨插件契约测试辅助与模拟组件
 - `web/` — 通用 Workbench 前端（pnpm workspace + Vite + React）
 
 ### Cyber 垂直领域扩展（`domains/cyber/`）
-- `domains/cyber/crates/domain-cyber` — 领域无关内核之上的 Cyber 规则与战术提示
-- `domains/cyber/crates/domain-cyber-web` — 注册到 Workbench 的 Cyber `SessionDriver`、旗标/战情室路由与投影
-- `domains/cyber/crates/tools-security-cli` — 面向安全评测的懒加载 CLI 工具目录
-- `domains/cyber/crates/bench-tsecbench` — TSecBench API 客户端、进度守卫与评测驱动
-- `domains/cyber/crates/app-cyber` (`ai-harness-cyber`) — 集成 Cyber 领域驱动与工具的 Workbench 发行版入口
-- `domains/cyber/crates/tsecbench-cli` (`tsecbench-runner`) — 无头 TSecBench 评测 CLI
-- `domains/cyber/web/` — Cyber Workbench 前端插件包
+- `domains/cyber/crates/domain-cyber` (`harness-domain-cyber`) — 领域无关内核之上的 Cyber 规则与战术提示
+- `domains/cyber/crates/domain-cyber-web` (`harness-domain-cyber-web`) — 注册到 `harness-server` 的 Cyber `SessionDriver`、旗标/战情室路由与投影
+- `domains/cyber/crates/tools-security-cli` (`harness-tools-security-cli`) — 面向安全评测的懒加载 CLI 工具目录
+- `domains/cyber/crates/bench-tsecbench` (`harness-bench-tsecbench`) — TSecBench API 客户端、进度守卫与评测驱动
+- `domains/cyber/crates/app-cyber` (`harness-cyber-app`, bin `harness-cyber`) — 集成 Cyber 领域驱动与工具的 Workbench 发行版入口
+- `domains/cyber/crates/tsecbench-cli` (`harness-tsecbench-cli`, bin `harness-tsecbench`) — 无头 TSecBench 评测 CLI（依赖 `harness-runtime`，零 `axum` / `tower-http`）
+- `domains/cyber/web/` — Cyber Workbench 前端插件包，按职责组织为 `src/slots/`（侧边栏徽章、线程横幅与检视抽屉）、`src/warroom/`（`SolveWarRoomView`、`FloatingChatDock` 与 `flag-review/`）和 `src/views/`（`dag/`、`ledger/`、`timeline/`、`tree/`）
 
 ## 依赖规则
 
-- 方向：`kernel` ← `protocol` ← 基础/工具/编排插件 crate ← `app` / `domains/*` 组合根。
+- 方向：`kernel` ← `protocol` ← 基础/工具/编排插件 crate ← `harness-runtime` ← `harness-server` / `harness-tsecbench-cli` ← `harness-app` / `harness-cyber-app` 组合根。
 - 插件之间只通过 `harness-protocol` 中的 trait / capability 和事件/拦截器交互，禁止跨插件直接依赖。
 - 领域专属代码统一放入 `domains/<name>/`，不污染核心 `crates/`。
-- `anyhow` 仅用于二进制入口 crate（`ai-harness`、`ai-harness-cyber`、`tsecbench-runner`）；库 crate 统一使用 `thiserror` 结构化错误。
+- `anyhow` 仅用于二进制入口及 `harness-server` CLI 启动层（`harness`、`harness-cyber`、`harness-tsecbench`）；其余库 crate 统一使用 `thiserror` 或内核/协议结构化错误。
 
 ## 运行形态
 

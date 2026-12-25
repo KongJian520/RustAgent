@@ -2,9 +2,9 @@
 
 use super::driver::ModeRegistry;
 use super::*;
-use crate::boot_kernel;
 use harness_kernel::{PluginConfigEntry, PluginId, ProfileDocument};
 use harness_protocol::{CredentialInfo, CredentialSource, CredentialStore, now_unix_ms};
+use harness_runtime::{CREDENTIAL_PLUGIN_ID, boot_kernel};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -22,7 +22,7 @@ async fn workbench_http_and_runtime_hot_reconcile_smoke_test() {
         ),
     );
     profile.insert(
-        PluginId::from_static(crate::CREDENTIAL_PLUGIN_ID),
+        PluginId::from_static(CREDENTIAL_PLUGIN_ID),
         PluginConfigEntry::with_settings(cred_settings),
     );
     let kernel = boot_kernel(profile.clone())
@@ -71,7 +71,7 @@ async fn patch_runtime_config_isolates_provider_api_keys_even_on_colliding_refs(
         ),
     );
     profile.insert(
-        PluginId::from_static(crate::CREDENTIAL_PLUGIN_ID),
+        PluginId::from_static(CREDENTIAL_PLUGIN_ID),
         PluginConfigEntry::with_settings(cred_settings),
     );
     let kernel = boot_kernel(profile.clone())
@@ -728,4 +728,41 @@ fn session_status_and_role_enums_preserve_snake_case_wire_format() {
     let fact: FactItem = serde_json::from_str(r#"{"key":"f1","val":"v","source":"s"}"#)
         .expect("deserialize FactItem with default status");
     assert_eq!(fact.status, FactStatusView::Active);
+}
+
+#[test]
+fn cors_allowlist_permits_loopback_and_configured_origins_only() {
+    let extra = vec!["https://workbench.example.com".to_owned()];
+    for allowed in [
+        "http://localhost",
+        "http://localhost:5173",
+        "http://127.0.0.1",
+        "http://127.0.0.1:8787",
+        "http://[::1]",
+        "http://[::1]:3000",
+        "http://[::1]:9999/",
+        "https://workbench.example.com",
+        "https://workbench.example.com/",
+    ] {
+        let header = HeaderValue::from_str(allowed).expect("valid header value");
+        assert!(
+            is_allowed_origin(&header, &extra),
+            "expected origin to be allowed: {allowed}"
+        );
+    }
+
+    for denied in [
+        "https://evil.example.com",
+        "http://localhost.evil.com",
+        "http://127.0.0.1:8080/path",
+        "http://localhost:",
+        "http://localhost:abc",
+        "https://localhost:5173",
+    ] {
+        let header = HeaderValue::from_str(denied).expect("valid header value");
+        assert!(
+            !is_allowed_origin(&header, &extra),
+            "expected origin to be denied: {denied}"
+        );
+    }
 }

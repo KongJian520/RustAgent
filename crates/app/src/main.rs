@@ -1,17 +1,16 @@
-//! Generic CLI entry point for `ai-harness` (domain-agnostic `serve` web workbench).
+//! Generic CLI entry point for `harness` (domain-agnostic `serve` web workbench).
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ai_harness::WorkbenchLaunchArgs;
-use ai_harness::server::serve_workbench;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use harness_kernel::ReloadMode;
+use harness_server::{WorkbenchLaunchArgs, serve_workbench};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "ai-harness",
+    name = "harness",
     version,
     about = "ai-harness-rs — domain-agnostic modular AI agent microkernel host"
 )]
@@ -31,10 +30,10 @@ impl Cli {
         match self.command {
             Command::Serve(args) => {
                 let state_dir = args.resolve_state_dir();
-                let catalog =
-                    ai_harness::default_catalog().context("failed to build ai-harness catalog")?;
+                let catalog = harness_runtime::default_catalog()
+                    .context("failed to build harness catalog")?;
                 let (kernel, profile) = args
-                    .boot_kernel(catalog, &state_dir, &[], "ai-harness")
+                    .boot_kernel(catalog, &state_dir, &[], "harness")
                     .await?;
                 let cancel = WorkbenchLaunchArgs::spawn_shutdown_handler("workbench server");
                 let result = serve_workbench(
@@ -55,8 +54,10 @@ impl Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    WorkbenchLaunchArgs::init_tracing_and_audit("info,ai_harness=info,harness_kernel=info")?;
+    WorkbenchLaunchArgs::init_tracing_and_audit(
+        "info,harness_app=info,harness_runtime=info,harness_server=info,harness_kernel=info",
+    )?;
     let result = cli.run().await;
-    ai_harness::flush_builtin_audit();
+    harness_runtime::flush_builtin_audit();
     result
 }

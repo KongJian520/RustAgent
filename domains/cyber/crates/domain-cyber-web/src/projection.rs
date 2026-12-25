@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use ai_harness::server::{
+use harness_orch_blackboard::{Board, FactStatus, IntentStatus};
+use harness_server::{
     BoardSnapshot, CompletionNodeItem, FactItem, FactStatusView, HintNodeItem, IntentNodeItem,
     IntentStatusView, JobItem, JobItemStatus, LaneItem, LaneStatus, PlanStep, PlanStepStatus,
 };
-use harness_orch_blackboard::{Board, FactStatus, IntentStatus};
 
 /// Stateless projector mapping blackboard domain models onto web workbench DTOs.
 pub(crate) struct BoardProjector;

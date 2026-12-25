@@ -83,7 +83,7 @@ max_steps_per_turn = 8
 }
 
 async fn boot(provider: ScriptedProvider, profile: String) -> Result<Arc<Kernel>, KernelError> {
-    let mut catalog = ai_harness::default_catalog().expect("default catalog");
+    let mut catalog = harness_runtime::default_catalog().expect("default catalog");
     catalog
         .register_fn(PluginId::from_static("model.scripted"), move || {
             Box::new(ScriptedModelPlugin {
@@ -92,7 +92,7 @@ async fn boot(provider: ScriptedProvider, profile: String) -> Result<Arc<Kernel>
         })
         .expect("register scripted model");
     let profile = ProfileDocument::from_toml_str(&profile).expect("profile parse");
-    ai_harness::boot_kernel_with_catalog(catalog, profile).await
+    harness_runtime::boot_kernel_with_catalog(catalog, profile).await
 }
 
 async fn run_turn(kernel: &Kernel, prompt: &str) -> TurnOutcome {
@@ -317,9 +317,10 @@ enabled = true
         toml_path(&db_path)
     );
 
-    let first = ai_harness::boot_kernel(ProfileDocument::from_toml_str(&profile).expect("parse"))
-        .await
-        .expect("boot first kernel");
+    let first =
+        harness_runtime::boot_kernel(ProfileDocument::from_toml_str(&profile).expect("parse"))
+            .await
+            .expect("boot first kernel");
     let inbox = first
         .root_scope()
         .require::<SessionInbox>()
@@ -333,9 +334,10 @@ enabled = true
     inbox.flush_persistence().await.expect("flush inbox");
     first.root_scope().dispose().await;
 
-    let second = ai_harness::boot_kernel(ProfileDocument::from_toml_str(&profile).expect("parse"))
-        .await
-        .expect("boot second kernel");
+    let second =
+        harness_runtime::boot_kernel(ProfileDocument::from_toml_str(&profile).expect("parse"))
+            .await
+            .expect("boot second kernel");
     let restored = second
         .root_scope()
         .require::<SessionInbox>()
