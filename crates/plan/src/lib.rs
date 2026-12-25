@@ -3,6 +3,7 @@
 
 mod context;
 mod model;
+mod plugin;
 mod store;
 mod tools;
 
@@ -11,6 +12,7 @@ pub use model::{
     CancelledPlanItem, FutureWorkGap, FutureWorkKind, FutureWorkNote, PlanConfig, PlanItem,
     PlanItemStatus, PlanState, WaitCondition,
 };
+pub use plugin::{CAP_PLAN_PLUGIN_ID, PlanCapabilityPlugin};
 pub use store::{InMemoryPlanStore, PlanStore, SessionPlanStore, SqlitePlanStore};
 pub use tools::{PLAN_READ, PLAN_UPDATE, PlanReadTool, PlanUpdateTool};
 

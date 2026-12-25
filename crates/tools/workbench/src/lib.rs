@@ -10,6 +10,7 @@
 //!   [`ToolRegistry`] capability ceiling.
 
 pub mod bridge;
+mod plugin;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::{
     BridgeHandle, BridgeLimits, BridgeStartConfig, HARNESS_HOST_PY, start_bridge_with_context,
 };
+pub use plugin::{CAP_WORKBENCH_PLUGIN_ID, WorkbenchCapabilityPlugin};
 
 /// Configuration governing [`WorkbenchRunTool`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,6 +2,7 @@
 //! out-of-band artifact masking, and emergency recovery (`WP3`).
 
 mod compaction;
+mod model_compactor;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,6 +20,7 @@ use serde::Deserialize;
 
 pub use compaction::emergency_compact;
 use compaction::{CompactionAuditMetrics, CompactionMetrics, HistoryCompactor, TokenBudget};
+pub use model_compactor::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
 
 /// Canonical plugin identifier for the default context assembler.
 pub const PLUGIN_ID: &str = "context.default";

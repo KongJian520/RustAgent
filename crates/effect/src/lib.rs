@@ -10,6 +10,7 @@
 
 mod guard;
 mod memory;
+mod plugin;
 mod sqlite;
 
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub use guard::EffectGuard;
 pub use memory::InMemoryEffectJournal;
+pub use plugin::{CAP_EFFECTS_PLUGIN_ID, EffectsCapabilityPlugin};
 pub use sqlite::SqliteEffectJournal;
 
 /// Lifecycle state of a journaled side effect.

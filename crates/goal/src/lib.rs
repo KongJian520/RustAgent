@@ -4,6 +4,7 @@
 //! Pure domain/policy crate depending only on `harness-protocol` and `harness-kernel`.
 
 mod model;
+mod plugin;
 mod policy;
 mod tracker;
 
@@ -11,6 +12,7 @@ pub use model::{
     AcceptanceCriterion, AcceptanceStatus, GoalSpec, GoalVerifier, ProgressKind, ProgressSnapshot,
     ProgressUpdate, VerificationLevel, VerificationOutcome,
 };
+pub use plugin::{CAP_GOAL_PLUGIN_ID, GoalCapabilityPlugin};
 pub use policy::{BoundedContinuationPolicy, ContinuationDecision, ContinuationPolicy};
 pub use tracker::GoalTracker;
 

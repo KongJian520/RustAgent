@@ -9,6 +9,7 @@
 //! 3-second backgrounding is performed here.
 
 mod output;
+mod plugin;
 mod tools;
 
 use std::collections::BTreeMap;
@@ -32,6 +33,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use output::JobOutputCapture;
+pub use plugin::{CAP_JOBS_PLUGIN_ID, JobsCapabilityPlugin};
 pub use tools::{JobCancelTool, JobListTool, JobStartTool, JobStatusTool, JobWaitTool, job_tools};
 
 /// Lifecycle state of an explicit background job.
