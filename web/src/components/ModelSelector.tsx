@@ -1,0 +1,166 @@
+import { useMemo, useState } from "react";
+import { Popover } from "@base-ui/react/popover";
+import { motion } from "motion/react";
+import { Check, ChevronDown, Cpu, Loader2, Search } from "lucide-react";
+import { useWorkbenchStore } from "../store/workbenchStore";
+
+interface ModelSelectorProps {
+  compact?: boolean;
+}
+
+export function ModelSelector({ compact = false }: ModelSelectorProps) {
+  const { connected, runtimeConfig, switchActiveModel } = useWorkbenchStore();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [switching, setSwitching] = useState(false);
+
+  const providers = runtimeConfig?.providers ?? [];
+  const activeProvider = runtimeConfig?.defaultProvider ?? "";
+  const activeModel = runtimeConfig?.activeModel ?? "";
+
+  const groups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return providers
+      .map((p) => {
+        const list = p.models.length > 0 ? p.models : p.defaultModel ? [p.defaultModel] : [];
+        const filtered = q
+          ? list.filter(
+              (m) => m.toLowerCase().includes(q) || p.name.toLowerCase().includes(q),
+            )
+          : list;
+        return { provider: p, models: filtered };
+      })
+      .filter((g) => g.models.length > 0);
+  }, [providers, query]);
+
+  const totalModels = useMemo(
+    () =>
+      providers.reduce(
+        (acc, p) => acc + (p.models.length > 0 ? p.models.length : p.defaultModel ? 1 : 0),
+        0,
+      ),
+    [providers],
+  );
+
+  const handlePick = async (providerName: string, model: string) => {
+    if (providerName === activeProvider && model === activeModel) {
+      setOpen(false);
+      return;
+    }
+    setSwitching(true);
+    await switchActiveModel(providerName, model);
+    setSwitching(false);
+    setOpen(false);
+    setQuery("");
+  };
+
+  const label = !connected
+    ? "等待连接后端"
+    : activeModel
+      ? compact
+        ? activeModel
+        : `${activeProvider} / ${activeModel}`
+      : activeProvider || "未配置模型";
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
+        disabled={!connected || totalModels === 0}
+        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-mono border transition-colors hover:opacity-90 disabled:opacity-50 max-w-[260px]"
+        style={{
+          background: "var(--bg-subtle)",
+          borderColor: "var(--border-hairline)",
+          color: "var(--text-secondary)",
+        }}
+        title={activeProvider && activeModel ? `${activeProvider} / ${activeModel}` : label}
+      >
+        {switching ? (
+          <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+        ) : (
+          <Cpu className="w-3.5 h-3.5 shrink-0" />
+        )}
+        <span className="truncate">{label}</span>
+        {connected && totalModels > 0 && (
+          <ChevronDown className="w-3 h-3 shrink-0 opacity-65" />
+        )}
+      </Popover.Trigger>
+
+      <Popover.Portal>
+        <Popover.Positioner side="top" align="start" sideOffset={8} className="z-50">
+          <Popover.Popup className="outline-none">
+            <motion.div
+              initial={{ opacity: 0, y: 6, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ type: "spring", stiffness: 460, damping: 32 }}
+              className="popover-surface w-[310px] max-w-[88vw] rounded-xl p-2 space-y-2"
+            >
+              <div
+                className="flex items-center gap-2 px-2.5 h-8 rounded-lg border"
+                style={{
+                  borderColor: "var(--border-hairline)",
+                  background: "var(--bg-canvas)",
+                }}
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="搜索已启用的模型…"
+                  autoFocus
+                  className="w-full bg-transparent outline-none text-[12px]"
+                />
+              </div>
+
+              <div className="max-h-[260px] overflow-y-auto thin-scroll space-y-2 pr-0.5">
+                {groups.map(({ provider, models }) => (
+                  <div key={provider.name} className="space-y-0.5">
+                    <div
+                      className="px-2 py-0.5 text-[10.5px] font-mono font-medium flex items-center justify-between"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <span>{provider.name}</span>
+                      <span>{models.length}</span>
+                    </div>
+                    {models.map((m) => {
+                      const selected = provider.name === activeProvider && m === activeModel;
+                      return (
+                        <button
+                          key={`${provider.name}:${m}`}
+                          type="button"
+                          onClick={() => void handlePick(provider.name, m)}
+                          className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] font-mono flex items-center justify-between gap-2 transition-colors"
+                          style={{
+                            background: selected ? "var(--bg-subtle)" : "transparent",
+                            color: selected ? "var(--text-primary)" : "var(--text-secondary)",
+                          }}
+                        >
+                          <span className="truncate">{m}</span>
+                          {selected && (
+                            <Check
+                              className="w-3.5 h-3.5 shrink-0"
+                              style={{ color: "var(--status-run)" }}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+
+                {groups.length === 0 && (
+                  <div
+                    className="py-5 text-center text-[12px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    没有匹配的已启用模型，可在左下角「运行期设置」勾选
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}

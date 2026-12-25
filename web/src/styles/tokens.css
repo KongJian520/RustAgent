@@ -1,0 +1,270 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme="light"] {
+  --bg-canvas: #faf9f6;
+  --bg-sidebar: #f3f2ee;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f2f1ec;
+  --bg-hover: rgba(24, 24, 27, 0.045);
+  --bg-active: rgba(24, 24, 27, 0.08);
+  --border-hairline: rgba(24, 24, 27, 0.08);
+  --border-strong: rgba(24, 24, 27, 0.14);
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  --accent-solid: #18181b;
+  --accent-solid-text: #faf9f6;
+  --accent-warm: #c96442;
+  --status-run: #10b981;
+  --status-wait: #d97706;
+  --shadow-composer: 0 2px 14px rgba(24, 24, 27, 0.05), 0 1px 2px rgba(24, 24, 27, 0.04);
+  --shadow-popover: 0 10px 30px rgba(24, 24, 27, 0.1), 0 1px 3px rgba(24, 24, 27, 0.06);
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #141413;
+  --bg-sidebar: #1b1b19;
+  --bg-surface: #21211f;
+  --bg-subtle: #282825;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.1);
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text-primary: #f4f4f2;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --accent-solid: #f4f4f2;
+  --accent-solid-text: #141413;
+  --accent-warm: #d97757;
+  --status-run: #34d399;
+  --status-wait: #fbbf24;
+  --shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  position: relative;
+  overflow: hidden;
+}
+
+/* Base UI portal stacking context */
+.root {
+  isolation: isolate;
+  height: 100vh;
+  width: 100vw;
+  display: flex;
+  overflow: hidden;
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+.bui-tab {
+  color: var(--text-muted);
+  transition: color 140ms ease, background-color 140ms ease;
+}
+.bui-tab:hover {
+  color: var(--text-primary);
+}
+.bui-tab[data-active],
+.bui-tab[data-selected="true"] {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.bui-icon-btn {
+  color: var(--text-secondary);
+  border-radius: 8px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.bui-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.bui-nav-item {
+  border-radius: 8px;
+  transition: background-color 120ms ease;
+}
+.bui-nav-item:hover {
+  background: var(--bg-hover);
+}
+.bui-nav-item[data-active="true"] {
+  background: var(--bg-active);
+}
+
+.composer-shell {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-composer);
+  transition: border-color 150ms ease;
+}
+.composer-shell:focus-within {
+  border-color: var(--text-muted);
+}
+
+.popover-surface {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+.dot-pulse {
+  animation: pulse-dot 1.8s ease-in-out infinite;
+}
+
+/* React Flow theming aligned with RustAgent design tokens */
+.react-flow__controls {
+  box-shadow: var(--shadow-composer) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  background: var(--bg-surface) !important;
+}
+.react-flow__controls-button {
+  background: var(--bg-surface) !important;
+  color: var(--text-secondary) !important;
+  border-bottom: 1px solid var(--border-hairline) !important;
+}
+.react-flow__controls-button:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text-primary) !important;
+}
+.react-flow__minimap {
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  box-shadow: var(--shadow-composer);
+}
+.react-flow__attribution {
+  display: none !important;
+}
+
+/* Parallel Battle Tree dot-grid canvas & animated SVG flow */
+.battle-tree-canvas {
+  background-color: var(--bg-canvas);
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+@keyframes dash-flow {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+
+.svg-flow-running {
+  stroke-dasharray: 6 5;
+  animation: dash-flow 0.9s linear infinite;
+}
+
+/* Blackboard DAG edge & node activity states */
+@keyframes dag-edge-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.react-flow__edge.dag-edge-active .react-flow__edge-path {
+  stroke-dasharray: 7 5;
+  animation: dag-edge-flow 0.85s linear infinite;
+  filter: drop-shadow(0 0 2.5px rgba(59, 130, 246, 0.35));
+}
+
+.react-flow__edge.dag-edge-completed .react-flow__edge-path {
+  stroke-dasharray: none;
+  animation: none;
+  transition: stroke 240ms ease, stroke-width 240ms ease;
+}
+
+.react-flow__edge.dag-edge-pending .react-flow__edge-path {
+  opacity: 0.78;
+  animation: none;
+}
+
+@keyframes dag-node-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.28), var(--shadow-composer);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(59, 130, 246, 0.1), var(--shadow-composer);
+  }
+}
+
+.dag-node-active {
+  animation: dag-node-breathe 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__edge.dag-edge-active .react-flow__edge-path,
+  .dag-node-active {
+    animation: none;
+  }
+}
+
+/* @assistant-ui/react-lexical inline chip composer */
+.aui-lexical-editor {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.aui-lexical-input {
+  width: 100%;
+  min-height: 22px;
+  outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
+}
+.aui-lexical-input p {
+  margin: 0;
+}
+.aui-lexical-placeholder {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  user-select: none;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
