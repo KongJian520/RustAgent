@@ -14,6 +14,27 @@ import type {
   WorkbenchSession,
 } from "../types/protocol";
 
+export type InterjectMode = "immediate" | "wait";
+
+const INTERJECT_MODE_STORAGE_KEY = "rustagent:interject-mode:v1";
+
+function loadInterjectMode(): InterjectMode {
+  try {
+    const raw = window.localStorage.getItem(INTERJECT_MODE_STORAGE_KEY);
+    return raw === "wait" ? "wait" : "immediate";
+  } catch {
+    return "immediate";
+  }
+}
+
+function saveInterjectMode(mode: InterjectMode) {
+  try {
+    window.localStorage.setItem(INTERJECT_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
 export interface ReconcileSummary {
   added: string[];
   reloaded: string[];
@@ -29,6 +50,7 @@ export interface WorkbenchState {
   inspectorOpen: boolean;
   workspaceFilter: string;
   steerIntent: SteerIntent;
+  interjectMode: InterjectMode;
   sessions: WorkbenchSession[];
   activeSessionId: string;
   eventSource: EventSource | null;
@@ -46,6 +68,7 @@ export interface WorkbenchState {
   setInspectorOpen: (open: boolean) => void;
   setWorkspaceFilter: (f: string) => void;
   setSteerIntent: (i: SteerIntent) => void;
+  setInterjectMode: (mode: InterjectMode) => void;
   selectSession: (id: string) => void;
   syncFromServer: () => Promise<void>;
   fetchRuntimeConfig: () => Promise<void>;
@@ -94,6 +117,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   inspectorOpen: false,
   workspaceFilter: "all",
   steerIntent: "hint",
+  interjectMode: loadInterjectMode(),
   sessions: [],
   activeSessionId: "",
   eventSource: null,
@@ -120,6 +144,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
   setWorkspaceFilter: (workspaceFilter) => set({ workspaceFilter }),
   setSteerIntent: (steerIntent) => set({ steerIntent }),
+  setInterjectMode: (interjectMode) => {
+    saveInterjectMode(interjectMode);
+    set({ interjectMode });
+  },
 
   selectSession: (id) => {
     const prev = get().activeSessionId;

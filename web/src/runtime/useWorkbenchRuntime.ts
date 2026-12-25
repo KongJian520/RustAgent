@@ -101,6 +101,7 @@ function extractUploadedAttachments(message: AppendMessage): UploadedFileItem[] 
 export function useWorkbenchRuntime() {
   const sessions = useWorkbenchStore((s) => s.sessions);
   const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const interjectMode = useWorkbenchStore((s) => s.interjectMode);
   const sendSteering = useWorkbenchStore((s) => s.sendSteering);
   const uploadSessionFiles = useWorkbenchStore((s) => s.uploadSessionFiles);
 
@@ -178,7 +179,7 @@ export function useWorkbenchRuntime() {
   };
 
   return useExternalStoreRuntime<ChatMessageRecord>({
-    isRunning: activeSession?.status === "running",
+    isRunning: interjectMode === "wait" && activeSession?.status === "running",
     messages: activeSession?.messages ?? [],
     convertMessage,
     onNew,

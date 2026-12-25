@@ -140,7 +140,7 @@ export function SolveWarRoomView({
   onFocusNodeChange,
   onInspectInDag,
 }: SolveWarRoomViewProps) {
-  const { stopSession } = useWorkbenchStore();
+  const { stopSession, interjectMode, setInterjectMode } = useWorkbenchStore();
 
   // Persistent floating dock preferences in localStorage
   const [prefs, setPrefs] = useState<FloatingChatPrefs>(() => loadFloatingChatPrefs());
@@ -225,7 +225,10 @@ export function SolveWarRoomView({
   const flags = getCandidateFlags(session);
   const pendingFlags = flags.filter((f) => f.status === "pending").length;
 
-  const inputPlaceholder = "输入线索注入 SessionInbox，或输入 / 派发步骤・询问进度…";
+  const inputPlaceholder =
+    isRunning && interjectMode === "wait"
+      ? "等待当前任务完成后输入，或在右上角设置切换为「直接插嘴」…"
+      : "输入线索注入 SessionInbox，或输入 / 派发步骤・询问进度…";
 
   const handleDockMouseEnter = () => {
     clearLeaveTimer();
@@ -422,11 +425,11 @@ export function SolveWarRoomView({
         </button>
       </div>
 
-      {/* Show top FlagReviewBar in DAG & Timeline modes (Tree embeds it in Aggregation; Ledger has its own Flags tab) */}
-      {(viewMode === "dag" || viewMode === "timeline") && <FlagReviewBar flags={flags} />}
-
       {/* Main Full-Canvas View (Battle Tree / DAG / Timeline Gantt / Evidence Ledger) */}
       <div className="flex-1 min-h-0 flex flex-col relative">
+        {/* Floating compact FlagReviewBar in DAG & Timeline modes (Tree embeds it in Aggregation; Ledger has its own Flags tab) */}
+        {(viewMode === "dag" || viewMode === "timeline") && <FlagReviewBar flags={flags} floating />}
+
         {viewMode === "tree" ? (
           <ParallelBattleTree session={session} onInspectInDag={onInspectInDag} />
         ) : viewMode === "timeline" ? (
@@ -678,6 +681,60 @@ export function SolveWarRoomView({
                             </div>
                           </div>
 
+                          <div className="space-y-1.5">
+                            <div
+                              className="text-[11px] font-medium"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              运行中发言
+                            </div>
+                            <div
+                              className="grid grid-cols-2 gap-1 p-0.5 rounded-lg"
+                              style={{ background: "var(--bg-subtle)" }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setInterjectMode("immediate")}
+                                className="h-7 rounded-md text-[11.5px] font-medium transition-colors"
+                                style={
+                                  interjectMode === "immediate"
+                                    ? {
+                                        background: "var(--bg-surface)",
+                                        color: "var(--text-primary)",
+                                        boxShadow: "0 1px 2px rgba(0,0,0,0.06)",
+                                      }
+                                    : { color: "var(--text-muted)" }
+                                }
+                              >
+                                直接插嘴
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setInterjectMode("wait")}
+                                className="h-7 rounded-md text-[11.5px] font-medium transition-colors"
+                                style={
+                                  interjectMode === "wait"
+                                    ? {
+                                        background: "var(--bg-surface)",
+                                        color: "var(--text-primary)",
+                                        boxShadow: "0 1px 2px rgba(0,0,0,0.06)",
+                                      }
+                                    : { color: "var(--text-muted)" }
+                                }
+                              >
+                                等待完成
+                              </button>
+                            </div>
+                            <div
+                              className="text-[10.5px]"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              {interjectMode === "immediate"
+                                ? "运行中可随时注入线索与指令"
+                                : "需等待当前对话或任务结束后发送"}
+                            </div>
+                          </div>
+
                           <div className="flex items-center justify-between gap-2 pt-0.5">
                             <div className="space-y-0.5">
                               <div
@@ -884,7 +941,11 @@ export function SolveWarRoomView({
                     className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-opacity hover:opacity-85 disabled:opacity-35"
                     style={{ background: "var(--accent-solid)", color: "var(--accent-solid-text)" }}
                     aria-label="发送消息"
-                    title="发送消息（默认线索 Hint，输入 / 切换指令）"
+                    title={
+                      isRunning && interjectMode === "wait"
+                        ? "等待当前任务完成后可发送（可在右上角设置改为「直接插嘴」）"
+                        : "发送消息（默认线索 Hint，输入 / 切换指令）"
+                    }
                   >
                     <ArrowUp className="w-4 h-4" />
                   </ComposerPrimitive.Send>

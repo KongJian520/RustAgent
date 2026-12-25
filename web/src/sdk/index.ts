@@ -7,7 +7,7 @@ export {
   registerDomainPlugin,
 } from "./registry";
 export { useWorkbenchStore } from "../store/workbenchStore";
-export type { ReconcileSummary, WorkbenchState } from "../store/workbenchStore";
+export type { InterjectMode, ReconcileSummary, WorkbenchState } from "../store/workbenchStore";
 export { ComposerAttachmentsStrip, MessageAttachmentList } from "../components/AttachmentChips";
 export { ContextMeter } from "../components/ContextMeter";
 export { ModelSelector } from "../components/ModelSelector";

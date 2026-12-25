@@ -54,6 +54,8 @@ export function SharedChatStage({ sessionId }: SharedChatStageProps) {
     uploadSessionFiles,
     sendSteering,
     stopSession,
+    interjectMode,
+    setInterjectMode,
   } = useWorkbenchStore();
 
   const isWelcome = !sessionId;
@@ -355,9 +357,11 @@ export function SharedChatStage({ sessionId }: SharedChatStageProps) {
   };
 
   const toolCount = runtimeConfig?.loadedTools.length ?? 0;
+  const blockedByWait = isRunning && interjectMode === "wait";
   const canSend =
     connected &&
     !submitting &&
+    !blockedByWait &&
     (isWelcome ? modeReady : true) &&
     Boolean(
       currentDraft.prompt.trim() ||
@@ -370,7 +374,9 @@ export function SharedChatStage({ sessionId }: SharedChatStageProps) {
       ? "输入消息或粘贴图片开始对话…"
       : "输入任务目标、约束条件… (⌘↵ 启动)"
     : isRunning
-      ? "回复生成中：输入补充内容或点击右侧停止…"
+      ? interjectMode === "wait"
+        ? "回复生成中：等待当前回复完成（点击下方切换为「直接插嘴」）…"
+        : "回复生成中：可直接插嘴输入补充内容，或点击右侧停止…"
       : activeSession?.status === "error"
         ? "上次回复出错：输入内容重试，或切换模型后再发…"
         : activeSession?.status === "stopped"
@@ -690,13 +696,31 @@ export function SharedChatStage({ sessionId }: SharedChatStageProps) {
                 {!isWelcome && activeSession && (
                   <ContextMeter session={activeSession} side="top" />
                 )}
+
+                {!isWelcome && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setInterjectMode(interjectMode === "immediate" ? "wait" : "immediate")
+                    }
+                    className="ghost-icon-btn h-7 px-2 rounded-md text-[11px] font-medium"
+                    style={{ color: "var(--text-muted)" }}
+                    title={
+                      interjectMode === "immediate"
+                        ? "当前：运行中可直接插嘴发送（点击切换为等待完成）"
+                        : "当前：等待回复完成后才能发送（点击切换为直接插嘴）"
+                    }
+                  >
+                    {interjectMode === "immediate" ? "直接插嘴" : "等待完成"}
+                  </button>
+                )}
               </div>
 
               {/* Right: Borderless ghost ModelSelector + Circular Send/Stop button */}
               <div className="flex items-center gap-1.5 shrink-0">
                 <ModelSelector compact variant="ghost" align="end" />
 
-                {isRunning ? (
+                {isRunning && (
                   <button
                     type="button"
                     onClick={() => void stopSession()}
@@ -707,12 +731,19 @@ export function SharedChatStage({ sessionId }: SharedChatStageProps) {
                   >
                     <Square className="w-3 h-3 fill-current" />
                   </button>
-                ) : (
+                )}
+                {(!isRunning || interjectMode === "immediate") && (
                   <button
                     type="button"
                     disabled={!canSend}
                     onClick={() => void handleSubmit()}
-                    title={isWelcome && mode !== "chat" ? "启动执行 (⌘↵)" : "发送 (Enter)"}
+                    title={
+                      isRunning
+                        ? "运行中直接插嘴发送 (Enter)"
+                        : isWelcome && mode !== "chat"
+                          ? "启动执行 (⌘↵)"
+                          : "发送 (Enter)"
+                    }
                     aria-label="发送"
                     className="w-8 h-8 rounded-full flex items-center justify-center transition-all active:scale-95 disabled:opacity-35"
                     style={{
