@@ -2,6 +2,7 @@
 //! artifact spilling. Registers a [`ToolRegistry`] and a [`WorkspaceView`] into its scope.
 
 mod artifact;
+mod backend;
 mod catalog;
 mod cli_tools;
 mod exec;
@@ -22,18 +23,19 @@ use harness_protocol::{Tool, ToolRegistry, WorkspaceAccess, WorkspaceView, capab
 use serde::Deserialize;
 
 pub use artifact::ArtifactReadTool;
+pub use backend::ExecutionBackend;
 pub use catalog::{
     TOOL_LOAD, TOOL_SEARCH, TOOL_UNLOAD, ToolLoadTool, ToolSearchTool, ToolUnloadTool,
 };
 pub use cli_tools::{CliTool, CliToolDef};
 pub use exec::ExecCommandTool;
 pub use fs_tools::{FsEditTool, FsListTool, FsReadTool, FsSearchTool, FsWriteTool};
-pub use registry::LocalToolRegistry;
+pub use registry::{LocalToolRegistry, ToolCatalogError};
 pub use session::{
     SESSION_CLOSE, SESSION_READ, SESSION_SEND, SESSION_START, SessionCloseTool, SessionManager,
     SessionReadTool, SessionSendTool, SessionStartTool,
 };
-pub use settings::{ExecutionBackend, ToolSettings};
+pub use settings::ToolSettings;
 pub use workspace::LocalWorkspace;
 
 /// Canonical plugin identifier for the local tools plugin.
@@ -141,6 +143,38 @@ impl LocalToolsConfig {
                 source,
             })
     }
+
+    fn build_tool_settings(&self, artifacts_dir: PathBuf) -> Arc<ToolSettings> {
+        let default_timeout_secs = self.default_timeout_secs.max(1);
+        let execution_backend = if self.execution_backend.eq_ignore_ascii_case("docker") {
+            ExecutionBackend::Docker {
+                image: if self.docker_image.trim().is_empty() {
+                    "ubuntu:24.04".into()
+                } else {
+                    self.docker_image.trim().to_owned()
+                },
+                network: if self.docker_network.trim().is_empty() {
+                    "bridge".into()
+                } else {
+                    self.docker_network.trim().to_owned()
+                },
+                read_only_root: self.docker_read_only_root,
+            }
+        } else {
+            ExecutionBackend::Local
+        };
+        Arc::new(ToolSettings {
+            artifacts_dir,
+            max_inline_output_bytes: self.max_inline_output_bytes,
+            default_timeout: Duration::from_secs(default_timeout_secs),
+            max_timeout: Duration::from_secs(self.max_timeout_secs.max(default_timeout_secs)),
+            max_read_lines: self.max_read_lines.max(1),
+            max_line_chars: self.max_line_chars.max(80),
+            max_search_results: self.max_search_results.max(1),
+            max_search_file_bytes: self.max_search_file_bytes.max(1024),
+            execution_backend,
+        })
+    }
 }
 
 /// Kernel plugin mounting the local filesystem and shell tools.
@@ -181,10 +215,11 @@ impl Plugin for LocalToolsPlugin {
             } else {
                 root.join(artifacts_raw)
             };
-            std::fs::create_dir_all(&artifacts_dir)
+            tokio::fs::create_dir_all(&artifacts_dir)
+                .await
                 .map_err(|err| KernelError::mount_failed(id.clone(), err))?;
 
-            let settings = build_tool_settings(&cfg, artifacts_dir);
+            let settings = cfg.build_tool_settings(artifacts_dir);
 
             let mut tools: Vec<Arc<dyn Tool>> = vec![
                 Arc::new(FsReadTool::new(Arc::clone(&settings))),
@@ -247,45 +282,41 @@ impl Plugin for LocalToolsPlugin {
             scope.provide::<ToolSettings>(Arc::clone(&settings))?;
             scope.provide::<dyn WorkspaceView>(Arc::new(workspace))?;
             scope.provide::<dyn ToolRegistry>(registry)?;
-            tracing::info!(
-                workspace = %root.display(),
-                artifacts = %settings.artifacts_dir.display(),
-                tools = ?names,
-                "mounted tools.local"
-            );
+            log_mounted_tools(&settings, &root, &names);
             Ok(())
         })
     }
 }
 
-fn build_tool_settings(cfg: &LocalToolsConfig, artifacts_dir: PathBuf) -> Arc<ToolSettings> {
-    let default_timeout_secs = cfg.default_timeout_secs.max(1);
-    let execution_backend = if cfg.execution_backend.eq_ignore_ascii_case("docker") {
-        ExecutionBackend::Docker {
-            image: if cfg.docker_image.trim().is_empty() {
-                "ubuntu:24.04".into()
-            } else {
-                cfg.docker_image.trim().to_owned()
-            },
-            network: if cfg.docker_network.trim().is_empty() {
-                "bridge".into()
-            } else {
-                cfg.docker_network.trim().to_owned()
-            },
-            read_only_root: cfg.docker_read_only_root,
+fn log_mounted_tools(settings: &ToolSettings, root: &std::path::Path, names: &[String]) {
+    match &settings.execution_backend {
+        ExecutionBackend::Local => {
+            tracing::info!(
+                backend = "local",
+                tools = names.len(),
+                workspace = %root.display(),
+                "mounted tools.local"
+            );
         }
-    } else {
-        ExecutionBackend::Local
-    };
-    Arc::new(ToolSettings {
-        artifacts_dir,
-        max_inline_output_bytes: cfg.max_inline_output_bytes,
-        default_timeout: Duration::from_secs(default_timeout_secs),
-        max_timeout: Duration::from_secs(cfg.max_timeout_secs.max(default_timeout_secs)),
-        max_read_lines: cfg.max_read_lines.max(1),
-        max_line_chars: cfg.max_line_chars.max(80),
-        max_search_results: cfg.max_search_results.max(1),
-        max_search_file_bytes: cfg.max_search_file_bytes.max(1024),
-        execution_backend,
-    })
+        ExecutionBackend::Docker {
+            image,
+            network,
+            read_only_root,
+        } => {
+            tracing::info!(
+                backend = "docker",
+                image = %image,
+                network = %network,
+                read_only_root,
+                tools = names.len(),
+                workspace = %root.display(),
+                "mounted tools.local"
+            );
+        }
+    }
+    tracing::debug!(
+        artifacts = %settings.artifacts_dir.display(),
+        tools = ?names,
+        "tools.local details"
+    );
 }

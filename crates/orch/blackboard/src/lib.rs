@@ -28,8 +28,8 @@ pub use orchestration::{
     TaskRecord, TaskRequest, load_board, save_board,
 };
 pub use parse::{
-    BootstrapOutcome, CompletionDraft, ExploreOutcome, FactDraft, IntentDraft, ReasonOutcome,
-    RetractDraft, extract_json, parse_bootstrap, parse_explore, parse_reason,
+    BootstrapOutcome, CompletionDraft, ExploreOutcome, FactDraft, IntentDraft, ParseError,
+    ReasonOutcome, RetractDraft, extract_json, parse_bootstrap, parse_explore, parse_reason,
 };
 pub use plugin::{BlackboardPlugin, PLUGIN_ID};
 pub use prompts::{

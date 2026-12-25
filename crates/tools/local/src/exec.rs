@@ -24,7 +24,8 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
 
-use crate::settings::{ExecutionBackend, ToolSettings};
+use crate::backend::ExecutionBackend;
+use crate::settings::ToolSettings;
 
 const SHELL_PROGRAMS: &[&str] = &[
     "sh", "bash", "dash", "zsh", "ash", "ksh", "fish", "csh", "tcsh",
@@ -117,36 +118,19 @@ impl ExecCommandTool {
         Self { settings }
     }
 
-    fn build_wrapped_command(&self, args: &ExecArgs, cwd: &Path) -> TokioCommandWrap {
-        let mut command = match &self.settings.execution_backend {
-            ExecutionBackend::Local => {
-                let mut c = tokio::process::Command::new(&args.program);
-                c.args(&args.args).current_dir(cwd);
-                c
-            }
-            ExecutionBackend::Docker {
-                image,
-                network,
-                read_only_root,
-            } => {
-                let mut c = tokio::process::Command::new("docker");
-                c.arg("run").arg("--rm").arg("-i");
-                if !network.is_empty() {
-                    c.arg("--network").arg(network);
-                }
-                if *read_only_root {
-                    c.arg("--read-only");
-                }
-                c.arg("-v")
-                    .arg(format!("{}:/workspace", cwd.display()))
-                    .arg("-w")
-                    .arg("/workspace")
-                    .arg(image)
-                    .arg(&args.program)
-                    .args(&args.args);
-                c
-            }
-        };
+    fn build_wrapped_command(
+        &self,
+        args: &ExecArgs,
+        workspace_root: &Path,
+        cwd: &Path,
+    ) -> (TokioCommandWrap, Option<String>) {
+        let (mut command, container_name) = self.settings.execution_backend.build_command(
+            workspace_root,
+            cwd,
+            &args.program,
+            &args.args,
+            "exec",
+        );
         command
             .stdin(if args.stdin.is_some() {
                 Stdio::piped()
@@ -161,7 +145,7 @@ impl ExecCommandTool {
         #[cfg(windows)]
         wrapped.wrap(JobObject);
         wrapped.wrap(KillOnDrop);
-        wrapped
+        (wrapped, container_name)
     }
 
     async fn run_command(
@@ -179,7 +163,8 @@ impl ExecCommandTool {
             .min(self.settings.max_timeout)
             .max(Duration::from_secs(1));
 
-        let mut wrapped = self.build_wrapped_command(args, cwd);
+        let (mut wrapped, container_name) =
+            self.build_wrapped_command(args, ctx.workspace.root(), cwd);
 
         let mut child = match wrapped.spawn() {
             Ok(child) => child,
@@ -221,11 +206,17 @@ impl ExecCommandTool {
         match wait_outcome {
             None => {
                 let _ = Box::into_pin(child.kill()).await;
+                if let Some(name) = container_name.as_deref() {
+                    ExecutionBackend::force_remove_container(name).await;
+                }
                 abort_output(stdout_task, stderr_task);
                 Err(ProtocolError::Cancelled)
             }
             Some(Err(_elapsed)) => {
                 let _ = Box::into_pin(child.kill()).await;
+                if let Some(name) = container_name.as_deref() {
+                    ExecutionBackend::force_remove_container(name).await;
+                }
                 abort_output(stdout_task, stderr_task);
                 Ok(ToolOutput::error(format!(
                     "command timed out after {}s and was killed\nprogram: {}\nargs: {:?}",

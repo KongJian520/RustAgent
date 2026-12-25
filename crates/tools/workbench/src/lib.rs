@@ -22,7 +22,7 @@ use harness_protocol::sha256::sha256_hex;
 use harness_protocol::{
     Clock, ConcurrencyClass, EffectClass, ProtocolError, SystemClock, Tool, ToolExecContext,
     ToolInvocation, ToolMutability, ToolOutput, ToolRegistry, ToolSpec,
-    default_side_effect_idempotency_key, event_kind, record_audit,
+    default_side_effect_idempotency_key, event_kind, read_stream_capped, record_audit,
 };
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -30,7 +30,6 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessGroup;
 use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::bridge::{
     BridgeHandle, BridgeLimits, BridgeStartConfig, HARNESS_HOST_PY, start_bridge_with_context,
@@ -125,86 +124,100 @@ impl ScriptStore {
     /// # Errors
     ///
     /// Returns [`ProtocolError::Storage`] if creating the directory or writing the script fails.
-    pub fn save_or_reuse(
+    pub async fn save_or_reuse(
         &self,
         name: &str,
         interpreter: &str,
         code: &str,
         now_ms: i64,
     ) -> Result<ScriptRevision, ProtocolError> {
-        let safe_name = sanitize_script_name(name);
+        let safe_name = Self::sanitize_script_name(name);
         let digest = sha256_hex(code.as_bytes());
-        let mut guard = self
-            .revisions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let history = guard.entry(safe_name.clone()).or_default();
-        if let Some(latest) = history.last()
-            && latest.sha256 == digest
-            && latest.interpreter == interpreter
-            && latest.path.exists()
+        let (candidate, version) = {
+            let guard = self
+                .revisions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let history = guard.get(&safe_name);
+            let candidate = history
+                .and_then(|h| h.last())
+                .filter(|latest| latest.sha256 == digest && latest.interpreter == interpreter)
+                .cloned();
+            let version = u32::try_from(history.map_or(0, Vec::len) + 1).unwrap_or(u32::MAX);
+            (candidate, version)
+        };
+
+        if let Some(latest) = candidate
+            && tokio::fs::try_exists(&latest.path).await.unwrap_or(false)
         {
-            return Ok(latest.clone());
+            return Ok(latest);
         }
 
-        let version = u32::try_from(history.len() + 1).unwrap_or(u32::MAX);
-        std::fs::create_dir_all(&self.root).map_err(|err| ProtocolError::Storage {
-            message: format!("failed to create workbench directory: {err}"),
-        })?;
-        let ext = script_extension(interpreter);
+        tokio::fs::create_dir_all(&self.root)
+            .await
+            .map_err(|err| ProtocolError::Storage {
+                message: format!("failed to create workbench directory: {err}"),
+            })?;
+        let ext = Self::script_extension(interpreter);
         let path = self.root.join(format!("{safe_name}_v{version}.{ext}"));
-        std::fs::write(&path, code).map_err(|err| ProtocolError::Storage {
-            message: format!("failed to write workbench script: {err}"),
-        })?;
+        tokio::fs::write(&path, code)
+            .await
+            .map_err(|err| ProtocolError::Storage {
+                message: format!("failed to write workbench script: {err}"),
+            })?;
         let rev = ScriptRevision {
-            name: safe_name,
+            name: safe_name.clone(),
             version,
             sha256: digest,
             interpreter: interpreter.to_owned(),
             path,
             created_at_ms: now_ms,
         };
-        history.push(rev.clone());
+        let mut guard = self
+            .revisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.entry(safe_name).or_default().push(rev.clone());
         Ok(rev)
     }
 
     /// Returns the latest saved revision of `name`, if any.
     #[must_use]
     pub fn latest(&self, name: &str) -> Option<ScriptRevision> {
-        let safe_name = sanitize_script_name(name);
+        let safe_name = Self::sanitize_script_name(name);
         let guard = self
             .revisions
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         guard.get(&safe_name).and_then(|v| v.last().cloned())
     }
-}
 
-fn sanitize_script_name(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "script".into()
-    } else {
-        cleaned
+    fn sanitize_script_name(raw: &str) -> String {
+        let cleaned: String = raw
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if cleaned.is_empty() {
+            "script".into()
+        } else {
+            cleaned
+        }
     }
-}
 
-fn script_extension(interpreter: &str) -> &'static str {
-    if interpreter.starts_with("python") {
-        "py"
-    } else if interpreter.starts_with("node") {
-        "js"
-    } else {
-        "sh"
+    fn script_extension(interpreter: &str) -> &'static str {
+        if interpreter.starts_with("python") {
+            "py"
+        } else if interpreter.starts_with("node") {
+            "js"
+        } else {
+            "sh"
+        }
     }
 }
 
@@ -273,9 +286,11 @@ impl WorkbenchRunTool {
         self
     }
 
-    fn validate_interpreter(&self, interpreter: &str) -> Result<(), String> {
+    fn validate_interpreter(&self, interpreter: &str) -> Result<(), ToolOutput> {
         if interpreter.contains('/') || interpreter.contains('\\') {
-            return Err("interpreter must be a bare executable name, not a path".into());
+            return Err(ToolOutput::error(
+                "interpreter must be a bare executable name, not a path",
+            ));
         }
         if !self
             .config
@@ -283,15 +298,18 @@ impl WorkbenchRunTool {
             .iter()
             .any(|a| a == interpreter)
         {
-            return Err(format!(
+            return Err(ToolOutput::error(format!(
                 "interpreter `{interpreter}` is not in allowlist {:?}",
                 self.config.allowed_interpreters
-            ));
+            )));
         }
         Ok(())
     }
 
-    fn parse_request(&self, arguments: &serde_json::Value) -> Result<RunRequest, RequestFailure> {
+    async fn parse_request(
+        &self,
+        arguments: &serde_json::Value,
+    ) -> Result<RunRequest, RequestFailure> {
         let Some(interpreter) = arguments
             .get("interpreter")
             .and_then(serde_json::Value::as_str)
@@ -300,8 +318,8 @@ impl WorkbenchRunTool {
                 "missing required string field `interpreter`",
             )));
         };
-        if let Err(msg) = self.validate_interpreter(interpreter) {
-            return Err(RequestFailure::Tool(ToolOutput::error(msg)));
+        if let Err(output) = self.validate_interpreter(interpreter) {
+            return Err(RequestFailure::Tool(output));
         }
 
         let name = arguments
@@ -312,6 +330,7 @@ impl WorkbenchRunTool {
             Some(code) => self
                 .store
                 .save_or_reuse(name, interpreter, code, self.clock.now_unix_ms())
+                .await
                 .map_err(RequestFailure::Protocol)?,
             None => match self.store.latest(name) {
                 Some(existing) => existing,
@@ -358,7 +377,7 @@ impl WorkbenchRunTool {
             return Ok(None);
         };
         let shim_path = self.store.root.join("harness_host.py");
-        let _ = std::fs::write(&shim_path, HARNESS_HOST_PY);
+        let _ = tokio::fs::write(&shim_path, HARNESS_HOST_PY).await;
         let handle = start_bridge_with_context(BridgeStartConfig {
             registry: Arc::clone(registry),
             workspace: Arc::clone(&ctx.workspace),
@@ -376,7 +395,7 @@ impl WorkbenchRunTool {
         Ok(Some(handle))
     }
 
-    fn assemble_output(
+    async fn assemble_output(
         &self,
         call: &ToolInvocation,
         revision: &ScriptRevision,
@@ -385,14 +404,15 @@ impl WorkbenchRunTool {
         out_bytes: &[u8],
         err_bytes: &[u8],
     ) -> ToolOutput {
-        let combined = merge_output(out_bytes, err_bytes);
-        let (bounded, artifact_path) = spill_if_needed(
+        let combined = Self::merge_output(out_bytes, err_bytes);
+        let (bounded, artifact_path) = Self::spill_if_needed(
             &self.store.root,
             &revision.name,
             revision.version,
             &combined,
             self.config.max_inline_output_bytes.max(128),
-        );
+        )
+        .await;
 
         record_audit(
             event_kind::WORKBENCH_EXECUTED,
@@ -425,6 +445,43 @@ impl WorkbenchRunTool {
         };
         out.artifact_path = artifact_path;
         out
+    }
+
+    fn merge_output(stdout: &[u8], stderr: &[u8]) -> String {
+        let mut s = String::from_utf8_lossy(stdout).into_owned();
+        let e = String::from_utf8_lossy(stderr);
+        if !e.is_empty() {
+            if !s.is_empty() && !s.ends_with('\n') {
+                s.push('\n');
+            }
+            s.push_str("[stderr]\n");
+            s.push_str(&e);
+        }
+        s
+    }
+
+    async fn spill_if_needed(
+        root: &Path,
+        name: &str,
+        version: u32,
+        combined: &str,
+        max_inline: usize,
+    ) -> (String, Option<PathBuf>) {
+        if combined.len() <= max_inline {
+            return (combined.to_owned(), None);
+        }
+        let artifact = root.join(format!("{name}_v{version}_output.log"));
+        let saved = tokio::fs::write(&artifact, combined)
+            .await
+            .ok()
+            .map(|()| artifact);
+        let mut end = max_inline.min(combined.len());
+        while end > 0 && !combined.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut bounded = combined[..end].to_owned();
+        bounded.push_str("\n...[output truncated]");
+        (bounded, saved)
     }
 }
 
@@ -467,7 +524,7 @@ impl Tool for WorkbenchRunTool {
         ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
-            let request = match self.parse_request(&call.arguments) {
+            let request = match self.parse_request(&call.arguments).await {
                 Ok(request) => request,
                 Err(RequestFailure::Tool(output)) => return Ok(output),
                 Err(RequestFailure::Protocol(err)) => return Err(err),
@@ -514,8 +571,8 @@ impl Tool for WorkbenchRunTool {
             };
 
             let cap = self.config.max_inline_output_bytes.max(128) * 8;
-            let stdout_task = tokio::spawn(read_capped(child.stdout().take(), cap));
-            let stderr_task = tokio::spawn(read_capped(child.stderr().take(), cap));
+            let stdout_task = tokio::spawn(read_stream_capped(child.stdout().take(), cap));
+            let stderr_task = tokio::spawn(read_stream_capped(child.stderr().take(), cap));
 
             let (exit_code, timed_out) = tokio::select! {
                 res = Box::into_pin(child.wait()) => {
@@ -545,63 +602,11 @@ impl Tool for WorkbenchRunTool {
 
             let out_bytes = stdout_task.await.unwrap_or_default();
             let err_bytes = stderr_task.await.unwrap_or_default();
-            Ok(self.assemble_output(&call, &rev, exit_code, timed_out, &out_bytes, &err_bytes))
+            Ok(self
+                .assemble_output(&call, &rev, exit_code, timed_out, &out_bytes, &err_bytes)
+                .await)
         })
     }
-}
-
-async fn read_capped<R: AsyncRead + Unpin>(stream: Option<R>, cap: usize) -> Vec<u8> {
-    let Some(mut reader) = stream else {
-        return Vec::new();
-    };
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 2048];
-    loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if buf.len() < cap {
-                    let rem = cap - buf.len();
-                    buf.extend_from_slice(&chunk[..n.min(rem)]);
-                }
-            }
-        }
-    }
-    buf
-}
-
-fn merge_output(stdout: &[u8], stderr: &[u8]) -> String {
-    let mut s = String::from_utf8_lossy(stdout).into_owned();
-    let e = String::from_utf8_lossy(stderr);
-    if !e.is_empty() {
-        if !s.is_empty() && !s.ends_with('\n') {
-            s.push('\n');
-        }
-        s.push_str("[stderr]\n");
-        s.push_str(&e);
-    }
-    s
-}
-
-fn spill_if_needed(
-    root: &Path,
-    name: &str,
-    version: u32,
-    combined: &str,
-    max_inline: usize,
-) -> (String, Option<PathBuf>) {
-    if combined.len() <= max_inline {
-        return (combined.to_owned(), None);
-    }
-    let artifact = root.join(format!("{name}_v{version}_output.log"));
-    let saved = std::fs::write(&artifact, combined).ok().map(|()| artifact);
-    let mut end = max_inline.min(combined.len());
-    while end > 0 && !combined.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut bounded = combined[..end].to_owned();
-    bounded.push_str("\n...[output truncated]");
-    (bounded, saved)
 }
 
 #[cfg(test)]
@@ -679,18 +684,21 @@ mod tests {
         assert!(tool.validate_interpreter("ruby").is_err());
     }
 
-    #[test]
-    fn script_store_deduplicates_identical_revisions_by_sha256() {
+    #[tokio::test]
+    async fn script_store_deduplicates_identical_revisions_by_sha256() {
         let dir = std::env::temp_dir().join(format!("wb-store-{}", uuid::Uuid::new_v4()));
         let store = ScriptStore::new(dir.clone());
         let r1 = store
             .save_or_reuse("calc", "python3", "print(1)", 100)
+            .await
             .expect("r1");
         let r2 = store
             .save_or_reuse("calc", "python3", "print(1)", 200)
+            .await
             .expect("r2");
         let r3 = store
             .save_or_reuse("calc", "python3", "print(2)", 300)
+            .await
             .expect("r3");
         assert_eq!(r1.version, 1);
         assert_eq!(r2.version, 1);

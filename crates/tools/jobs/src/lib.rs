@@ -8,6 +8,9 @@
 //! Long-lived interactive PTYs remain handled by `session_*` tools; no automatic
 //! 3-second backgrounding is performed here.
 
+mod output;
+mod tools;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,11 +18,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use harness_kernel::BoxFuture;
 use harness_protocol::{
-    Clock, ConcurrencyClass, ControlMessage, ControlPriority, ControlSource, EffectClass, JobId,
-    ProtocolError, SessionId, SessionInbox, StateStore, SystemClock, Tool, ToolExecContext,
-    ToolInvocation, ToolMutability, ToolOutput, ToolSpec, event_kind, record_audit,
+    Clock, ControlMessage, ControlPriority, ControlSource, JobId, ProtocolError, SessionId,
+    SessionInbox, StateStore, SystemClock, event_kind, record_audit,
 };
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -27,9 +28,11 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessGroup;
 use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+
+use output::JobOutputCapture;
+pub use tools::{JobCancelTool, JobListTool, JobStartTool, JobStatusTool, JobWaitTool, job_tools};
 
 /// Lifecycle state of an explicit background job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -146,38 +149,40 @@ impl std::fmt::Debug for JobPersistence {
     }
 }
 
-fn persist_jobs_snapshot(
-    jobs: &Arc<Mutex<BTreeMap<JobId, ManagedJob>>>,
-    persistence: &Arc<Mutex<Option<JobPersistence>>>,
-) {
-    let persistence = persistence
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let Some(persistence) = persistence else {
-        return;
-    };
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        return;
-    };
-    let seq = persistence.latest_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let records: Vec<JobRecord> = {
-        let guard = jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.values().map(|entry| entry.record.clone()).collect()
-    };
-    let Ok(json) = serde_json::to_string(&records) else {
-        return;
-    };
-    handle.spawn(async move {
-        let _write_guard = persistence.write_lock.lock().await;
-        if persistence.latest_seq.load(Ordering::SeqCst) != seq {
+impl JobPersistence {
+    fn persist_snapshot(
+        jobs: &Arc<Mutex<BTreeMap<JobId, ManagedJob>>>,
+        persistence: &Arc<Mutex<Option<Self>>>,
+    ) {
+        let persistence = persistence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(persistence) = persistence else {
             return;
-        }
-        let _ = persistence
-            .store
-            .save_runtime_state(&persistence.namespace, &persistence.key, &json)
-            .await;
-    });
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let seq = persistence.latest_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let records: Vec<JobRecord> = {
+            let guard = jobs.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.values().map(|entry| entry.record.clone()).collect()
+        };
+        let Ok(json) = serde_json::to_string(&records) else {
+            return;
+        };
+        handle.spawn(async move {
+            let _write_guard = persistence.write_lock.lock().await;
+            if persistence.latest_seq.load(Ordering::SeqCst) != seq {
+                return;
+            }
+            let _ = persistence
+                .store
+                .save_runtime_state(&persistence.namespace, &persistence.key, &json)
+                .await;
+        });
+    }
 }
 
 struct CompletionContext {
@@ -199,9 +204,14 @@ impl CompletionContext {
         err_bytes: &[u8],
         done: &Notify,
     ) {
-        let combined = combine_streams(out_bytes, err_bytes, outcome.2.as_deref());
-        let (bounded_output, artifact_path) =
-            bound_and_spill(id, &combined, self.max_inline, self.artifact_dir.as_deref());
+        let combined =
+            JobOutputCapture::combine_streams(out_bytes, err_bytes, outcome.2.as_deref());
+        let (bounded_output, artifact_path) = JobOutputCapture::bound_and_spill(
+            id,
+            &combined,
+            self.max_inline,
+            self.artifact_dir.as_deref(),
+        );
 
         let finished_at_ms = self.clock.now_unix_ms();
         let final_record = {
@@ -218,7 +228,7 @@ impl CompletionContext {
             }
         };
 
-        persist_jobs_snapshot(&self.jobs, &self.persistence);
+        JobPersistence::persist_snapshot(&self.jobs, &self.persistence);
         done.notify_waiters();
 
         if let Some(rec) = final_record {
@@ -377,7 +387,7 @@ impl JobManager {
                 );
             }
         }
-        persist_jobs_snapshot(&self.jobs, &self.persistence);
+        JobPersistence::persist_snapshot(&self.jobs, &self.persistence);
         Ok(restored)
     }
 
@@ -472,7 +482,7 @@ impl JobManager {
                 },
             );
         }
-        persist_jobs_snapshot(&self.jobs, &self.persistence);
+        JobPersistence::persist_snapshot(&self.jobs, &self.persistence);
 
         record_audit(
             event_kind::JOB_STARTED,
@@ -494,8 +504,10 @@ impl JobManager {
         let max_inline = completion.max_inline;
 
         tokio::spawn(async move {
-            let stdout_task = tokio::spawn(read_stream_capped(stdout, max_inline * 8));
-            let stderr_task = tokio::spawn(read_stream_capped(stderr, max_inline * 8));
+            let stdout_task =
+                tokio::spawn(harness_protocol::read_stream_capped(stdout, max_inline * 8));
+            let stderr_task =
+                tokio::spawn(harness_protocol::read_stream_capped(stderr, max_inline * 8));
 
             let outcome = tokio::select! {
                 res = Box::into_pin(child.wait()) => {
@@ -639,390 +651,9 @@ impl JobManager {
             count
         };
         if count > 0 {
-            persist_jobs_snapshot(&self.jobs, &self.persistence);
+            JobPersistence::persist_snapshot(&self.jobs, &self.persistence);
         }
         count
-    }
-}
-
-async fn read_stream_capped<R>(stream: Option<R>, cap: usize) -> Vec<u8>
-where
-    R: AsyncRead + Unpin,
-{
-    let Some(mut reader) = stream else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut buf = [0u8; 2048];
-    loop {
-        match reader.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if out.len() < cap {
-                    let remain = cap - out.len();
-                    out.extend_from_slice(&buf[..n.min(remain)]);
-                }
-            }
-        }
-    }
-    out
-}
-
-fn combine_streams(stdout: &[u8], stderr: &[u8], note: Option<&str>) -> String {
-    let mut out = String::new();
-    let s_out = String::from_utf8_lossy(stdout);
-    let s_err = String::from_utf8_lossy(stderr);
-    if !s_out.is_empty() {
-        out.push_str(&s_out);
-    }
-    if !s_err.is_empty() {
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str("[stderr]\n");
-        out.push_str(&s_err);
-    }
-    if let Some(n) = note {
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(n);
-    }
-    out
-}
-
-fn bound_and_spill(
-    id: JobId,
-    combined: &str,
-    max_inline: usize,
-    artifact_dir: Option<&std::path::Path>,
-) -> (String, Option<PathBuf>) {
-    if combined.len() <= max_inline {
-        return (combined.to_owned(), None);
-    }
-    let artifact_path = artifact_dir.and_then(|dir| {
-        std::fs::create_dir_all(dir).ok()?;
-        let path = dir.join(format!("job-{id}.log"));
-        std::fs::write(&path, combined).ok()?;
-        Some(path)
-    });
-    let mut end = max_inline.min(combined.len());
-    while end > 0 && !combined.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut bounded = combined[..end].to_owned();
-    bounded.push_str("\n...[output truncated]");
-    (bounded, artifact_path)
-}
-
-/// Returns the full set of explicit background job tools wired to `manager`.
-#[must_use]
-pub fn job_tools(manager: Arc<JobManager>) -> Vec<Arc<dyn Tool>> {
-    vec![
-        Arc::new(JobStartTool::new(Arc::clone(&manager))),
-        Arc::new(JobStatusTool::new(Arc::clone(&manager))),
-        Arc::new(JobListTool::new(Arc::clone(&manager))),
-        Arc::new(JobWaitTool::new(Arc::clone(&manager))),
-        Arc::new(JobCancelTool::new(manager)),
-    ]
-}
-
-fn parse_job_id(args: &serde_json::Value) -> Result<JobId, String> {
-    let raw = args
-        .get("job_id")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "missing required string field `job_id`".to_owned())?;
-    raw.parse::<JobId>()
-        .map_err(|err| format!("invalid job_id `{raw}`: {err}"))
-}
-
-fn ok_json<T: Serialize>(value: &T) -> ToolOutput {
-    match serde_json::to_string_pretty(value) {
-        Ok(s) => ToolOutput::ok(s),
-        Err(err) => ToolOutput::error(format!("failed to serialize job output: {err}")),
-    }
-}
-
-/// Tool starting a bounded background job (`job_start`).
-pub struct JobStartTool {
-    manager: Arc<JobManager>,
-}
-
-impl JobStartTool {
-    /// Creates a new `job_start` tool backed by `manager`.
-    #[must_use]
-    pub fn new(manager: Arc<JobManager>) -> Self {
-        Self { manager }
-    }
-}
-
-impl Tool for JobStartTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "job_start".into(),
-            description:
-                "Start a bounded non-interactive background job with direct argv execution.".into(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "Executable name or path." },
-                    "args": { "type": "array", "items": { "type": "string" } },
-                    "cwd": { "type": "string", "description": "Optional relative working directory." },
-                    "timeout_ms": { "type": "integer", "minimum": 100 }
-                },
-                "required": ["command"]
-            }),
-            mutability: ToolMutability::ExecutesProcess,
-            concurrency: ConcurrencyClass::Serial,
-        }
-    }
-
-    fn effect_class(&self) -> EffectClass {
-        EffectClass::Idempotent
-    }
-
-    fn execute(
-        &self,
-        call: ToolInvocation,
-        ctx: ToolExecContext,
-    ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
-        Box::pin(async move {
-            let Some(command) = call
-                .arguments
-                .get("command")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned)
-            else {
-                return Ok(ToolOutput::error("missing required string field `command`"));
-            };
-            let args = call
-                .arguments
-                .get("args")
-                .and_then(serde_json::Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let cwd = match call
-                .arguments
-                .get("cwd")
-                .and_then(serde_json::Value::as_str)
-            {
-                Some(rel) => match ctx.workspace.resolve_path(std::path::Path::new(rel)) {
-                    Ok(p) => p,
-                    Err(err) => return Ok(ToolOutput::error(err.to_string())),
-                },
-                None => ctx.workspace.root().to_path_buf(),
-            };
-            let timeout_ms = call
-                .arguments
-                .get("timeout_ms")
-                .and_then(serde_json::Value::as_u64);
-            match self
-                .manager
-                .start(call.session_id, command, args, cwd, timeout_ms, &ctx.cancel)
-            {
-                Ok(rec) => Ok(ok_json(&rec)),
-                Err(err) => Ok(ToolOutput::error(err.to_string())),
-            }
-        })
-    }
-}
-
-/// Tool querying a background job's current status (`job_status`).
-pub struct JobStatusTool {
-    manager: Arc<JobManager>,
-}
-
-impl JobStatusTool {
-    /// Creates a new `job_status` tool backed by `manager`.
-    #[must_use]
-    pub fn new(manager: Arc<JobManager>) -> Self {
-        Self { manager }
-    }
-}
-
-impl Tool for JobStatusTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "job_status".into(),
-            description: "Inspect the status and bounded output of a background job.".into(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "properties": { "job_id": { "type": "string" } },
-                "required": ["job_id"]
-            }),
-            mutability: ToolMutability::ReadOnly,
-            concurrency: ConcurrencyClass::Parallel,
-        }
-    }
-
-    fn execute(
-        &self,
-        call: ToolInvocation,
-        _ctx: ToolExecContext,
-    ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
-        Box::pin(async move {
-            let id = match parse_job_id(&call.arguments) {
-                Ok(id) => id,
-                Err(msg) => return Ok(ToolOutput::error(msg)),
-            };
-            match self.manager.status(&id) {
-                Some(rec) => {
-                    let mut out = ok_json(&rec);
-                    out.artifact_path = rec.artifact_path;
-                    Ok(out)
-                }
-                None => Ok(ToolOutput::error(format!("job `{id}` not found"))),
-            }
-        })
-    }
-}
-
-/// Tool listing background jobs in the current session (`job_list`).
-pub struct JobListTool {
-    manager: Arc<JobManager>,
-}
-
-impl JobListTool {
-    /// Creates a new `job_list` tool backed by `manager`.
-    #[must_use]
-    pub fn new(manager: Arc<JobManager>) -> Self {
-        Self { manager }
-    }
-}
-
-impl Tool for JobListTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "job_list".into(),
-            description: "List background jobs for the current session.".into(),
-            input_schema: serde_json::json!({ "type": "object", "properties": {} }),
-            mutability: ToolMutability::ReadOnly,
-            concurrency: ConcurrencyClass::Parallel,
-        }
-    }
-
-    fn execute(
-        &self,
-        call: ToolInvocation,
-        _ctx: ToolExecContext,
-    ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
-        Box::pin(async move {
-            let records = self.manager.list(Some(call.session_id));
-            Ok(ok_json(&records))
-        })
-    }
-}
-
-/// Tool waiting up to `timeout_ms` for a background job to finish (`job_wait`).
-pub struct JobWaitTool {
-    manager: Arc<JobManager>,
-}
-
-impl JobWaitTool {
-    /// Creates a new `job_wait` tool backed by `manager`.
-    #[must_use]
-    pub fn new(manager: Arc<JobManager>) -> Self {
-        Self { manager }
-    }
-}
-
-impl Tool for JobWaitTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "job_wait".into(),
-            description: "Wait up to timeout_ms for a background job to reach a terminal state."
-                .into(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "job_id": { "type": "string" },
-                    "timeout_ms": { "type": "integer", "minimum": 50 }
-                },
-                "required": ["job_id"]
-            }),
-            mutability: ToolMutability::ReadOnly,
-            concurrency: ConcurrencyClass::Parallel,
-        }
-    }
-
-    fn execute(
-        &self,
-        call: ToolInvocation,
-        _ctx: ToolExecContext,
-    ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
-        Box::pin(async move {
-            let id = match parse_job_id(&call.arguments) {
-                Ok(id) => id,
-                Err(msg) => return Ok(ToolOutput::error(msg)),
-            };
-            let timeout_ms = call
-                .arguments
-                .get("timeout_ms")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(5_000);
-            match self.manager.wait(&id, timeout_ms).await {
-                Some(rec) => {
-                    let mut out = ok_json(&rec);
-                    out.artifact_path = rec.artifact_path;
-                    Ok(out)
-                }
-                None => Ok(ToolOutput::error(format!("job `{id}` not found"))),
-            }
-        })
-    }
-}
-
-/// Tool cancelling a running background job (`job_cancel`).
-pub struct JobCancelTool {
-    manager: Arc<JobManager>,
-}
-
-impl JobCancelTool {
-    /// Creates a new `job_cancel` tool backed by `manager`.
-    #[must_use]
-    pub fn new(manager: Arc<JobManager>) -> Self {
-        Self { manager }
-    }
-}
-
-impl Tool for JobCancelTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "job_cancel".into(),
-            description: "Cancel a running background job and clean up its process group.".into(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "properties": { "job_id": { "type": "string" } },
-                "required": ["job_id"]
-            }),
-            mutability: ToolMutability::ExecutesProcess,
-            concurrency: ConcurrencyClass::Serial,
-        }
-    }
-
-    fn effect_class(&self) -> EffectClass {
-        EffectClass::Idempotent
-    }
-
-    fn execute(
-        &self,
-        call: ToolInvocation,
-        _ctx: ToolExecContext,
-    ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
-        Box::pin(async move {
-            let id = match parse_job_id(&call.arguments) {
-                Ok(id) => id,
-                Err(msg) => return Ok(ToolOutput::error(msg)),
-            };
-            match self.manager.cancel(&id) {
-                Some(rec) => Ok(ok_json(&rec)),
-                None => Ok(ToolOutput::error(format!("job `{id}` not found"))),
-            }
-        })
     }
 }
 
@@ -1031,6 +662,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use harness_kernel::BoxFuture;
     use harness_protocol::SessionMeta;
 
     use super::*;

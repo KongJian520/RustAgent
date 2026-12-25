@@ -6,6 +6,38 @@ use std::sync::{Arc, RwLock};
 
 use harness_protocol::{ProtocolError, Tool, ToolCapability, ToolFilter, ToolRegistry, ToolSpec};
 
+/// Errors returned when loading or unloading tools from the optional catalog.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ToolCatalogError {
+    /// Requested tool name does not exist in the optional catalog.
+    #[error("no catalog tool named `{name}`; call tool_search first to discover names")]
+    UnknownTool {
+        /// Tool name requested by the caller.
+        name: String,
+    },
+    /// Attempted to unload a tool that is not part of the optional catalog.
+    #[error("`{name}` is not an optional catalog tool and cannot be unloaded")]
+    NotOptionalCatalogTool {
+        /// Tool name requested by the caller.
+        name: String,
+    },
+    /// The active capability ceiling forbids loading or unloading the tool.
+    #[error("capability ceiling denies {action} `{name}`")]
+    CapabilityCeilingDenied {
+        /// Operation name (`loading` or `unloading`).
+        action: &'static str,
+        /// Tool name blocked by the ceiling.
+        name: String,
+    },
+    /// Attempted to unload a catalog tool that is not currently loaded.
+    #[error("`{name}` is not currently loaded")]
+    NotLoaded {
+        /// Tool name requested by the caller.
+        name: String,
+    },
+}
+
 #[derive(Default)]
 struct RegistryInner {
     /// Tools currently visible to the model (their full specs go into each request).
@@ -203,12 +235,12 @@ impl LocalToolRegistry {
     ///
     /// # Errors
     ///
-    /// Returns a message when `name` is not in the catalog or is blocked by the capability ceiling.
-    pub fn load(&self, name: &str) -> Result<ToolSpec, String> {
+    /// Returns [`ToolCatalogError`] when `name` is not in the catalog or is blocked by the capability ceiling.
+    pub fn load(&self, name: &str) -> Result<ToolSpec, ToolCatalogError> {
         let Some(tool) = self.catalog_read().get(name).cloned() else {
-            return Err(format!(
-                "no catalog tool named `{name}`; call tool_search first to discover names"
-            ));
+            return Err(ToolCatalogError::UnknownTool {
+                name: name.to_owned(),
+            });
         };
         let spec = tool.spec();
         if !self.allows_spec(&spec) {
@@ -223,7 +255,10 @@ impl LocalToolRegistry {
                     "mutability": spec.mutability,
                 }),
             );
-            return Err(format!("capability ceiling denies loading `{}`", spec.name));
+            return Err(ToolCatalogError::CapabilityCeilingDenied {
+                action: "loading",
+                name: spec.name,
+            });
         }
         let mut visible = self.visible_write();
         if !visible.contains_key(name) {
@@ -236,20 +271,25 @@ impl LocalToolRegistry {
     ///
     /// # Errors
     ///
-    /// Returns a message when the tool is not part of the optional catalog or is not loaded.
-    pub fn unload(&self, name: &str) -> Result<(), String> {
+    /// Returns [`ToolCatalogError`] when the tool is not part of the optional catalog or is not loaded.
+    pub fn unload(&self, name: &str) -> Result<(), ToolCatalogError> {
         let Some(tool) = self.catalog_read().get(name).cloned() else {
-            return Err(format!(
-                "`{name}` is not an optional catalog tool and cannot be unloaded"
-            ));
+            return Err(ToolCatalogError::NotOptionalCatalogTool {
+                name: name.to_owned(),
+            });
         };
         if !self.allows_spec(&tool.spec()) {
-            return Err(format!("capability ceiling denies unloading `{name}`"));
+            return Err(ToolCatalogError::CapabilityCeilingDenied {
+                action: "unloading",
+                name: name.to_owned(),
+            });
         }
         if self.visible_write().remove(name).is_some() {
             Ok(())
         } else {
-            Err(format!("`{name}` is not currently loaded"))
+            Err(ToolCatalogError::NotLoaded {
+                name: name.to_owned(),
+            })
         }
     }
 

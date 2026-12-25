@@ -70,6 +70,14 @@ fn write_status(
     }
 }
 
+fn short_project_id(id: &str) -> &str {
+    if let Some(rest) = id.strip_prefix("sess_") {
+        rest.get(..8).unwrap_or(rest)
+    } else {
+        id
+    }
+}
+
 pub(crate) fn announce_dispatch(
     config: &DispatcherConfig,
     board: &Board,
@@ -86,15 +94,27 @@ pub(crate) fn announce_dispatch(
         DispatchChoice::Explore(id) => Some(id.clone()),
         DispatchChoice::Bootstrap | DispatchChoice::Reason => None,
     };
-    tracing::info!(
-        project = %board.project_id,
-        task = %dispatch_kind,
-        intent = dispatch_intent.as_deref().unwrap_or("-"),
-        tasks_done,
-        facts = board.facts.len(),
-        intents = board.intents.len(),
-        "dispatching worker task"
-    );
+    let project = short_project_id(&board.project_id);
+    if let Some(intent) = dispatch_intent.as_deref() {
+        tracing::info!(
+            project = %project,
+            task = %dispatch_kind,
+            intent = %intent,
+            tasks_done,
+            facts = board.facts.len(),
+            intents = board.intents.len(),
+            "dispatching worker task"
+        );
+    } else {
+        tracing::info!(
+            project = %project,
+            task = %dispatch_kind,
+            tasks_done,
+            facts = board.facts.len(),
+            intents = board.intents.len(),
+            "dispatching worker task"
+        );
+    }
     write_status(
         config,
         board,
@@ -134,8 +154,8 @@ pub(crate) fn announce_stop(
         StopReason::TimeBudget => "time_budget",
     };
     tracing::info!(
-        project = %board.project_id,
-        stop = final_state,
+        project = %short_project_id(&board.project_id),
+        stop = %final_state,
         tasks = tasks_done,
         facts = board.facts.len(),
         intents = board.intents.len(),
@@ -172,14 +192,28 @@ pub(crate) fn log_task_finished(
     tasks_done: usize,
     run_started: Instant,
 ) {
-    tracing::info!(
-        project = %board.project_id,
-        task = %record.kind,
-        ok = record.ok,
-        elapsed_ms = record.elapsed_ms,
-        error = record.error.as_deref().unwrap_or("-"),
-        "worker task finished"
-    );
+    let project = short_project_id(&board.project_id);
+    if let Some(err) = record.error.as_deref() {
+        tracing::warn!(
+            project = %project,
+            task = %record.kind,
+            elapsed_ms = record.elapsed_ms,
+            facts = board.facts.len(),
+            intents = board.intents.len(),
+            error = %err,
+            "worker task failed"
+        );
+    } else {
+        tracing::info!(
+            project = %project,
+            task = %record.kind,
+            ok = record.ok,
+            elapsed_ms = record.elapsed_ms,
+            facts = board.facts.len(),
+            intents = board.intents.len(),
+            "worker task finished"
+        );
+    }
     write_status(
         config,
         board,

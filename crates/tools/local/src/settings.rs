@@ -5,22 +5,7 @@ use std::time::Duration;
 
 use harness_protocol::{ToolCallId, ToolOutput, ToolStatus};
 
-/// Command execution backend for `exec_command`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum ExecutionBackend {
-    /// Run processes directly on the host OS inside the workspace.
-    #[default]
-    Local,
-    /// Run processes inside an ephemeral Docker container with the workspace mounted at `/workspace`.
-    Docker {
-        /// Docker image name (e.g. `ubuntu:24.04`, `kalilinux/kali-rolling`).
-        image: String,
-        /// Docker network mode (e.g. `bridge`, `host`, `none`).
-        network: String,
-        /// Mount container root filesystem read-only (workspace remains writable).
-        read_only_root: bool,
-    },
-}
+use crate::backend::ExecutionBackend;
 
 /// Runtime limits shared by every local tool instance.
 #[derive(Debug, Clone)]

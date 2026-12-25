@@ -28,11 +28,12 @@ use process_wrap::tokio::{KillOnDrop, TokioChildWrapper, TokioCommandWrap};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{ChildStdin, Command};
+use tokio::process::ChildStdin;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::backend::ExecutionBackend;
 use crate::settings::{ToolSettings, artifact_namespace};
 
 /// Tool name for starting a persistent interactive session.
@@ -54,9 +55,21 @@ enum SessionError {
     Message(String),
 }
 
+struct SessionStartRequest<'a> {
+    owner: SessionId,
+    backend: &'a ExecutionBackend,
+    workspace_root: &'a Path,
+    program: &'a str,
+    args: &'a [String],
+    cwd: &'a Path,
+    wait_ms: u64,
+    cancel: &'a CancellationToken,
+}
+
 struct ManagedSession {
     owner: SessionId,
     child: Box<dyn TokioChildWrapper>,
+    container_name: Option<String>,
     stdin: Option<ChildStdin>,
     output: Arc<StdMutex<VecDeque<u8>>>,
     readers: Vec<JoinHandle<()>>,
@@ -87,6 +100,9 @@ impl ManagedSession {
         self.stdin.take();
         let _ = Box::into_pin(self.child.kill()).await;
         let _ = Box::into_pin(self.child.wait()).await;
+        if let Some(name) = self.container_name.take() {
+            ExecutionBackend::force_remove_container(&name).await;
+        }
         let output = self.drain_output();
         for handle in self.readers {
             handle.abort();
@@ -175,6 +191,7 @@ impl SessionManager {
         }
     }
 
+    #[cfg(test)]
     async fn start(
         &self,
         owner: SessionId,
@@ -184,7 +201,24 @@ impl SessionManager {
         wait_ms: u64,
         cancel: &CancellationToken,
     ) -> Result<(String, String, Option<i32>), SessionError> {
-        if cancel.is_cancelled() {
+        self.start_in(SessionStartRequest {
+            owner,
+            backend: &ExecutionBackend::Local,
+            workspace_root: cwd,
+            program,
+            args,
+            cwd,
+            wait_ms,
+            cancel,
+        })
+        .await
+    }
+
+    async fn start_in(
+        &self,
+        req: SessionStartRequest<'_>,
+    ) -> Result<(String, String, Option<i32>), SessionError> {
+        if req.cancel.is_cancelled() {
             return Err(SessionError::Cancelled);
         }
         self.reap_exited().await;
@@ -197,10 +231,10 @@ impl SessionManager {
                 )));
             }
         }
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
+        let (mut cmd, container_name) =
+            req.backend
+                .build_command(req.workspace_root, req.cwd, req.program, req.args, "sess");
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut wrapped: TokioCommandWrap = cmd.into();
@@ -210,9 +244,9 @@ impl SessionManager {
         wrapped.wrap(JobObject);
         wrapped.wrap(KillOnDrop);
 
-        let mut child = wrapped
-            .spawn()
-            .map_err(|err| SessionError::Message(format!("failed to spawn `{program}`: {err}")))?;
+        let mut child = wrapped.spawn().map_err(|err| {
+            SessionError::Message(format!("failed to spawn `{}`: {err}", req.program))
+        })?;
         let stdin = child.stdin().take();
         let output = Arc::new(StdMutex::new(VecDeque::new()));
         let mut readers = Vec::new();
@@ -227,7 +261,7 @@ impl SessionManager {
         let session_id = format!("sess-{id_num}");
         let reaper_manager = self.clone();
         let reaper_id = session_id.clone();
-        let reaper_cancel = cancel.clone();
+        let reaper_cancel = req.cancel.clone();
         let reaper = tokio::spawn(async move {
             reaper_cancel.cancelled().await;
             reaper_manager.reap_by_id(&reaper_id).await;
@@ -236,8 +270,9 @@ impl SessionManager {
         self.sessions.lock().await.insert(
             session_id.clone(),
             ManagedSession {
-                owner,
+                owner: req.owner,
                 child,
+                container_name,
                 stdin,
                 output,
                 readers,
@@ -245,8 +280,8 @@ impl SessionManager {
             },
         );
 
-        sleep_cancellable(wait_ms, cancel).await?;
-        let (initial_output, exit_code) = self.read(owner, &session_id, 0, cancel).await?;
+        sleep_cancellable(req.wait_ms, req.cancel).await?;
+        let (initial_output, exit_code) = self.read(req.owner, &session_id, 0, req.cancel).await?;
         Ok((session_id, initial_output, exit_code))
     }
 
@@ -443,14 +478,16 @@ impl Tool for SessionStartTool {
             let wait_ms = args.wait_ms.unwrap_or(DEFAULT_WAIT_MS);
             match self
                 .manager
-                .start(
-                    ctx.session_id,
+                .start_in(SessionStartRequest {
+                    owner: ctx.session_id,
+                    backend: &self.settings.execution_backend,
+                    workspace_root: ctx.workspace.root(),
                     program,
-                    &args.args,
-                    &cwd,
+                    args: &args.args,
+                    cwd: &cwd,
                     wait_ms,
-                    &ctx.cancel,
-                )
+                    cancel: &ctx.cancel,
+                })
                 .await
             {
                 Ok((id, output, exit_code)) => {

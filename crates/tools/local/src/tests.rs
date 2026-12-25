@@ -545,3 +545,76 @@ async fn scoped_tool_registry_isolates_lazy_load_and_unload_across_workers() {
     assert!(worker_a.get("dummy_scoped_catalog").is_none());
     std::fs::remove_dir_all(&root).expect("cleanup");
 }
+
+#[tokio::test]
+async fn fs_read_streams_empty_crlf_paging_past_eof_and_lossy_utf8() {
+    let root = temp_root("fs-read-stream");
+    let (ws, settings) = harness(&root);
+    let reader = FsReadTool::new(Arc::new(settings));
+
+    // Empty file.
+    std::fs::write(root.join("empty.txt"), b"").expect("write empty");
+    let empty = reader
+        .execute(
+            invocation("fs_read", json!({"path": "empty.txt"})),
+            context(Arc::clone(&ws)),
+        )
+        .await
+        .expect("read empty");
+    assert_eq!(empty.status, ToolStatus::Success);
+    assert_eq!(empty.content, "empty.txt (empty file, 0 bytes)");
+
+    // CRLF + LF + non-UTF-8 bytes + trailing newline.
+    let mut data = Vec::new();
+    data.extend_from_slice(b"first\r\n");
+    data.extend_from_slice(b"second\n");
+    data.extend_from_slice(b"bad:\xff\xfe\r\n");
+    data.extend_from_slice(b"fourth");
+    std::fs::write(root.join("mix.txt"), &data).expect("write mix");
+
+    let page = reader
+        .execute(
+            invocation(
+                "fs_read",
+                json!({"path": "mix.txt", "start_line": 2, "max_lines": 2}),
+            ),
+            context(Arc::clone(&ws)),
+        )
+        .await
+        .expect("read page");
+    assert_eq!(page.status, ToolStatus::Success);
+    assert!(
+        page.content.contains("mix.txt (4 lines total)\n"),
+        "{}",
+        page.content
+    );
+    assert!(page.content.contains("     2│second\n"), "{}", page.content);
+    assert!(
+        page.content.contains("     3│bad:\u{FFFD}\u{FFFD}\n"),
+        "{}",
+        page.content
+    );
+    assert!(!page.content.contains("first"), "{}", page.content);
+    assert!(!page.content.contains("fourth"), "{}", page.content);
+    assert!(
+        page.content
+            .contains("... (1 more lines; call fs_read with start_line=4 to continue)"),
+        "{}",
+        page.content
+    );
+
+    let past_eof = reader
+        .execute(
+            invocation("fs_read", json!({"path": "mix.txt", "start_line": 10})),
+            context(Arc::clone(&ws)),
+        )
+        .await
+        .expect("read past eof");
+    assert_eq!(past_eof.status, ToolStatus::Success);
+    assert_eq!(
+        past_eof.content,
+        "mix.txt has 4 lines; start_line 10 is past EOF"
+    );
+
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}

@@ -1,6 +1,74 @@
 //! Tolerant parsing of the structured JSON contract returned by worker tasks.
 
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+/// Errors returned when extracting or validating structured worker output.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ParseError {
+    /// Output contained no `{` JSON object start.
+    #[error("worker output contained no JSON object")]
+    NoJsonObject,
+    /// Output contained `{` but no complete valid JSON object.
+    #[error("worker output was not valid JSON: no complete JSON object")]
+    InvalidJsonObject,
+    /// A contract field had an unexpected JSON type or failed DTO deserialization.
+    #[error("{detail}")]
+    InvalidFieldType {
+        /// Human-readable validation message.
+        detail: String,
+    },
+    /// A required string or array field was empty.
+    #[error("{detail}")]
+    EmptyField {
+        /// Human-readable validation message.
+        detail: String,
+    },
+    /// Top-level JSON object did not match any documented contract shape for `kind`.
+    #[error("{kind} output must contain {expected}")]
+    InvalidShape {
+        /// Task kind being parsed (`bootstrap`, `reason`, or `explore`).
+        kind: &'static str,
+        /// Expected contract keys description.
+        expected: &'static str,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCompletion {
+    from: Vec<String>,
+    description: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawFact {
+    description: String,
+    #[serde(default)]
+    evidence: Option<Vec<String>>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawIntent {
+    from: Vec<String>,
+    description: String,
+    #[serde(default)]
+    lane: Option<String>,
+    #[serde(default)]
+    after: Option<Vec<String>>,
+    #[serde(default)]
+    waiting_on: Option<String>,
+    #[serde(default)]
+    plan_item_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRetract {
+    id: String,
+    reason: String,
+}
 
 /// Validated goal-completion claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,11 +172,12 @@ pub enum ExploreOutcome {
 ///
 /// # Errors
 ///
-/// Returns a message when no JSON object can be found or parsed.
-pub fn extract_json(raw: &str) -> Result<Value, String> {
+/// Returns [`ParseError::NoJsonObject`] or [`ParseError::InvalidJsonObject`] when no valid
+/// JSON object can be found or parsed.
+pub fn extract_json(raw: &str) -> Result<Value, ParseError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("worker output contained no JSON object".to_owned());
+        return Err(ParseError::NoJsonObject);
     }
     let mut fenced = trimmed.split("```").skip(1).step_by(2).collect::<Vec<_>>();
     fenced.reverse();
@@ -123,9 +192,9 @@ pub fn extract_json(raw: &str) -> Result<Value, String> {
         return Ok(value);
     }
     if trimmed.contains('{') {
-        Err("worker output was not valid JSON: no complete JSON object".to_owned())
+        Err(ParseError::InvalidJsonObject)
     } else {
-        Err("worker output contained no JSON object".to_owned())
+        Err(ParseError::NoJsonObject)
     }
 }
 
@@ -160,134 +229,159 @@ fn has_contract_key(value: &Value) -> bool {
     .any(|key| value.get(key).is_some())
 }
 
-fn required_string(value: &Value, field: &str) -> Result<String, String> {
-    let text = value
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("`{field}` must be a string"))?;
-    let text = text.trim().to_owned();
-    if text.is_empty() {
-        return Err(format!("`{field}` must not be empty"));
-    }
-    Ok(text)
-}
-
-fn string_array(value: &Value, field: &str) -> Result<Vec<String>, String> {
-    let array = value
-        .get(field)
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("`{field}` must be an array of strings"))?;
-    let mut out = Vec::with_capacity(array.len());
-    for item in array {
-        let text = item
-            .as_str()
-            .ok_or_else(|| format!("`{field}` must contain only strings"))?;
-        out.push(text.to_owned());
-    }
-    Ok(out)
-}
-
-fn optional_string_array(value: &Value, field: &str) -> Result<Vec<String>, String> {
-    match value.get(field) {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(_) => string_array(value, field),
+fn extract_object(raw: &str) -> Result<Map<String, Value>, ParseError> {
+    match extract_json(raw)? {
+        Value::Object(map) => Ok(map),
+        _ => Err(ParseError::InvalidJsonObject),
     }
 }
 
-fn optional_string(value: &Value, field: &str) -> Result<Option<String>, String> {
-    match value.get(field) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => {
-            let trimmed = text.trim();
-            Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
-        }
-        Some(_) => Err(format!("`{field}` must be a string when present")),
+fn require_non_empty(value: &str, field: &str) -> Result<String, ParseError> {
+    let trimmed = value.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err(ParseError::EmptyField {
+            detail: format!("`{field}` must not be empty"),
+        });
     }
+    Ok(trimmed)
 }
 
-fn parse_completion(value: &Value) -> Result<CompletionDraft, String> {
-    if !value.is_object() {
-        return Err("`complete` must be an object".into());
-    }
-    let from = string_array(value, "from")?;
-    if from.is_empty() {
-        return Err("`complete.from` must cite at least one fact".into());
-    }
-    Ok(CompletionDraft {
-        from,
-        description: required_string(value, "description")?,
+fn normalize_optional_string(value: Option<String>) -> Option<String> {
+    value.and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
     })
 }
 
-fn parse_fact(value: &Value) -> Result<FactDraft, String> {
-    if !value.is_object() {
-        return Err("`fact` must be an object".into());
+fn parse_optional_string_array(
+    value: Option<Value>,
+    field: &str,
+) -> Result<Vec<String>, ParseError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(other) => serde_json::from_value::<Vec<String>>(other).map_err(|err| {
+            ParseError::InvalidFieldType {
+                detail: format!("`{field}` must be an array of strings: {err}"),
+            }
+        }),
     }
-    let evidence: Vec<String> = optional_string_array(value, "evidence")?
+}
+
+fn parse_completion(value: Value) -> Result<CompletionDraft, ParseError> {
+    if !value.is_object() {
+        return Err(ParseError::InvalidFieldType {
+            detail: "`complete` must be an object".into(),
+        });
+    }
+    let raw: RawCompletion =
+        serde_json::from_value(value).map_err(|err| ParseError::InvalidFieldType {
+            detail: format!("invalid `complete` object: {err}"),
+        })?;
+    if raw.from.is_empty() {
+        return Err(ParseError::EmptyField {
+            detail: "`complete.from` must cite at least one fact".into(),
+        });
+    }
+    Ok(CompletionDraft {
+        from: raw.from,
+        description: require_non_empty(&raw.description, "description")?,
+    })
+}
+
+fn parse_fact(value: Value) -> Result<FactDraft, ParseError> {
+    if !value.is_object() {
+        return Err(ParseError::InvalidFieldType {
+            detail: "`fact` must be an object".into(),
+        });
+    }
+    let raw: RawFact =
+        serde_json::from_value(value).map_err(|err| ParseError::InvalidFieldType {
+            detail: format!("invalid `fact` object: {err}"),
+        })?;
+    let evidence: Vec<String> = raw
+        .evidence
+        .unwrap_or_default()
         .into_iter()
         .map(|item| item.trim().to_owned())
         .filter(|item| !item.is_empty())
         .collect();
     if evidence.is_empty() {
-        return Err("`fact.evidence` must contain at least one non-empty evidence item".into());
+        return Err(ParseError::EmptyField {
+            detail: "`fact.evidence` must contain at least one non-empty evidence item".into(),
+        });
     }
     let mut tags = Vec::new();
-    for raw in optional_string_array(value, "tags")? {
-        let tag = raw.trim().to_ascii_lowercase();
+    for raw_tag in raw.tags.unwrap_or_default() {
+        let tag = raw_tag.trim().to_ascii_lowercase();
         if !tag.is_empty() && !tags.contains(&tag) {
             tags.push(tag);
         }
     }
     Ok(FactDraft {
-        description: required_string(value, "description")?,
+        description: require_non_empty(&raw.description, "description")?,
         evidence,
         tags,
     })
 }
 
-fn parse_intent(value: &Value) -> Result<IntentDraft, String> {
+fn parse_intent(value: Value) -> Result<IntentDraft, ParseError> {
     if !value.is_object() {
-        return Err("each intent must be an object".into());
+        return Err(ParseError::InvalidFieldType {
+            detail: "each intent must be an object".into(),
+        });
     }
-    let from = string_array(value, "from")?;
-    if from.is_empty() {
-        return Err("an intent must cite at least one source fact in `from`".into());
+    let raw: RawIntent =
+        serde_json::from_value(value).map_err(|err| ParseError::InvalidFieldType {
+            detail: format!("invalid intent object: {err}"),
+        })?;
+    if raw.from.is_empty() {
+        return Err(ParseError::EmptyField {
+            detail: "an intent must cite at least one source fact in `from`".into(),
+        });
     }
     let mut after = Vec::new();
-    for dependency in optional_string_array(value, "after")? {
+    for dependency in raw.after.unwrap_or_default() {
         let dependency = dependency.trim();
         if !dependency.is_empty() && !after.iter().any(|item| item == dependency) {
             after.push(dependency.to_owned());
         }
     }
     Ok(IntentDraft {
-        from,
-        description: required_string(value, "description")?,
-        lane: optional_string(value, "lane")?,
+        from: raw.from,
+        description: require_non_empty(&raw.description, "description")?,
+        lane: normalize_optional_string(raw.lane),
         after,
-        waiting_on: optional_string(value, "waiting_on")?,
-        plan_item_id: optional_string(value, "plan_item_id")?,
+        waiting_on: normalize_optional_string(raw.waiting_on),
+        plan_item_id: normalize_optional_string(raw.plan_item_id),
     })
 }
 
-fn parse_retracts(value: &Value) -> Result<Vec<RetractDraft>, String> {
-    let Some(raw) = value.get("retract") else {
+fn parse_retracts(value: Option<Value>) -> Result<Vec<RetractDraft>, ParseError> {
+    let Some(raw) = value else {
         return Ok(Vec::new());
     };
     if raw.is_null() {
         return Ok(Vec::new());
     }
-    let array = raw
-        .as_array()
-        .ok_or_else(|| "`retract` must be an array of objects".to_owned())?;
-    let mut out = Vec::with_capacity(array.len());
-    for item in array {
+    let Value::Array(items) = raw else {
+        return Err(ParseError::InvalidFieldType {
+            detail: "`retract` must be an array of objects".into(),
+        });
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
         if !item.is_object() {
-            return Err("each `retract` entry must be an object".into());
+            return Err(ParseError::InvalidFieldType {
+                detail: "each `retract` entry must be an object".into(),
+            });
         }
+        let dto: RawRetract =
+            serde_json::from_value(item).map_err(|err| ParseError::InvalidFieldType {
+                detail: format!("invalid `retract` entry: {err}"),
+            })?;
         out.push(RetractDraft {
-            id: required_string(item, "id")?,
-            reason: required_string(item, "reason")?,
+            id: require_non_empty(&dto.id, "id")?,
+            reason: require_non_empty(&dto.reason, "reason")?,
         });
     }
     Ok(out)
@@ -297,44 +391,51 @@ fn parse_retracts(value: &Value) -> Result<Vec<RetractDraft>, String> {
 ///
 /// # Errors
 ///
-/// Returns a message when no recognised outcome object is present.
-pub fn parse_bootstrap(raw: &str) -> Result<BootstrapOutcome, String> {
-    let value = extract_json(raw)?;
-    if let Some(complete) = value.get("complete") {
+/// Returns [`ParseError`] when no recognised outcome object is present or validation fails.
+pub fn parse_bootstrap(raw: &str) -> Result<BootstrapOutcome, ParseError> {
+    let mut map = extract_object(raw)?;
+    if let Some(complete) = map.remove("complete") {
         if complete.is_null() {
-            return Err("`complete` must be an object".into());
+            return Err(ParseError::InvalidFieldType {
+                detail: "`complete` must be an object".into(),
+            });
         }
         return Ok(BootstrapOutcome::Complete(parse_completion(complete)?));
     }
-    if let Some(fact) = value.get("fact") {
+    if let Some(fact) = map.remove("fact") {
         if fact.is_null() {
-            return Err("`fact` must be an object".into());
+            return Err(ParseError::InvalidFieldType {
+                detail: "`fact` must be an object".into(),
+            });
         }
         return Ok(BootstrapOutcome::Fact(parse_fact(fact)?));
     }
-    if value.get("noop").and_then(Value::as_bool) == Some(true)
-        || value.as_object().is_some_and(serde_json::Map::is_empty)
-    {
+    if map.get("noop").and_then(Value::as_bool) == Some(true) || map.is_empty() {
         return Ok(BootstrapOutcome::Noop);
     }
-    Err("bootstrap output must contain `complete`, `fact`, or `noop`".into())
+    Err(ParseError::InvalidShape {
+        kind: "bootstrap",
+        expected: "`complete`, `fact`, or `noop`",
+    })
 }
 
 /// Parses the output of a `reason` task.
 ///
 /// # Errors
 ///
-/// Returns a message when the output is not one of the documented shapes.
-pub fn parse_reason(raw: &str) -> Result<ReasonOutcome, String> {
-    let value = extract_json(raw)?;
-    let retract = parse_retracts(&value)?;
-    if let Some(complete) = value.get("complete") {
+/// Returns [`ParseError`] when the output is not one of the documented shapes or validation fails.
+pub fn parse_reason(raw: &str) -> Result<ReasonOutcome, ParseError> {
+    let mut map = extract_object(raw)?;
+    let retract = parse_retracts(map.remove("retract"))?;
+    if let Some(complete) = map.remove("complete") {
         if complete.is_null() {
-            return Err("`complete` must be an object".into());
+            return Err(ParseError::InvalidFieldType {
+                detail: "`complete` must be an object".into(),
+            });
         }
         return Ok(ReasonOutcome::Complete(parse_completion(complete)?));
     }
-    if let Some(intents) = value.get("intents") {
+    if let Some(intents) = map.remove("intents") {
         if intents.is_null() {
             return Ok(if retract.is_empty() {
                 ReasonOutcome::Noop
@@ -342,9 +443,11 @@ pub fn parse_reason(raw: &str) -> Result<ReasonOutcome, String> {
                 ReasonOutcome::Retract(retract)
             });
         }
-        let array = intents
-            .as_array()
-            .ok_or_else(|| "`intents` must be an array".to_owned())?;
+        let Value::Array(array) = intents else {
+            return Err(ParseError::InvalidFieldType {
+                detail: "`intents` must be an array".into(),
+            });
+        };
         if array.is_empty() {
             return Ok(if retract.is_empty() {
                 ReasonOutcome::Noop
@@ -361,40 +464,43 @@ pub fn parse_reason(raw: &str) -> Result<ReasonOutcome, String> {
             intents: drafts,
         });
     }
-    let clear_waiting = optional_string_array(&value, "clear_waiting")?;
+    let clear_waiting = parse_optional_string_array(map.remove("clear_waiting"), "clear_waiting")?;
     if !clear_waiting.is_empty() {
         return Ok(ReasonOutcome::ClearWaiting(clear_waiting));
     }
     if !retract.is_empty() {
         return Ok(ReasonOutcome::Retract(retract));
     }
-    if value.get("noop").and_then(Value::as_bool) == Some(true)
-        || value.as_object().is_some_and(serde_json::Map::is_empty)
-    {
+    if map.get("noop").and_then(Value::as_bool) == Some(true) || map.is_empty() {
         return Ok(ReasonOutcome::Noop);
     }
-    Err("reason output must contain `complete`, `intents`, `retract`, or be an empty object".into())
+    Err(ParseError::InvalidShape {
+        kind: "reason",
+        expected: "`complete`, `intents`, `retract`, or an empty object",
+    })
 }
 
 /// Parses the output of an `explore` task.
 ///
 /// # Errors
 ///
-/// Returns a message when the output is not one of the documented shapes.
-pub fn parse_explore(raw: &str) -> Result<ExploreOutcome, String> {
-    let value = extract_json(raw)?;
-    let retract = parse_retracts(&value)?;
-    if let Some(fact) = value.get("fact") {
+/// Returns [`ParseError`] when the output is not one of the documented shapes or validation fails.
+pub fn parse_explore(raw: &str) -> Result<ExploreOutcome, ParseError> {
+    let mut map = extract_object(raw)?;
+    let retract = parse_retracts(map.remove("retract"))?;
+    if let Some(fact) = map.remove("fact") {
         if fact.is_null() {
-            return Err("`fact` must be an object".into());
+            return Err(ParseError::InvalidFieldType {
+                detail: "`fact` must be an object".into(),
+            });
         }
         return Ok(ExploreOutcome::Fact {
             fact: parse_fact(fact)?,
             retract,
         });
     }
-    if value.get("abandon").and_then(Value::as_bool) == Some(true) {
-        let reason = value
+    if map.get("abandon").and_then(Value::as_bool) == Some(true) {
+        let reason = map
             .get("reason")
             .and_then(Value::as_str)
             .map_or_else(|| "abandoned by worker".to_owned(), str::to_owned);
@@ -406,13 +512,16 @@ pub fn parse_explore(raw: &str) -> Result<ExploreOutcome, String> {
             retract,
         });
     }
-    if value.as_object().is_some_and(serde_json::Map::is_empty) {
+    if map.is_empty() {
         return Ok(ExploreOutcome::Abandon {
             reason: "worker returned an empty result".into(),
             retract: Vec::new(),
         });
     }
-    Err("explore output must contain `fact`, `abandon`, or `retract`".into())
+    Err(ParseError::InvalidShape {
+        kind: "explore",
+        expected: "`fact`, `abandon`, or `retract`",
+    })
 }
 
 #[cfg(test)]

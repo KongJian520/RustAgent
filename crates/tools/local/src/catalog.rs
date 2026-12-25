@@ -188,7 +188,7 @@ impl Tool for ToolLoadTool {
                     spec.name,
                     summarize(&spec.description, 400)
                 ))),
-                Err(err) => Ok(ToolOutput::error(err)),
+                Err(err) => Ok(ToolOutput::error(err.to_string())),
             }
         })
     }
@@ -244,7 +244,7 @@ impl Tool for ToolUnloadTool {
                     "Unloaded `{}`. Use tool_search / tool_load to activate it again if needed.",
                     args.name.trim()
                 ))),
-                Err(err) => Ok(ToolOutput::error(err)),
+                Err(err) => Ok(ToolOutput::error(err.to_string())),
             }
         })
     }

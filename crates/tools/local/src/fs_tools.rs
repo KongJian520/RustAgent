@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::settings::ToolSettings;
 
-fn parse_args<T: DeserializeOwned>(args: &Value) -> Result<T, ToolOutput> {
-    serde_json::from_value(args.clone())
+fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, ToolOutput> {
+    serde_json::from_value(args)
         .map_err(|err| ToolOutput::error(format!("invalid arguments: {err}")))
 }
 
@@ -72,6 +72,66 @@ struct FsReadArgs {
     max_lines: Option<usize>,
 }
 
+async fn read_file_lines_window(
+    resolved: &Path,
+    display_path: &str,
+    start: usize,
+    want: usize,
+    max_line_chars: usize,
+) -> Result<String, ToolOutput> {
+    use tokio::io::AsyncBufReadExt;
+
+    let file = tokio::fs::File::open(resolved)
+        .await
+        .map_err(|err| ToolOutput::error(format!("cannot read `{display_path}`: {err}")))?;
+    let end_line_exclusive = start.saturating_add(want);
+
+    let mut reader = tokio::io::BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut total: usize = 0;
+    let mut body = String::new();
+    loop {
+        buf.clear();
+        let n = reader
+            .read_until(b'\n', &mut buf)
+            .await
+            .map_err(|err| ToolOutput::error(format!("cannot read `{display_path}`: {err}")))?;
+        if n == 0 {
+            break;
+        }
+        total += 1;
+        if total >= start && total < end_line_exclusive {
+            let slice = buf.as_slice();
+            let slice = slice.strip_suffix(b"\n").unwrap_or(slice);
+            let slice = slice.strip_suffix(b"\r").unwrap_or(slice);
+            let line = String::from_utf8_lossy(slice);
+            let _ = writeln!(body, "{total:>6}│{}", clip_chars(&line, max_line_chars));
+        }
+    }
+
+    if total == 0 {
+        return Ok(format!("{display_path} (empty file, 0 bytes)"));
+    }
+    if start > total {
+        return Ok(format!(
+            "{display_path} has {total} lines; start_line {start} is past EOF"
+        ));
+    }
+
+    let end_idx = end_line_exclusive.saturating_sub(1).min(total);
+    let mut out = format!("{display_path} ({total} lines total)\n");
+    out.push_str(&body);
+    if end_idx < total {
+        let _ = writeln!(
+            out,
+            "... ({} more lines; call fs_read with start_line={} to continue)",
+            total - end_idx,
+            end_idx + 1
+        );
+    }
+    Ok(out)
+}
+
 impl Tool for FsReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -100,7 +160,7 @@ impl Tool for FsReadTool {
         ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
-            let args: FsReadArgs = match parse_args(&call.arguments) {
+            let args: FsReadArgs = match parse_args(call.arguments) {
                 Ok(args) => args,
                 Err(out) => return Ok(out),
             };
@@ -123,56 +183,29 @@ impl Tool for FsReadTool {
                     args.path
                 )));
             }
-            let bytes = match tokio::fs::read(&resolved).await {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    return Ok(ToolOutput::error(format!(
-                        "cannot read `{}`: {err}",
-                        args.path
-                    )));
-                }
-            };
-            let text = String::from_utf8_lossy(&bytes);
-            let lines: Vec<&str> = text.lines().collect();
-            let total = lines.len();
-            let start = args.start_line.unwrap_or(1).max(1);
-            let want = args
-                .max_lines
-                .unwrap_or(self.settings.max_read_lines)
-                .clamp(1, self.settings.max_read_lines.max(1));
-
-            if total == 0 {
+            if metadata.len() == 0 {
                 return Ok(ToolOutput::ok(format!(
                     "{} (empty file, 0 bytes)",
                     args.path
                 )));
             }
-            if start > total {
-                return Ok(ToolOutput::ok(format!(
-                    "{} has {total} lines; start_line {start} is past EOF",
-                    args.path
-                )));
-            }
-
-            let start_idx = start - 1;
-            let end_idx = (start_idx + want).min(total);
-            let mut out = format!("{} ({total} lines total)\n", args.path);
-            for (offset, line) in lines[start_idx..end_idx].iter().enumerate() {
-                let number = start_idx + offset + 1;
-                let _ = writeln!(
-                    out,
-                    "{number:>6}│{}",
-                    clip_chars(line, self.settings.max_line_chars)
-                );
-            }
-            if end_idx < total {
-                let _ = writeln!(
-                    out,
-                    "... ({} more lines; call fs_read with start_line={} to continue)",
-                    total - end_idx,
-                    end_idx + 1
-                );
-            }
+            let start = args.start_line.unwrap_or(1).max(1);
+            let want = args
+                .max_lines
+                .unwrap_or(self.settings.max_read_lines)
+                .clamp(1, self.settings.max_read_lines.max(1));
+            let out = match read_file_lines_window(
+                &resolved,
+                &args.path,
+                start,
+                want,
+                self.settings.max_line_chars,
+            )
+            .await
+            {
+                Ok(out) => out,
+                Err(err_out) => return Ok(err_out),
+            };
             Ok(self
                 .settings
                 .finalize(
@@ -236,7 +269,7 @@ impl Tool for FsWriteTool {
         ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
-            let args: FsWriteArgs = match parse_args(&call.arguments) {
+            let args: FsWriteArgs = match parse_args(call.arguments) {
                 Ok(args) => args,
                 Err(out) => return Ok(out),
             };
@@ -343,7 +376,7 @@ impl Tool for FsEditTool {
         ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
-            let args: FsEditArgs = match parse_args(&call.arguments) {
+            let args: FsEditArgs = match parse_args(call.arguments) {
                 Ok(args) => args,
                 Err(out) => return Ok(out),
             };
@@ -449,7 +482,7 @@ impl Tool for FsListTool {
         ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
-            let args: FsListArgs = match parse_args(&call.arguments) {
+            let args: FsListArgs = match parse_args(call.arguments) {
                 Ok(args) => args,
                 Err(out) => return Ok(out),
             };
@@ -661,7 +694,7 @@ impl Tool for FsSearchTool {
         ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
-            let args: FsSearchArgs = match parse_args(&call.arguments) {
+            let args: FsSearchArgs = match parse_args(call.arguments) {
                 Ok(args) => args,
                 Err(out) => return Ok(out),
             };

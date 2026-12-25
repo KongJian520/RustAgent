@@ -91,11 +91,18 @@ impl Plugin for ReactRunnerPlugin {
                         source,
                     })?;
             let slot = parse_optional_slot(cfg.slot.as_deref())?;
-            tracing::info!(
-                max_steps_per_turn = cfg.max_steps_per_turn,
-                slot = ?slot,
-                "mounted runner.react"
-            );
+            if let Some(ref name) = slot {
+                tracing::info!(
+                    max_steps_per_turn = cfg.max_steps_per_turn,
+                    slot = %name,
+                    "mounted runner.react"
+                );
+            } else {
+                tracing::info!(
+                    max_steps_per_turn = cfg.max_steps_per_turn,
+                    "mounted runner.react"
+                );
+            }
             let runner = Arc::new(ReactRunner::new(cfg));
             match slot {
                 Some(name) => scope.provide_named::<dyn AgentRunner>(name, runner)?,

@@ -19,7 +19,7 @@ use harness_protocol::{
 };
 use tokio::sync::watch;
 
-use crate::parse::{parse_bootstrap, parse_explore, parse_reason};
+use crate::parse::{ParseError, parse_bootstrap, parse_explore, parse_reason};
 use crate::provenance::EvidenceObserver;
 use crate::{TaskExecutor, TaskKind, TaskRequest};
 
@@ -65,16 +65,15 @@ fn is_empty_explore_object(raw: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn validate_task_output(kind: TaskKind, raw: &str) -> Result<(), String> {
+fn validate_task_output(kind: TaskKind, raw: &str) -> Result<(), ParseError> {
     match kind {
         TaskKind::Bootstrap => parse_bootstrap(raw).map(|_| ()),
         TaskKind::Explore => {
             if is_empty_explore_object(raw) {
-                return Err(
-                    "empty JSON object {} is not a valid explore result; return a confirmed fact \
-                     or {\"abandon\":true,\"reason\":\"...\"}"
-                        .into(),
-                );
+                return Err(ParseError::InvalidShape {
+                    kind: "explore",
+                    expected: "a confirmed fact or {\"abandon\":true,\"reason\":\"...\"} (empty {} is invalid)",
+                });
             }
             parse_explore(raw).map(|_| ())
         }
@@ -150,7 +149,7 @@ fn install_clue_broadcast(
         .map_err(ProtocolError::from)
 }
 
-fn parse_repair_prompt(kind: TaskKind, error: &str) -> String {
+fn parse_repair_prompt(kind: TaskKind, error: &ParseError) -> String {
     format!(
         "Your previous output could not be accepted ({error}). Do NOT call any tools.\n\
          Return ONLY a single valid JSON object matching the {kind} output contract.\n\

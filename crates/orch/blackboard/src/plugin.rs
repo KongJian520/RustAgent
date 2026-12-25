@@ -37,14 +37,14 @@ struct ChallengeWorkspace {
 }
 
 impl ChallengeWorkspace {
-    fn create(root: &Path) -> Result<Self, OrchestrationError> {
-        std::fs::create_dir_all(root).map_err(|err| {
+    async fn create(root: &Path) -> Result<Self, OrchestrationError> {
+        tokio::fs::create_dir_all(root).await.map_err(|err| {
             OrchestrationError::Board(format!(
                 "cannot create challenge workspace `{}`: {err}",
                 root.display()
             ))
         })?;
-        let root = std::fs::canonicalize(root).map_err(|err| {
+        let root = tokio::fs::canonicalize(root).await.map_err(|err| {
             OrchestrationError::Board(format!(
                 "cannot canonicalize challenge workspace `{}`: {err}",
                 root.display()
@@ -82,7 +82,7 @@ impl Orchestrator for BlackboardOrchestrator {
         Box::pin(async move {
             let (base_scope, owns_scope) = match &config.workspace_root {
                 Some(root) => {
-                    let workspace = ChallengeWorkspace::create(root)?;
+                    let workspace = ChallengeWorkspace::create(root).await?;
                     let child = self
                         .scope
                         .fork("orch:challenge")
