@@ -6,9 +6,15 @@ import { useWorkbenchStore } from "../store/workbenchStore";
 
 interface ModelSelectorProps {
   compact?: boolean;
+  variant?: "pill" | "ghost";
+  align?: "start" | "end";
 }
 
-export function ModelSelector({ compact = false }: ModelSelectorProps) {
+export function ModelSelector({
+  compact = false,
+  variant = "pill",
+  align = "start",
+}: ModelSelectorProps) {
   const { connected, runtimeConfig, switchActiveModel } = useWorkbenchStore();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -63,23 +69,33 @@ export function ModelSelector({ compact = false }: ModelSelectorProps) {
   };
 
   const label = !connected
-    ? "等待连接后端"
+    ? "未连接"
     : activeModel
-      ? compact
+      ? compact || variant === "ghost"
         ? activeModel
         : `${activeProvider} / ${activeModel}`
       : activeProvider || "未配置模型";
+
+  const isGhost = variant === "ghost";
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
         disabled={!connected || totalModels === 0}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-mono border transition-colors hover:opacity-90 disabled:opacity-50 max-w-[260px]"
-        style={{
-          background: "var(--bg-subtle)",
-          borderColor: "var(--border-hairline)",
-          color: "var(--text-secondary)",
-        }}
+        className={
+          isGhost
+            ? "inline-flex items-center gap-1.5 px-2 h-8 rounded-lg text-[12px] font-mono transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50 max-w-[220px]"
+            : "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-mono border transition-colors hover:opacity-90 disabled:opacity-50 max-w-[260px]"
+        }
+        style={
+          isGhost
+            ? { color: "var(--text-secondary)" }
+            : {
+                background: "var(--bg-subtle)",
+                borderColor: "var(--border-hairline)",
+                color: "var(--text-secondary)",
+              }
+        }
         title={
           activeProvider && activeModel
             ? `${activeProvider} / ${activeModel}${activeSupportsVision ? " · 支持图像输入" : " · 仅文本"}`
@@ -88,18 +104,26 @@ export function ModelSelector({ compact = false }: ModelSelectorProps) {
       >
         {switching ? (
           <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
-        ) : (
+        ) : !isGhost ? (
           <Cpu className="w-3.5 h-3.5 shrink-0" />
-        )}
+        ) : null}
         <span className="truncate">{label}</span>
         {connected && activeSupportsVision && (
-          <span
-            className="inline-flex items-center shrink-0"
-            style={{ color: "var(--status-run)" }}
-            title="支持图像输入"
-          >
-            <ImageIcon className="w-3 h-3" />
-          </span>
+          isGhost ? (
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ background: "var(--status-run)" }}
+              title="支持图像输入"
+            />
+          ) : (
+            <span
+              className="inline-flex items-center shrink-0"
+              style={{ color: "var(--status-run)" }}
+              title="支持图像输入"
+            >
+              <ImageIcon className="w-3 h-3" />
+            </span>
+          )
         )}
         {connected && totalModels > 0 && (
           <ChevronDown className="w-3 h-3 shrink-0 opacity-65" />
@@ -107,7 +131,7 @@ export function ModelSelector({ compact = false }: ModelSelectorProps) {
       </Popover.Trigger>
 
       <Popover.Portal>
-        <Popover.Positioner side="top" align="start" sideOffset={8} className="z-50">
+        <Popover.Positioner side="top" align={align} sideOffset={8} className="z-50">
           <Popover.Popup className="outline-none">
             <motion.div
               initial={{ opacity: 0, y: 6, scale: 0.97 }}

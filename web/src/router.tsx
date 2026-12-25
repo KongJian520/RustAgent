@@ -10,8 +10,6 @@ import {
 import { Plus } from "lucide-react";
 import { App } from "./App";
 import { PresetTopologyEditor } from "./components/PresetTopologyEditor";
-import { ThreadView } from "./components/ThreadView";
-import { WelcomeView } from "./components/WelcomeView";
 import { registerEnabledDomains } from "./domains";
 import type { DomainPlugin } from "./sdk/domainPlugin";
 import { getDomainPlugins } from "./sdk/registry";
@@ -43,19 +41,13 @@ function SessionNotFound({ sessionId }: { sessionId: string }) {
   );
 }
 
-function ChatSessionPage() {
-  const { sessionId } = chatRoute.useParams();
-  const { sessions, selectSession } = useWorkbenchStore();
-
-  useEffect(() => {
-    selectSession(sessionId);
-  }, [sessionId, selectSession]);
-
-  const sess = sessions.find((s) => s.id === sessionId);
-  if (!sess) {
-    return <SessionNotFound sessionId={sessionId} />;
-  }
-  return <ThreadView />;
+/**
+ * `/` and `/chat/$sessionId` are rendered by the persistent `<SharedChatStage />`
+ * in `App.tsx` so the single composer DOM node glides seamlessly via GPU FLIP
+ * without unmounting across Welcome <-> Chat transitions.
+ */
+function SharedChatRouteStub() {
+  return null;
 }
 
 function createDomainSessionPage(plugin: DomainPlugin) {
@@ -102,13 +94,13 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: WelcomeView,
+  component: SharedChatRouteStub,
 });
 
 const chatRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/chat/$sessionId",
-  component: ChatSessionPage,
+  component: SharedChatRouteStub,
 });
 
 const presetsRoute = createRoute({

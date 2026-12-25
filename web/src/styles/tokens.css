@@ -4,12 +4,13 @@
 
 :root,
 [data-theme="light"] {
+  --bg-rail: #efede6;
+  --bg-sidebar: #efede6;
   --bg-canvas: #faf9f6;
-  --bg-sidebar: #f3f2ee;
   --bg-surface: #ffffff;
-  --bg-subtle: #f2f1ec;
-  --bg-hover: rgba(24, 24, 27, 0.045);
-  --bg-active: rgba(24, 24, 27, 0.08);
+  --bg-subtle: #f1efe8;
+  --bg-hover: rgba(24, 24, 27, 0.05);
+  --bg-active: rgba(24, 24, 27, 0.085);
   --border-hairline: rgba(24, 24, 27, 0.08);
   --border-strong: rgba(24, 24, 27, 0.14);
   --text-primary: #18181b;
@@ -20,29 +21,42 @@
   --accent-warm: #c96442;
   --status-run: #10b981;
   --status-wait: #d97706;
-  --shadow-composer: 0 2px 14px rgba(24, 24, 27, 0.05), 0 1px 2px rgba(24, 24, 27, 0.04);
+  --shadow-canvas: 0 1px 2px rgba(24, 24, 27, 0.04), 0 8px 28px rgba(24, 24, 27, 0.045);
+  --shadow-float: 0 2px 10px rgba(24, 24, 27, 0.04), 0 10px 30px rgba(24, 24, 27, 0.06);
+  --shadow-composer: var(--shadow-float);
   --shadow-popover: 0 10px 30px rgba(24, 24, 27, 0.1), 0 1px 3px rgba(24, 24, 27, 0.06);
+  --shadow-drawer: 12px 0 36px rgba(24, 24, 27, 0.12), 1px 0 0 rgba(24, 24, 27, 0.06);
+  --tooltip-bg: #18181b;
+  --tooltip-text: #faf9f6;
+  --scrim: rgba(24, 24, 27, 0.24);
 }
 
 [data-theme="dark"] {
-  --bg-canvas: #141413;
-  --bg-sidebar: #1b1b19;
-  --bg-surface: #21211f;
-  --bg-subtle: #282825;
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: rgba(255, 255, 255, 0.1);
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --text-primary: #f4f4f2;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
-  --accent-solid: #f4f4f2;
+  --bg-rail: #11110f;
+  --bg-sidebar: #11110f;
+  --bg-canvas: #191917;
+  --bg-surface: #22221f;
+  --bg-subtle: #2a2a26;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.105);
+  --border-hairline: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #f4f4f0;
+  --text-secondary: #a8a8a3;
+  --text-muted: #787873;
+  --accent-solid: #f4f4f0;
   --accent-solid-text: #141413;
   --accent-warm: #d97757;
   --status-run: #34d399;
   --status-wait: #fbbf24;
-  --shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-canvas: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 10px 32px rgba(0, 0, 0, 0.45);
+  --shadow-float: 0 4px 18px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.28);
+  --shadow-composer: var(--shadow-float);
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-drawer: 14px 0 40px rgba(0, 0, 0, 0.52), 1px 0 0 rgba(255, 255, 255, 0.08);
+  --tooltip-bg: #f4f4f0;
+  --tooltip-text: #141413;
+  --scrim: rgba(0, 0, 0, 0.48);
 }
 
 html,
@@ -50,7 +64,7 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: var(--bg-canvas);
+  background: var(--bg-rail);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
   position: relative;
@@ -64,6 +78,7 @@ body {
   width: 100vw;
   display: flex;
   overflow: hidden;
+  background: var(--bg-rail);
 }
 
 .thin-scroll::-webkit-scrollbar {
@@ -113,6 +128,14 @@ body {
   background: var(--bg-active);
 }
 
+/* Editorial serif greeting (Variant 1) */
+.editorial-title {
+  font-family: "Newsreader", "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+/* Standard composer shell (used by compact/domain views) */
 .composer-shell {
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
@@ -123,10 +146,158 @@ body {
   border-color: var(--text-muted);
 }
 
+/* Variant 1 pill-free borderless soft-shadow composer */
+.v1-composer {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-float);
+  border-radius: 22px;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.v1-composer:focus-within {
+  border-color: var(--border-strong);
+}
+
+.ghost-icon-btn {
+  color: var(--text-muted);
+  border-radius: 999px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ghost-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 .popover-surface {
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-popover);
+}
+
+/* Spatial floating inset canvas (C) */
+.app-canvas-wrap {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 10px 10px 10px 2px;
+  display: flex;
+  box-sizing: border-box;
+}
+
+.app-main-canvas {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+  border-radius: 18px;
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-canvas);
+  overflow: hidden;
+  position: relative;
+}
+
+@media (max-width: 639px) {
+  .app-canvas-wrap {
+    padding: 0;
+  }
+  .app-main-canvas {
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+  }
+}
+
+/* Unified left-anchored sidebar rail & 3-tier responsive drawer */
+.sidebar-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  background: var(--scrim);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+.sidebar-scrim[data-open="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Base UI Dialog native two-way GPU transitions (open + close) */
+.bui-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  opacity: 1;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity;
+}
+.bui-dialog-backdrop[data-starting-style],
+.bui-dialog-backdrop[data-ending-style] {
+  opacity: 0;
+}
+
+.bui-dialog-popup {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate3d(-50%, -50%, 0) scale(1);
+  opacity: 1;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 170ms ease;
+  will-change: transform, opacity;
+}
+.bui-dialog-popup[data-starting-style] {
+  transform: translate3d(-50%, calc(-50% + 12px), 0) scale(0.965);
+  opacity: 0;
+}
+.bui-dialog-popup[data-ending-style] {
+  transform: translate3d(-50%, calc(-50% + 8px), 0) scale(0.965);
+  opacity: 0;
+  transition:
+    transform 160ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 140ms ease;
+}
+
+.rail-tip-anchor {
+  position: relative;
+}
+.rail-tip {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%) translateX(-4px);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 7px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 60;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.rail-tip-anchor:hover .rail-tip {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+}
+
+/* Subtle 120ms opacity transition when switching Session A -> Session B */
+@keyframes thread-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.thread-fade-in {
+  animation: thread-fade-in 120ms ease-out;
 }
 
 @keyframes pulse-dot {
@@ -233,7 +404,8 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .react-flow__edge.dag-edge-active .react-flow__edge-path,
-  .dag-node-active {
+  .dag-node-active,
+  .thread-fade-in {
     animation: none;
   }
 }

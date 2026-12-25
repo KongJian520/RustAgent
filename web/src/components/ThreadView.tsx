@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Tabs } from "@base-ui/react/tabs";
 import {
@@ -921,6 +921,7 @@ interface ThreadViewProps {
   hideFlagsBar?: boolean;
   hideComposer?: boolean;
   hideUrlBar?: boolean;
+  viewportRef?: RefObject<HTMLDivElement | null>;
 }
 
 export function ThreadView({
@@ -928,6 +929,7 @@ export function ThreadView({
   hideFlagsBar = false,
   hideComposer = false,
   hideUrlBar = false,
+  viewportRef,
 }: ThreadViewProps = {}) {
   const { sessions, activeSessionId, steerIntent, setSteerIntent, stopSession } = useWorkbenchStore();
   const sess = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -1000,8 +1002,11 @@ export function ThreadView({
         return Banner ? <Banner session={sess} compact={compact} /> : null;
       })()}
 
-      <ThreadPrimitive.Viewport className={`flex-1 overflow-y-auto thin-scroll ${compact ? "px-3.5 py-4" : "px-4 py-6"}`}>
-        <div className={`w-full ${compact ? "space-y-4 pb-3" : "max-w-[740px] mx-auto space-y-6 pb-4"}`}>
+      <ThreadPrimitive.Viewport
+        ref={viewportRef}
+        className={`flex-1 overflow-y-auto thin-scroll ${compact ? "px-3.5 py-4" : "px-4 py-6"}`}
+      >
+        <div className={`w-full ${compact ? "space-y-4 pb-3" : "max-w-[680px] mx-auto space-y-6 pb-4"}`}>
           <ThreadPrimitive.Messages
             components={{
               UserMessage,
