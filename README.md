@@ -1,50 +1,64 @@
 # ai-harness-rs
 
-一个用 Rust 实现的模块化 AI Agent Harness 实验项目。
+一个用 Rust 实现的模块化 AI Agent Harness 项目。
 
-项目把模型接入、上下文管理、工具调用、执行循环、策略约束、状态存储和评测驱动拆成相对独立的插件组件，再通过 TOML Profile 按需组合。
+项目把微内核生命周期、模型接入、上下文管理、工具调用、执行循环、策略约束、状态存储、黑板编排与垂直领域扩展拆成独立的插件 crate，通过 TOML Profile 按需组合，并提供可插拔的 HTTP/SSE Workbench 服务与 Web 前端。
 
 ## 核心能力
 
-- 用统一的插件接口组合不同的模型、工具、Runner 与编排器。
-- 支持 OpenAI 兼容的流式模型服务（内置 429/5xx 指数退避重试与并发限流），并内置无需 API Key 的演示模型。
+- 基于 `harness-kernel` 的微内核插件架构与 `Scope` 生命周期树，支持依赖拓扑解析与热重载（`Kernel::reconcile`）。
+- 支持 OpenAI 兼容的流式模型服务（内置 429/5xx 指数退避重试、并发限流与多模态图片异步编码），并内置无需 API Key 的演示模型。
 - 在工具执行前加入可配置的策略检查，并内置始终开启的 JSONL 审计日志（自动对敏感字段与 Bearer/`sk-` 凭据脱敏）。
-- 记录可追溯的追加式会话事件日志，同时用 SQLite 保存会话索引、任务和审批等结构化状态。
+- 记录可追溯的追加式会话事件日志，同时用 SQLite 保存会话索引、计划、副作用幂等日志与运行状态。
 - 基于 Blackboard（Fact / Intent / Hint）的自主探索编排，支持事实撤回、停滞质疑复核（Skeptic Review）、领域无关的 `CompletionGuard`、循环打断（Loop Breaker）和影子模式证据溯源审计（Provenance Audit）。
-- 通过 TSecBench 适配层验证多步骤、多 Flag 自主执行场景。
+- 提供通用 Workbench 宿主（`ai-harness`）与独立 Cyber 垂直领域发行版（`ai-harness-cyber`、`tsecbench-runner`）。
 
 ## 主要组成
 
 | 模块 | 大致职责 |
 | --- | --- |
-| `harness-kernel` | 插件生命周期、作用域、依赖解析、事件与拦截机制 |
-| `harness-protocol` | 消息、事件、工具、存储、策略与审计脱敏等共享契约 |
-| `harness-provider` | OpenAI 兼容的流式模型适配器（含传输层重试）与 Demo 模型 |
+| `harness-kernel` | 插件生命周期、作用域、依赖解析、事件总线与拦截机制 |
+| `harness-protocol` | 强类型 ID、消息、事件、工具、存储、策略与审计契约 |
+| `harness-provider` | OpenAI 兼容流式模型适配器（含传输重试与异步图片编码）与 Demo 模型 |
 | `harness-context` | 上下文组装、Token 预算与历史压缩 |
-| `harness-tools-local` | 文件、搜索、进程组隔离的 `exec_command`、Artifact 分页读取与可选的持久化交互会话 `session_*` |
-| `harness-tools-security-cli` | 面向安全评测的懒加载 CLI 工具目录 |
+| `harness-goal` | 目标规格、验收标准、进展追踪与有界续跑策略 |
+| `harness-plan` | 分泳道计划模型、依赖/WIP 调度与 `plan_read` / `plan_update` 工具 |
+| `harness-effect` | 副作用幂等日志（`EffectJournal`）与执行护栏（`EffectGuard`） |
+| `harness-feedback` | 工具执行后反馈规则插件 |
+| `harness-skills` | 可加载技能注册表与工具 |
+| `harness-tools-local` | 流式 `fs_read`、文件/搜索、进程组隔离的 `exec_command`、Artifact 分页读取与可选的交互会话 `session_*` |
+| `harness-tools-jobs` | 显式后台任务管理与有界输出工具 |
+| `harness-tools-workbench` | 受限脚本执行桥接工具 |
 | `harness-policy` | 基于 TOML 规则的工具调用前检查 |
-| `harness-storage-jsonl` | 追加式事件日志（带会话锁表上限淘汰）与内置审计落盘 |
-| `harness-storage-sqlite` | 会话索引、任务和审批等结构化状态 |
-| `harness-runner-react` | 默认的 ReAct 执行循环（含流解码错误独立重试与 Token 预算收尾） |
-| `harness-orch-blackboard` | 基于 Fact / Intent / Hint 的黑板编排、质疑复核、护栏与领域战术提示 |
-| `harness-bench-tsecbench` | TSecBench 客户端、多 Flag 进度守卫与评测驱动 |
+| `harness-storage-jsonl` | 追加式事件日志与内置异步审计落盘 |
+| `harness-storage-sqlite` | 专用单写线程 SQLite 会话索引与结构化状态 |
+| `harness-runner-react` | 默认 ReAct 执行循环（含流解码错误重试与 Token 预算收尾） |
+| `harness-orch-blackboard` | 基于 Fact / Intent / Hint 的黑板编排、质疑复核、护栏与溯源审计 |
+| `ai-harness` (`crates/app`) | 通用组合根、CLI 与 Axum HTTP/SSE Workbench 服务（默认注册 `chat` 驱动） |
+| `domains/cyber/*` | Cyber 垂直领域包：`domain-cyber`、`domain-cyber-web`、`tools-security-cli`、`bench-tsecbench`、`ai-harness-cyber`、`tsecbench-runner` |
+| `web/` & `domains/cyber/web/` | 通用 Workbench Web 前端与 Cyber 领域前端插件（pnpm workspace） |
 
 ## 快速开始
 
-需要 Rust 1.85 或更新版本，以及 Cargo。
+需要 Rust 1.85 或更新版本以及 Cargo（开发前端需要 pnpm）。
 
-当前 CLI 提供 `tsecbench` 评测驱动。先设置模型网关/凭据，再查看参数：
+启动通用 Workbench 服务：
+
+```bash
+cargo run -p ai-harness -- --help
+```
+
+启动集成 Cyber 领域驱动的 Workbench 发行版：
+
+```bash
+cargo run -p ai-harness-cyber -- --help
+```
+
+运行无头 `tsecbench-runner` 评测驱动（先设置模型凭据）：
 
 ```bash
 export DEEPSEEK_API_KEY="your-api-key"
-cargo run -p ai-harness -- tsecbench --help
-```
-
-典型运行（模型地址/模型名通过 `AI_HARNESS_MODEL_BASE_URL` / `AI_HARNESS_MODEL` 等环境变量或 Profile 配置）：
-
-```bash
-cargo run -p ai-harness -- tsecbench --challenge-time-budget 900
+cargo run -p tsecbench-cli -- --challenge-time-budget 900
 ```
 
 ## 配置与运行模式
@@ -53,12 +67,14 @@ cargo run -p ai-harness -- tsecbench --challenge-time-budget 900
 
 - `base.toml`：存储、上下文、模型 Provider 和默认 Runner。
 - `local-coding.toml`：叠加本地工具与策略检查（默认关闭 `enable_sessions`）。
+- `capabilities-optin.toml`：按需开启可选能力插件（goal / plan / effect / feedback / skills / jobs / workbench）。
 - `tsecbench.toml`：用于 TSecBench 隔离评测环境（显式开启 `enable_sessions = true`、安全工具目录与 `max_steps_per_turn = 45`）。
+- `cyber-docker.toml`：Docker 执行后端配置层。
 
 可以使用 `-p/--profile` 多次传入配置层：
 
 ```bash
-cargo run -p ai-harness -- tsecbench \
+cargo run -p tsecbench-cli -- \
   -p profiles/base.toml \
   -p profiles/local-coding.toml \
   -p profiles/tsecbench.toml

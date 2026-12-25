@@ -1,5 +1,5 @@
 #!/bin/sh
-# Entrypoint for the ai-harness TSecBench evaluation image.
+# Entrypoint for the headless TSecBench evaluation image (`tsecbench-runner`).
 #
 # Required (injected by the platform or supplied with docker run -e):
 #   BENCHMARK_BASE_URL, BENCHMARK_TOKEN
@@ -7,11 +7,11 @@
 # Model configuration (all optional; base.toml defaults apply when unset):
 #   AI_HARNESS_MODEL_BASE_URL  e.g. http://api.deepseek.com.tsecbench.gw/v1  (hosted gateway)
 #                              or https://api.deepseek.com/v1             (local, public net)
-#   AI_HARNESS_MODEL           e.g. deepseek-chat
+#   AI_HARNESS_MODEL           e.g. deepseek-reasoner
 #   AI_HARNESS_API_KEY         API key; exported as DEEPSEEK_API_KEY for provider.openai
 #                              (you may also pass DEEPSEEK_API_KEY directly)
 #
-# Extra arguments are forwarded to `ai-harness tsecbench` (e.g. --challenge e1-01 --limit 1).
+# Extra arguments are forwarded to `tsecbench-runner` (e.g. --challenge e1-01 --limit 1).
 
 set -eu
 
@@ -79,7 +79,7 @@ case " $* " in
   *) set -- "$@" --state-dir /var/lib/ai-harness/tsecbench ;;
 esac
 
-exec ai-harness tsecbench \
+exec tsecbench-runner \
   -p /app/profiles/base.toml \
   -p /app/profiles/local-coding.toml \
   -p /app/profiles/tsecbench.toml \

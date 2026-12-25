@@ -2,7 +2,7 @@
 /target/
 
 # Local runtime state & caches
-/.harness/
+.harness/
 
 # IDE / OS noise
 /.idea/
