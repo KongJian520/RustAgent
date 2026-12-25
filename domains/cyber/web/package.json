@@ -9,7 +9,6 @@
     ".": "./src/index.tsx"
   },
   "peerDependencies": {
-    "@ai-harness/workbench-core": "workspace:*",
     "@assistant-ui/react": "^0.15.45",
     "@assistant-ui/react-lexical": "^0.2.26",
     "@base-ui/react": "^1.10.0",
