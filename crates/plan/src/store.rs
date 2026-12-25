@@ -327,6 +327,13 @@ impl SqlitePlanStore {
             })?;
         }
         let conn = Connection::open(path).map_err(|err| sql_err(&err))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA foreign_keys = ON;",
+        )
+        .map_err(|err| sql_err(&err))?;
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -345,6 +352,11 @@ impl SqlitePlanStore {
         default_config: PlanConfig,
     ) -> Result<Self, ProtocolError> {
         let conn = Connection::open_in_memory().map_err(|err| sql_err(&err))?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA foreign_keys = ON;",
+        )
+        .map_err(|err| sql_err(&err))?;
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -473,5 +485,30 @@ impl PlanStore for SqlitePlanStore {
             serde_json::json!({ "plan_item_id": id, "reason": reason, "cancelled_by": cancelled_by }),
         );
         Ok(rec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_plan_store_enables_wal_mode() {
+        let dir = std::env::temp_dir().join(format!("harness-plan-wal-{}", SessionId::new()));
+        let db_path = dir.join("plan.sqlite");
+        let store =
+            SqlitePlanStore::open(&db_path, "test-plan", PlanConfig::default()).expect("open");
+        let mode: String = store
+            .conn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+            .expect("query journal_mode");
+        assert!(
+            mode.eq_ignore_ascii_case("wal"),
+            "expected WAL journal mode, got {mode}"
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

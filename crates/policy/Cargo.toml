@@ -12,11 +12,10 @@ harness-protocol.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true }

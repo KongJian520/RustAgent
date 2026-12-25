@@ -164,7 +164,7 @@ impl InterceptorRegistry {
         self.inner
             .chains
             .read()
-            .expect("interceptor registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn write_chains(
@@ -173,7 +173,7 @@ impl InterceptorRegistry {
         self.inner
             .chains
             .write()
-            .expect("interceptor registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Registers an interceptor at `priority` for hook point `H`.

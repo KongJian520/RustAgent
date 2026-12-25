@@ -61,10 +61,19 @@ impl<S: PlanStore> Tool for PlanReadTool<S> {
         ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
-            let state = self.store.load_for_session(ctx.session_id)?;
-            Ok(ToolOutput::ok(
-                state.render_compact_summary(self.clock.now_unix_ms()),
-            ))
+            let store = Arc::clone(&self.store);
+            let clock = Arc::clone(&self.clock);
+            let session_id = ctx.session_id;
+            tokio::task::spawn_blocking(move || {
+                let state = store.load_for_session(session_id)?;
+                Ok(ToolOutput::ok(
+                    state.render_compact_summary(clock.now_unix_ms()),
+                ))
+            })
+            .await
+            .map_err(|err| ProtocolError::Storage {
+                message: format!("plan_read task failed: {err}"),
+            })?
         })
     }
 }
@@ -165,108 +174,117 @@ impl<S: PlanStore> Tool for PlanUpdateTool<S> {
                     )));
                 }
             };
-            self.dispatch_update(args, &ctx)
+            let store = Arc::clone(&self.store);
+            let clock = Arc::clone(&self.clock);
+            let session_id = ctx.session_id;
+            let agent_id = ctx.agent_id;
+            tokio::task::spawn_blocking(move || {
+                dispatch_update(store.as_ref(), clock.as_ref(), args, session_id, agent_id)
+            })
+            .await
+            .map_err(|err| ProtocolError::Storage {
+                message: format!("plan_update task failed: {err}"),
+            })?
         })
     }
 }
 
-impl<S: PlanStore> PlanUpdateTool<S> {
-    fn dispatch_update(
-        &self,
-        args: PlanUpdateArgs,
-        ctx: &ToolExecContext,
-    ) -> Result<ToolOutput, ProtocolError> {
-        let now = self.clock.now_unix_ms();
-        match args {
-            PlanUpdateArgs::Add {
+fn dispatch_update<S: PlanStore>(
+    store: &S,
+    clock: &dyn Clock,
+    args: PlanUpdateArgs,
+    session_id: harness_protocol::SessionId,
+    agent_id: harness_protocol::AgentId,
+) -> Result<ToolOutput, ProtocolError> {
+    let now = clock.now_unix_ms();
+    match args {
+        PlanUpdateArgs::Add {
+            key,
+            title,
+            description,
+            phase,
+            lane,
+            priority,
+            after,
+        } => Ok(handle_add(
+            store,
+            session_id,
+            agent_id,
+            PlanItem {
+                id: PlanItemId::new(),
                 key,
                 title,
                 description,
                 phase,
                 lane,
+                status: PlanItemStatus::Pending,
                 priority,
                 after,
-            } => Ok(self.handle_add(
-                ctx,
-                PlanItem {
-                    id: PlanItemId::new(),
-                    key,
-                    title,
-                    description,
-                    phase,
-                    lane,
-                    status: PlanItemStatus::Pending,
-                    priority,
-                    after,
-                    waiting_on: None,
-                    owner: None,
-                    lease_expires_at_ms: None,
-                },
-            )),
-            PlanUpdateArgs::ClaimNext => {
-                match self.store.claim_next(ctx.session_id, ctx.agent_id, now)? {
-                    Some(item) => Ok(ToolOutput::ok(format!(
-                        "Claimed `{}` ({}) in lane `{}`.",
-                        item.key, item.id, item.lane
-                    ))),
-                    None => Ok(ToolOutput::ok("No ready plan items available to claim.")),
-                }
-            }
-            PlanUpdateArgs::Complete { id } => Ok(self.handle_complete(ctx, id)),
-            PlanUpdateArgs::Cancel { id, reason } => {
-                match self.store.cancel_item(
-                    ctx.session_id,
-                    id,
-                    &reason,
-                    &ctx.agent_id.to_string(),
-                    now,
-                ) {
-                    Ok(rec) => Ok(ToolOutput::ok(format!(
-                        "Cancelled plan item `{}` ({}): {}",
-                        rec.item.key, rec.item.id, rec.reason
-                    ))),
-                    Err(err) => Ok(ToolOutput::error(err.to_string())),
-                }
+                waiting_on: None,
+                owner: None,
+                lease_expires_at_ms: None,
+            },
+        )),
+        PlanUpdateArgs::ClaimNext => match store.claim_next(session_id, agent_id, now)? {
+            Some(item) => Ok(ToolOutput::ok(format!(
+                "Claimed `{}` ({}) in lane `{}`.",
+                item.key, item.id, item.lane
+            ))),
+            None => Ok(ToolOutput::ok("No ready plan items available to claim.")),
+        },
+        PlanUpdateArgs::Complete { id } => Ok(handle_complete(store, session_id, agent_id, id)),
+        PlanUpdateArgs::Cancel { id, reason } => {
+            match store.cancel_item(session_id, id, &reason, &agent_id.to_string(), now) {
+                Ok(rec) => Ok(ToolOutput::ok(format!(
+                    "Cancelled plan item `{}` ({}): {}",
+                    rec.item.key, rec.item.id, rec.reason
+                ))),
+                Err(err) => Ok(ToolOutput::error(err.to_string())),
             }
         }
     }
+}
 
-    fn handle_add(&self, ctx: &ToolExecContext, item: PlanItem) -> ToolOutput {
-        let id = item.id;
-        let key_copy = item.key.clone();
-        match self
-            .store
-            .mutate_for_session(ctx.session_id, |state| state.add_item(item))
-        {
-            Ok(()) => {
-                record_audit(
-                    event_kind::PLAN_CHANGED,
-                    Some(ctx.session_id),
-                    Some(ctx.agent_id),
-                    None,
-                    json!({ "action": "add", "plan_item_id": id, "key": key_copy }),
-                );
-                ToolOutput::ok(format!("Added plan item `{key_copy}` ({id})."))
-            }
-            Err(err) => ToolOutput::error(err.to_string()),
+fn handle_add<S: PlanStore>(
+    store: &S,
+    session_id: harness_protocol::SessionId,
+    agent_id: harness_protocol::AgentId,
+    item: PlanItem,
+) -> ToolOutput {
+    let id = item.id;
+    let key_copy = item.key.clone();
+    match store.mutate_for_session(session_id, |state| state.add_item(item)) {
+        Ok(()) => {
+            record_audit(
+                event_kind::PLAN_CHANGED,
+                Some(session_id),
+                Some(agent_id),
+                None,
+                json!({ "action": "add", "plan_item_id": id, "key": key_copy }),
+            );
+            ToolOutput::ok(format!("Added plan item `{key_copy}` ({id})."))
         }
+        Err(err) => ToolOutput::error(err.to_string()),
     }
+}
 
-    fn handle_complete(&self, ctx: &ToolExecContext, id: PlanItemId) -> ToolOutput {
-        match self.store.mutate_for_session(ctx.session_id, |state| {
-            state.complete_item(id, ctx.agent_id)
-        }) {
-            Ok(item) => {
-                record_audit(
-                    event_kind::PLAN_CHANGED,
-                    Some(ctx.session_id),
-                    Some(ctx.agent_id),
-                    None,
-                    json!({ "action": "complete", "plan_item_id": item.id }),
-                );
-                ToolOutput::ok(format!("Completed plan item `{}` ({}).", item.key, item.id))
-            }
-            Err(err) => ToolOutput::error(err.to_string()),
+fn handle_complete<S: PlanStore>(
+    store: &S,
+    session_id: harness_protocol::SessionId,
+    agent_id: harness_protocol::AgentId,
+    id: PlanItemId,
+) -> ToolOutput {
+    match store.mutate_for_session(session_id, |state| state.complete_item(id, agent_id)) {
+        Ok(item) => {
+            record_audit(
+                event_kind::PLAN_CHANGED,
+                Some(session_id),
+                Some(agent_id),
+                None,
+                json!({ "action": "complete", "plan_item_id": item.id }),
+            );
+            ToolOutput::ok(format!("Completed plan item `{}` ({}).", item.key, item.id))
         }
+        Err(err) => ToolOutput::error(err.to_string()),
     }
 }

@@ -198,48 +198,44 @@ fn push_len_prefixed(buf: &mut Vec<u8>, bytes: &[u8]) {
 /// follow `serde_json` serialization semantics.
 #[must_use]
 pub fn canonical_json_string(value: &serde_json::Value) -> String {
-    let mut out = String::new();
+    let mut out = Vec::new();
     write_canonical_json(value, &mut out);
-    out
+    String::from_utf8(out).unwrap_or_default()
 }
 
-fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
+fn write_canonical_json(value: &serde_json::Value, out: &mut Vec<u8>) {
     match value {
-        serde_json::Value::Null => out.push_str("null"),
-        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        serde_json::Value::Number(num) => out.push_str(&num.to_string()),
+        serde_json::Value::Null => out.extend_from_slice(b"null"),
+        serde_json::Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        serde_json::Value::Number(num) => {
+            let _ = serde_json::to_writer(&mut *out, num);
+        }
         serde_json::Value::String(s) => {
-            if let Ok(encoded) = serde_json::to_string(s) {
-                out.push_str(&encoded);
-            }
+            let _ = serde_json::to_writer(&mut *out, s);
         }
         serde_json::Value::Array(items) => {
-            out.push('[');
+            out.push(b'[');
             for (idx, item) in items.iter().enumerate() {
                 if idx > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
                 write_canonical_json(item, out);
             }
-            out.push(']');
+            out.push(b']');
         }
         serde_json::Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (idx, key) in keys.into_iter().enumerate() {
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_by_key(|(a, _)| *a);
+            out.push(b'{');
+            for (idx, (key, val)) in entries.into_iter().enumerate() {
                 if idx > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
-                if let Ok(encoded_key) = serde_json::to_string(key) {
-                    out.push_str(&encoded_key);
-                }
-                out.push(':');
-                if let Some(val) = map.get(key) {
-                    write_canonical_json(val, out);
-                }
+                let _ = serde_json::to_writer(&mut *out, key);
+                out.push(b':');
+                write_canonical_json(val, out);
             }
-            out.push('}');
+            out.push(b'}');
         }
     }
 }

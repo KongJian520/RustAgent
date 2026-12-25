@@ -15,6 +15,7 @@ mod event;
 mod goal;
 mod hooks;
 mod id;
+mod io;
 mod model;
 mod policy;
 pub mod sha256;
@@ -87,8 +88,8 @@ pub use agent::{
     AgentContext, AgentRunState, AgentRunner, TurnInput, TurnOutcome, TurnSummary, WorkspaceMode,
 };
 pub use audit::{
-    AuditRecord, AuditSink, CorrelationIds, audit_sink_installed, event_kind, flush_audit_sink,
-    install_audit_sink, record_audit, record_audit_envelope,
+    AuditError, AuditRecord, AuditSink, CorrelationIds, audit_sink_installed, event_kind,
+    flush_audit_sink, install_audit_sink, record_audit, record_audit_envelope,
 };
 pub use clock::{Clock, SystemClock};
 pub use context::{
@@ -108,6 +109,7 @@ pub use id::{
     AgentId, ApprovalId, ControlMessageId, EffectId, EventId, GoalId, JobId, PlanItemId, SessionId,
     StepId, TaskId, ToolCallId, TurnId, WaitSignalId,
 };
+pub use io::read_stream_capped;
 pub use model::{
     ChatMessage, ChatRequest, FinishReason, ImageAttachment, InputModality, MessageOrigin,
     MessageRole, ModelDelta, ModelEventStream, ModelProvider, ModelResponse, TokenUsage,

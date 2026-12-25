@@ -5,7 +5,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 
-use harness_protocol::{AuditRecord, AuditSink};
+use harness_protocol::{AuditError, AuditRecord, AuditSink};
 
 enum AuditMessage {
     Record(AuditRecord),
@@ -61,10 +61,10 @@ impl JsonlAuditSink {
 }
 
 impl AuditSink for JsonlAuditSink {
-    fn write(&self, record: &AuditRecord) -> Result<(), String> {
+    fn write(&self, record: &AuditRecord) -> Result<(), AuditError> {
         self.sender
             .send(AuditMessage::Record(record.clone()))
-            .map_err(|_| "audit writer thread is gone".to_owned())
+            .map_err(|_| AuditError::SinkUnavailable)
     }
 
     fn flush(&self) {

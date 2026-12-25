@@ -111,21 +111,25 @@ impl Kernel {
     fn read_active_profile(&self) -> std::sync::RwLockReadGuard<'_, ProfileDocument> {
         self.active_profile
             .read()
-            .expect("active profile lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn write_active_profile(&self) -> std::sync::RwLockWriteGuard<'_, ProfileDocument> {
         self.active_profile
             .write()
-            .expect("active profile lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn read_mounted(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<PluginId, MountedPlugin>> {
-        self.mounted.read().expect("mounted plugins lock poisoned")
+        self.mounted
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn write_mounted(&self) -> std::sync::RwLockWriteGuard<'_, BTreeMap<PluginId, MountedPlugin>> {
-        self.mounted.write().expect("mounted plugins lock poisoned")
+        self.mounted
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Returns the currently active [`ProfileDocument`].

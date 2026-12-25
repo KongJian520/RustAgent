@@ -198,6 +198,24 @@ fn command_text(arguments: &serde_json::Value) -> Option<String> {
     Some(text)
 }
 
+/// Errors produced when parsing or compiling a policy document.
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum PolicyError {
+    /// Failed to parse policy rules from TOML.
+    #[error("failed to parse policy: {0}")]
+    Toml(#[from] toml::de::Error),
+    /// A rule's `command_regex` pattern failed to compile.
+    #[error("invalid command_regex in rule `{rule_id}`: {source}")]
+    InvalidRegex {
+        /// Rule identifier, or `<unnamed>` when omitted.
+        rule_id: String,
+        /// Underlying regex compilation error.
+        #[source]
+        source: regex::Error,
+    },
+}
+
 /// Compiled policy evaluator.
 #[derive(Debug)]
 pub struct PolicyEngine {
@@ -210,19 +228,17 @@ impl PolicyEngine {
     ///
     /// # Errors
     ///
-    /// Returns the regex compilation error as a human-readable message.
-    pub fn compile(document: PolicyDocument) -> Result<Self, String> {
+    /// Returns [`PolicyError::InvalidRegex`] when a rule contains an invalid regex pattern.
+    pub fn compile(document: PolicyDocument) -> Result<Self, PolicyError> {
         let mut rules = Vec::with_capacity(document.rules.len());
         for (index, rule) in document.rules.iter().enumerate() {
             let regex = rule
                 .command_regex
                 .as_ref()
                 .map(|pattern| {
-                    Regex::new(pattern).map_err(|err| {
-                        format!(
-                            "invalid command_regex in rule `{}`: {err}",
-                            rule.id.as_deref().unwrap_or("<unnamed>")
-                        )
+                    Regex::new(pattern).map_err(|source| PolicyError::InvalidRegex {
+                        rule_id: rule.id.as_deref().unwrap_or("<unnamed>").to_owned(),
+                        source,
                     })
                 })
                 .transpose()?;
@@ -239,10 +255,9 @@ impl PolicyEngine {
     ///
     /// # Errors
     ///
-    /// Returns a message when TOML parsing or regex compilation fails.
-    pub fn from_toml_str(text: &str) -> Result<Self, String> {
-        let document: PolicyDocument =
-            toml::from_str(text).map_err(|err| format!("failed to parse policy: {err}"))?;
+    /// Returns [`PolicyError`] when TOML parsing or regex compilation fails.
+    pub fn from_toml_str(text: &str) -> Result<Self, PolicyError> {
+        let document: PolicyDocument = toml::from_str(text)?;
         Self::compile(document)
     }
 
@@ -397,10 +412,11 @@ impl Plugin for PolicyPlugin {
                     ));
                 }
             }
-            let text = std::fs::read_to_string(&cfg.rules_file)
+            let text = tokio::fs::read_to_string(&cfg.rules_file)
+                .await
                 .map_err(|err| KernelError::mount_failed(id.clone(), err))?;
             let engine = PolicyEngine::from_toml_str(&text)
-                .map_err(|message| KernelError::mount_failed(id.clone(), ConfigError(message)))?;
+                .map_err(|err| KernelError::mount_failed(id.clone(), err))?;
             let rule_count = engine.rules.len();
             let interceptor = Arc::new(PolicyInterceptor {
                 engine: Arc::new(engine),
@@ -417,17 +433,6 @@ impl Plugin for PolicyPlugin {
         })
     }
 }
-
-#[derive(Debug)]
-struct ConfigError(String);
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ConfigError {}
 
 #[cfg(test)]
 mod tests {

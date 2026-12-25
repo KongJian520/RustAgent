@@ -138,6 +138,21 @@ pub struct AuditRecord {
     pub data: serde_json::Value,
 }
 
+/// Errors returned when emitting or persisting structured audit records.
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum AuditError {
+    /// The background audit writer thread or sink is no longer available.
+    #[error("audit writer thread is gone")]
+    SinkUnavailable,
+    /// Underlying I/O error while writing audit records.
+    #[error("audit I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    /// Backend-specific audit write failure.
+    #[error("audit write failed: {0}")]
+    WriteFailed(String),
+}
+
 /// Destination for built-in audit records.
 ///
 /// The sink is installed once at process start by the harness composition root; audit is not a
@@ -148,8 +163,8 @@ pub trait AuditSink: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a human-readable error if the record could not be persisted.
-    fn write(&self, record: &AuditRecord) -> Result<(), String>;
+    /// Returns [`AuditError`] if the record could not be persisted.
+    fn write(&self, record: &AuditRecord) -> Result<(), AuditError>;
 
     /// Flushes buffered records. Called at harness shutdown after the driver returns.
     fn flush(&self) {}

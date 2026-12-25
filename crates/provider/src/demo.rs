@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SlotName};
 use harness_protocol::{
     ChatRequest, FinishReason, MessageRole, ModelDelta, ModelEventStream, ModelProvider,
     ProtocolError, TokenUsage, capability,
@@ -12,8 +12,6 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
-
-use crate::parse_optional_slot;
 
 /// Canonical plugin identifier for the zero-key streaming demo provider.
 pub const DEMO_PLUGIN_ID: &str = "provider.demo";
@@ -173,6 +171,13 @@ impl DemoModelPlugin {
     pub fn plugin_id() -> PluginId {
         PluginId::from_static(DEMO_PLUGIN_ID)
     }
+
+    fn parse_optional_slot(raw: Option<&str>) -> Result<Option<SlotName>, KernelError> {
+        match raw {
+            None | Some("" | "default") => Ok(None),
+            Some(custom) => Ok(Some(SlotName::try_new(custom)?)),
+        }
+    }
 }
 
 impl Plugin for DemoModelPlugin {
@@ -185,7 +190,7 @@ impl Plugin for DemoModelPlugin {
                     plugin_id: id.clone(),
                     source,
                 })?;
-        let slot = parse_optional_slot(cfg.slot.as_deref())?;
+        let slot = Self::parse_optional_slot(cfg.slot.as_deref())?;
         let cap = match slot {
             Some(name) => capability::named(capability::MODEL_PROVIDER, name),
             None => capability::key(capability::MODEL_PROVIDER),
@@ -207,7 +212,7 @@ impl Plugin for DemoModelPlugin {
                         plugin_id: id,
                         source,
                     })?;
-            let slot = parse_optional_slot(cfg.slot.as_deref())?;
+            let slot = Self::parse_optional_slot(cfg.slot.as_deref())?;
             tracing::info!(chunk_delay_ms = cfg.chunk_delay_ms, slot = ?slot, "mounted provider.demo");
             let provider = Arc::new(DemoModelProvider::new(Duration::from_millis(
                 cfg.chunk_delay_ms,

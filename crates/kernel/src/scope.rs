@@ -121,7 +121,9 @@ struct ScopeInner {
 
 impl ScopeInner {
     fn lock_state(&self) -> std::sync::MutexGuard<'_, ScopeState> {
-        self.state.lock().expect("scope state lock poisoned")
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -196,7 +198,7 @@ impl Scope {
             .shared
             .services
             .read()
-            .expect("shared capability lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn write_shared(
@@ -206,7 +208,7 @@ impl Scope {
             .shared
             .services
             .write()
-            .expect("shared capability lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Returns `true` if this scope has been disposed.
@@ -690,7 +692,10 @@ impl Scope {
         if let Some(parent_weak) = &self.inner.parent
             && let Some(parent) = parent_weak.upgrade()
         {
-            let mut parent_state = parent.state.lock().expect("scope state lock poisoned");
+            let mut parent_state = parent
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             parent_state
                 .children
                 .retain(|sibling| sibling.inner.id != self.inner.id);
@@ -733,7 +738,7 @@ impl Scope {
             let mut shared = shared_ref
                 .services
                 .write()
-                .expect("shared capability lock poisoned");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if shared
                 .get(&cleanup_key)
                 .is_some_and(|existing| existing.token == token)
@@ -789,7 +794,10 @@ impl Scope {
         let mut current = Some(Arc::clone(&self.inner));
         while let Some(node) = current {
             let found = {
-                let state = node.state.lock().expect("scope state lock poisoned");
+                let state = node
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 state
                     .local_services
                     .get(&key)

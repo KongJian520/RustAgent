@@ -19,7 +19,8 @@ use harness_kernel::{
     PluginManifest, Priority, Scope,
 };
 use harness_protocol::{
-    AfterToolHook, ToolMutability, ToolResultContext, ToolStatus, event_kind, record_audit,
+    AfterToolHook, ToolMutability, ToolResultContext, ToolStatus, event_kind, read_stream_capped,
+    record_audit,
 };
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -27,7 +28,7 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessGroup;
 use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 /// Canonical plugin identifier for the post-tool feedback plugin.
 pub const PLUGIN_ID: &str = "feedback.default";
@@ -112,6 +113,101 @@ impl FeedbackInterceptor {
             rule.tools.iter().any(|t| t == &ctx.invocation.tool)
         }
     }
+
+    async fn run_rule(rule: &FeedbackRuleConfig, stdin_json: &[u8]) -> RuleOutcome {
+        let mut process = tokio::process::Command::new(&rule.command);
+        process
+            .args(&rule.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut cmd: TokioCommandWrap = process.into();
+        #[cfg(unix)]
+        cmd.wrap(ProcessGroup::leader());
+        #[cfg(windows)]
+        cmd.wrap(JobObject);
+        cmd.wrap(KillOnDrop);
+
+        let Ok(mut child) = cmd.spawn() else {
+            tracing::warn!(rule = %rule.name, command = %rule.command, "feedback command failed to spawn; failing open");
+            return RuleOutcome {
+                exit_code: None,
+                timed_out: false,
+                spawn_failed: true,
+                output: String::new(),
+            };
+        };
+
+        if let Some(mut stdin) = child.stdin().take() {
+            let _ = stdin.write_all(stdin_json).await;
+        }
+
+        let cap = rule.max_output_bytes.max(128) * 4;
+        let out_task = tokio::spawn(read_stream_capped(child.stdout().take(), cap));
+        let err_task = tokio::spawn(read_stream_capped(child.stderr().take(), cap));
+
+        let timeout = Duration::from_millis(rule.timeout_ms.clamp(50, 60_000));
+        let (exit_code, timed_out) = tokio::select! {
+            res = Box::into_pin(child.wait()) => {
+                match res {
+                    Ok(st) => (st.code(), false),
+                    Err(_) => (None, false),
+                }
+            }
+            () = tokio::time::sleep(timeout) => {
+                tracing::warn!(rule = %rule.name, timeout_ms = rule.timeout_ms, "feedback command timed out; failing open");
+                let _ = Box::into_pin(child.kill()).await;
+                let _ = Box::into_pin(child.wait()).await;
+                (None, true)
+            }
+        };
+
+        let out_bytes = out_task.await.unwrap_or_default();
+        let err_bytes = err_task.await.unwrap_or_default();
+        let mut combined = String::from_utf8_lossy(&out_bytes).into_owned();
+        let err_str = String::from_utf8_lossy(&err_bytes);
+        if !err_str.is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&err_str);
+        }
+
+        RuleOutcome {
+            exit_code,
+            timed_out,
+            spawn_failed: false,
+            output: combined,
+        }
+    }
+
+    async fn bound_feedback(
+        rule: &str,
+        call_id: &str,
+        output: &str,
+        max_bytes: usize,
+        artifact_dir: Option<&std::path::Path>,
+    ) -> (String, Option<PathBuf>) {
+        if output.len() <= max_bytes {
+            return (output.to_owned(), None);
+        }
+        let mut spilled = None;
+        if let Some(dir) = artifact_dir {
+            let path = dir.join(format!("feedback-{rule}-{call_id}.log"));
+            if tokio::fs::create_dir_all(dir).await.is_ok()
+                && tokio::fs::write(&path, output).await.is_ok()
+            {
+                spilled = Some(path);
+            }
+        }
+        let mut end = max_bytes.min(output.len());
+        while end > 0 && !output.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut s = output[..end].to_owned();
+        s.push_str("\n...[feedback truncated]");
+        (s, spilled)
+    }
 }
 
 struct RecursionGuard(Arc<AtomicBool>);
@@ -154,7 +250,7 @@ impl Interceptor<AfterToolHook> for FeedbackInterceptor {
                 if !Self::rule_matches(rule, &payload) {
                     continue;
                 }
-                let outcome = run_feedback_rule(rule, &stdin_json).await;
+                let outcome = Self::run_rule(rule, &stdin_json).await;
                 record_audit(
                     event_kind::FEEDBACK_EXECUTED,
                     Some(payload.invocation.session_id),
@@ -171,13 +267,14 @@ impl Interceptor<AfterToolHook> for FeedbackInterceptor {
                 if outcome.timed_out || outcome.spawn_failed || outcome.output.trim().is_empty() {
                     continue;
                 }
-                let (bounded, spilled) = bound_feedback(
+                let (bounded, spilled) = Self::bound_feedback(
                     &rule.name,
                     payload.invocation.call_id.as_str(),
                     &outcome.output,
                     rule.max_output_bytes.max(128),
                     self.config.artifact_dir.as_deref(),
-                );
+                )
+                .await;
                 if !payload.output.content.is_empty() && !payload.output.content.ends_with('\n') {
                     payload.output.content.push('\n');
                 }
@@ -205,118 +302,6 @@ struct RuleOutcome {
     timed_out: bool,
     spawn_failed: bool,
     output: String,
-}
-
-async fn run_feedback_rule(rule: &FeedbackRuleConfig, stdin_json: &[u8]) -> RuleOutcome {
-    let mut process = tokio::process::Command::new(&rule.command);
-    process
-        .args(&rule.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut cmd: TokioCommandWrap = process.into();
-    #[cfg(unix)]
-    cmd.wrap(ProcessGroup::leader());
-    #[cfg(windows)]
-    cmd.wrap(JobObject);
-    cmd.wrap(KillOnDrop);
-
-    let Ok(mut child) = cmd.spawn() else {
-        tracing::warn!(rule = %rule.name, command = %rule.command, "feedback command failed to spawn; failing open");
-        return RuleOutcome {
-            exit_code: None,
-            timed_out: false,
-            spawn_failed: true,
-            output: String::new(),
-        };
-    };
-
-    if let Some(mut stdin) = child.stdin().take() {
-        let _ = stdin.write_all(stdin_json).await;
-    }
-
-    let cap = rule.max_output_bytes.max(128) * 4;
-    let out_task = tokio::spawn(read_capped(child.stdout().take(), cap));
-    let err_task = tokio::spawn(read_capped(child.stderr().take(), cap));
-
-    let timeout = Duration::from_millis(rule.timeout_ms.clamp(50, 60_000));
-    let (exit_code, timed_out) = tokio::select! {
-        res = Box::into_pin(child.wait()) => {
-            match res {
-                Ok(st) => (st.code(), false),
-                Err(_) => (None, false),
-            }
-        }
-        () = tokio::time::sleep(timeout) => {
-            tracing::warn!(rule = %rule.name, timeout_ms = rule.timeout_ms, "feedback command timed out; failing open");
-            let _ = Box::into_pin(child.kill()).await;
-            let _ = Box::into_pin(child.wait()).await;
-            (None, true)
-        }
-    };
-
-    let out_bytes = out_task.await.unwrap_or_default();
-    let err_bytes = err_task.await.unwrap_or_default();
-    let mut combined = String::from_utf8_lossy(&out_bytes).into_owned();
-    let err_str = String::from_utf8_lossy(&err_bytes);
-    if !err_str.is_empty() {
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-        combined.push_str(&err_str);
-    }
-
-    RuleOutcome {
-        exit_code,
-        timed_out,
-        spawn_failed: false,
-        output: combined,
-    }
-}
-
-async fn read_capped<R: AsyncRead + Unpin>(stream: Option<R>, cap: usize) -> Vec<u8> {
-    let Some(mut reader) = stream else {
-        return Vec::new();
-    };
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if buf.len() < cap {
-                    let rem = cap - buf.len();
-                    buf.extend_from_slice(&chunk[..n.min(rem)]);
-                }
-            }
-        }
-    }
-    buf
-}
-
-fn bound_feedback(
-    rule: &str,
-    call_id: &str,
-    output: &str,
-    max_bytes: usize,
-    artifact_dir: Option<&std::path::Path>,
-) -> (String, Option<PathBuf>) {
-    if output.len() <= max_bytes {
-        return (output.to_owned(), None);
-    }
-    let spilled = artifact_dir.and_then(|dir| {
-        std::fs::create_dir_all(dir).ok()?;
-        let path = dir.join(format!("feedback-{rule}-{call_id}.log"));
-        std::fs::write(&path, output).ok()?;
-        Some(path)
-    });
-    let mut end = max_bytes.min(output.len());
-    while end > 0 && !output.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut s = output[..end].to_owned();
-    s.push_str("\n...[feedback truncated]");
-    (s, spilled)
 }
 
 /// Kernel plugin mounting [`FeedbackInterceptor`] on [`AfterToolHook`] when enabled.

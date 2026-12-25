@@ -148,7 +148,7 @@ impl EventBus {
         self.inner
             .channels
             .read()
-            .expect("event bus channel lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn write_channels(
@@ -157,7 +157,7 @@ impl EventBus {
         self.inner
             .channels
             .write()
-            .expect("event bus channel lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn sender_for<E: Send + Sync + 'static>(&self) -> broadcast::Sender<Arc<E>> {
