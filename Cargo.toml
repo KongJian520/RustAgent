@@ -53,6 +53,7 @@ harness-runner-react = { path = "crates/runner/react" }
 harness-testing = { path = "crates/testing" }
 
 anyhow = "1"
+axum = { version = "0.8", features = ["multipart"] }
 clap = { version = "4", features = ["derive"] }
 futures-core = "0.3"
 futures-util = "0.3"
@@ -77,10 +78,11 @@ tokio = { version = "1", features = [
     "fs",
     "io-util",
 ] }
-tokio-stream = "0.1"
+tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = "0.7"
 tiktoken-rs = "0.12.1"
 toml = "0.8"
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }

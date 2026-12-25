@@ -19,9 +19,12 @@ use harness_tools_security_cli::SecurityCliToolsPlugin;
 
 mod capabilities;
 mod compaction;
+pub mod credentials;
+pub mod server;
 
 pub use capabilities::{CAPABILITIES_PLUGIN_ID, RuntimeCapabilitiesPlugin};
 pub use compaction::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
+pub use credentials::{CREDENTIAL_PLUGIN_ID, LocalCredentialPlugin, LocalCredentialStore};
 
 /// Installs the always-on built-in audit trail (not a plugin; cannot be disabled by a profile).
 ///
@@ -74,6 +77,9 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
     })?;
     catalog.register_fn(ModelCompactorPlugin::plugin_id(), || {
         Box::new(ModelCompactorPlugin)
+    })?;
+    catalog.register_fn(LocalCredentialPlugin::plugin_id(), || {
+        Box::new(LocalCredentialPlugin)
     })?;
     Ok(catalog)
 }
