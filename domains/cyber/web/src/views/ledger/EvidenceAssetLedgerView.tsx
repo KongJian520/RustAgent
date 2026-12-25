@@ -26,8 +26,8 @@ import {
   type ToolCallItem,
   type WorkbenchSession,
 } from "@ai-harness/workbench-core";
-import { getCandidateFlags } from "../types";
-import { FlagReviewBar } from "./FlagReviewBar";
+import { getCandidateFlags } from "../../types";
+import { FlagReviewBar } from "../../warroom/flag-review";
 
 interface EvidenceAssetLedgerViewProps {
   session: WorkbenchSession;

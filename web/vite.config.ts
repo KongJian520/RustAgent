@@ -1,3 +1,4 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
@@ -9,11 +10,81 @@ const domainsDir = path.resolve(repoRoot, "domains");
 const VIRTUAL_DOMAINS_ID = "virtual:domain-plugins";
 const RESOLVED_VIRTUAL_DOMAINS_ID = `\0${VIRTUAL_DOMAINS_ID}`;
 
+interface DiscoveredDomainPackage {
+  id: string;
+  packageName: string;
+  entryPath: string;
+  pluginExport: string;
+}
+
+/**
+ * Automatically discovers domain frontend packages under `domains/<dir>/web/package.json`.
+ * Keeps existing package names (`@ai-harness/*`) unchanged for offline lockfile compatibility.
+ */
+function discoverDomainPackages(): DiscoveredDomainPackage[] {
+  if (!existsSync(domainsDir)) return [];
+
+  const discovered: DiscoveredDomainPackage[] = [];
+  const entries = readdirSync(domainsDir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const domainWebDir = path.join(domainsDir, entry.name, "web");
+    const pkgJsonPath = path.join(domainWebDir, "package.json");
+    if (!existsSync(pkgJsonPath)) continue;
+
+    let pkg: { name?: string; main?: string; exports?: Record<string, string> | string };
+    try {
+      pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as typeof pkg;
+    } catch {
+      continue;
+    }
+    if (typeof pkg.name !== "string" || pkg.name.length === 0) continue;
+
+    const rawEntry =
+      (typeof pkg.exports === "object" &&
+      pkg.exports !== null &&
+      typeof pkg.exports["."] === "string"
+        ? pkg.exports["."]
+        : typeof pkg.exports === "string"
+          ? pkg.exports
+          : pkg.main) ?? "./src/index.tsx";
+    const entryPath = path.resolve(domainWebDir, rawEntry);
+    if (!existsSync(entryPath)) continue;
+
+    const id = entry.name.toLowerCase();
+    const camelId = id.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+    let pluginExport = `${camelId}DomainPlugin`;
+    try {
+      const source = readFileSync(entryPath, "utf8");
+      const match = source.match(/export\s+const\s+(\w+DomainPlugin)\b/);
+      if (match?.[1]) {
+        pluginExport = match[1];
+      }
+    } catch {
+      // Fall back to `${camelId}DomainPlugin` convention
+    }
+
+    discovered.push({
+      id,
+      packageName: pkg.name,
+      entryPath,
+      pluginExport,
+    });
+  }
+
+  return discovered;
+}
+
+const discoveredDomains = discoverDomainPackages();
+
 /**
  * Emits the compile-time domain plugin mount list based on `VITE_ENABLED_DOMAINS`.
  * Setting `VITE_ENABLED_DOMAINS=none` physically omits all domain packages from the bundle.
  */
-function domainPluginsMountPlugin(): Plugin {
+function domainPluginsMountPlugin(domains: DiscoveredDomainPackage[]): Plugin {
   const raw = process.env.VITE_ENABLED_DOMAINS ?? "cyber";
   const enabled = new Set(
     raw
@@ -32,9 +103,13 @@ function domainPluginsMountPlugin(): Plugin {
       if (id !== RESOLVED_VIRTUAL_DOMAINS_ID) return null;
       const imports: string[] = [];
       const names: string[] = [];
-      if (enabled.has("cyber")) {
-        imports.push('import { cyberDomainPlugin } from "@ai-harness/domain-cyber-web";');
-        names.push("cyberDomainPlugin");
+      for (const domain of domains) {
+        if (enabled.has(domain.id)) {
+          imports.push(
+            `import { ${domain.pluginExport} } from ${JSON.stringify(domain.packageName)};`,
+          );
+          names.push(domain.pluginExport);
+        }
       }
       return `${imports.join("\n")}\nexport const enabledDomainPlugins = [${names.join(", ")}];\n`;
     },
@@ -68,15 +143,16 @@ function resolveDomainPeerDeps(): Plugin {
   };
 }
 
+const domainAliases = Object.fromEntries(
+  discoveredDomains.map((domain) => [domain.packageName, domain.entryPath]),
+);
+
 export default defineConfig({
-  plugins: [domainPluginsMountPlugin(), resolveDomainPeerDeps(), react()],
+  plugins: [domainPluginsMountPlugin(discoveredDomains), resolveDomainPeerDeps(), react()],
   resolve: {
     alias: {
       "@ai-harness/workbench-core": path.resolve(webRoot, "src/sdk/index.ts"),
-      "@ai-harness/domain-cyber-web": path.resolve(
-        domainsDir,
-        "cyber/web/src/index.tsx",
-      ),
+      ...domainAliases,
     },
     dedupe: ["react", "react-dom"],
   },

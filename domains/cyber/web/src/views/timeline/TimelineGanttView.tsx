@@ -29,7 +29,7 @@ import {
   type ToolCallItem,
   type WorkbenchSession,
 } from "@ai-harness/workbench-core";
-import { getCandidateFlags, type CandidateFlagItem } from "../types";
+import { getCandidateFlags, type CandidateFlagItem } from "../../types";
 
 interface TimelineGanttViewProps {
   session: WorkbenchSession;

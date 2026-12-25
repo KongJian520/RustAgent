@@ -1,6 +1,6 @@
 import type { WorkbenchSession } from "@ai-harness/workbench-core";
 import { getCandidateFlags } from "../types";
-import { FlagReviewBar } from "./FlagReviewBar";
+import { FlagReviewBar } from "../warroom/flag-review";
 
 export function CyberThreadBanner({
   session,

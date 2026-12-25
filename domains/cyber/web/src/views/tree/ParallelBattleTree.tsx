@@ -27,9 +27,9 @@ import {
   type ToolCallItem,
   type WorkbenchSession,
 } from "@ai-harness/workbench-core";
-import { clearLaneWait } from "../api";
-import { getCandidateFlags } from "../types";
-import { FlagReviewBar } from "./FlagReviewBar";
+import { clearLaneWait } from "../../api";
+import { getCandidateFlags } from "../../types";
+import { FlagReviewBar } from "../../warroom/flag-review";
 
 interface WorkerColumn {
   id: string;

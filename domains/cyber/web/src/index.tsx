@@ -1,9 +1,9 @@
 import { Globe } from "lucide-react";
 import type { DomainPlugin, DomainSessionViewProps } from "@ai-harness/workbench-core";
-import { CyberSidebarBadge } from "./components/CyberSidebarBadge";
-import { CyberThreadBanner } from "./components/CyberThreadBanner";
-import { InspectorDrawer } from "./components/InspectorDrawer";
-import { SolveWarRoomView, type SolveViewMode } from "./components/SolveWarRoomView";
+import { CyberSidebarBadge } from "./slots/CyberSidebarBadge";
+import { CyberThreadBanner } from "./slots/CyberThreadBanner";
+import { InspectorDrawer } from "./slots/InspectorDrawer";
+import { SolveWarRoomView, type SolveViewMode } from "./warroom/SolveWarRoomView";
 import { withCandidateFlags, type CandidateFlagItem } from "./types";
 
 function CyberSolveSessionView({ session, search, onUpdateSearch }: DomainSessionViewProps) {
@@ -63,13 +63,13 @@ export const cyberDomainPlugin: DomainPlugin = {
   },
 };
 
-export { SolveWarRoomView, type SolveViewMode } from "./components/SolveWarRoomView";
-export { BlackboardGraph } from "./components/BlackboardGraph";
-export { FlagReviewBar } from "./components/FlagReviewBar";
-export { ParallelBattleTree } from "./components/ParallelBattleTree";
-export { EvidenceAssetLedgerView } from "./components/EvidenceAssetLedgerView";
-export { TimelineGanttView } from "./components/TimelineGanttView";
-export { InspectorDrawer } from "./components/InspectorDrawer";
+export { SolveWarRoomView, type SolveViewMode } from "./warroom/SolveWarRoomView";
+export { BlackboardGraph } from "./views/dag/BlackboardGraph";
+export { FlagReviewBar } from "./warroom/flag-review";
+export { ParallelBattleTree } from "./views/tree/ParallelBattleTree";
+export { EvidenceAssetLedgerView } from "./views/ledger/EvidenceAssetLedgerView";
+export { TimelineGanttView } from "./views/timeline/TimelineGanttView";
+export { InspectorDrawer } from "./slots/InspectorDrawer";
 export { clearLaneWait, reviewFlag } from "./api";
 export {
   getCandidateFlags,

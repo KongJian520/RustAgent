@@ -42,8 +42,8 @@ import {
   type IntentNodeItem,
   type ToolCallItem,
 } from "@ai-harness/workbench-core";
-import { clearLaneWait } from "../api";
-import type { CandidateFlagItem } from "../types";
+import { clearLaneWait } from "../../api";
+import type { CandidateFlagItem } from "../../types";
 
 type LayoutDir = "LR" | "TB";
 
