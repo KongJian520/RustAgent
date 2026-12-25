@@ -254,7 +254,10 @@ async fn main() -> Result<()> {
              harness_bench_tsecbench=info",
         )
     });
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    let _ = tracing_subscriber::fmt()
+        .compact()
+        .with_env_filter(filter)
+        .try_init();
 
     let audit_path = std::env::var_os("AI_HARNESS_AUDIT_LOG")
         .map_or_else(|| PathBuf::from(".harness/audit.jsonl"), PathBuf::from);
@@ -281,7 +284,7 @@ async fn main() -> Result<()> {
     let registry = root
         .require::<dyn ToolRegistry>()
         .context("tools.local must be enabled so the submit_flag tool can be mounted")?;
-    let client = TSecBenchClient::from_env().map_err(anyhow::Error::msg)?;
+    let client = TSecBenchClient::from_env()?;
 
     let state_dir = opts
         .state_dir
@@ -305,26 +308,27 @@ async fn main() -> Result<()> {
         .context("TSecBench driver failed")?;
     let summary_path = save_summary(&state_dir, &summary).context("failed to save summary")?;
 
-    println!(
-        "\nTSecBench run finished in {}.{:03}s — {} challenge(s) attempted",
-        summary.total_elapsed_ms / 1000,
-        summary.total_elapsed_ms % 1000,
-        summary.outcomes.len()
+    tracing::info!(
+        elapsed_secs = format!(
+            "{}.{:03}",
+            summary.total_elapsed_ms / 1000,
+            summary.total_elapsed_ms % 1000
+        ),
+        challenges = summary.outcomes.len(),
+        summary_path = %summary_path.display(),
+        "TSecBench run finished"
     );
     for outcome in &summary.outcomes {
-        println!(
-            "  {:<24} flags {}/{}  tasks={:<3} {:<14} {}",
-            outcome.unique_code,
-            outcome.correct_flag_count,
-            outcome.flag_count,
-            outcome.tasks_run,
-            outcome
-                .stop_reason
-                .map_or_else(|| "-".to_owned(), |reason| format!("{reason:?}")),
-            outcome.error.as_deref().unwrap_or("")
+        tracing::info!(
+            challenge = %outcome.unique_code,
+            correct_flags = outcome.correct_flag_count,
+            total_flags = outcome.flag_count,
+            tasks = outcome.tasks_run,
+            stop_reason = ?outcome.stop_reason,
+            error = outcome.error.as_deref().unwrap_or(""),
+            "challenge outcome"
         );
     }
-    println!("summary: {}", summary_path.display());
 
     kernel
         .shutdown(ReloadMode::Drain(Duration::from_secs(5)))

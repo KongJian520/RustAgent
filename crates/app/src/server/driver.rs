@@ -69,14 +69,7 @@ impl WorkbenchContext {
     /// Looks up a live session handle by its public session identifier.
     #[must_use]
     pub fn session(&self, public_id: &str) -> Option<SessionHandle> {
-        let rt = self
-            .state
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(public_id)
-            .cloned()?;
-        Some(SessionHandle::new(rt))
+        self.state.get_session(public_id).map(SessionHandle::new)
     }
 
     /// Resolves the owning session handle for an event/tool call's optional [`SessionId`],
@@ -98,23 +91,12 @@ impl WorkbenchContext {
 
     /// Marks `public_id` as the fallback session receiving ephemeral child-worker events.
     pub fn set_active_background_session(&self, public_id: impl Into<String>) {
-        *self
-            .state
-            .active_background_session
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(public_id.into());
+        self.state.set_active_background_session(public_id.into());
     }
 
     /// Clears the active background session marker if it currently matches `public_id`.
     pub fn clear_active_background_session(&self, public_id: &str) {
-        let mut active = self
-            .state
-            .active_background_session
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if active.as_deref() == Some(public_id) {
-            *active = None;
-        }
+        self.state.clear_active_background_session(public_id);
     }
 }
 

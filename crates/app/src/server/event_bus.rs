@@ -11,7 +11,8 @@ use harness_protocol::{
 use super::driver::{ModeRegistry, SessionHandle};
 use super::runtime::{AppState, SessionRuntime, time_label};
 use super::types::{
-    AuditItem, ChatMessageRecord, CoreSseEvent, MessagePartRecord, ToolCallItem, WorkbenchSession,
+    AuditItem, ChatMessageRecord, ChatRole, CoreSseEvent, MessagePartRecord, ToolCallItem,
+    ToolCallStatus, WorkbenchSession,
 };
 
 pub(crate) fn spawn_event_bus_bridge(state: AppState) {
@@ -39,29 +40,7 @@ pub(crate) fn resolve_target_session(
     state: &AppState,
     session_id: Option<SessionId>,
 ) -> Option<Arc<SessionRuntime>> {
-    let sessions = state
-        .sessions
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(sid) = session_id {
-        let map = state
-            .by_session_id
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(public_id) = map.get(&sid)
-            && let Some(rt) = sessions.get(public_id)
-        {
-            return Some(Arc::clone(rt));
-        }
-    }
-    // Child workers spawned inside orchestrators may use ephemeral SessionIds;
-    // route their live streaming deltas & tool events to the currently active background session.
-    let active_bg = state
-        .active_background_session
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()?;
-    sessions.get(&active_bg).cloned()
+    state.resolve_target_session(session_id)
 }
 
 fn forward_envelope_to_session(
@@ -210,29 +189,25 @@ fn summarize_tool_args(tool: &str, args: &serde_json::Value) -> String {
 }
 
 fn find_msg_id_for_call(rt: &SessionRuntime, call_id: &str) -> Option<String> {
-    let guard = rt
-        .snapshot
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.tools.iter().any(|t| t.id == call_id))
-        .map(|m| m.id.clone())
+    rt.with_snapshot(|guard| {
+        guard
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.tools.iter().any(|t| t.id == call_id))
+            .map(|m| m.id.clone())
+    })
 }
 
 fn latest_assistant_msg_id(rt: &SessionRuntime) -> String {
-    let guard = rt
-        .snapshot
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "assistant")
-        .map_or_else(|| format!("msg-{}", now_unix_ms()), |m| m.id.clone())
+    rt.with_snapshot(|guard| {
+        guard
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == ChatRole::Assistant)
+            .map_or_else(|| format!("msg-{}", now_unix_ms()), |m| m.id.clone())
+    })
 }
 
 fn append_delta(sess: &mut WorkbenchSession, msg_id: &str, delta: &str, is_reasoning: bool) {
@@ -272,7 +247,7 @@ fn append_delta(sess: &mut WorkbenchSession, msg_id: &str, delta: &str, is_reaso
         };
         sess.messages.push(ChatMessageRecord {
             id: msg_id.to_owned(),
-            role: "assistant".to_owned(),
+            role: ChatRole::Assistant,
             tag: None,
             text: if is_reasoning {
                 String::new()
@@ -305,7 +280,7 @@ fn upsert_tool(sess: &mut WorkbenchSession, msg_id: &str, item: ToolCallItem) {
     } else {
         sess.messages.push(ChatMessageRecord {
             id: msg_id.to_owned(),
-            role: "assistant".to_owned(),
+            role: ChatRole::Assistant,
             tag: None,
             text: String::new(),
             reasoning: None,
@@ -366,7 +341,7 @@ fn handle_tool_call_started(
         args_json: Some(arguments.to_string()),
         output: None,
         artifact_path: None,
-        status: "running".to_owned(),
+        status: ToolCallStatus::Running,
         started_at_ms: Some(now_unix_ms()),
         finished_at_ms: None,
         agent_id: envelope.agent_id.map(|id| id.to_string()),
@@ -397,16 +372,16 @@ fn handle_tool_call_finished(
     let call_id_str = call_id.to_string();
     let msg_id =
         find_msg_id_for_call(rt, &call_id_str).unwrap_or_else(|| latest_assistant_msg_id(rt));
-    let status_str = match status {
-        ToolStatus::Success => "done",
-        _ => "error",
+    let (next_status, status_str) = match status {
+        ToolStatus::Success => (ToolCallStatus::Done, "done"),
+        _ => (ToolCallStatus::Error, "error"),
     };
     let mut updated_tool: Option<ToolCallItem> = None;
     rt.update_snapshot(|s| {
         if let Some(msg) = s.messages.iter_mut().find(|m| m.id == msg_id)
             && let Some(tool) = msg.tools.iter_mut().find(|t| t.id == call_id_str)
         {
-            status_str.clone_into(&mut tool.status);
+            tool.status = next_status;
             tool.finished_at_ms = Some(now_unix_ms());
             if let Some(path) = artifact_path {
                 tool.artifact_path = Some(path.clone());

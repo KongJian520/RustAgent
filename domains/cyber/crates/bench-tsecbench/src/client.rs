@@ -34,6 +34,12 @@ pub enum TSecError {
     /// A success response could not be decoded.
     #[error("failed to decode TSecBench response: {0}")]
     Decode(String),
+    /// A required environment variable was not set.
+    #[error("missing environment variable `{0}`")]
+    MissingEnv(&'static str),
+    /// A required environment variable was empty or whitespace-only.
+    #[error("environment variable `{0}` must not be empty")]
+    EmptyEnv(&'static str),
 }
 
 impl TSecError {
@@ -70,7 +76,7 @@ impl TSecError {
             Self::Request(_) => true,
             Self::Api { code, .. } => code == "resource_unavailable" || code == "internal_error",
             Self::UnexpectedStatus { status, .. } => *status >= 500,
-            Self::Decode(_) => false,
+            Self::Decode(_) | Self::MissingEnv(_) | Self::EmptyEnv(_) => false,
         }
     }
 }
@@ -196,14 +202,17 @@ impl TSecBenchClient {
     ///
     /// # Errors
     ///
-    /// Returns a message when either variable is missing or empty.
-    pub fn from_env() -> Result<Self, String> {
+    /// Returns [`TSecError::MissingEnv`] or [`TSecError::EmptyEnv`] when either variable is unset or empty.
+    pub fn from_env() -> Result<Self, TSecError> {
         let base = std::env::var("BENCHMARK_BASE_URL")
-            .map_err(|_| "BENCHMARK_BASE_URL is not set".to_owned())?;
+            .map_err(|_| TSecError::MissingEnv("BENCHMARK_BASE_URL"))?;
         let token = std::env::var("BENCHMARK_TOKEN")
-            .map_err(|_| "BENCHMARK_TOKEN is not set".to_owned())?;
-        if base.trim().is_empty() || token.trim().is_empty() {
-            return Err("BENCHMARK_BASE_URL / BENCHMARK_TOKEN must not be empty".into());
+            .map_err(|_| TSecError::MissingEnv("BENCHMARK_TOKEN"))?;
+        if base.trim().is_empty() {
+            return Err(TSecError::EmptyEnv("BENCHMARK_BASE_URL"));
+        }
+        if token.trim().is_empty() {
+            return Err(TSecError::EmptyEnv("BENCHMARK_TOKEN"));
         }
         Ok(Self::new(base, token))
     }

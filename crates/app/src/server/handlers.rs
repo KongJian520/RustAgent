@@ -2,21 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use harness_protocol::{
-    ControlMessage, ControlPriority, ControlSource, SessionId, SessionInbox, now_unix_ms,
-};
-use tokio::sync::broadcast;
+use harness_protocol::{ControlMessage, ControlPriority, ControlSource, SessionId, now_unix_ms};
 use tokio_stream::Stream;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
-use tokio_util::sync::CancellationToken;
 
 use super::driver::{SessionHandle, WorkbenchContext};
 use super::event_bus::push_audit;
@@ -24,18 +20,12 @@ use super::files::format_attachments_notice;
 use super::runtime::{AppState, SessionRuntime, time_label};
 use super::types::{
     AuditItem, BoardSnapshot, ChatMessageRecord, ControlRequest, CoreSseEvent,
-    CreateSessionRequest, FactItem, InboxItem, InboxRequest, SessionStatus, SteerIntent,
-    ToolCallItem, WorkbenchSession,
+    CreateSessionRequest, FactItem, FactStatusView, InboxItem, InboxRequest, JobItemStatus,
+    SessionStatus, SteerIntent, ToolCallItem, ToolCallStatus, WorkbenchSession,
 };
 
 pub(crate) async fn list_sessions(State(state): State<AppState>) -> Json<Vec<WorkbenchSession>> {
-    let sessions = state
-        .sessions
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut out: Vec<WorkbenchSession> = sessions.values().map(|rt| rt.read_snapshot()).collect();
-    out.sort_by(|a, b| b.id.cmp(&a.id));
-    Json(out)
+    Json(state.list_snapshots())
 }
 
 pub(crate) async fn create_session(
@@ -53,39 +43,27 @@ pub(crate) async fn create_session(
         .to_owned();
     let initial = build_initial_session(&public_id, req.mode, &prompt, &url, initial_tag);
 
-    let (tx, _rx) = broadcast::channel(256);
     let session_dir = state.state_dir.join(&public_id);
     let session_path = session_dir.join("session.json");
     let workspace_dir = session_dir.join("workspace");
-    let _ = std::fs::create_dir_all(&workspace_dir);
-    SessionRuntime::persist_snapshot_locked(&session_path, &initial);
-    let rt = Arc::new(SessionRuntime {
+    let _ = tokio::fs::create_dir_all(&workspace_dir).await;
+    {
+        let path_for_io = session_path.clone();
+        let snap_for_io = initial.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            SessionRuntime::persist_snapshot(&path_for_io, &snap_for_io);
+        })
+        .await;
+    }
+    let rt = Arc::new(SessionRuntime::new(
         session_id,
-        public_id: public_id.clone(),
+        public_id,
         session_path,
         workspace_dir,
-        snapshot: RwLock::new(initial.clone()),
-        inbox: Arc::new(SessionInbox::default()),
-        tx,
-        cancel: RwLock::new(CancellationToken::new()),
-        task_handle: RwLock::new(None),
-        active_scope_cancel: RwLock::new(None),
-    });
+        initial.clone(),
+    ));
 
-    {
-        let mut sessions = state
-            .sessions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.insert(public_id.clone(), Arc::clone(&rt));
-    }
-    {
-        let mut idx = state
-            .by_session_id
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        idx.insert(session_id, public_id);
-    }
+    state.insert_session(Arc::clone(&rt));
 
     if let Some(drv) = driver {
         let ctx = WorkbenchContext::new(state);
@@ -100,14 +78,7 @@ pub(crate) async fn delete_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
-    let removed = {
-        let mut sessions = state
-            .sessions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.remove(&id)
-    }
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let removed = state.remove_session(&id).ok_or(StatusCode::NOT_FOUND)?;
 
     let mode_id = removed.read_snapshot().mode.as_driver_id().to_owned();
     let _ = removed.abort_active_task();
@@ -115,17 +86,10 @@ pub(crate) async fn delete_session(
         let ctx = WorkbenchContext::new(state.clone());
         driver.on_deactivate(&ctx, &id);
     }
-    {
-        let mut idx = state
-            .by_session_id
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        idx.remove(&removed.session_id);
-    }
 
     let dir = state.state_dir.join(&id);
-    if dir.exists() {
-        let _ = std::fs::remove_dir_all(&dir);
+    if tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
     tracing::info!(session_id = %id, "deleted workbench session and persisted artifacts");
@@ -136,14 +100,7 @@ pub(crate) async fn stream_session_events(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    let rt = {
-        let sessions = state
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.get(&id).cloned()
-    }
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let rt = state.get_session(&id).ok_or(StatusCode::NOT_FOUND)?;
 
     let rx = rt.tx.subscribe();
     let live_stream = BroadcastStream::new(rx).filter_map(|item| match item {
@@ -166,14 +123,7 @@ pub(crate) async fn post_session_inbox(
     Path(id): Path<String>,
     Json(req): Json<InboxRequest>,
 ) -> Result<StatusCode, StatusCode> {
-    let rt = {
-        let sessions = state
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.get(&id).cloned()
-    }
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let rt = state.get_session(&id).ok_or(StatusCode::NOT_FOUND)?;
 
     let priority = match req.intent {
         SteerIntent::Dispatch => ControlPriority::High,
@@ -255,14 +205,7 @@ pub(crate) async fn control_session(
     Path(id): Path<String>,
     Json(req): Json<ControlRequest>,
 ) -> Result<StatusCode, StatusCode> {
-    let rt = {
-        let sessions = state
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.get(&id).cloned()
-    }
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let rt = state.get_session(&id).ok_or(StatusCode::NOT_FOUND)?;
 
     let mode_id = rt.read_snapshot().mode.as_driver_id().to_owned();
     let driver = state.modes.get(&mode_id);
@@ -352,7 +295,7 @@ fn build_initial_session(
             evidence: Vec::new(),
             from_intent: None,
             from_facts: Vec::new(),
-            status: "active".to_owned(),
+            status: FactStatusView::Active,
             retired_reason: None,
             superseded_by: None,
             tags: vec!["seed".to_owned()],
@@ -431,8 +374,8 @@ fn force_stop_session(
         s.status = SessionStatus::Stopped;
         for msg in &mut s.messages {
             for tool in &mut msg.tools {
-                if tool.status == "running" {
-                    "error".clone_into(&mut tool.status);
+                if tool.status == ToolCallStatus::Running {
+                    tool.status = ToolCallStatus::Error;
                     tool.finished_at_ms = Some(now_unix_ms());
                     if tool.output.as_deref().unwrap_or("").is_empty() {
                         tool.output = Some("任务已被用户强制终止。".to_owned());
@@ -442,8 +385,8 @@ fn force_stop_session(
             }
         }
         for job in &mut s.jobs {
-            if job.status == "running" {
-                "failed".clone_into(&mut job.status);
+            if job.status == JobItemStatus::Running {
+                job.status = JobItemStatus::Failed;
             }
         }
         s.messages.push(ChatMessageRecord::assistant_text(

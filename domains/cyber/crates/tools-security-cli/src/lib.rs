@@ -84,14 +84,18 @@ impl Plugin for SecurityCliToolsPlugin {
                     .ok_or_else(|| KernelError::ServiceNotFound {
                         service: "ToolSettings (is tools.local enabled?)".into(),
                     })?;
+            let mut registered = Vec::new();
             for def in cli_defs() {
                 if !binary_in_path(def.binary) {
                     continue;
                 }
+                registered.push(def.name);
                 registry
                     .register_lazy(Arc::new(CliTool::new(def, Arc::clone(&settings))))
                     .map_err(|err| KernelError::mount_failed(Self::plugin_id(), err))?;
             }
+            tracing::info!(tools = registered.len(), "mounted tools.security-cli");
+            tracing::debug!(tools = ?registered, "tools.security-cli catalog");
             Ok(())
         })
     }

@@ -1,6 +1,6 @@
 [package]
 name = "ai-harness-cyber"
-description = "Cyber distribution of ai-harness: generic microkernel host + Cyber SolveDriver + security CLI tools + TSecBench evaluation"
+description = "Cyber workbench distribution of ai-harness: generic microkernel host + Cyber SolveDriver + security CLI tools"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,12 +13,10 @@ workspace = true
 ai-harness = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
-harness-bench-tsecbench = { workspace = true }
 harness-domain-cyber = { workspace = true }
 harness-domain-cyber-web = { workspace = true }
 harness-kernel = { workspace = true }
 harness-orch-blackboard = { workspace = true }
-harness-protocol = { workspace = true }
 harness-skills = { workspace = true }
 harness-tools-security-cli = { workspace = true }
 tokio = { workspace = true }

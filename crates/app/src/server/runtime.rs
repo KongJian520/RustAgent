@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use harness_kernel::{Kernel, ProfileDocument};
 use harness_protocol::{SessionId, SessionInbox, now_unix_ms};
@@ -16,6 +17,31 @@ use super::types::{
     WorkbenchSession,
 };
 
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Consolidated session lookup directory guarded by a single lock so session insertion,
+/// removal, `SessionId` reverse lookup, and active background routing stay consistent.
+#[derive(Default)]
+pub(crate) struct SessionDirectory {
+    sessions: HashMap<String, Arc<SessionRuntime>>,
+    by_session_id: HashMap<SessionId, String>,
+    active_background: Option<String>,
+}
+
+impl SessionDirectory {
+    pub(crate) fn from_sessions(sessions: HashMap<String, Arc<SessionRuntime>>) -> Self {
+        let by_session_id = sessions
+            .iter()
+            .map(|(public_id, rt)| (rt.session_id, public_id.clone()))
+            .collect();
+        Self {
+            sessions,
+            by_session_id,
+            active_background: None,
+        }
+    }
+}
+
 /// Shared Axum application state across all core HTTP routes.
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -23,10 +49,106 @@ pub(crate) struct AppState {
     pub(crate) profile: Arc<tokio::sync::RwLock<ProfileDocument>>,
     pub(crate) dispatcher_defaults: Arc<RwLock<DispatcherTunables>>,
     pub(crate) state_dir: PathBuf,
-    pub(crate) sessions: Arc<RwLock<HashMap<String, Arc<SessionRuntime>>>>,
-    pub(crate) by_session_id: Arc<RwLock<HashMap<SessionId, String>>>,
-    pub(crate) active_background_session: Arc<RwLock<Option<String>>>,
+    pub(crate) directory: Arc<RwLock<SessionDirectory>>,
     pub(crate) modes: ModeRegistry,
+}
+
+impl AppState {
+    pub(crate) fn get_session(&self, public_id: &str) -> Option<Arc<SessionRuntime>> {
+        self.directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sessions
+            .get(public_id)
+            .cloned()
+    }
+
+    pub(crate) fn list_snapshots(&self) -> Vec<WorkbenchSession> {
+        let dir = self
+            .directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut out: Vec<WorkbenchSession> =
+            dir.sessions.values().map(|rt| rt.read_snapshot()).collect();
+        out.sort_by(|a, b| b.id.cmp(&a.id));
+        out
+    }
+
+    pub(crate) fn insert_session(&self, rt: Arc<SessionRuntime>) {
+        let mut dir = self
+            .directory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        dir.by_session_id
+            .insert(rt.session_id, rt.public_id.clone());
+        dir.sessions.insert(rt.public_id.clone(), rt);
+    }
+
+    pub(crate) fn remove_session(&self, public_id: &str) -> Option<Arc<SessionRuntime>> {
+        let mut dir = self
+            .directory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let removed = dir.sessions.remove(public_id)?;
+        dir.by_session_id.remove(&removed.session_id);
+        if dir.active_background.as_deref() == Some(public_id) {
+            dir.active_background = None;
+        }
+        Some(removed)
+    }
+
+    pub(crate) fn resolve_target_session(
+        &self,
+        session_id: Option<SessionId>,
+    ) -> Option<Arc<SessionRuntime>> {
+        let dir = self
+            .directory
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(sid) = session_id
+            && let Some(public_id) = dir.by_session_id.get(&sid)
+            && let Some(rt) = dir.sessions.get(public_id)
+        {
+            return Some(Arc::clone(rt));
+        }
+        // Child workers spawned inside orchestrators may use ephemeral SessionIds;
+        // route their live streaming deltas & tool events to the currently active background session.
+        let active_bg = dir.active_background.as_deref()?;
+        dir.sessions.get(active_bg).cloned()
+    }
+
+    pub(crate) fn set_active_background_session(&self, public_id: String) {
+        self.directory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active_background = Some(public_id);
+    }
+
+    pub(crate) fn clear_active_background_session(&self, public_id: &str) {
+        let mut dir = self
+            .directory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if dir.active_background.as_deref() == Some(public_id) {
+            dir.active_background = None;
+        }
+    }
+}
+
+struct ActiveTaskState {
+    cancel: CancellationToken,
+    task_handle: Option<tokio::task::JoinHandle<()>>,
+    active_scope_cancel: Option<CancellationToken>,
+}
+
+impl Default for ActiveTaskState {
+    fn default() -> Self {
+        Self {
+            cancel: CancellationToken::new(),
+            task_handle: None,
+            active_scope_cancel: None,
+        }
+    }
 }
 
 pub(crate) struct SessionRuntime {
@@ -34,124 +156,189 @@ pub(crate) struct SessionRuntime {
     pub(crate) public_id: String,
     pub(crate) session_path: PathBuf,
     pub(crate) workspace_dir: PathBuf,
-    pub(crate) snapshot: RwLock<WorkbenchSession>,
+    snapshot: RwLock<WorkbenchSession>,
     pub(crate) inbox: Arc<SessionInbox>,
     pub(crate) tx: broadcast::Sender<ServerSseEvent>,
-    pub(crate) cancel: RwLock<CancellationToken>,
-    pub(crate) task_handle: RwLock<Option<tokio::task::JoinHandle<()>>>,
-    pub(crate) active_scope_cancel: RwLock<Option<CancellationToken>>,
+    task_state: RwLock<ActiveTaskState>,
+    persist_revision: Arc<AtomicU64>,
+    persist_io_lock: Arc<Mutex<()>>,
 }
 
 impl SessionRuntime {
+    pub(crate) fn new(
+        session_id: SessionId,
+        public_id: String,
+        session_path: PathBuf,
+        workspace_dir: PathBuf,
+        snapshot: WorkbenchSession,
+    ) -> Self {
+        let (tx, _rx) = broadcast::channel(256);
+        Self {
+            session_id,
+            public_id,
+            session_path,
+            workspace_dir,
+            snapshot: RwLock::new(snapshot),
+            inbox: Arc::new(SessionInbox::default()),
+            tx,
+            task_state: RwLock::new(ActiveTaskState::default()),
+            persist_revision: Arc::new(AtomicU64::new(0)),
+            persist_io_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
     pub(crate) fn emit(&self, event: impl Into<ServerSseEvent>) {
         let _ = self.tx.send(event.into());
     }
 
-    pub(crate) fn read_snapshot(&self) -> WorkbenchSession {
-        self.snapshot
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+    pub(crate) fn with_snapshot<R>(&self, f: impl FnOnce(&WorkbenchSession) -> R) -> R {
+        let guard = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+        f(&guard)
     }
 
-    pub(crate) fn persist_snapshot_locked(path: &PathBuf, snap: &WorkbenchSession) {
-        if let Some(parent) = path.parent()
-            && let Err(err) = std::fs::create_dir_all(parent)
-        {
-            tracing::warn!(path = %parent.display(), error = %err, "failed to create session directory");
-            return;
+    pub(crate) fn read_snapshot(&self) -> WorkbenchSession {
+        self.with_snapshot(Clone::clone)
+    }
+
+    pub(crate) fn persist_snapshot(path: &Path, snap: &WorkbenchSession) {
+        if let Err(err) = write_json_atomic(path, snap) {
+            tracing::warn!(
+                session_id = %snap.id,
+                path = %path.display(),
+                error = %err,
+                "failed to persist session.json"
+            );
         }
-        match serde_json::to_string_pretty(snap) {
-            Ok(json) => {
-                if let Err(err) = std::fs::write(path, json) {
-                    tracing::warn!(path = %path.display(), error = %err, "failed to persist session.json");
-                }
+    }
+
+    fn schedule_persist(&self, snap: WorkbenchSession, rev: u64) {
+        let path = self.session_path.clone();
+        let rev_counter = Arc::clone(&self.persist_revision);
+        let io_lock = Arc::clone(&self.persist_io_lock);
+        let write_latest = move || {
+            let _io = io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            if rev_counter.load(Ordering::Acquire) != rev {
+                return;
             }
-            Err(err) => {
-                tracing::warn!(session_id = %snap.id, error = %err, "failed to serialize session snapshot");
-            }
+            Self::persist_snapshot(&path, &snap);
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            drop(handle.spawn_blocking(write_latest));
+        } else {
+            write_latest();
         }
     }
 
     pub(crate) fn update_snapshot(&self, f: impl FnOnce(&mut WorkbenchSession)) {
-        let mut guard = self
-            .snapshot
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(&mut guard);
-        guard.context_pct = estimate_context_pct(&guard);
-        guard.updated_at = time_label();
-        Self::persist_snapshot_locked(&self.session_path, &guard);
+        let (snap, rev) = {
+            let mut guard = self
+                .snapshot
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            f(&mut guard);
+            guard.context_pct = estimate_context_pct(&guard);
+            guard.updated_at = time_label();
+            let rev = self.persist_revision.fetch_add(1, Ordering::AcqRel) + 1;
+            (guard.clone(), rev)
+        };
+        self.schedule_persist(snap, rev);
     }
 
     pub(crate) fn current_cancel(&self) -> CancellationToken {
-        self.cancel
+        self.task_state
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
+            .cancel
             .clone()
     }
 
     pub(crate) fn reset_cancel(&self) -> CancellationToken {
         let next = CancellationToken::new();
-        *self
-            .cancel
+        self.task_state
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
+            .unwrap_or_else(PoisonError::into_inner)
+            .cancel = next.clone();
         next
     }
 
     pub(crate) fn set_task_handle(&self, handle: tokio::task::JoinHandle<()>) {
-        let mut guard = self
-            .task_handle
+        let mut state = self
+            .task_state
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(prev) = guard.replace(handle) {
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(prev) = state.task_handle.replace(handle) {
             prev.abort();
         }
     }
 
     pub(crate) fn clear_task_handle(&self) {
-        let _ = self
-            .task_handle
+        let mut state = self
+            .task_state
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let _ = self
-            .active_scope_cancel
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .unwrap_or_else(PoisonError::into_inner);
+        let _ = state.task_handle.take();
+        let _ = state.active_scope_cancel.take();
     }
 
     pub(crate) fn set_scope_cancel(&self, token: CancellationToken) {
-        *self
-            .active_scope_cancel
+        self.task_state
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token);
+            .unwrap_or_else(PoisonError::into_inner)
+            .active_scope_cancel = Some(token);
     }
 
     pub(crate) fn abort_active_task(&self) -> bool {
-        self.current_cancel().cancel();
-        if let Some(scope_cancel) = self
-            .active_scope_cancel
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        let (cancel, scope_cancel, handle) = {
+            let mut state = self
+                .task_state
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            (
+                state.cancel.clone(),
+                state.active_scope_cancel.take(),
+                state.task_handle.take(),
+            )
+        };
+        cancel.cancel();
+        if let Some(scope_cancel) = scope_cancel {
             scope_cancel.cancel();
         }
-        if let Some(handle) = self
-            .task_handle
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(handle) = handle {
             let was_running = !handle.is_finished();
             handle.abort();
             return was_running;
         }
         false
     }
+}
+
+/// Atomically writes a JSON-serialized value to `path` using a sibling temp file and rename.
+pub(crate) fn write_json_atomic<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_vec_pretty(value)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state.json");
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    if let Err(err) = std::fs::write(&tmp_path, json) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub(crate) fn time_label() -> String {
@@ -206,9 +393,9 @@ pub(crate) fn load_dispatcher_tunables(
 }
 
 pub(crate) fn save_dispatcher_tunables(state_dir: &Path, tunables: &DispatcherTunables) {
-    let _ = std::fs::create_dir_all(state_dir);
-    if let Ok(raw) = serde_json::to_string_pretty(tunables) {
-        let _ = std::fs::write(state_dir.join("topology.json"), raw);
+    let path = state_dir.join("topology.json");
+    if let Err(err) = write_json_atomic(&path, tunables) {
+        tracing::warn!(path = %path.display(), error = %err, "failed to persist topology.json");
     }
 }
 
@@ -266,21 +453,15 @@ pub(crate) fn load_persisted_sessions(
         let public_id = snap.id.clone();
         let workspace_dir = dir.join("workspace");
         let _ = std::fs::create_dir_all(&workspace_dir);
-        let (tx, _rx) = broadcast::channel(256);
         out.insert(
             public_id.clone(),
-            Arc::new(SessionRuntime {
-                session_id: SessionId::new(),
+            Arc::new(SessionRuntime::new(
+                SessionId::new(),
                 public_id,
                 session_path,
                 workspace_dir,
-                snapshot: RwLock::new(snap),
-                inbox: Arc::new(SessionInbox::default()),
-                tx,
-                cancel: RwLock::new(CancellationToken::new()),
-                task_handle: RwLock::new(None),
-                active_scope_cancel: RwLock::new(None),
-            }),
+                snap,
+            )),
         );
     }
     out

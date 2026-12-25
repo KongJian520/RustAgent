@@ -17,6 +17,7 @@ use harness_storage_sqlite::SqliteStoragePlugin;
 use harness_tools_local::LocalToolsPlugin;
 
 mod capabilities;
+pub mod cli;
 mod compaction;
 pub mod credentials;
 pub mod server;
@@ -27,6 +28,7 @@ pub use capabilities::{
     InboxCapabilityPlugin, JobsCapabilityPlugin, PlanCapabilityPlugin, WorkbenchCapabilityPlugin,
     register_capability_plugins,
 };
+pub use cli::WorkbenchLaunchArgs;
 pub use compaction::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
 pub use credentials::{CREDENTIAL_PLUGIN_ID, LocalCredentialPlugin, LocalCredentialStore};
 
@@ -45,6 +47,11 @@ pub fn init_builtin_audit(path: impl AsRef<Path>) -> std::io::Result<()> {
     let sink = JsonlAuditSink::open(path)?;
     let _ = harness_protocol::install_audit_sink(Arc::new(sink));
     Ok(())
+}
+
+/// Flushes any buffered entries in the process-wide built-in audit sink before exit.
+pub fn flush_builtin_audit() {
+    harness_protocol::audit::flush_audit_sink();
 }
 
 /// Registers all domain-agnostic built-in plugins into a fresh [`PluginCatalog`].

@@ -38,8 +38,11 @@ fn sanitize_upload_filename(raw: &str) -> String {
     }
 }
 
-fn dedupe_upload_name(dir: &std::path::Path, candidate: &str) -> String {
-    if !dir.join(candidate).exists() {
+async fn dedupe_upload_name(dir: &std::path::Path, candidate: &str) -> String {
+    if !tokio::fs::try_exists(dir.join(candidate))
+        .await
+        .unwrap_or(false)
+    {
         return candidate.to_owned();
     }
     let path = std::path::Path::new(candidate);
@@ -50,7 +53,10 @@ fn dedupe_upload_name(dir: &std::path::Path, candidate: &str) -> String {
             Some(e) if !e.is_empty() => format!("{stem}-{idx}.{e}"),
             _ => format!("{stem}-{idx}"),
         };
-        if !dir.join(&next).exists() {
+        if !tokio::fs::try_exists(dir.join(&next))
+            .await
+            .unwrap_or(false)
+        {
             return next;
         }
     }
@@ -144,14 +150,7 @@ pub(crate) async fn list_session_files(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<UploadedFileItem>>, StatusCode> {
-    let rt = {
-        let sessions = state
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.get(&id).cloned()
-    }
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let rt = state.get_session(&id).ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(rt.read_snapshot().uploads))
 }
 
@@ -160,22 +159,19 @@ pub(crate) async fn upload_session_files(
     Path(id): Path<String>,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<UploadedFileItem>>, (StatusCode, String)> {
-    let rt = {
-        let sessions = state
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.get(&id).cloned()
-    }
-    .ok_or_else(|| (StatusCode::NOT_FOUND, format!("session {id} not found")))?;
+    let rt = state
+        .get_session(&id)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("session {id} not found")))?;
 
     let uploads_dir = rt.workspace_dir.join("uploads");
-    std::fs::create_dir_all(&uploads_dir).map_err(|err| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("failed to create uploads directory: {err}"),
-        )
-    })?;
+    tokio::fs::create_dir_all(&uploads_dir)
+        .await
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to create uploads directory: {err}"),
+            )
+        })?;
 
     let mut saved = Vec::new();
     while let Some(field) = multipart.next_field().await.map_err(|err| {
@@ -196,9 +192,9 @@ pub(crate) async fn upload_session_files(
             )
         })?;
         let safe_name = sanitize_upload_filename(&raw_name);
-        let final_name = dedupe_upload_name(&uploads_dir, &safe_name);
+        let final_name = dedupe_upload_name(&uploads_dir, &safe_name).await;
         let target = uploads_dir.join(&final_name);
-        std::fs::write(&target, &data).map_err(|err| {
+        tokio::fs::write(&target, &data).await.map_err(|err| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("failed to save uploaded file `{final_name}`: {err}"),

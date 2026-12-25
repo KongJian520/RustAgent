@@ -13,7 +13,7 @@ use tracing::Instrument;
 use super::super::driver::{SessionDriver, SessionHandle, WorkbenchContext};
 use super::super::files::extract_image_attachments;
 use super::super::types::{
-    ChatMessageRecord, CoreSseEvent, SessionStatus, SteerIntent, UploadedFileItem,
+    ChatMessageRecord, ChatRole, CoreSseEvent, SessionStatus, SteerIntent, UploadedFileItem,
 };
 
 /// Workbench driver for direct multi-turn `ReAct` chat (`mode = "chat"`).
@@ -173,7 +173,7 @@ fn finalize_chat_turn(
                 if !final_text.is_empty()
                     && s.messages
                         .last()
-                        .is_none_or(|m| m.role != "assistant" || m.text.is_empty())
+                        .is_none_or(|m| m.role != ChatRole::Assistant || m.text.is_empty())
                 {
                     s.messages.push(ChatMessageRecord::assistant_text(
                         format!("a-{}", now_unix_ms()),

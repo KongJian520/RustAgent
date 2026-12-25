@@ -16,7 +16,6 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -31,12 +30,13 @@ use tower_http::trace::TraceLayer;
 
 pub use driver::{SessionDriver, SessionHandle, WorkbenchContext};
 pub use types::{
-    AuditItem, BoardSnapshot, ChatMessageRecord, CompletionNodeItem, CoreSseEvent,
-    DiscoveredModelInfo, DispatcherTunables, ExecutionBackendConfig, FactItem, HintNodeItem,
-    InboxItem, IntentNodeItem, JobItem, KernelSlotView, LaneItem, MessagePartRecord,
-    ModelLimitsView, PlanStep, PluginRuntimeView, ProviderEntryView, RuntimeConfigUpdateResponse,
+    AuditItem, BoardSnapshot, ChatMessageRecord, ChatRole, CompletionNodeItem, CoreSseEvent,
+    DiscoveredModelInfo, DispatcherTunables, ExecutionBackendConfig, FactItem, FactStatusView,
+    HintNodeItem, InboxItem, IntentNodeItem, IntentStatusView, JobItem, JobItemStatus,
+    KernelSlotView, LaneItem, LaneStatus, MessagePartRecord, ModelLimitsView, PlanStep,
+    PlanStepStatus, PluginRuntimeView, ProviderEntryView, RuntimeConfigUpdateResponse,
     RuntimeConfigView, ServerConfig, ServerSseEvent, SessionMode, SessionStatus, SteerIntent,
-    ToolCallItem, UploadedFileItem, WorkbenchSession, WorkerRoleConfig,
+    ToolCallItem, ToolCallStatus, UploadedFileItem, WorkbenchSession, WorkerRoleConfig,
 };
 
 use self::config::{
@@ -102,9 +102,9 @@ impl WorkbenchBuilder {
             profile: Arc::new(tokio::sync::RwLock::new(self.config.profile)),
             dispatcher_defaults: Arc::new(RwLock::new(dispatcher_defaults)),
             state_dir: self.config.state_dir,
-            sessions: Arc::new(RwLock::new(restored)),
-            by_session_id: Arc::new(RwLock::new(HashMap::new())),
-            active_background_session: Arc::new(RwLock::new(None)),
+            directory: Arc::new(RwLock::new(runtime::SessionDirectory::from_sessions(
+                restored,
+            ))),
             modes,
         };
 
@@ -176,10 +176,10 @@ impl WorkbenchBuilder {
         let listener = tokio::net::TcpListener::bind(bind).await?;
         tracing::info!(
             bind = %bind,
+            url = %format!("http://{bind}"),
             state_dir = %state_dir.display(),
             "ai-harness web workbench listening"
         );
-        println!("ai-harness web workbench listening on http://{bind}");
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
                 cancel.cancelled().await;

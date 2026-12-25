@@ -315,7 +315,24 @@ async fn assert_runtime_config_and_credentials(
     );
 
     put_and_assert_test_credential(client, base).await;
+    patch_and_assert_runtime_config(client, base, tmp_state).await;
 
+    let del_cred: CredentialInfo = client
+        .delete(format!("{base}/api/credentials/CUSTOM_TEST_API_KEY"))
+        .send()
+        .await
+        .expect("delete credential")
+        .json()
+        .await
+        .expect("decode deleted credential info");
+    assert!(!del_cred.configured);
+}
+
+async fn patch_and_assert_runtime_config(
+    client: &reqwest::Client,
+    base: &str,
+    tmp_state: &std::path::Path,
+) {
     let patch_resp = client
         .patch(format!("{base}/api/runtime/config"))
         .json(&serde_json::json!({
@@ -339,8 +356,8 @@ async fn assert_runtime_config_and_credentials(
                     },
                     "modelLimits": {
                         "test-model-1": {
-                            "contextWindow": 1048576,
-                            "maxOutputTokens": 65536
+                            "contextWindow": 1_048_576,
+                            "maxOutputTokens": 65_536
                         }
                     },
                     "apiKeyEnv": "CUSTOM_TEST_API_KEY",
@@ -393,16 +410,6 @@ async fn assert_runtime_config_and_credentials(
     assert!(patch_toml.contains("max_output_tokens = 65536"));
     assert!(patch_toml.contains("image"));
     assert!(!patch_toml.contains("sk-proj-1234567890abcdef9876"));
-
-    let del_cred: CredentialInfo = client
-        .delete(format!("{base}/api/credentials/CUSTOM_TEST_API_KEY"))
-        .send()
-        .await
-        .expect("delete credential")
-        .json()
-        .await
-        .expect("decode deleted credential info");
-    assert!(!del_cred.configured);
 }
 
 async fn put_and_assert_test_credential(client: &reqwest::Client, base: &str) {
@@ -492,4 +499,233 @@ async fn assert_session_lifecycle(
         .expect("delete session")
         .status();
     (created.id, status)
+}
+
+#[test]
+fn write_json_atomic_replaces_target_without_leaving_temp_files() {
+    let dir = std::env::temp_dir().join(format!(
+        "harness-atomic-json-{}",
+        harness_protocol::SessionId::new()
+    ));
+    let target = dir.join("session.json");
+    super::runtime::write_json_atomic(&target, &serde_json::json!({ "rev": 1 }))
+        .expect("first atomic write");
+    super::runtime::write_json_atomic(&target, &serde_json::json!({ "rev": 2, "ok": true }))
+        .expect("second atomic write");
+
+    let text = std::fs::read_to_string(&target).expect("read target");
+    let parsed: serde_json::Value = serde_json::from_str(&text).expect("parse target");
+    assert_eq!(parsed["rev"], 2);
+    assert_eq!(parsed["ok"], true);
+
+    let entries: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0], "session.json");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_directory_routes_by_session_id_and_active_background_fallback() {
+    use std::sync::{Arc, RwLock};
+
+    use harness_protocol::SessionId;
+
+    let dir = std::env::temp_dir().join(format!("harness-dir-{}", SessionId::new()));
+    let make_rt = |public_id: &str| {
+        let sid = SessionId::new();
+        let snap = WorkbenchSession {
+            id: public_id.to_owned(),
+            title: public_id.to_owned(),
+            mode: SessionMode::chat(),
+            status: SessionStatus::Running,
+            url: String::new(),
+            step: 0,
+            progress: 0,
+            context_pct: 0,
+            updated_at: "00:00:00".to_owned(),
+            messages: Vec::new(),
+            board: BoardSnapshot {
+                facts: Vec::new(),
+                lanes: Vec::new(),
+                intents: Vec::new(),
+                origin: String::new(),
+                goal: String::new(),
+                revision: 0,
+                intent_nodes: Vec::new(),
+                hints: Vec::new(),
+                completion: None,
+            },
+            plan: Vec::new(),
+            jobs: Vec::new(),
+            inbox: Vec::new(),
+            audit: Vec::new(),
+            uploads: Vec::new(),
+            mode_state: serde_json::Value::Null,
+            extra: std::collections::BTreeMap::new(),
+        };
+        Arc::new(super::runtime::SessionRuntime::new(
+            sid,
+            public_id.to_owned(),
+            dir.join(public_id).join("session.json"),
+            dir.join(public_id).join("workspace"),
+            snap,
+        ))
+    };
+
+    let rt_a = make_rt("sess-a");
+    let rt_b = make_rt("sess-b");
+    let state = super::runtime::AppState {
+        kernel: Arc::new(harness_kernel::Kernel::new(
+            harness_kernel::PluginCatalog::new(),
+        )),
+        profile: Arc::new(tokio::sync::RwLock::new(
+            harness_kernel::ProfileDocument::new(),
+        )),
+        dispatcher_defaults: Arc::new(RwLock::new(DispatcherTunables::default())),
+        state_dir: dir.clone(),
+        directory: Arc::new(RwLock::new(super::runtime::SessionDirectory::default())),
+        modes: ModeRegistry::new(),
+    };
+
+    state.insert_session(Arc::clone(&rt_a));
+    state.insert_session(Arc::clone(&rt_b));
+    assert_eq!(
+        state
+            .resolve_target_session(Some(rt_a.session_id))
+            .map(|r| r.public_id.clone()),
+        Some("sess-a".to_owned())
+    );
+    assert!(
+        state
+            .resolve_target_session(Some(SessionId::new()))
+            .is_none()
+    );
+
+    state.set_active_background_session("sess-b".to_owned());
+    assert_eq!(
+        state
+            .resolve_target_session(Some(SessionId::new()))
+            .map(|r| r.public_id.clone()),
+        Some("sess-b".to_owned())
+    );
+
+    let removed = state.remove_session("sess-b").expect("remove sess-b");
+    assert_eq!(removed.public_id, "sess-b");
+    assert!(
+        state
+            .resolve_target_session(Some(SessionId::new()))
+            .is_none()
+    );
+    assert!(
+        state
+            .resolve_target_session(Some(rt_b.session_id))
+            .is_none()
+    );
+    assert_eq!(state.list_snapshots().len(), 1);
+}
+
+#[test]
+fn session_status_and_role_enums_preserve_snake_case_wire_format() {
+    assert_eq!(
+        serde_json::to_string(&ChatRole::User).expect("serialize ChatRole::User"),
+        r#""user""#
+    );
+    assert_eq!(
+        serde_json::to_string(&ChatRole::Assistant).expect("serialize ChatRole::Assistant"),
+        r#""assistant""#
+    );
+
+    assert_eq!(
+        serde_json::to_string(&ToolCallStatus::Running).expect("serialize ToolCallStatus::Running"),
+        r#""running""#
+    );
+    assert_eq!(
+        serde_json::to_string(&ToolCallStatus::Done).expect("serialize ToolCallStatus::Done"),
+        r#""done""#
+    );
+    assert_eq!(
+        serde_json::to_string(&ToolCallStatus::Error).expect("serialize ToolCallStatus::Error"),
+        r#""error""#
+    );
+
+    assert_eq!(FactStatusView::default(), FactStatusView::Active);
+    assert_eq!(
+        serde_json::to_string(&FactStatusView::Active).expect("serialize FactStatusView::Active"),
+        r#""active""#
+    );
+    assert_eq!(
+        serde_json::to_string(&FactStatusView::Retired).expect("serialize FactStatusView::Retired"),
+        r#""retired""#
+    );
+
+    assert_eq!(
+        serde_json::to_string(&IntentStatusView::Open).expect("serialize IntentStatusView::Open"),
+        r#""open""#
+    );
+    assert_eq!(
+        serde_json::to_string(&IntentStatusView::Claimed)
+            .expect("serialize IntentStatusView::Claimed"),
+        r#""claimed""#
+    );
+    assert_eq!(
+        serde_json::to_string(&IntentStatusView::Concluded)
+            .expect("serialize IntentStatusView::Concluded"),
+        r#""concluded""#
+    );
+    assert_eq!(
+        serde_json::to_string(&IntentStatusView::Abandoned)
+            .expect("serialize IntentStatusView::Abandoned"),
+        r#""abandoned""#
+    );
+
+    assert_eq!(
+        serde_json::to_string(&LaneStatus::Ready).expect("serialize LaneStatus::Ready"),
+        r#""ready""#
+    );
+    assert_eq!(
+        serde_json::to_string(&LaneStatus::Running).expect("serialize LaneStatus::Running"),
+        r#""running""#
+    );
+    assert_eq!(
+        serde_json::to_string(&LaneStatus::Waiting).expect("serialize LaneStatus::Waiting"),
+        r#""waiting""#
+    );
+    assert_eq!(
+        serde_json::to_string(&LaneStatus::Done).expect("serialize LaneStatus::Done"),
+        r#""done""#
+    );
+
+    assert_eq!(
+        serde_json::to_string(&PlanStepStatus::Done).expect("serialize PlanStepStatus::Done"),
+        r#""done""#
+    );
+    assert_eq!(
+        serde_json::to_string(&PlanStepStatus::InProgress)
+            .expect("serialize PlanStepStatus::InProgress"),
+        r#""in_progress""#
+    );
+    assert_eq!(
+        serde_json::to_string(&PlanStepStatus::Pending).expect("serialize PlanStepStatus::Pending"),
+        r#""pending""#
+    );
+
+    assert_eq!(
+        serde_json::to_string(&JobItemStatus::Running).expect("serialize JobItemStatus::Running"),
+        r#""running""#
+    );
+    assert_eq!(
+        serde_json::to_string(&JobItemStatus::Done).expect("serialize JobItemStatus::Done"),
+        r#""done""#
+    );
+    assert_eq!(
+        serde_json::to_string(&JobItemStatus::Failed).expect("serialize JobItemStatus::Failed"),
+        r#""failed""#
+    );
+
+    let fact: FactItem = serde_json::from_str(r#"{"key":"f1","val":"v","source":"s"}"#)
+        .expect("deserialize FactItem with default status");
+    assert_eq!(fact.status, FactStatusView::Active);
 }
