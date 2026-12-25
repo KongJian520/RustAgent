@@ -756,8 +756,21 @@ impl LoopState {
     fn new(config: &DispatcherConfig, board: &Board) -> Self {
         let run_started = Instant::now();
         let resuming = board.revision > 1;
+        let has_claimable = board
+            .next_claimable_intent(config.max_in_progress_per_lane)
+            .is_some();
+        let latest_intent_ms = board
+            .intents
+            .iter()
+            .map(|intent| intent.created_at_ms)
+            .max()
+            .unwrap_or(i64::MIN);
+        let has_unseen_hint = board
+            .hints
+            .iter()
+            .any(|hint| hint.created_at_ms >= latest_intent_ms);
         let last_reason_revision =
-            (resuming && board.next_open_intent().is_some()).then_some(board.revision);
+            (resuming && has_claimable && !has_unseen_hint).then_some(board.revision);
         let bootstrap_attempted = !config.bootstrap_enabled
             || (resuming
                 && (board.facts.len() > 1 || !board.intents.is_empty() || !board.hints.is_empty()));
@@ -1191,6 +1204,51 @@ mod tests {
             provider.calls.load(std::sync::atomic::Ordering::SeqCst),
             1,
             "the harness must request at most one hint per dispatcher run"
+        );
+    }
+
+    #[test]
+    fn resuming_with_blocked_intent_or_new_hint_triggers_reason() {
+        let cfg = DispatcherConfig::default();
+
+        // Case 1: Only blocked open intent exists (waiting_on set) -> must NOT skip Reason.
+        let mut blocked_board = Board::new("sess-blocked", "origin", "goal");
+        blocked_board
+            .add_intent_with_plan(
+                vec!["f1".into()],
+                "waiting on external job",
+                "worker",
+                IntentPlanSpec {
+                    waiting_on: Some("job:1".into()),
+                    ..IntentPlanSpec::default()
+                },
+            )
+            .expect("add blocked intent");
+        let blocked_state = LoopState::new(&cfg, &blocked_board);
+        assert_eq!(
+            blocked_state.last_reason_revision,
+            None,
+            "blocked open intents are not claimable and must trigger Reason instead of 0-task NoProgress"
+        );
+
+        // Case 2: Claimable open intent exists, then user injects a fresh hint -> must wake Reason.
+        let mut hinted_board = Board::new("sess-hint", "origin", "goal");
+        hinted_board
+            .add_intent(vec!["f1".into()], "old direction", "worker")
+            .expect("add open intent");
+        let before_hint_state = LoopState::new(&cfg, &hinted_board);
+        assert_eq!(
+            before_hint_state.last_reason_revision,
+            Some(hinted_board.revision)
+        );
+        hinted_board
+            .add_hint("没有得到最终flag，继续执行", "user")
+            .expect("add user hint");
+        let after_hint_state = LoopState::new(&cfg, &hinted_board);
+        assert_eq!(
+            after_hint_state.last_reason_revision,
+            None,
+            "a newly injected user hint must wake Reason to replan"
         );
     }
 }

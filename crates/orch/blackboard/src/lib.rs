@@ -23,7 +23,7 @@ pub use board::{
 pub use dispatcher::run;
 pub use executor::RunnerTaskExecutor;
 pub use orchestration::{
-    CompletionGuard, CompletionVerdict, DispatcherConfig, ExternalFact, HintProvider,
+    BoardObserver, CompletionGuard, CompletionVerdict, DispatcherConfig, ExternalFact, HintProvider,
     OrchestrationError, Orchestrator, RunReport, StopReason, TaskExecutor, TaskRecord, TaskRequest,
     load_board, save_board,
 };

@@ -37,6 +37,9 @@ fn write_status(
     tasks_done: usize,
     started: Instant,
 ) {
+    if let Some(observer) = &config.board_observer {
+        observer.on_board(board);
+    }
     let Some(path) = &config.status_file else {
         return;
     };

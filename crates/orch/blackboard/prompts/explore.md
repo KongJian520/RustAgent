@@ -18,6 +18,7 @@ Your FINAL message must be exactly one raw JSON object (no markdown fences, no c
 - Optional retraction (may accompany either `fact` or `abandon` if you directly disproved an earlier fact): add `"retract": [{"id": "f2", "reason": "concrete counter-evidence"}]`
 
 Rules:
+- Whenever you obtain a flag (e.g. `flag{...}`), immediately call the `report_flag` tool (if available) with the exact flag value and reproducible evidence before emitting your final JSON.
 - The fact must be new information produced by exploring this intent, not a restatement of the graph.
 - Only report confirmed positive observations as `fact`, never guesses. Every `fact` MUST include at least one non-empty `evidence` entry (command, URL, file path, or verbatim output excerpt). Do NOT record negative or failed outcomes (e.g. "not vulnerable", "endpoint returned 404", "tool failed") as a confirmed `fact`; use `abandon` instead.
 - If your investigation directly disproves an earlier confirmed fact (never `f1`), include it in `retract` with concrete counter-evidence.

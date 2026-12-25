@@ -738,6 +738,7 @@ impl TsecBenchDriver {
             completion_guard,
             goal_tracker: None,
             inbox: None,
+            board_observer: None,
         }
     }
 

@@ -379,6 +379,7 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         completion_guard: None,
         goal_tracker: None,
         inbox: None,
+        board_observer: None,
     };
 
     let report = run(&executor, &cfg, &mut board).await.expect("dispatch");

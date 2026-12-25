@@ -750,6 +750,27 @@ impl Board {
         released
     }
 
+    /// Releases all claimed intents back to [`IntentStatus::Open`].
+    ///
+    /// Used when resuming or re-dispatching a paused/stopped single-session orchestrator
+    /// where no previous workers remain alive to hold leases.
+    pub fn release_all_claimed(&mut self) -> Vec<String> {
+        let mut released = Vec::new();
+        for intent in &mut self.intents {
+            if intent.status == IntentStatus::Claimed {
+                intent.status = IntentStatus::Open;
+                intent.worker = None;
+                intent.claimed_at_ms = None;
+                intent.lease_expires_at_ms = None;
+                released.push(intent.id.clone());
+            }
+        }
+        if !released.is_empty() {
+            self.touch();
+        }
+        released
+    }
+
     /// Concludes a claimed intent with a new fact derived from the intent's source facts.
     ///
     /// # Errors

@@ -136,6 +136,12 @@ pub trait HintProvider: Send + Sync + std::fmt::Debug + 'static {
     fn fetch_hint(&self, project_id: &str) -> BoxFuture<'_, Result<Option<String>, ProtocolError>>;
 }
 
+/// Observer notified with the live [`Board`] whenever the dispatcher updates status.
+pub trait BoardObserver: Send + Sync + std::fmt::Debug + 'static {
+    /// Invoked synchronously at task dispatch and completion boundaries.
+    fn on_board(&self, board: &Board);
+}
+
 /// Executes one worker task and returns its final textual answer (expected to be JSON).
 pub trait TaskExecutor: Send + Sync + 'static {
     /// Runs `request` to completion and returns the worker's final message.
@@ -209,6 +215,8 @@ pub struct DispatcherConfig {
     /// Optional generic inbox that receives control notices for guard progress, clues,
     /// and completion rejections.
     pub inbox: Option<Arc<SessionInbox>>,
+    /// Optional live observer invoked at dispatch and completion boundaries with the latest board.
+    pub board_observer: Option<Arc<dyn BoardObserver>>,
 }
 
 impl Default for DispatcherConfig {
@@ -239,6 +247,7 @@ impl Default for DispatcherConfig {
             completion_guard: None,
             goal_tracker: None,
             inbox: None,
+            board_observer: None,
         }
     }
 }

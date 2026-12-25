@@ -13,6 +13,7 @@ When you are finished, your FINAL message must be exactly one raw JSON object (n
 - Nothing useful: {"noop": true}
 
 Rules:
+- Whenever you obtain a flag (e.g. `flag{...}`), immediately call the `report_flag` tool (if available) with the exact flag value and reproducible evidence before emitting your final JSON.
 - Only report confirmed observations as facts, never guesses or plans. Every `fact` MUST include at least one non-empty `evidence` entry (command, URL, file path, or verbatim output excerpt).
 - Prefer one strong, specific fact over several vague ones.
 - Do not include long data blobs in the description; reference files or artifacts instead.
