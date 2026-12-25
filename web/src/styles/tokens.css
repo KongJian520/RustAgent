@@ -440,3 +440,171 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Assistant reasoning & tool-call timeline rail */
+.timeline-step {
+  position: relative;
+  padding-left: 1rem;
+  padding-bottom: 0.25rem;
+}
+.timeline-step:not(:has(+ .timeline-step)) {
+  margin-bottom: 0.5rem;
+}
+.timeline-rail-top,
+.timeline-rail-bottom {
+  position: absolute;
+  left: 5px;
+  width: 1px;
+  background: var(--border-strong);
+  pointer-events: none;
+  display: none;
+}
+.timeline-rail-top {
+  top: 0;
+  height: 9px;
+}
+.timeline-rail-bottom {
+  top: 16px;
+  bottom: 0;
+}
+.timeline-step + .timeline-step > .timeline-rail-top {
+  display: block;
+}
+.timeline-step:has(+ .timeline-step) > .timeline-rail-bottom,
+.timeline-step[data-open="true"] > .timeline-rail-bottom {
+  display: block;
+}
+
+/* Shiki dual-theme syntax highlighting */
+.shiki-wrap pre.shiki {
+  margin: 0;
+  padding: 0.75rem;
+  background: transparent !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+.shiki-wrap pre.shiki::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.shiki-wrap pre.shiki::-webkit-scrollbar-track {
+  background: transparent;
+}
+.shiki-wrap pre.shiki::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+.shiki-wrap pre.shiki code {
+  font-family: inherit;
+  background: transparent;
+}
+[data-theme="dark"] .shiki-wrap .shiki,
+[data-theme="dark"] .shiki-wrap .shiki span {
+  color: var(--shiki-dark) !important;
+  background-color: transparent !important;
+  font-style: var(--shiki-dark-font-style) !important;
+  font-weight: var(--shiki-dark-font-weight) !important;
+  text-decoration: var(--shiki-dark-text-decoration) !important;
+}
+
+/* Resizable centered chat column (Plan A: invisible edge drag handles) */
+.chat-width-col {
+  width: 100%;
+  max-width: min(100%, var(--chat-max-width, 680px));
+  margin-left: auto;
+  margin-right: auto;
+}
+.chat-width-col-reset {
+  transition: max-width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+body.chat-width-resizing {
+  user-select: none;
+  cursor: col-resize !important;
+}
+body.chat-width-resizing .chat-width-content {
+  pointer-events: none;
+}
+.chat-edge-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  cursor: col-resize;
+  z-index: 20;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+.chat-edge-handle-left {
+  left: -14px;
+}
+.chat-edge-handle-right {
+  right: -14px;
+}
+.chat-edge-bar {
+  width: 3px;
+  height: 100%;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+.chat-edge-pill {
+  position: sticky;
+  top: 46%;
+  width: 4px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0;
+  transform: scaleY(0.8);
+  transition:
+    opacity 140ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms ease;
+}
+.chat-edge-handle:hover .chat-edge-bar,
+.chat-edge-handle[data-active="true"] .chat-edge-bar {
+  background: rgba(201, 100, 66, 0.16);
+}
+.chat-edge-handle:hover .chat-edge-pill,
+.chat-edge-handle[data-active="true"] .chat-edge-pill {
+  opacity: 1;
+  transform: scaleY(1);
+  background: var(--accent-warm);
+}
+.chat-drag-guide {
+  position: absolute;
+  inset: 0 -2px;
+  border-left: 1px dashed rgba(201, 100, 66, 0.45);
+  border-right: 1px dashed rgba(201, 100, 66, 0.45);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+body.chat-width-resizing .chat-drag-guide {
+  opacity: 1;
+}
+.chat-width-hud {
+  position: fixed;
+  top: 68px;
+  left: 50%;
+  transform: translate3d(-50%, -6px, 0);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 60;
+  transition:
+    opacity 120ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+.chat-width-hud[data-visible="true"] {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0);
+}
+
+/* Invert monochrome LobeHub SVG logos (OpenAI, Grok) in dark theme */
+[data-theme="dark"] .lobe-mono-icon {
+  filter: invert(1);
+}

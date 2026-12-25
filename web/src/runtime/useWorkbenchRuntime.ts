@@ -68,6 +68,8 @@ function convertMessage(msg: ChatMessageRecord): ThreadMessageLike {
     content: parts,
     metadata: {
       custom: {
+        model: msg.model,
+        createdAtMs: msg.createdAtMs,
         reasoningDuration: msg.reasoningDuration,
         tools: msg.tools,
       },

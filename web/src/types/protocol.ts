@@ -165,6 +165,7 @@ export interface UploadedFileItem {
 export interface ChatMessageRecord {
   id: string;
   role: "user" | "assistant";
+  model?: string;
   tag?: string;
   text: string;
   reasoning?: string;

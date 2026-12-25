@@ -16,6 +16,7 @@ import {
 import { getActiveDomainPlugins, getDomainPluginByMode } from "../sdk/registry";
 import { useWorkbenchStore } from "../store/workbenchStore";
 import type { SessionMode } from "../types/protocol";
+import { useInitChatWidth } from "./ChatWidthResizeHandles";
 import { ContextMeter } from "./ContextMeter";
 import { ModelSelector } from "./ModelSelector";
 import { ThreadView } from "./ThreadView";
@@ -42,6 +43,7 @@ interface SharedChatStageProps {
 }
 
 export function SharedChatStage({ sessionId }: SharedChatStageProps) {
+  useInitChatWidth();
   const navigate = useNavigate();
   const {
     sessions,
@@ -395,7 +397,7 @@ export function SharedChatStage({ sessionId }: SharedChatStageProps) {
               "transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease",
           }}
         >
-          <div className="w-full max-w-[680px] text-center">
+          <div className="chat-width-col text-center">
             <h2 className="editorial-title text-[28px] sm:text-[34px] leading-tight">
               今晚想先处理什么？
             </h2>
@@ -405,8 +407,8 @@ export function SharedChatStage({ sessionId }: SharedChatStageProps) {
 
       {/* Top Stage: Optical-center spacer + Hero on Welcome, OR ThreadView stream on Chat */}
       {isWelcome ? (
-        <div className="flex-1 min-h-0 flex flex-col items-center justify-end px-4 pb-6">
-          <div ref={heroRef} className="w-full max-w-[680px] text-center space-y-3">
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-end px-6 pb-6">
+          <div ref={heroRef} className="chat-width-col text-center space-y-3">
             <h2 className="editorial-title text-[28px] sm:text-[34px] leading-tight">
               今晚想先处理什么？
             </h2>
@@ -456,11 +458,11 @@ export function SharedChatStage({ sessionId }: SharedChatStageProps) {
       {/* Persistent Variant 1 Pill-Free Shared Composer (GPU FLIP between center & bottom) */}
       {(isWelcome || activeSession) && (
         <div
-          className={`w-full px-4 shrink-0 ${isWelcome ? "pb-2" : "pb-4 pt-1.5"}`}
+          className={`w-full px-6 shrink-0 ${isWelcome ? "pb-2" : "pb-4 pt-1.5"}`}
         >
           <div
             ref={composerRef}
-            className="v1-composer w-full max-w-[680px] mx-auto px-3.5 pt-3 pb-2.5 space-y-2"
+            className="v1-composer chat-width-col px-3.5 pt-3 pb-2.5 space-y-2"
             style={
               dragOver
                 ? { borderColor: "var(--accent-solid)", background: "var(--bg-subtle)" }

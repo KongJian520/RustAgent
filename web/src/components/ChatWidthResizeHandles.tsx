@@ -1,0 +1,182 @@
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+
+const STORAGE_KEY = "ai_harness_chat_width";
+const DEFAULT_CHAT_WIDTH = 680;
+const MIN_CHAT_WIDTH = 560;
+const MAX_CHAT_WIDTH = 1360;
+
+function clampWidth(val: number, maxLimit = MAX_CHAT_WIDTH): number {
+  return Math.max(MIN_CHAT_WIDTH, Math.min(maxLimit, Math.round(val)));
+}
+
+function readSavedChatWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULT_CHAT_WIDTH;
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) return DEFAULT_CHAT_WIDTH;
+    return clampWidth(parsed);
+  } catch {
+    return DEFAULT_CHAT_WIDTH;
+  }
+}
+
+function saveChatWidth(px: number): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, String(px));
+  } catch {
+    // Ignore storage quota/private mode errors
+  }
+}
+
+function applyChatWidthCss(px: number): void {
+  document.documentElement.style.setProperty("--chat-max-width", `${px}px`);
+}
+
+let initialized = false;
+
+/** Initializes `--chat-max-width` once from localStorage so Welcome & Chat views stay aligned. */
+export function useInitChatWidth(): void {
+  useEffect(() => {
+    if (initialized || typeof window === "undefined") return;
+    initialized = true;
+    applyChatWidthCss(readSavedChatWidth());
+  }, []);
+}
+
+interface ChatWidthResizeHandlesProps {
+  containerRef: RefObject<HTMLDivElement | null>;
+}
+
+/**
+ * Invisible left/right edge drag handles for symmetric chat-column resizing.
+ * Writes directly to `--chat-max-width` inside requestAnimationFrame with zero React re-renders
+ * during drag, and persists the final width to localStorage on pointer release.
+ */
+export function ChatWidthResizeHandles({ containerRef }: ChatWidthResizeHandlesProps) {
+  useInitChatWidth();
+
+  const hudRef = useRef<HTMLDivElement | null>(null);
+  const hudValRef = useRef<HTMLSpanElement | null>(null);
+  const rafRef = useRef<number>(0);
+  const resetTimerRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+      document.body.classList.remove("chat-width-resizing");
+    };
+  }, []);
+
+  const handleDoubleClick = () => {
+    const cols = document.querySelectorAll<HTMLElement>(".chat-width-col");
+    cols.forEach((el) => el.classList.add("chat-width-col-reset"));
+    applyChatWidthCss(DEFAULT_CHAT_WIDTH);
+    saveChatWidth(DEFAULT_CHAT_WIDTH);
+
+    if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+    resetTimerRef.current = window.setTimeout(() => {
+      cols.forEach((el) => el.classList.remove("chat-width-col-reset"));
+      resetTimerRef.current = 0;
+    }, 200);
+  };
+
+  const startResize = (side: "left" | "right") => (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    e.preventDefault();
+    const handleEl = e.currentTarget;
+    handleEl.setPointerCapture(e.pointerId);
+
+    const startX = e.clientX;
+    const startWidth = Math.round(container.getBoundingClientRect().width);
+    const parentWidth = container.parentElement?.clientWidth ?? window.innerWidth;
+    const maxAvail = Math.max(MIN_CHAT_WIDTH, Math.min(MAX_CHAT_WIDTH, Math.floor(parentWidth - 32)));
+
+    let latestWidth = clampWidth(startWidth, maxAvail);
+    let pendingWidth: number | null = null;
+
+    document.body.classList.add("chat-width-resizing");
+    handleEl.setAttribute("data-active", "true");
+    if (hudValRef.current) hudValRef.current.textContent = `${latestWidth}px`;
+    if (hudRef.current) hudRef.current.setAttribute("data-visible", "true");
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const delta = side === "right" ? dx * 2 : -dx * 2;
+      pendingWidth = clampWidth(startWidth + delta, maxAvail);
+      if (rafRef.current) return;
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = 0;
+        if (pendingWidth !== null) {
+          latestWidth = pendingWidth;
+          pendingWidth = null;
+          applyChatWidthCss(latestWidth);
+          if (hudValRef.current) hudValRef.current.textContent = `${latestWidth}px`;
+        }
+      });
+    };
+
+    const onEnd = () => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      if (pendingWidth !== null) {
+        latestWidth = pendingWidth;
+        pendingWidth = null;
+        applyChatWidthCss(latestWidth);
+      }
+      saveChatWidth(latestWidth);
+      document.body.classList.remove("chat-width-resizing");
+      handleEl.removeAttribute("data-active");
+      if (hudRef.current) hudRef.current.setAttribute("data-visible", "false");
+      handleEl.removeEventListener("pointermove", onMove);
+      handleEl.removeEventListener("pointerup", onEnd);
+      handleEl.removeEventListener("pointercancel", onEnd);
+    };
+
+    handleEl.addEventListener("pointermove", onMove);
+    handleEl.addEventListener("pointerup", onEnd);
+    handleEl.addEventListener("pointercancel", onEnd);
+  };
+
+  return (
+    <>
+      <div className="chat-drag-guide hidden md:block" aria-hidden="true" />
+      <div
+        className="chat-edge-handle chat-edge-handle-left hidden md:flex"
+        onPointerDown={startResize("left")}
+        onDoubleClick={handleDoubleClick}
+        title="拖拽调节对话栏宽度 · 双击复位"
+        aria-label="拖拽调节对话栏宽度"
+      >
+        <div className="chat-edge-bar" />
+        <div className="chat-edge-pill" />
+      </div>
+      <div
+        className="chat-edge-handle chat-edge-handle-right hidden md:flex"
+        onPointerDown={startResize("right")}
+        onDoubleClick={handleDoubleClick}
+        title="拖拽调节对话栏宽度 · 双击复位"
+        aria-label="拖拽调节对话栏宽度"
+      >
+        <div className="chat-edge-bar" />
+        <div className="chat-edge-pill" />
+      </div>
+      <div
+        ref={hudRef}
+        data-visible="false"
+        className="chat-width-hud px-3 py-1 rounded-full text-[11.5px] font-mono font-medium shadow-md flex items-center gap-2"
+        style={{ background: "var(--accent-solid)", color: "var(--accent-solid-text)" }}
+        aria-hidden="true"
+      >
+        <span ref={hudValRef}>{DEFAULT_CHAT_WIDTH}px</span>
+        <span className="opacity-65 text-[10.5px]">双击边缘复位</span>
+      </div>
+    </>
+  );
+}

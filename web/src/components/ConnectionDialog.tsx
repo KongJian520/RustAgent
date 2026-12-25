@@ -61,18 +61,18 @@ interface ProviderDraft {
 }
 
 const CONTEXT_WINDOW_PRESETS: { label: string; value: number }[] = [
-  { label: "128K", value: 131_072 },
-  { label: "256K", value: 262_144 },
-  { label: "1M", value: 1_048_576 },
-  { label: "4M", value: 4_194_304 },
+  { label: "128K", value: 128_000 },
+  { label: "256K", value: 256_000 },
+  { label: "1M", value: 1_000_000 },
+  { label: "4M", value: 4_000_000 },
 ];
 
 const MAX_OUTPUT_PRESETS: { label: string; value: number }[] = [
-  { label: "8K", value: 8_192 },
-  { label: "32K", value: 32_768 },
-  { label: "64K", value: 65_536 },
-  { label: "128K", value: 131_072 },
-  { label: "256K", value: 262_144 },
+  { label: "8K", value: 8_000 },
+  { label: "32K", value: 32_000 },
+  { label: "64K", value: 64_000 },
+  { label: "128K", value: 128_000 },
+  { label: "256K", value: 256_000 },
 ];
 
 interface PresetTemplate {
@@ -236,26 +236,96 @@ function normalizeModalities(raw?: ModelModality[]): ModelModality[] {
   return raw.includes("image") ? ["text", "image"] : ["text"];
 }
 
-function parsePositiveInt(raw?: string): number | undefined {
+type TokenUnit = "K" | "M" | "";
+
+const TOKEN_UNIT_OPTIONS: { id: TokenUnit; label: string; title: string }[] = [
+  { id: "K", label: "K", title: "千 (×1,000)" },
+  { id: "M", label: "M", title: "百万 (×1,000,000)" },
+  { id: "", label: "原值", title: "展开为精确 token 数" },
+];
+
+function parseTokenAmount(raw?: string): number | undefined {
   if (!raw) return undefined;
-  const cleaned = raw.replace(/[,_\s]/g, "");
-  if (!/^\d+$/.test(cleaned)) return undefined;
-  const parsed = Number(cleaned);
+  const cleaned = raw.trim().replace(/[,_\s]/g, "");
+  if (!cleaned) return undefined;
+  const match = /^(\d+(?:\.\d+)?)(ki|mi|k|m)?$/i.exec(cleaned);
+  if (!match) return undefined;
+  const num = Number(match[1]);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  const unit = (match[2] ?? "").toLowerCase();
+  const multiplier =
+    unit === "m"
+      ? 1_000_000
+      : unit === "k"
+        ? 1_000
+        : unit === "mi"
+          ? 1_048_576
+          : unit === "ki"
+            ? 1_024
+            : 1;
+  const parsed = Math.round(num * multiplier);
   if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 4_294_967_295) {
     return undefined;
   }
   return parsed;
 }
 
-function formatTokenShort(tokens: number): string {
-  if (tokens >= 1_048_576 && tokens % 1_048_576 === 0) {
-    return `${tokens / 1_048_576}M`;
+function detectTokenUnit(raw: string): TokenUnit | null {
+  const cleaned = raw.trim().replace(/[,_\s]/g, "");
+  if (!cleaned) return null;
+  const match = /^(\d+(?:\.\d+)?)(ki|mi|k|m)?$/i.exec(cleaned);
+  if (!match) return null;
+  const unit = (match[2] ?? "").toLowerCase();
+  if (unit === "m" || unit === "mi") return "M";
+  if (unit === "k" || unit === "ki") return "K";
+  return "";
+}
+
+function applyTokenUnit(raw: string, targetUnit: TokenUnit): string {
+  const cleaned = raw.trim().replace(/[,_\s]/g, "");
+  if (!cleaned) return "";
+  if (targetUnit === "") {
+    const parsed = parseTokenAmount(cleaned);
+    return parsed !== undefined ? String(parsed) : raw;
   }
+  const match = /^(\d+(?:\.\d+)?)(ki|mi|k|m)?$/i.exec(cleaned);
+  if (!match) return raw;
+  const num = Number(match[1]);
+  const curUnit = (match[2] ?? "").toLowerCase();
+  if (!curUnit) {
+    if (targetUnit === "M" && num >= 100_000) {
+      return `${Number((num / 1_000_000).toFixed(3))}M`;
+    }
+    if (targetUnit === "K" && num >= 10_000) {
+      return `${Number((num / 1_000).toFixed(2))}K`;
+    }
+    return `${match[1]}${targetUnit}`;
+  }
+  return `${match[1]}${targetUnit}`;
+}
+
+function formatTokenInput(tokens: number): string {
+  if (tokens >= 1_000_000 && tokens % 100_000 === 0) {
+    return `${Number((tokens / 1_000_000).toFixed(2))}M`;
+  }
+  if (tokens >= 1_000 && tokens % 1_000 === 0) {
+    return `${tokens / 1_000}K`;
+  }
+  return String(tokens);
+}
+
+function formatTokenShort(tokens: number): string {
   if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) {
     return `${tokens / 1_000_000}M`;
   }
+  if (tokens >= 1_048_576 && tokens % 1_048_576 === 0) {
+    return `${tokens / 1_048_576}M`;
+  }
   if (tokens >= 1_000_000) {
-    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+    return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  }
+  if (tokens >= 1_000 && tokens % 1_000 === 0) {
+    return `${tokens / 1_000}K`;
   }
   if (tokens >= 1024 && tokens % 1024 === 0) {
     return `${tokens / 1024}K`;
@@ -264,6 +334,116 @@ function formatTokenShort(tokens: number): string {
     return `${(tokens / 1000).toFixed(1).replace(/\.0$/, "")}K`;
   }
   return `${tokens}`;
+}
+
+function TokenLimitInput({
+  label,
+  fallbackLabel,
+  value,
+  placeholder,
+  presets,
+  hasWarning,
+  onChange,
+}: {
+  label: string;
+  fallbackLabel: string;
+  value: string;
+  placeholder: string;
+  presets: { label: string; value: number }[];
+  hasWarning?: boolean;
+  onChange: (next: string) => void;
+}) {
+  const parsed = parseTokenAmount(value);
+  const isInvalid = value.trim().length > 0 && parsed === undefined;
+  const activeUnit = detectTokenUnit(value);
+  const canSwitchUnit = parsed !== undefined;
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-1">
+        <label
+          className="text-[11px] font-medium"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {label}
+        </label>
+        <span
+          className="text-[10.5px] font-mono tabular-nums"
+          style={{ color: isInvalid ? "#dc2626" : "var(--text-muted)" }}
+        >
+          {isInvalid
+            ? "格式无效"
+            : parsed !== undefined
+              ? `= ${parsed.toLocaleString()}`
+              : fallbackLabel}
+        </span>
+      </div>
+      <div
+        className="flex items-center h-8 pl-2.5 pr-1 rounded-lg border gap-1 transition-colors"
+        style={{
+          borderColor: isInvalid
+            ? "#dc2626"
+            : hasWarning
+              ? "#d97706"
+              : "var(--border-strong)",
+          background: "var(--bg-surface)",
+        }}
+      >
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          className="min-w-0 flex-1 bg-transparent outline-none text-[11.5px] font-mono tabular-nums"
+        />
+        <div
+          className="flex items-center rounded-md p-0.5 shrink-0"
+          style={{ background: "var(--bg-subtle)" }}
+        >
+          {TOKEN_UNIT_OPTIONS.map((opt) => {
+            const active = activeUnit === opt.id;
+            return (
+              <button
+                key={opt.label}
+                type="button"
+                disabled={!canSwitchUnit}
+                onClick={() => onChange(applyTokenUnit(value, opt.id))}
+                title={opt.title}
+                className="px-1.5 py-0.5 rounded text-[10px] font-mono leading-none transition-colors disabled:opacity-35"
+                style={{
+                  background: active ? "var(--accent-solid)" : "transparent",
+                  color: active ? "var(--accent-solid-text)" : "var(--text-muted)",
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1">
+        {presets.map((preset) => {
+          const active = parsed === preset.value;
+          return (
+            <motion.button
+              key={preset.label}
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              onClick={() => onChange(preset.label)}
+              className="px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors"
+              style={{
+                borderColor: active ? "var(--accent-solid)" : "var(--border-hairline)",
+                background: active ? "var(--accent-solid)" : "var(--bg-surface)",
+                color: active ? "var(--accent-solid-text)" : "var(--text-secondary)",
+              }}
+            >
+              {preset.label}
+            </motion.button>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 function toProviderDrafts(entries: ProviderEntryView[]): ProviderDraft[] {
@@ -287,11 +467,11 @@ function toProviderDrafts(entries: ProviderEntryView[]): ProviderDraft[] {
       modelLimits[m] = {
         contextWindow:
           typeof lim?.contextWindow === "number" && lim.contextWindow > 0
-            ? String(lim.contextWindow)
+            ? formatTokenInput(lim.contextWindow)
             : "",
         maxOutputTokens:
           typeof lim?.maxOutputTokens === "number" && lim.maxOutputTokens > 0
-            ? String(lim.maxOutputTokens)
+            ? formatTokenInput(lim.maxOutputTokens)
             : "",
       };
     }
@@ -453,10 +633,10 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
           modelLimits[clean] = {
             contextWindow:
               existingLim.contextWindow ||
-              (meta.contextWindow ? String(meta.contextWindow) : ""),
+              (meta.contextWindow ? formatTokenInput(meta.contextWindow) : ""),
             maxOutputTokens:
               existingLim.maxOutputTokens ||
-              (meta.maxOutputTokens ? String(meta.maxOutputTokens) : ""),
+              (meta.maxOutputTokens ? formatTokenInput(meta.maxOutputTokens) : ""),
           };
         }
         return { ...p, models, modelModalities, modelLimits };
@@ -616,10 +796,10 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
               };
               const nextCtx =
                 curLim.contextWindow ||
-                (meta.contextWindow ? String(meta.contextWindow) : "");
+                (meta.contextWindow ? formatTokenInput(meta.contextWindow) : "");
               const nextOut =
                 curLim.maxOutputTokens ||
-                (meta.maxOutputTokens ? String(meta.maxOutputTokens) : "");
+                (meta.maxOutputTokens ? formatTokenInput(meta.maxOutputTokens) : "");
               if (nextCtx !== curLim.contextWindow || nextOut !== curLim.maxOutputTokens) {
                 nextLimits[m] = { contextWindow: nextCtx, maxOutputTokens: nextOut };
                 changed = true;
@@ -663,6 +843,28 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
       toast.error("请先连接到运行中的 ai-harness serve 后端");
       return;
     }
+
+    for (const p of providers) {
+      for (const m of p.models) {
+        const lim = p.modelLimits[m];
+        if (!lim) continue;
+        if (lim.contextWindow.trim() && parseTokenAmount(lim.contextWindow) === undefined) {
+          toast.error(
+            `模型「${m}」的上下文窗口格式无效`,
+            "请输入如 128K、1M、4M 或精确 token 数",
+          );
+          return;
+        }
+        if (lim.maxOutputTokens.trim() && parseTokenAmount(lim.maxOutputTokens) === undefined) {
+          toast.error(
+            `模型「${m}」的最大输出 token 数格式无效`,
+            "请输入如 32K、64K、128K 或精确 token 数",
+          );
+          return;
+        }
+      }
+    }
+
     setSaving(true);
 
     const dirs = skillsDirs
@@ -681,8 +883,8 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
         modelModalities[m] = normalizeModalities(p.modelModalities[m]);
         const lim = p.modelLimits[m];
         if (lim) {
-          const contextWindow = parsePositiveInt(lim.contextWindow);
-          const maxOutputTokens = parsePositiveInt(lim.maxOutputTokens);
+          const contextWindow = parseTokenAmount(lim.contextWindow);
+          const maxOutputTokens = parseTokenAmount(lim.maxOutputTokens);
           if (contextWindow !== undefined || maxOutputTokens !== undefined) {
             modelLimits[m] = {
               ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -1211,10 +1413,10 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                       contextWindow: "",
                                                       maxOutputTokens: "",
                                                     };
-                                                    const ctxVal = parsePositiveInt(
+                                                    const ctxVal = parseTokenAmount(
                                                       limDraft.contextWindow,
                                                     );
-                                                    const outVal = parsePositiveInt(
+                                                    const outVal = parseTokenAmount(
                                                       limDraft.maxOutputTokens,
                                                     );
                                                     const hasLimitConflict =
@@ -1374,194 +1576,35 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                               >
                                                                 {/* Capacity Inputs (2-Column Grid) */}
                                                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                                                  {/* Context Window */}
-                                                                  <div className="space-y-1.5">
-                                                                    <div className="flex items-center justify-between gap-1">
-                                                                      <label
-                                                                        className="text-[11px] font-medium"
-                                                                        style={{
-                                                                          color: "var(--text-secondary)",
-                                                                        }}
-                                                                      >
-                                                                        上下文窗口 (tokens)
-                                                                      </label>
-                                                                      <span
-                                                                        className="text-[10.5px] font-mono tabular-nums"
-                                                                        style={{
-                                                                          color: "var(--text-muted)",
-                                                                        }}
-                                                                      >
-                                                                        {ctxVal !== undefined
-                                                                          ? `${formatTokenShort(ctxVal)} (${ctxVal.toLocaleString()})`
-                                                                          : "默认 128K"}
-                                                                      </span>
-                                                                    </div>
-                                                                    <input
-                                                                      type="text"
-                                                                      inputMode="numeric"
-                                                                      value={limDraft.contextWindow}
-                                                                      onChange={(e) =>
-                                                                        updateModelLimits(
-                                                                          prov.uid,
-                                                                          m,
-                                                                          {
-                                                                            contextWindow:
-                                                                              e.target.value.replace(
-                                                                                /[^0-9]/g,
-                                                                                "",
-                                                                              ),
-                                                                          },
-                                                                        )
-                                                                      }
-                                                                      placeholder="例如 1048576 (1M) 或 4194304 (4M)"
-                                                                      className="w-full h-8 px-2.5 rounded-lg border outline-none text-[11.5px] font-mono tabular-nums"
-                                                                      style={{
-                                                                        borderColor:
-                                                                          "var(--border-strong)",
-                                                                        background:
-                                                                          "var(--bg-surface)",
-                                                                      }}
-                                                                    />
-                                                                    <div className="flex flex-wrap gap-1">
-                                                                      {CONTEXT_WINDOW_PRESETS.map(
-                                                                        (preset) => {
-                                                                          const active =
-                                                                            ctxVal === preset.value;
-                                                                          return (
-                                                                            <motion.button
-                                                                              key={preset.label}
-                                                                              type="button"
-                                                                              whileTap={{
-                                                                                scale: 0.94,
-                                                                              }}
-                                                                              onClick={() =>
-                                                                                updateModelLimits(
-                                                                                  prov.uid,
-                                                                                  m,
-                                                                                  {
-                                                                                    contextWindow:
-                                                                                      String(
-                                                                                        preset.value,
-                                                                                      ),
-                                                                                  },
-                                                                                )
-                                                                              }
-                                                                              className="px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors"
-                                                                              style={{
-                                                                                borderColor: active
-                                                                                  ? "var(--accent-solid)"
-                                                                                  : "var(--border-hairline)",
-                                                                                background: active
-                                                                                  ? "var(--accent-solid)"
-                                                                                  : "var(--bg-surface)",
-                                                                                color: active
-                                                                                  ? "var(--accent-solid-text)"
-                                                                                  : "var(--text-secondary)",
-                                                                              }}
-                                                                            >
-                                                                              {preset.label}
-                                                                            </motion.button>
-                                                                          );
-                                                                        },
-                                                                      )}
-                                                                    </div>
-                                                                  </div>
-
-                                                                  {/* Max Output Tokens */}
-                                                                  <div className="space-y-1.5">
-                                                                    <div className="flex items-center justify-between gap-1">
-                                                                      <label
-                                                                        className="text-[11px] font-medium"
-                                                                        style={{
-                                                                          color: "var(--text-secondary)",
-                                                                        }}
-                                                                      >
-                                                                        最大输出 token 数
-                                                                      </label>
-                                                                      <span
-                                                                        className="text-[10.5px] font-mono tabular-nums"
-                                                                        style={{
-                                                                          color: "var(--text-muted)",
-                                                                        }}
-                                                                      >
-                                                                        {outVal !== undefined
-                                                                          ? `${formatTokenShort(outVal)} (${outVal.toLocaleString()})`
-                                                                          : "跟随上游"}
-                                                                      </span>
-                                                                    </div>
-                                                                    <input
-                                                                      type="text"
-                                                                      inputMode="numeric"
-                                                                      value={
-                                                                        limDraft.maxOutputTokens
-                                                                      }
-                                                                      onChange={(e) =>
-                                                                        updateModelLimits(
-                                                                          prov.uid,
-                                                                          m,
-                                                                          {
-                                                                            maxOutputTokens:
-                                                                              e.target.value.replace(
-                                                                                /[^0-9]/g,
-                                                                                "",
-                                                                              ),
-                                                                          },
-                                                                        )
-                                                                      }
-                                                                      placeholder="留空则不限制，例如 65536"
-                                                                      className="w-full h-8 px-2.5 rounded-lg border outline-none text-[11.5px] font-mono tabular-nums"
-                                                                      style={{
-                                                                        borderColor: hasLimitConflict
-                                                                          ? "#d97706"
-                                                                          : "var(--border-strong)",
-                                                                        background:
-                                                                          "var(--bg-surface)",
-                                                                      }}
-                                                                    />
-                                                                    <div className="flex flex-wrap gap-1">
-                                                                      {MAX_OUTPUT_PRESETS.map(
-                                                                        (preset) => {
-                                                                          const active =
-                                                                            outVal === preset.value;
-                                                                          return (
-                                                                            <motion.button
-                                                                              key={preset.label}
-                                                                              type="button"
-                                                                              whileTap={{
-                                                                                scale: 0.94,
-                                                                              }}
-                                                                              onClick={() =>
-                                                                                updateModelLimits(
-                                                                                  prov.uid,
-                                                                                  m,
-                                                                                  {
-                                                                                    maxOutputTokens:
-                                                                                      String(
-                                                                                        preset.value,
-                                                                                      ),
-                                                                                  },
-                                                                                )
-                                                                              }
-                                                                              className="px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors"
-                                                                              style={{
-                                                                                borderColor: active
-                                                                                  ? "var(--accent-solid)"
-                                                                                  : "var(--border-hairline)",
-                                                                                background: active
-                                                                                  ? "var(--accent-solid)"
-                                                                                  : "var(--bg-surface)",
-                                                                                color: active
-                                                                                  ? "var(--accent-solid-text)"
-                                                                                  : "var(--text-secondary)",
-                                                                              }}
-                                                                            >
-                                                                              {preset.label}
-                                                                            </motion.button>
-                                                                          );
-                                                                        },
-                                                                      )}
-                                                                    </div>
-                                                                  </div>
+                                                                  <TokenLimitInput
+                                                                    label="上下文窗口 (tokens)"
+                                                                    fallbackLabel="默认 128K"
+                                                                    value={limDraft.contextWindow}
+                                                                    placeholder="如 200K、1M、4M"
+                                                                    presets={CONTEXT_WINDOW_PRESETS}
+                                                                    onChange={(next) =>
+                                                                      updateModelLimits(
+                                                                        prov.uid,
+                                                                        m,
+                                                                        { contextWindow: next },
+                                                                      )
+                                                                    }
+                                                                  />
+                                                                  <TokenLimitInput
+                                                                    label="最大输出 token 数"
+                                                                    fallbackLabel="跟随上游"
+                                                                    value={limDraft.maxOutputTokens}
+                                                                    placeholder="留空不限，如 64K"
+                                                                    presets={MAX_OUTPUT_PRESETS}
+                                                                    hasWarning={hasLimitConflict}
+                                                                    onChange={(next) =>
+                                                                      updateModelLimits(
+                                                                        prov.uid,
+                                                                        m,
+                                                                        { maxOutputTokens: next },
+                                                                      )
+                                                                    }
+                                                                  />
                                                                 </div>
 
                                                                 {hasLimitConflict && (
@@ -1655,7 +1698,7 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                                                 ...(meta.contextWindow
                                                                                   ? {
                                                                                       contextWindow:
-                                                                                        String(
+                                                                                        formatTokenInput(
                                                                                           meta.contextWindow,
                                                                                         ),
                                                                                     }
@@ -1663,7 +1706,7 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                                                                                 ...(meta.maxOutputTokens
                                                                                   ? {
                                                                                       maxOutputTokens:
-                                                                                        String(
+                                                                                        formatTokenInput(
                                                                                           meta.maxOutputTokens,
                                                                                         ),
                                                                                     }

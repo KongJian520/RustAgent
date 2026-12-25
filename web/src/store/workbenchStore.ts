@@ -577,6 +577,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   {
                     id: deltaEv.message_id,
                     role: "assistant" as const,
+                    model: s.runtimeConfig?.activeModel || undefined,
                     text: deltaEv.channel === "text" ? deltaEv.delta : "",
                     reasoning: deltaEv.channel === "reasoning" ? deltaEv.delta : undefined,
                     parts: deltaEv.delta
@@ -616,6 +617,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   {
                     id: toolEv.message_id,
                     role: "assistant" as const,
+                    model: s.runtimeConfig?.activeModel || undefined,
                     text: "",
                     tools: [toolEv.tool],
                     parts: [{ type: "tool" as const, callId: toolEv.tool.id }],

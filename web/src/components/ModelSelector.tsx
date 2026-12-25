@@ -3,6 +3,7 @@ import { Popover } from "@base-ui/react/popover";
 import { motion } from "motion/react";
 import { Check, ChevronDown, Cpu, Image as ImageIcon, Loader2, Search } from "lucide-react";
 import { useWorkbenchStore } from "../store/workbenchStore";
+import { ModelAvatar } from "./ModelAvatar";
 
 interface ModelSelectorProps {
   compact?: boolean;
@@ -104,6 +105,8 @@ export function ModelSelector({
       >
         {switching ? (
           <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+        ) : activeModel ? (
+          <ModelAvatar model={activeModel} size="sm" />
         ) : !isGhost ? (
           <Cpu className="w-3.5 h-3.5 shrink-0" />
         ) : null}
@@ -181,7 +184,10 @@ export function ModelSelector({
                             color: selected ? "var(--text-primary)" : "var(--text-secondary)",
                           }}
                         >
-                          <span className="truncate">{m}</span>
+                          <span className="flex items-center gap-2 min-w-0">
+                            <ModelAvatar model={m} size="sm" />
+                            <span className="truncate">{m}</span>
+                          </span>
                           <span className="inline-flex items-center gap-1.5 shrink-0">
                             {hasVision && (
                               <span

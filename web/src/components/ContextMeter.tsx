@@ -14,14 +14,17 @@ interface BreakdownBucket {
 
 function formatCompactTokens(tokens: number): string {
   if (tokens < 1000) return `${tokens}`;
-  if (tokens >= 1_048_576 && tokens % 1_048_576 === 0) {
-    return `${tokens / 1_048_576}M`;
-  }
   if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) {
     return `${tokens / 1_000_000}M`;
   }
+  if (tokens >= 1_048_576 && tokens % 1_048_576 === 0) {
+    return `${tokens / 1_048_576}M`;
+  }
   if (tokens >= 1_000_000) {
     return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  }
+  if (tokens >= 1_000 && tokens % 1_000 === 0) {
+    return `${tokens / 1_000}K`;
   }
   if (tokens >= 1024 && tokens % 1024 === 0) {
     return `${tokens / 1024}K`;

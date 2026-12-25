@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Tabs } from "@base-ui/react/tabs";
 import {
@@ -10,7 +10,7 @@ import {
   type TextMessagePartComponent,
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowUp,
   BookmarkCheck,
@@ -28,12 +28,15 @@ import {
   Sparkles,
   Square,
   Terminal,
-  XCircle,
 } from "lucide-react";
 import { useWorkbenchStore } from "../store/workbenchStore";
 import { ComposerAttachmentsStrip, MessageAttachmentList } from "./AttachmentChips";
+import { ChatWidthResizeHandles } from "./ChatWidthResizeHandles";
 import { ContextMeter } from "./ContextMeter";
+import { ConversationMinimap } from "./ConversationMinimap";
 import { getDomainPluginByMode } from "../sdk/registry";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+import { ModelAvatarHoverCard } from "./ModelAvatar";
 import { ModelSelector } from "./ModelSelector";
 import type { SteerIntent, UploadedFileItem } from "../types/protocol";
 
@@ -439,67 +442,6 @@ function BlackboardCard({
   );
 }
 
-/** Lightweight inline formatter for backtick code spans and **bold** text. */
-function renderInlineMarkdown(line: string, keyPrefix: string): ReactNode[] {
-  const parts = line.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
-      return (
-        <code
-          key={`${keyPrefix}-c-${idx}`}
-          className="px-1.5 py-0.5 mx-0.5 rounded-md font-mono text-[12.5px]"
-          style={{ background: "var(--bg-subtle)", color: "var(--text-primary)" }}
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
-      return (
-        <strong key={`${keyPrefix}-b-${idx}`} className="font-semibold">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    return <span key={`${keyPrefix}-t-${idx}`}>{part}</span>;
-  });
-}
-
-function renderProseBlock(text: string, blockKey: string) {
-  const segments = text.split(/(```[\s\S]*?```)/g);
-  return (
-    <div key={blockKey} className="space-y-2.5">
-      {segments.map((seg, sIdx) => {
-        if (seg.startsWith("```") && seg.endsWith("```")) {
-          const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, "");
-          return (
-            <pre
-              key={`${blockKey}-pre-${sIdx}`}
-              className="p-3 rounded-xl border font-mono text-[12px] leading-relaxed overflow-x-auto thin-scroll"
-              style={{
-                background: "var(--bg-canvas)",
-                borderColor: "var(--border-hairline)",
-                color: "var(--text-secondary)",
-              }}
-            >
-              <code>{inner}</code>
-            </pre>
-          );
-        }
-        const paragraphs = seg
-          .split(/\n{2,}/)
-          .map((p) => p.trim())
-          .filter(Boolean);
-        return paragraphs.map((para, pIdx) => (
-          <p key={`${blockKey}-p-${sIdx}-${pIdx}`} className="leading-[1.72] break-words">
-            {renderInlineMarkdown(para, `${blockKey}-${sIdx}-${pIdx}`)}
-          </p>
-        ));
-      })}
-    </div>
-  );
-}
-
 const AssistantTextPart: TextMessagePartComponent = ({ text }) => {
   if (!text.trim()) return null;
   const blocks = splitBlackboardBlocks(text);
@@ -511,7 +453,7 @@ const AssistantTextPart: TextMessagePartComponent = ({ text }) => {
         block.type === "blackboard" ? (
           <BlackboardCard key={`bb-${idx}`} payload={block.payload} rawJson={block.rawJson} />
         ) : (
-          renderProseBlock(block.text, `prose-${idx}`)
+          <MarkdownRenderer key={`prose-${idx}`} content={block.text} />
         ),
       )}
     </div>
@@ -519,24 +461,56 @@ const AssistantTextPart: TextMessagePartComponent = ({ text }) => {
 };
 
 const ReasoningPart: ReasoningMessagePartComponent = ({ text }) => {
+  const [open, setOpen] = useState(false);
   if (!text) return null;
   return (
-    <Collapsible.Root className="mb-2.5">
-      <Collapsible.Trigger
-        className="inline-flex items-center gap-1.5 text-[12px] py-1 px-2 -ml-2 rounded-md transition-colors hover:bg-black/5 group"
+    <div className="timeline-step" data-open={open}>
+      <span className="timeline-rail-top" aria-hidden="true" />
+      <span className="timeline-rail-bottom" aria-hidden="true" />
+      <span
+        className="absolute left-[2px] top-[9px] w-[7px] h-[7px] rounded-full border-[1.5px]"
+        style={{ background: "var(--bg-canvas)", borderColor: "var(--text-muted)" }}
+        aria-hidden="true"
+      />
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex items-center gap-1.5 text-[12px] py-1 px-2 -ml-2 rounded-md transition-colors hover:bg-black/5 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)] cursor-pointer"
         style={{ color: "var(--text-muted)" }}
       >
         <Sparkles className="w-3.5 h-3.5" />
         <span>思考过程</span>
-        <ChevronDown className="w-3.5 h-3.5 transition-transform group-data-[panel-open]:rotate-180" />
-      </Collapsible.Trigger>
-      <Collapsible.Panel
-        className="mt-1.5 pl-3.5 border-l-2 text-[12.5px] leading-relaxed whitespace-pre-wrap break-words"
-        style={{ borderColor: "var(--border-strong)", color: "var(--text-muted)" }}
-      >
-        {text}
-      </Collapsible.Panel>
-    </Collapsible.Root>
+        <motion.span
+          animate={{ rotate: open ? 180 : 0 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          className="inline-flex items-center"
+        >
+          <ChevronDown className="w-3.5 h-3.5" />
+        </motion.span>
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            key="reasoning-panel"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div className="pt-1 pb-1.5">
+              <div
+                className="text-[12.5px] leading-relaxed whitespace-pre-wrap break-words"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {text}
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
   );
 };
 
@@ -629,6 +603,7 @@ function CopyMiniButton({ text }: { text: string }) {
 }
 
 const ToolCallPart: ToolCallMessagePartComponent = ({ toolName, args, result }) => {
+  const [open, setOpen] = useState(false);
   const meta = (args ?? {}) as {
     summary?: string;
     effect?: string;
@@ -642,7 +617,12 @@ const ToolCallPart: ToolCallMessagePartComponent = ({ toolName, args, result }) 
   const formattedArgs = formatToolArgs(toolName, meta.rawArgs);
   const parsedOut = outputText ? parseCommandOutput(outputText) : null;
   const status = meta.status ?? (outputText ? "done" : "running");
+  const isError = status === "error" || Boolean(parsedOut && parsedOut.exitCode !== 0);
   const hasDetails = Boolean(formattedArgs || outputText || meta.artifactPath || status !== "running");
+  const summaryText = formattedArgs?.program || (meta.summary && meta.summary !== toolName ? meta.summary : "");
+
+  const dotColor =
+    status === "running" ? "var(--accent-warm)" : isError ? "#dc2626" : "var(--status-run)";
 
   const effectStyle =
     meta.effect === "ReadOnly"
@@ -652,229 +632,249 @@ const ToolCallPart: ToolCallMessagePartComponent = ({ toolName, args, result }) 
         : { background: "var(--bg-subtle)", color: "var(--text-muted)" };
 
   return (
-    <Collapsible.Root
-      className="mb-2.5 rounded-xl border overflow-hidden transition-shadow hover:shadow-sm"
-      style={{ background: "var(--bg-surface)", borderColor: "var(--border-hairline)" }}
-    >
-      <Collapsible.Trigger className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-[12px] group">
-        <span className="flex items-center gap-2 min-w-0">
-          {status === "running" ? (
-            <Loader2
-              className="w-3.5 h-3.5 shrink-0 animate-spin"
-              style={{ color: "var(--accent-warm)" }}
-            />
-          ) : status === "error" || (parsedOut && parsedOut.exitCode !== 0) ? (
-            <XCircle className="w-3.5 h-3.5 shrink-0" style={{ color: "#dc2626" }} />
-          ) : (
-            <CheckCircle2
-              className="w-3.5 h-3.5 shrink-0"
-              style={{ color: "var(--status-run)" }}
-            />
-          )}
+    <div className="timeline-step" data-open={open && hasDetails}>
+      <span className="timeline-rail-top" aria-hidden="true" />
+      <span className="timeline-rail-bottom" aria-hidden="true" />
+      <span
+        className={`absolute left-[2px] top-[10px] w-[7px] h-[7px] rounded-full ${status === "running" ? "dot-pulse" : ""}`}
+        style={{ background: dotColor }}
+        aria-hidden="true"
+      />
+      <button
+        type="button"
+        aria-expanded={hasDetails ? open : undefined}
+        onClick={() => hasDetails && setOpen((v) => !v)}
+        className={`inline-flex items-center gap-1.5 max-w-full py-1 px-2 -ml-2 rounded-md text-[12px] text-left transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)] ${hasDetails ? "hover:bg-black/5 cursor-pointer" : "cursor-default"}`}
+        style={{ color: "var(--text-secondary)" }}
+      >
+        {status === "running" ? (
+          <Loader2
+            className="w-3.5 h-3.5 shrink-0 animate-spin"
+            style={{ color: "var(--accent-warm)" }}
+          />
+        ) : (
           <Terminal className="w-3.5 h-3.5 shrink-0 opacity-65" />
-          <span className="font-mono font-medium shrink-0">{toolName}</span>
-          {(formattedArgs?.program || (meta.summary && meta.summary !== toolName)) && (
-            <span className="font-mono text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
-              {formattedArgs?.program || meta.summary}
-            </span>
-          )}
+        )}
+        <span className="font-mono font-medium shrink-0" style={{ color: "var(--text-primary)" }}>
+          {toolName}
         </span>
-        <span className="flex items-center gap-1.5 shrink-0">
-          {parsedOut && (
-            <span
-              className="font-mono text-[10.5px] px-1.5 py-0.5 rounded font-medium"
-              style={
-                parsedOut.exitCode === 0
-                  ? { background: "rgba(22, 163, 74, 0.1)", color: "#15803d" }
-                  : { background: "rgba(220, 38, 38, 0.1)", color: "#dc2626" }
-              }
-            >
-              exit {parsedOut.exitCode}
-            </span>
-          )}
-          {meta.effect && (
-            <span className="text-[10.5px] px-1.5 py-0.5 rounded font-medium" style={effectStyle}>
-              {meta.effect}
-            </span>
-          )}
-          {hasDetails && (
-            <ChevronDown
-              className="w-3.5 h-3.5 transition-transform group-data-[panel-open]:rotate-180"
-              style={{ color: "var(--text-muted)" }}
-            />
-          )}
-        </span>
-      </Collapsible.Trigger>
-      {hasDetails && (
-        <Collapsible.Panel
-          className="border-t px-3 py-2.5 space-y-2.5 text-[11.5px]"
-          style={{
-            borderColor: "var(--border-hairline)",
-            background: "var(--bg-canvas)",
-            color: "var(--text-secondary)",
-          }}
-        >
-          {formattedArgs && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[10.5px] font-medium" style={{ color: "var(--text-muted)" }}>
-                    {formattedArgs.label}
-                  </span>
-                  {formattedArgs.cwd && (
-                    <span
-                      className="font-mono text-[10px] px-1.5 py-0.5 rounded truncate"
-                      style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}
-                    >
-                      cwd: {formattedArgs.cwd}
-                    </span>
-                  )}
-                </div>
-                <CopyMiniButton text={formattedArgs.content} />
-              </div>
-              <pre
-                className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 max-h-48 overflow-y-auto thin-scroll"
+        {summaryText && (
+          <span className="font-mono text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
+            {summaryText}
+          </span>
+        )}
+        {parsedOut && parsedOut.exitCode !== 0 && (
+          <span
+            className="font-mono text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0"
+            style={{ background: "rgba(220, 38, 38, 0.1)", color: "#dc2626" }}
+          >
+            exit {parsedOut.exitCode}
+          </span>
+        )}
+        {hasDetails && (
+          <motion.span
+            animate={{ rotate: open ? 180 : 0 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="inline-flex items-center shrink-0"
+            style={{ color: "var(--text-muted)" }}
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+          </motion.span>
+        )}
+      </button>
+
+      <AnimatePresence initial={false}>
+        {open && hasDetails && (
+          <motion.div
+            key="tool-panel"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div className="pt-1 pb-2">
+              <div
+                className="rounded-xl border px-3 py-2.5 space-y-2.5 text-[11.5px]"
                 style={{
-                  background: "var(--bg-surface)",
                   borderColor: "var(--border-hairline)",
-                  color: "var(--text-primary)",
+                  background: "var(--bg-surface)",
+                  color: "var(--text-secondary)",
                 }}
               >
-                {formattedArgs.content}
-              </pre>
-            </div>
-          )}
+                {(meta.effect || parsedOut) && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {meta.effect && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded font-medium" style={effectStyle}>
+                        {meta.effect}
+                      </span>
+                    )}
+                    {parsedOut && (
+                      <span
+                        className="font-mono text-[10px] px-1.5 py-0.5 rounded font-medium"
+                        style={
+                          parsedOut.exitCode === 0
+                            ? { background: "rgba(22, 163, 74, 0.1)", color: "#15803d" }
+                            : { background: "rgba(220, 38, 38, 0.1)", color: "#dc2626" }
+                        }
+                      >
+                        exit_code: {parsedOut.exitCode}
+                      </span>
+                    )}
+                  </div>
+                )}
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-[10.5px] font-medium" style={{ color: "var(--text-muted)" }}>
-                  输出 (Output)
-                </span>
-                {parsedOut && (
-                  <span
-                    className="font-mono text-[10px] px-1.5 py-0.5 rounded font-medium"
-                    style={
-                      parsedOut.exitCode === 0
-                        ? { background: "rgba(22, 163, 74, 0.1)", color: "#15803d" }
-                        : { background: "rgba(220, 38, 38, 0.1)", color: "#dc2626" }
-                    }
+                {formattedArgs && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[10.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+                          {formattedArgs.label}
+                        </span>
+                        {formattedArgs.cwd && (
+                          <span
+                            className="font-mono text-[10px] px-1.5 py-0.5 rounded truncate"
+                            style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}
+                          >
+                            cwd: {formattedArgs.cwd}
+                          </span>
+                        )}
+                      </div>
+                      <CopyMiniButton text={formattedArgs.content} />
+                    </div>
+                    <pre
+                      className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 max-h-48 overflow-y-auto thin-scroll"
+                      style={{
+                        background: "var(--bg-canvas)",
+                        borderColor: "var(--border-hairline)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {formattedArgs.content}
+                    </pre>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+                      输出 (Output)
+                    </span>
+                    {(parsedOut ? parsedOut.stdout || parsedOut.stderr : outputText) && (
+                      <CopyMiniButton
+                        text={
+                          parsedOut
+                            ? [parsedOut.stdout, parsedOut.stderr].filter(Boolean).join("\n")
+                            : outputText
+                        }
+                      />
+                    )}
+                  </div>
+
+                  {parsedOut ? (
+                    !parsedOut.stdout && !parsedOut.stderr ? (
+                      <div
+                        className="rounded-lg border px-2.5 py-2 text-[11px] italic"
+                        style={{
+                          background: "var(--bg-canvas)",
+                          borderColor: "var(--border-hairline)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        命令执行完成，无标准输出
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {parsedOut.stdout && (
+                          <div className="space-y-1">
+                            {parsedOut.stderr && (
+                              <div className="font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
+                                stdout
+                              </div>
+                            )}
+                            <pre
+                              className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 max-h-64 overflow-y-auto thin-scroll"
+                              style={{
+                                background: "var(--bg-canvas)",
+                                borderColor: "var(--border-hairline)",
+                                color: "var(--text-primary)",
+                              }}
+                            >
+                              {parsedOut.stdout}
+                            </pre>
+                          </div>
+                        )}
+                        {parsedOut.stderr && (
+                          <div className="space-y-1">
+                            <div className="font-mono text-[10px] font-medium" style={{ color: "#dc2626" }}>
+                              stderr
+                            </div>
+                            <pre
+                              className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 max-h-48 overflow-y-auto thin-scroll"
+                              style={{
+                                background: "rgba(220, 38, 38, 0.05)",
+                                borderColor: "rgba(220, 38, 38, 0.22)",
+                                color: "#b91c1c",
+                              }}
+                            >
+                              {parsedOut.stderr}
+                            </pre>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  ) : outputText ? (
+                    <pre
+                      className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 max-h-64 overflow-y-auto thin-scroll"
+                      style={{
+                        background: "var(--bg-canvas)",
+                        borderColor: "var(--border-hairline)",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {outputText}
+                    </pre>
+                  ) : (
+                    <div
+                      className="rounded-lg border px-2.5 py-2 text-[11px] italic"
+                      style={{
+                        background: "var(--bg-canvas)",
+                        borderColor: "var(--border-hairline)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {status === "running" ? "执行中，等待输出…" : "(无标准输出)"}
+                    </div>
+                  )}
+                </div>
+
+                {meta.artifactPath && (
+                  <div
+                    className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                    style={{
+                      background: "var(--bg-canvas)",
+                      borderColor: "var(--border-hairline)",
+                      color: "var(--text-muted)",
+                    }}
                   >
-                    exit_code: {parsedOut.exitCode}
-                  </span>
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span className="shrink-0">完整输出已落盘：</span>
+                    <code className="font-mono break-all" style={{ color: "var(--text-secondary)" }}>
+                      {meta.artifactPath}
+                    </code>
+                  </div>
                 )}
               </div>
-              {(parsedOut ? parsedOut.stdout || parsedOut.stderr : outputText) && (
-                <CopyMiniButton
-                  text={
-                    parsedOut
-                      ? [parsedOut.stdout, parsedOut.stderr].filter(Boolean).join("\n")
-                      : outputText
-                  }
-                />
-              )}
             </div>
-
-            {parsedOut ? (
-              !parsedOut.stdout && !parsedOut.stderr ? (
-                <div
-                  className="rounded-lg border px-2.5 py-2 text-[11px] italic"
-                  style={{
-                    background: "var(--bg-surface)",
-                    borderColor: "var(--border-hairline)",
-                    color: "var(--text-muted)",
-                  }}
-                >
-                  命令执行完成，无标准输出
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {parsedOut.stdout && (
-                    <div className="space-y-1">
-                      {parsedOut.stderr && (
-                        <div className="font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
-                          stdout
-                        </div>
-                      )}
-                      <pre
-                        className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 max-h-64 overflow-y-auto thin-scroll"
-                        style={{
-                          background: "var(--bg-surface)",
-                          borderColor: "var(--border-hairline)",
-                          color: "var(--text-primary)",
-                        }}
-                      >
-                        {parsedOut.stdout}
-                      </pre>
-                    </div>
-                  )}
-                  {parsedOut.stderr && (
-                    <div className="space-y-1">
-                      <div className="font-mono text-[10px] font-medium" style={{ color: "#dc2626" }}>
-                        stderr
-                      </div>
-                      <pre
-                        className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 max-h-48 overflow-y-auto thin-scroll"
-                        style={{
-                          background: "rgba(220, 38, 38, 0.05)",
-                          borderColor: "rgba(220, 38, 38, 0.22)",
-                          color: "#b91c1c",
-                        }}
-                      >
-                        {parsedOut.stderr}
-                      </pre>
-                    </div>
-                  )}
-                </div>
-              )
-            ) : outputText ? (
-              <pre
-                className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words rounded-lg border px-2.5 py-2 max-h-64 overflow-y-auto thin-scroll"
-                style={{
-                  background: "var(--bg-surface)",
-                  borderColor: "var(--border-hairline)",
-                  color: "var(--text-primary)",
-                }}
-              >
-                {outputText}
-              </pre>
-            ) : (
-              <div
-                className="rounded-lg border px-2.5 py-2 text-[11px] italic"
-                style={{
-                  background: "var(--bg-surface)",
-                  borderColor: "var(--border-hairline)",
-                  color: "var(--text-muted)",
-                }}
-              >
-                {status === "running" ? "执行中，等待输出…" : "(无标准输出)"}
-              </div>
-            )}
-          </div>
-
-          {meta.artifactPath && (
-            <div
-              className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px]"
-              style={{
-                background: "var(--bg-surface)",
-                borderColor: "var(--border-hairline)",
-                color: "var(--text-muted)",
-              }}
-            >
-              <FileText className="w-3.5 h-3.5 shrink-0" />
-              <span className="shrink-0">完整输出已落盘：</span>
-              <code className="font-mono break-all" style={{ color: "var(--text-secondary)" }}>
-                {meta.artifactPath}
-              </code>
-            </div>
-          )}
-        </Collapsible.Panel>
-      )}
-    </Collapsible.Root>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
   );
 };
 
 function UserMessage() {
+  const msgId = useAuiState((s) => s.message.id);
   const attachments = useAuiState((s) => {
     const custom = s.message.metadata?.custom as
       | { attachments?: UploadedFileItem[] }
@@ -882,9 +882,9 @@ function UserMessage() {
     return custom?.attachments;
   });
   return (
-    <MessagePrimitive.Root className="flex flex-col items-end">
+    <MessagePrimitive.Root data-turn-id={msgId} className="flex flex-col items-end scroll-mt-6">
       <div
-        className="max-w-[85%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed"
+        className="max-w-[min(85%,680px)] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words"
         style={{ background: "var(--bg-subtle)", color: "var(--text-primary)" }}
       >
         <MessagePrimitive.Parts />
@@ -895,14 +895,26 @@ function UserMessage() {
 }
 
 function AssistantMessage() {
+  const msgMeta = useAuiState((s) => {
+    return s.message.metadata?.custom as
+      | {
+          model?: string;
+          createdAtMs?: number;
+          reasoningDuration?: string;
+          tools?: unknown[];
+        }
+      | undefined;
+  });
+  const activeModel = useWorkbenchStore((s) => s.runtimeConfig?.activeModel);
   return (
     <MessagePrimitive.Root className="flex items-start gap-3">
-      <div
-        className="w-6 h-6 rounded-md flex items-center justify-center text-[11px] font-semibold shrink-0 mt-0.5"
-        style={{ background: "var(--bg-subtle)", color: "var(--text-primary)" }}
-      >
-        R
-      </div>
+      <ModelAvatarHoverCard
+        model={msgMeta?.model || activeModel}
+        createdAtMs={msgMeta?.createdAtMs}
+        toolCount={msgMeta?.tools?.length ?? 0}
+        reasoningDuration={msgMeta?.reasoningDuration}
+        className="mt-0.5"
+      />
       <div className="flex-1 min-w-0 text-[14.5px]">
         <MessagePrimitive.Parts
           components={{
@@ -932,6 +944,17 @@ export function ThreadView({
   viewportRef,
 }: ThreadViewProps = {}) {
   const { sessions, activeSessionId, steerIntent, setSteerIntent, stopSession } = useWorkbenchStore();
+  const messagesColRef = useRef<HTMLDivElement | null>(null);
+  const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
+  const handleViewportRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      setViewportEl(node);
+      if (viewportRef) {
+        (viewportRef as MutableRefObject<HTMLDivElement | null>).current = node;
+      }
+    },
+    [viewportRef],
+  );
   const sess = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const isRunning = sess?.status === "running";
   const isChatMode = sess?.mode === "chat";
@@ -983,7 +1006,7 @@ export function ThreadView({
           className="px-4 py-2 border-b flex items-center justify-center shrink-0"
           style={{ borderColor: "var(--border-hairline)" }}
         >
-          <div className={`w-full flex items-center justify-between gap-3 text-[12px] ${compact ? "" : "max-w-[740px]"}`}>
+          <div className={`w-full flex items-center justify-between gap-3 text-[12px] ${compact ? "" : "chat-width-col"}`}>
             <div className="flex items-center gap-2 min-w-0">
               <Link2 className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
               <span className="font-mono truncate" style={{ color: "var(--text-secondary)" }}>
@@ -1002,23 +1025,32 @@ export function ThreadView({
         return Banner ? <Banner session={sess} compact={compact} /> : null;
       })()}
 
-      <ThreadPrimitive.Viewport
-        ref={viewportRef}
-        className={`flex-1 overflow-y-auto thin-scroll ${compact ? "px-3.5 py-4" : "px-4 py-6"}`}
-      >
-        <div className={`w-full ${compact ? "space-y-4 pb-3" : "max-w-[680px] mx-auto space-y-6 pb-4"}`}>
-          <ThreadPrimitive.Messages
-            components={{
-              UserMessage,
-              AssistantMessage,
-            }}
-          />
-        </div>
-      </ThreadPrimitive.Viewport>
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        {!compact && <ConversationMinimap messages={sess?.messages ?? []} viewportEl={viewportEl} />}
+        <ThreadPrimitive.Viewport
+          ref={handleViewportRef}
+          className={`flex-1 overflow-y-auto thin-scroll ${compact ? "px-3.5 py-4" : "px-6 py-6"}`}
+        >
+          <div
+            ref={messagesColRef}
+            className={compact ? "w-full space-y-4 pb-3" : "relative chat-width-col pb-4"}
+          >
+            {!compact && <ChatWidthResizeHandles containerRef={messagesColRef} />}
+            <div className={compact ? "space-y-4" : "chat-width-content space-y-6"}>
+              <ThreadPrimitive.Messages
+                components={{
+                  UserMessage,
+                  AssistantMessage,
+                }}
+              />
+            </div>
+          </div>
+        </ThreadPrimitive.Viewport>
+      </div>
 
       {!hideComposer && (
-      <div className={compact ? "px-3 pb-3 pt-1.5 shrink-0" : "px-4 pb-4 pt-2 shrink-0"}>
-        <div className={compact ? "w-full" : "w-full max-w-[740px] mx-auto"}>
+      <div className={compact ? "px-3 pb-3 pt-1.5 shrink-0" : "px-6 pb-4 pt-2 shrink-0"}>
+        <div className={compact ? "w-full" : "chat-width-col"}>
           <ComposerPrimitive.Root className="composer-shell rounded-2xl p-2.5">
             <ComposerAttachmentsStrip className="px-2 pb-1.5" />
             <ComposerPrimitive.Input
