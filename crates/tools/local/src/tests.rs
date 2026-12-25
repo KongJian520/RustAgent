@@ -618,3 +618,36 @@ async fn fs_read_streams_empty_crlf_paging_past_eof_and_lossy_utf8() {
 
     std::fs::remove_dir_all(&root).expect("cleanup");
 }
+
+#[tokio::test]
+async fn fs_read_truncates_single_raw_line_exceeding_one_mib() {
+    let root = temp_root("fs-read-big-line");
+    let (ws, mut settings) = harness(&root);
+    settings.max_inline_output_bytes = 4096;
+    let reader = FsReadTool::new(Arc::new(settings));
+
+    let oversized = vec![b'a'; 1024 * 1024 + 100 * 1024];
+    std::fs::write(root.join("big-line.txt"), &oversized).expect("write oversized line");
+
+    let out = reader
+        .execute(
+            invocation("fs_read", json!({"path": "big-line.txt"})),
+            context(Arc::clone(&ws)),
+        )
+        .await
+        .expect("read oversized line");
+    assert_eq!(out.status, ToolStatus::Success, "{}", out.content);
+    assert!(
+        out.content.contains("big-line.txt (1 lines total)"),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("…[raw line exceeded 1 MiB limit]"),
+        "{}",
+        out.content
+    );
+    assert!(out.content.len() < 4096, "output must remain truncated");
+
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}

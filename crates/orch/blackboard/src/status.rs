@@ -61,12 +61,37 @@ fn write_status(
     };
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
+        && let Err(err) = std::fs::create_dir_all(parent)
     {
-        let _ = std::fs::create_dir_all(parent);
+        tracing::warn!(
+            path = %parent.display(),
+            error = %err,
+            "failed to create status snapshot parent directory"
+        );
     }
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+    if let Err(err) = std::fs::write(&tmp, bytes) {
+        tracing::warn!(
+            path = %tmp.display(),
+            error = %err,
+            "failed to write temporary status snapshot"
+        );
+        return;
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        tracing::warn!(
+            tmp = %tmp.display(),
+            path = %path.display(),
+            error = %err,
+            "failed to rename status snapshot into place"
+        );
+        if let Err(remove_err) = std::fs::remove_file(&tmp) {
+            tracing::warn!(
+                path = %tmp.display(),
+                error = %remove_err,
+                "failed to remove leftover temporary status snapshot"
+            );
+        }
     }
 }
 

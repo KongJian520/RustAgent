@@ -72,6 +72,47 @@ struct FsReadArgs {
     max_lines: Option<usize>,
 }
 
+async fn read_line_bounded<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<(usize, bool)> {
+    use tokio::io::AsyncBufReadExt;
+
+    let mut total_consumed: usize = 0;
+    let mut truncated = false;
+
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            break;
+        }
+        let (consume, found_newline) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(idx) => (idx + 1, true),
+            None => (available.len(), false),
+        };
+        let chunk = &available[..consume];
+        let payload = chunk.strip_suffix(b"\n").unwrap_or(chunk);
+        if buf.len() < max_bytes {
+            let remaining = max_bytes - buf.len();
+            let to_copy = payload.len().min(remaining);
+            buf.extend_from_slice(&payload[..to_copy]);
+            if to_copy < payload.len() {
+                truncated = true;
+            }
+        } else if !payload.is_empty() {
+            truncated = true;
+        }
+        reader.consume(consume);
+        total_consumed = total_consumed.saturating_add(consume);
+        if found_newline {
+            break;
+        }
+    }
+
+    Ok((total_consumed, truncated))
+}
+
 async fn read_file_lines_window(
     resolved: &Path,
     display_path: &str,
@@ -79,7 +120,7 @@ async fn read_file_lines_window(
     want: usize,
     max_line_chars: usize,
 ) -> Result<String, ToolOutput> {
-    use tokio::io::AsyncBufReadExt;
+    const MAX_RAW_LINE_BYTES: usize = 1024 * 1024;
 
     let file = tokio::fs::File::open(resolved)
         .await
@@ -92,8 +133,7 @@ async fn read_file_lines_window(
     let mut body = String::new();
     loop {
         buf.clear();
-        let n = reader
-            .read_until(b'\n', &mut buf)
+        let (n, truncated) = read_line_bounded(&mut reader, &mut buf, MAX_RAW_LINE_BYTES)
             .await
             .map_err(|err| ToolOutput::error(format!("cannot read `{display_path}`: {err}")))?;
         if n == 0 {
@@ -102,10 +142,13 @@ async fn read_file_lines_window(
         total += 1;
         if total >= start && total < end_line_exclusive {
             let slice = buf.as_slice();
-            let slice = slice.strip_suffix(b"\n").unwrap_or(slice);
             let slice = slice.strip_suffix(b"\r").unwrap_or(slice);
             let line = String::from_utf8_lossy(slice);
-            let _ = writeln!(body, "{total:>6}│{}", clip_chars(&line, max_line_chars));
+            let mut formatted = clip_chars(&line, max_line_chars);
+            if truncated {
+                formatted.push_str(" …[raw line exceeded 1 MiB limit]");
+            }
+            let _ = writeln!(body, "{total:>6}│{formatted}");
         }
     }
 
@@ -376,6 +419,7 @@ impl Tool for FsEditTool {
         ctx: ToolExecContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ProtocolError>> {
         Box::pin(async move {
+            const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
             let args: FsEditArgs = match parse_args(call.arguments) {
                 Ok(args) => args,
                 Err(out) => return Ok(out),
@@ -390,6 +434,22 @@ impl Tool for FsEditTool {
                 Ok(path) => path,
                 Err(out) => return Ok(out),
             };
+            let metadata = match tokio::fs::metadata(&resolved).await {
+                Ok(meta) => meta,
+                Err(err) => {
+                    return Ok(ToolOutput::error(format!(
+                        "cannot read `{}`: {err}",
+                        args.path
+                    )));
+                }
+            };
+            if metadata.len() > MAX_EDIT_FILE_BYTES {
+                return Ok(ToolOutput::error(format!(
+                    "cannot edit `{}`: file size {} bytes exceeds {MAX_EDIT_FILE_BYTES} byte limit",
+                    args.path,
+                    metadata.len()
+                )));
+            }
             let text = match tokio::fs::read_to_string(&resolved).await {
                 Ok(text) => text,
                 Err(err) => {

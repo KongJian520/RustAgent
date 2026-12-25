@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use harness_protocol::{FinishReason, ModelDelta, ProtocolError, TokenUsage, ToolCallId};
 use serde::Deserialize;
 
+const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Debug, Default)]
 pub(crate) struct SseDecoder {
     buffer: Vec<u8>,
@@ -20,23 +22,51 @@ impl SseDecoder {
         // UTF-8 is decoded only after a complete `\n`-terminated line is available. A
         // multi-byte character may legally be split across two TCP chunks; decoding the raw
         // chunk here would spuriously fail with `non-utf8 SSE chunk`.
-        self.buffer.extend_from_slice(bytes);
-
         let mut out = Vec::new();
-        while let Some(newline_idx) = self.buffer.iter().position(|byte| *byte == b'\n') {
-            let mut line_bytes: Vec<u8> = self.buffer.drain(..=newline_idx).collect();
-            if line_bytes.last() == Some(&b'\n') {
-                line_bytes.pop();
+        let mut rest = bytes;
+
+        while let Some(newline_idx) = rest.iter().position(|byte| *byte == b'\n') {
+            let segment = &rest[..newline_idx];
+            rest = &rest[newline_idx + 1..];
+
+            if self.buffer.len().saturating_add(segment.len()) > MAX_SSE_LINE_BYTES {
+                self.buffer.clear();
+                return Err(ProtocolError::Model {
+                    message: format!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"),
+                    retryable: false,
+                });
             }
-            if line_bytes.last() == Some(&b'\r') {
-                line_bytes.pop();
+
+            if self.buffer.is_empty() {
+                let line_bytes = segment.strip_suffix(b"\r").unwrap_or(segment);
+                let line = std::str::from_utf8(line_bytes).map_err(|err| ProtocolError::Model {
+                    message: format!("non-utf8 SSE line from model: {err}"),
+                    retryable: false,
+                })?;
+                self.process_line(line, &mut out)?;
+            } else {
+                self.buffer.extend_from_slice(segment);
+                let mut line_bytes = std::mem::take(&mut self.buffer);
+                if line_bytes.last() == Some(&b'\r') {
+                    line_bytes.pop();
+                }
+                let line =
+                    std::str::from_utf8(&line_bytes).map_err(|err| ProtocolError::Model {
+                        message: format!("non-utf8 SSE line from model: {err}"),
+                        retryable: false,
+                    })?;
+                self.process_line(line, &mut out)?;
             }
-            let line = std::str::from_utf8(&line_bytes).map_err(|err| ProtocolError::Model {
-                message: format!("non-utf8 SSE line from model: {err}"),
-                retryable: false,
-            })?;
-            self.process_line(line, &mut out)?;
         }
+
+        if self.buffer.len().saturating_add(rest.len()) > MAX_SSE_LINE_BYTES {
+            self.buffer.clear();
+            return Err(ProtocolError::Model {
+                message: format!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"),
+                retryable: false,
+            });
+        }
+        self.buffer.extend_from_slice(rest);
         Ok(out)
     }
 
@@ -342,6 +372,33 @@ mod tests {
                 ModelDelta::ContentText { text } if text == "你好世界"
             )),
             "{second:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_unterminated_line_exceeding_max_bytes_and_clears_buffer() {
+        let mut decoder = SseDecoder::new();
+        let half = MAX_SSE_LINE_BYTES / 2;
+        assert_eq!(
+            decoder.push_bytes(&vec![b'a'; half]).expect("first half"),
+            Vec::new()
+        );
+        let err = decoder
+            .push_bytes(&vec![b'b'; half + 1])
+            .expect_err("oversized unterminated line must fail");
+        assert!(
+            matches!(
+                err,
+                ProtocolError::Model {
+                    retryable: false,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(
+            decoder.buffer.is_empty(),
+            "internal buffer must be cleared after oversized line error"
         );
     }
 }
