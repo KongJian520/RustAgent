@@ -135,20 +135,11 @@ fn forward_envelope_to_session(
             let msg_id = format!("msg-{turn_id}");
             rt.update_snapshot(|s| {
                 if !s.messages.iter().any(|m| m.id == msg_id) && !summary.final_text.is_empty() {
-                    s.messages.push(ChatMessageRecord {
-                        id: msg_id.clone(),
-                        role: "assistant".to_owned(),
-                        tag: None,
-                        text: summary.final_text.clone(),
-                        reasoning: None,
-                        reasoning_duration: None,
-                        tools: Vec::new(),
-                        parts: vec![MessagePartRecord::Text {
-                            text: summary.final_text.clone(),
-                        }],
-                        attachments: Vec::new(),
-                        created_at_ms: now_unix_ms(),
-                    });
+                    s.messages.push(ChatMessageRecord::assistant_text(
+                        msg_id.clone(),
+                        None,
+                        summary.final_text.clone(),
+                    ));
                 }
                 s.step = s.step.saturating_add(1);
             });

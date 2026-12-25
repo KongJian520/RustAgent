@@ -53,32 +53,12 @@ impl TaskExecutor for ScriptedExecutor {
 
 fn config() -> DispatcherConfig {
     DispatcherConfig {
-        bootstrap_enabled: true,
         max_iterations: 16,
-        max_intents_per_reason: 3,
-        time_budget_secs: None,
-        time_budget_extension_secs: None,
-        hint_provider: None,
         bootstrap_timeout_secs: Some(120),
-        bootstrap_conclude_timeout_secs: Some(30),
-        reason_timeout_secs: Some(120),
         explore_timeout_secs: Some(600),
-        explore_conclude_timeout_secs: Some(120),
-        max_parallel_explores: 1,
-        initial_parallel_explores: 1,
-        escalate_after_futile_rounds: 2,
-        bootstrap_provider: None,
-        reason_provider: None,
-        explore_provider: None,
         intent_lease_ms: 60_000,
-        max_in_progress_per_lane: 1,
         worker_name: "test-worker".into(),
-        status_file: None,
-        workspace_root: None,
-        completion_guard: None,
-        goal_tracker: None,
-        inbox: None,
-        board_observer: None,
+        ..DispatcherConfig::default()
     }
 }
 

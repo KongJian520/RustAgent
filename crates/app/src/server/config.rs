@@ -486,7 +486,6 @@ fn parse_provider_entry_view(
         .unwrap_or_default();
     let default_model = tbl
         .get("default_model")
-        .or_else(|| tbl.get("model"))
         .and_then(toml::Value::as_str)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)

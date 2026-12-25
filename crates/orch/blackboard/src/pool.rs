@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use crate::dispatcher::{call_executor, conclude_timeout, dispatch_timeout};
 use crate::prompts;
 use crate::status::{DispatchChoice, announce_dispatch};
-use crate::{Board, DispatcherConfig, OrchestrationError, TaskExecutor, TaskKind};
+use crate::{Board, DispatcherConfig, OrchestrationError, TaskExecutor, TaskKind, TaskRequest};
 
 pub(crate) type ExploreCompletion = (String, Result<String, ProtocolError>, u64);
 type ExploreFuture<'a> = Pin<Box<dyn Future<Output = ExploreCompletion> + Send + 'a>>;
@@ -53,13 +53,15 @@ fn dispatch_explore<'a, E: TaskExecutor + ?Sized>(
     Box::pin(async move {
         let (result, elapsed_ms) = call_executor(
             executor,
-            &project_id,
-            TaskKind::Explore,
-            prompt,
-            timeout,
-            conclude_timeout(config, TaskKind::Explore),
-            provider.as_deref(),
-            live_clues,
+            TaskRequest {
+                project_id,
+                kind: TaskKind::Explore,
+                prompt,
+                timeout,
+                conclude_timeout: conclude_timeout(config, TaskKind::Explore),
+                provider,
+                live_clues,
+            },
         )
         .await;
         (intent_id, result, elapsed_ms)

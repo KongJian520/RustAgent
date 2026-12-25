@@ -482,6 +482,53 @@ pub struct ChatMessageRecord {
     pub created_at_ms: i64,
 }
 
+impl ChatMessageRecord {
+    pub(crate) fn user(
+        id: String,
+        tag: Option<String>,
+        text: String,
+        attachments: Vec<UploadedFileItem>,
+    ) -> Self {
+        let parts = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![MessagePartRecord::Text { text: text.clone() }]
+        };
+        Self {
+            id,
+            role: "user".to_owned(),
+            tag,
+            text,
+            reasoning: None,
+            reasoning_duration: None,
+            tools: Vec::new(),
+            parts,
+            attachments,
+            created_at_ms: harness_protocol::now_unix_ms(),
+        }
+    }
+
+    pub(crate) fn assistant_text(id: String, tag: Option<String>, text: String) -> Self {
+        let parts = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![MessagePartRecord::Text { text: text.clone() }]
+        };
+        Self {
+            id,
+            role: "assistant".to_owned(),
+            tag,
+            text,
+            reasoning: None,
+            reasoning_duration: None,
+            tools: Vec::new(),
+            parts,
+            attachments: Vec::new(),
+            created_at_ms: harness_protocol::now_unix_ms(),
+        }
+    }
+}
+
 /// Metadata for a file uploaded into a session's isolated `workspace/uploads/` directory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

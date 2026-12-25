@@ -12,8 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::driver::ModeRegistry;
 use super::event_bus::push_audit;
 use super::types::{
-    ChatMessageRecord, DispatcherTunables, MessagePartRecord, ServerSseEvent, SessionStatus,
-    WorkbenchSession,
+    ChatMessageRecord, DispatcherTunables, ServerSseEvent, SessionStatus, WorkbenchSession,
 };
 
 /// Shared Axum application state across all HTTP routes and mode drivers.
@@ -225,20 +224,11 @@ pub(crate) fn finish_with_error(rt: &SessionRuntime, message: &str) {
     let msg_id = format!("err-{}", now_unix_ms());
     rt.update_snapshot(|s| {
         s.status = SessionStatus::Error;
-        s.messages.push(ChatMessageRecord {
-            id: msg_id.clone(),
-            role: "assistant".to_owned(),
-            tag: Some("错误".to_owned()),
-            text: format!("执行失败：{message}"),
-            reasoning: None,
-            reasoning_duration: None,
-            tools: Vec::new(),
-            parts: vec![MessagePartRecord::Text {
-                text: format!("执行失败：{message}"),
-            }],
-            attachments: Vec::new(),
-            created_at_ms: now_unix_ms(),
-        });
+        s.messages.push(ChatMessageRecord::assistant_text(
+            msg_id.clone(),
+            Some("错误".to_owned()),
+            format!("执行失败：{message}"),
+        ));
     });
     rt.emit(ServerSseEvent::TokenDelta {
         session_id: rt.public_id.clone(),

@@ -62,36 +62,58 @@ struct GoalConfig {
     stall_threshold: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum FeatureToggle {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
+impl FeatureToggle {
+    const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
+impl<'de> Deserialize<'de> for FeatureToggle {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        bool::deserialize(deserializer).map(
+            |flag| {
+                if flag { Self::Enabled } else { Self::Disabled }
+            },
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent opt-in profile feature flags"
-)]
 struct CapabilitiesConfig {
     #[serde(default)]
-    inbox: bool,
+    inbox: FeatureToggle,
     #[serde(default)]
-    effects: bool,
+    effects: FeatureToggle,
     #[serde(default)]
     effect_journal_path: Option<PathBuf>,
     #[serde(default)]
     goal: Option<GoalConfig>,
     #[serde(default)]
-    plan: bool,
+    plan: FeatureToggle,
     #[serde(default)]
-    jobs: bool,
+    jobs: FeatureToggle,
     #[serde(default)]
-    workbench: bool,
+    workbench: FeatureToggle,
     #[serde(default)]
     workbench_scripts_dir: Option<PathBuf>,
     #[serde(default)]
-    workbench_bridge: bool,
+    workbench_bridge: FeatureToggle,
 }
 
 impl CapabilitiesConfig {
     fn needs_tool_registry(&self) -> bool {
-        self.plan || self.jobs || self.workbench
+        self.plan.is_enabled() || self.jobs.is_enabled() || self.workbench.is_enabled()
     }
 }
 
@@ -258,12 +280,13 @@ fn mount_workbench(
         |path| resolve_path(workspace_root, path),
     );
     let store = Arc::new(ScriptStore::new(root));
+    let bridge_enabled = cfg.workbench_bridge.is_enabled();
     let config = WorkbenchConfig {
-        enable_tool_bridge: cfg.workbench_bridge,
+        enable_tool_bridge: bridge_enabled,
         ..WorkbenchConfig::default()
     };
     let tool = WorkbenchRunTool::new(config, store, Arc::new(SystemClock));
-    let tool = if cfg.workbench_bridge {
+    let tool = if bridge_enabled {
         tool.with_bridge_registry(Arc::clone(registry))
     } else {
         tool
@@ -278,7 +301,7 @@ impl Plugin for RuntimeCapabilitiesPlugin {
         if cfg.needs_tool_registry() {
             manifest = manifest.requires(capability::key(capability::TOOL_REGISTRY));
         }
-        if cfg.inbox || cfg.jobs {
+        if cfg.inbox.is_enabled() || cfg.jobs.is_enabled() {
             manifest = manifest.optional(capability::key(capability::STATE_STORE));
         }
         Ok(manifest)
@@ -298,7 +321,7 @@ impl Plugin for RuntimeCapabilitiesPlugin {
                 |view| view.root().to_path_buf(),
             );
 
-            let inbox = if cfg.inbox {
+            let inbox = if cfg.inbox.is_enabled() {
                 let inbox = Arc::new(SessionInbox::default());
                 if let Some(store) = &state_store {
                     inbox.attach_persistence(Arc::clone(store), "runtime", "session_inbox");
@@ -313,7 +336,7 @@ impl Plugin for RuntimeCapabilitiesPlugin {
             } else {
                 None
             };
-            if cfg.effects {
+            if cfg.effects.is_enabled() {
                 mount_effect_guard(&plugin_id, scope, &workspace_root, &cfg)?;
             }
             if let Some(goal) = &cfg.goal {
@@ -324,10 +347,10 @@ impl Plugin for RuntimeCapabilitiesPlugin {
                 let registry = scope
                     .resolve::<dyn ToolRegistry>()
                     .ok_or_else(|| mount_error(&plugin_id, "tools.local must be mounted"))?;
-                if cfg.plan {
+                if cfg.plan.is_enabled() {
                     mount_plan_tools(&plugin_id, scope, &registry)?;
                 }
-                if cfg.jobs {
+                if cfg.jobs.is_enabled() {
                     mount_job_tools(
                         &plugin_id,
                         &registry,
@@ -337,7 +360,7 @@ impl Plugin for RuntimeCapabilitiesPlugin {
                     )
                     .await?;
                 }
-                if cfg.workbench {
+                if cfg.workbench.is_enabled() {
                     mount_workbench(&plugin_id, &registry, &workspace_root, &cfg)?;
                 }
             }

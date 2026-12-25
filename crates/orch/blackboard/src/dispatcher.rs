@@ -167,36 +167,19 @@ fn bridge_live_clues(
     *seen = clues.len();
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal dispatcher helper matching TaskRequest fields"
-)]
 pub(crate) async fn call_executor<E: TaskExecutor + ?Sized>(
     executor: &E,
-    project_id: &str,
-    kind: TaskKind,
-    prompt: String,
-    timeout: Option<Duration>,
-    conclude_timeout: Option<Duration>,
-    provider: Option<&str>,
-    live_clues: Option<watch::Receiver<Vec<String>>>,
+    request: TaskRequest,
 ) -> (Result<String, ProtocolError>, u64) {
     let started = Instant::now();
-    let request = TaskRequest {
-        project_id: project_id.to_owned(),
-        kind,
-        prompt,
-        timeout,
-        conclude_timeout,
-        provider: provider.map(str::to_owned),
-        live_clues,
-    };
+    let timeout = request.timeout;
+    let conclude = request.conclude_timeout;
     let result = if let Some(limit) = timeout {
         // Give the executor its task budget plus its declared conclude budget and a small
         // grace for scope cleanup/interceptor disposal. The outer guard must never cut a
         // running conclude phase short.
         let guard = limit
-            .saturating_add(conclude_timeout.unwrap_or(Duration::ZERO))
+            .saturating_add(conclude.unwrap_or(Duration::ZERO))
             .saturating_add(Duration::from_secs(15));
         match tokio::time::timeout(guard, executor.execute(request)).await {
             Ok(result) => result,
@@ -458,13 +441,15 @@ async fn execute_bootstrap<E: TaskExecutor + ?Sized>(
     let prompt = prompts::bootstrap_prompt(board);
     let (result, elapsed_ms) = call_executor(
         executor,
-        &board.project_id,
-        kind,
-        prompt,
-        dispatch_timeout(config, budget_deadline, kind),
-        conclude_timeout(config, kind),
-        config.bootstrap_provider.as_deref(),
-        live_clues_for(config),
+        TaskRequest {
+            project_id: board.project_id.clone(),
+            kind,
+            prompt,
+            timeout: dispatch_timeout(config, budget_deadline, kind),
+            conclude_timeout: conclude_timeout(config, kind),
+            provider: config.bootstrap_provider.clone(),
+            live_clues: live_clues_for(config),
+        },
     )
     .await;
     let mut record = empty_record(kind, None, elapsed_ms);
@@ -506,10 +491,72 @@ fn is_task_timeout(err: &ProtocolError) -> bool {
     err.to_string().contains("timed out after")
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "reason execution includes timeout retry, parse repair and plan metadata validation"
-)]
+fn apply_reason_output(
+    config: &DispatcherConfig,
+    board: &mut Board,
+    raw: &str,
+    record: &mut TaskRecord,
+) -> Result<bool, OrchestrationError> {
+    let mut re_reason = false;
+    match parse_reason(raw) {
+        Ok(ReasonOutcome::Complete(completion)) => {
+            let rejected = try_complete(config, board, completion, record)?;
+            re_reason = rejected && board.next_open_intent().is_none();
+        }
+        Ok(ReasonOutcome::Intents { retract, intents }) => {
+            let (_, mut rejected) = apply_retracts(board, &retract, None);
+            let mut added = 0usize;
+            for draft in intents {
+                if added >= config.max_intents_per_reason {
+                    break;
+                }
+                match board.add_intent_with_plan(
+                    draft.from,
+                    draft.description,
+                    &config.worker_name,
+                    IntentPlanSpec {
+                        lane: draft.lane,
+                        after: draft.after,
+                        waiting_on: draft.waiting_on,
+                        plan_item_id: draft.plan_item_id,
+                    },
+                ) {
+                    Ok(_) => added += 1,
+                    Err(err) if err.contains("duplicate") => {}
+                    Err(err) => rejected.push(err),
+                }
+            }
+            if !rejected.is_empty() {
+                record.error = Some(format!("rejected updates: {}", rejected.join("; ")));
+            }
+            record.ok = true;
+        }
+        Ok(ReasonOutcome::Retract(retract)) => {
+            let (retired, rejected) = apply_retracts(board, &retract, None);
+            if !rejected.is_empty() {
+                record.error = Some(format!("rejected retracts: {}", rejected.join("; ")));
+            }
+            re_reason = retired > 0 && board.next_open_intent().is_none();
+            record.ok = true;
+        }
+        Ok(ReasonOutcome::ClearWaiting(intent_ids)) => {
+            let mut rejected = Vec::new();
+            for intent_id in intent_ids {
+                if let Err(err) = board.clear_intent_waiting(&intent_id) {
+                    rejected.push(err);
+                }
+            }
+            if !rejected.is_empty() {
+                record.error = Some(format!("rejected wait clears: {}", rejected.join("; ")));
+            }
+            record.ok = true;
+        }
+        Ok(ReasonOutcome::Noop) => record.ok = true,
+        Err(err) => record.error = Some(format!("parse error: {err}")),
+    }
+    Ok(re_reason)
+}
+
 async fn execute_reason<E: TaskExecutor + ?Sized>(
     executor: &E,
     config: &DispatcherConfig,
@@ -522,13 +569,15 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
         prompts::reason_prompt_with_skeptic(board, config.max_intents_per_reason, skeptic_mode);
     let (mut result, mut elapsed_ms) = call_executor(
         executor,
-        &board.project_id,
-        kind,
-        prompt.clone(),
-        dispatch_timeout(config, budget_deadline, kind),
-        conclude_timeout(config, kind),
-        config.reason_provider.as_deref(),
-        None,
+        TaskRequest {
+            project_id: board.project_id.clone(),
+            kind,
+            prompt: prompt.clone(),
+            timeout: dispatch_timeout(config, budget_deadline, kind),
+            conclude_timeout: conclude_timeout(config, kind),
+            provider: config.reason_provider.clone(),
+            live_clues: None,
+        },
     )
     .await;
     if result.as_ref().is_err_and(is_task_timeout) {
@@ -537,13 +586,15 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
             tracing::warn!("reason timed out; retrying once in a fresh session");
             let (retry_result, retry_elapsed_ms) = call_executor(
                 executor,
-                &board.project_id,
-                kind,
-                prompt,
-                retry_timeout,
-                conclude_timeout(config, kind),
-                config.reason_provider.as_deref(),
-                None,
+                TaskRequest {
+                    project_id: board.project_id.clone(),
+                    kind,
+                    prompt,
+                    timeout: retry_timeout,
+                    conclude_timeout: conclude_timeout(config, kind),
+                    provider: config.reason_provider.clone(),
+                    live_clues: None,
+                },
             )
             .await;
             result = retry_result;
@@ -560,63 +611,7 @@ async fn execute_reason<E: TaskExecutor + ?Sized>(
         }
         Ok(raw) => {
             record.raw_output = Some(raw.clone());
-            match parse_reason(&raw) {
-                Ok(ReasonOutcome::Complete(completion)) => {
-                    let rejected = try_complete(config, board, completion, &mut record)?;
-                    re_reason = rejected && board.next_open_intent().is_none();
-                }
-                Ok(ReasonOutcome::Intents { retract, intents }) => {
-                    let (_, mut rejected) = apply_retracts(board, &retract, None);
-                    let mut added = 0usize;
-                    for draft in intents {
-                        if added >= config.max_intents_per_reason {
-                            break;
-                        }
-                        match board.add_intent_with_plan(
-                            draft.from,
-                            draft.description,
-                            &config.worker_name,
-                            IntentPlanSpec {
-                                lane: draft.lane,
-                                after: draft.after,
-                                waiting_on: draft.waiting_on,
-                                plan_item_id: draft.plan_item_id,
-                            },
-                        ) {
-                            Ok(_) => added += 1,
-                            Err(err) if err.contains("duplicate") => {}
-                            Err(err) => rejected.push(err),
-                        }
-                    }
-                    if !rejected.is_empty() {
-                        record.error = Some(format!("rejected updates: {}", rejected.join("; ")));
-                    }
-                    record.ok = true;
-                }
-                Ok(ReasonOutcome::Retract(retract)) => {
-                    let (retired, rejected) = apply_retracts(board, &retract, None);
-                    if !rejected.is_empty() {
-                        record.error = Some(format!("rejected retracts: {}", rejected.join("; ")));
-                    }
-                    re_reason = retired > 0 && board.next_open_intent().is_none();
-                    record.ok = true;
-                }
-                Ok(ReasonOutcome::ClearWaiting(intent_ids)) => {
-                    let mut rejected = Vec::new();
-                    for intent_id in intent_ids {
-                        if let Err(err) = board.clear_intent_waiting(&intent_id) {
-                            rejected.push(err);
-                        }
-                    }
-                    if !rejected.is_empty() {
-                        record.error =
-                            Some(format!("rejected wait clears: {}", rejected.join("; ")));
-                    }
-                    record.ok = true;
-                }
-                Ok(ReasonOutcome::Noop) => record.ok = true,
-                Err(err) => record.error = Some(format!("parse error: {err}")),
-            }
+            re_reason = apply_reason_output(config, board, &raw, &mut record)?;
         }
     }
     Ok((record, re_reason, transient))
@@ -870,16 +865,69 @@ async fn step_when_idle<E: TaskExecutor + ?Sized>(
     Ok(IdleStep::ProceedToExplore)
 }
 
+async fn handle_explore_completion<E: TaskExecutor + ?Sized>(
+    config: &DispatcherConfig,
+    board: &mut Board,
+    state: &mut LoopState,
+    explores: &mut ExplorePool<'_, E>,
+    completion: crate::pool::ExploreCompletion,
+) -> Result<bool, OrchestrationError> {
+    let (intent_id, result, elapsed_ms) = completion;
+    let facts_before = board.facts.len();
+    let (record, transient) = apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
+    let (_, ext_added) = sync_guard_and_extend(config, board, &mut state.deadline)?;
+    let produced_fact = board.facts.len() > facts_before;
+    if produced_fact
+        && ext_added == 0
+        && let Some(fact) = board.facts.last()
+    {
+        record_goal_event(
+            config,
+            ProgressKind::Advanced,
+            format!("New confirmed board fact {}: {}", fact.id, fact.description),
+        );
+        notify_control(
+            config,
+            ControlSource::Background,
+            ControlPriority::Normal,
+            format!("New confirmed board fact {}: {}", fact.id, fact.description),
+            &format!("blackboard:fact:{}", fact.id),
+        );
+    }
+    if produced_fact || ext_added > 0 {
+        state.fact_since_reason = true;
+    }
+    if !transient {
+        if produced_fact {
+            state.consecutive_futile_explores = 0;
+        } else {
+            record_goal_event(
+                config,
+                ProgressKind::Stalled,
+                "An exploration attempt produced no new confirmed fact",
+            );
+            state.consecutive_futile_explores = state.consecutive_futile_explores.saturating_add(1);
+        }
+        let remaining = remaining_budget_from(state.deadline);
+        explores.adapt(produced_fact, &mut state.futile_rounds, remaining);
+    }
+    log_task_finished(
+        config,
+        board,
+        &record,
+        state.tasks.len() + 1,
+        state.run_started,
+    );
+    state.tasks.push(record);
+    Ok(handle_transient_error(&mut state.consecutive_transient_errors, transient).await)
+}
+
 /// Runs the blackboard loop against `executor` until completion, stall, or a limit is hit.
 ///
 /// # Errors
 ///
 /// Returns [`OrchestrationError::Board`] if a worker reports an applicability error such as
 /// citing a fact id that does not exist on the board.
-#[expect(
-    clippy::too_many_lines,
-    reason = "dispatcher main loop keeps state, budget, guard and progress bridging transitions in order"
-)]
 pub async fn run<E: TaskExecutor + ?Sized>(
     executor: &E,
     config: &DispatcherConfig,
@@ -936,7 +984,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
                 live_clues.as_ref(),
             )?;
         }
-        let Some((intent_id, result, elapsed_ms)) = explores.next().await else {
+        let Some(completion) = explores.next().await else {
             if budget_exhausted {
                 break StopReason::TimeBudget;
             }
@@ -945,55 +993,7 @@ pub async fn run<E: TaskExecutor + ?Sized>(
             }
             break StopReason::NoProgress;
         };
-        let facts_before = board.facts.len();
-        let (record, transient) =
-            apply_explore_outcome(board, config, &intent_id, result, elapsed_ms)?;
-        let (_, ext_added) = sync_guard_and_extend(config, board, &mut state.deadline)?;
-        let produced_fact = board.facts.len() > facts_before;
-        if produced_fact
-            && ext_added == 0
-            && let Some(fact) = board.facts.last()
-        {
-            record_goal_event(
-                config,
-                ProgressKind::Advanced,
-                format!("New confirmed board fact {}: {}", fact.id, fact.description),
-            );
-            notify_control(
-                config,
-                ControlSource::Background,
-                ControlPriority::Normal,
-                format!("New confirmed board fact {}: {}", fact.id, fact.description),
-                &format!("blackboard:fact:{}", fact.id),
-            );
-        }
-        if produced_fact || ext_added > 0 {
-            state.fact_since_reason = true;
-        }
-        if !transient {
-            if produced_fact {
-                state.consecutive_futile_explores = 0;
-            } else {
-                record_goal_event(
-                    config,
-                    ProgressKind::Stalled,
-                    "An exploration attempt produced no new confirmed fact",
-                );
-                state.consecutive_futile_explores =
-                    state.consecutive_futile_explores.saturating_add(1);
-            }
-            let remaining = remaining_budget_from(state.deadline);
-            explores.adapt(produced_fact, &mut state.futile_rounds, remaining);
-        }
-        log_task_finished(
-            config,
-            board,
-            &record,
-            state.tasks.len() + 1,
-            state.run_started,
-        );
-        state.tasks.push(record);
-        if handle_transient_error(&mut state.consecutive_transient_errors, transient).await {
+        if handle_explore_completion(config, board, &mut state, &mut explores, completion).await? {
             break StopReason::NoProgress;
         }
     };

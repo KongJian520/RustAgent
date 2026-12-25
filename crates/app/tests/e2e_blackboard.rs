@@ -14,7 +14,7 @@ use harness_orch_blackboard::{
     Board, DispatcherConfig, RunnerTaskExecutor, StopReason, TaskKind, run,
 };
 use harness_protocol::{
-    AgentRunner, BeforeToolHook, ChatMessage, ChatRequest, FinishReason, MessageRole, ModelDelta,
+    AgentRunner, BeforeToolHook, ChatRequest, FinishReason, MessageRole, ModelDelta,
     ModelEventStream, ModelProvider, ProtocolError, TokenUsage, ToolCallId, capability,
 };
 use tokio_util::sync::CancellationToken;
@@ -354,32 +354,13 @@ async fn dispatcher_drives_react_tools_and_blackboard_to_completion() {
         "retrieve the protected flag value from the workspace",
     );
     let cfg = DispatcherConfig {
-        bootstrap_enabled: true,
         max_iterations: 12,
-        max_intents_per_reason: 3,
         time_budget_secs: Some(60),
-        time_budget_extension_secs: None,
-        hint_provider: None,
         bootstrap_timeout_secs: Some(120),
-        bootstrap_conclude_timeout_secs: Some(30),
-        reason_timeout_secs: Some(120),
         explore_timeout_secs: Some(600),
-        explore_conclude_timeout_secs: Some(120),
-        max_parallel_explores: 1,
-        initial_parallel_explores: 1,
-        escalate_after_futile_rounds: 2,
-        bootstrap_provider: None,
-        reason_provider: None,
-        explore_provider: None,
         intent_lease_ms: 30_000,
-        max_in_progress_per_lane: 1,
         worker_name: "e2e-worker".into(),
-        status_file: None,
-        workspace_root: None,
-        completion_guard: None,
-        goal_tracker: None,
-        inbox: None,
-        board_observer: None,
+        ..DispatcherConfig::default()
     };
 
     let report = run(&executor, &cfg, &mut board).await.expect("dispatch");
@@ -449,7 +430,6 @@ async fn board_hints_are_rendered_into_reason_prompts() {
     assert!(prompt.contains("the operator suggests checking /backup"));
     assert!(prompt.contains("[h1]"));
     assert!(prompt.contains("up to 3 high-value"));
-    let _ = ChatMessage::assistant("noop");
 }
 
 #[tokio::test]

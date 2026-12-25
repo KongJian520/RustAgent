@@ -110,28 +110,13 @@ impl DefaultContextAssembler {
 
     fn compaction_trigger_tokens(&self) -> u64 {
         let ratio = self.config.compaction_threshold_ratio.clamp(0.1, 0.98);
-        let max_tokens = self.effective_max_tokens();
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "token threshold ratio is clamped to [0.1, 0.98] on a positive u64"
-        )]
-        let threshold = (max_tokens as f64 * ratio) as u64;
-        threshold.max(1)
+        scale_tokens_by_ratio(self.effective_max_tokens(), ratio).max(1)
     }
 
     fn hard_trigger_tokens(&self) -> u64 {
         let ratio = self.config.hard_compaction_threshold_ratio.clamp(0.5, 0.99);
-        let max_tokens = self.effective_max_tokens();
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "hard threshold ratio is clamped to [0.5, 0.99] on a positive u64"
-        )]
-        let threshold = (max_tokens as f64 * ratio) as u64;
-        threshold.max(self.compaction_trigger_tokens())
+        scale_tokens_by_ratio(self.effective_max_tokens(), ratio)
+            .max(self.compaction_trigger_tokens())
     }
 
     fn build_system_message(&self, mut sections: Vec<ContextSection>) -> ChatMessage {
@@ -243,12 +228,14 @@ impl DefaultContextAssembler {
         audit_compaction(
             self,
             session_id,
-            folded_count,
-            tokens_before,
-            history.len(),
-            count_source,
-            summary_bytes,
-            duration_ms,
+            CompactionAuditMetrics {
+                folded_count,
+                tokens_before,
+                messages_after: history.len(),
+                count_source,
+                summary_bytes,
+                duration_ms,
+            },
         );
 
         Ok(CompactionMetrics {
@@ -498,16 +485,30 @@ fn estimate_total_tokens(
         + tool_tokens
 }
 
-#[expect(clippy::too_many_arguments, reason = "internal audit helper")]
-fn audit_compaction(
-    assembler: &DefaultContextAssembler,
-    session_id: SessionId,
+fn scale_tokens_by_ratio(max_tokens: u64, ratio: f64) -> u64 {
+    let formatted = format!("{ratio:.4}");
+    let basis_points: u128 = formatted
+        .split_once('.')
+        .and_then(|(whole, frac)| format!("{whole}{frac}").parse().ok())
+        .unwrap_or(10_000);
+    let scaled = u128::from(max_tokens).saturating_mul(basis_points) / 10_000;
+    u64::try_from(scaled).unwrap_or(u64::MAX)
+}
+
+#[derive(Clone, Copy)]
+struct CompactionAuditMetrics {
     folded_count: usize,
     tokens_before: u64,
     messages_after: usize,
     count_source: TokenCountSource,
     summary_bytes: usize,
     duration_ms: u64,
+}
+
+fn audit_compaction(
+    assembler: &DefaultContextAssembler,
+    session_id: SessionId,
+    metrics: CompactionAuditMetrics,
 ) {
     harness_protocol::audit::record_audit(
         event_kind::CONTEXT_COMPACTED,
@@ -515,12 +516,12 @@ fn audit_compaction(
         None,
         Some(assembler.scope.id()),
         serde_json::json!({
-            "folded_records": folded_count,
-            "tokens_before": tokens_before,
-            "messages_after": messages_after,
-            "count_source": count_source,
-            "summary_bytes": summary_bytes,
-            "duration_ms": duration_ms,
+            "folded_records": metrics.folded_count,
+            "tokens_before": metrics.tokens_before,
+            "messages_after": metrics.messages_after,
+            "count_source": metrics.count_source,
+            "summary_bytes": metrics.summary_bytes,
+            "duration_ms": metrics.duration_ms,
         }),
     );
 }

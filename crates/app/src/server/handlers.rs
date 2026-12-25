@@ -22,8 +22,8 @@ use super::files::format_attachments_notice;
 use super::runtime::{AppState, SessionRuntime, time_label};
 use super::types::{
     AuditItem, BoardSnapshot, ChatMessageRecord, ControlRequest, CreateSessionRequest, FactItem,
-    InboxItem, InboxRequest, MessagePartRecord, ServerSseEvent, SessionStatus, SteerIntent,
-    ToolCallItem, WorkbenchSession,
+    InboxItem, InboxRequest, ServerSseEvent, SessionStatus, SteerIntent, ToolCallItem,
+    WorkbenchSession,
 };
 
 pub(crate) async fn list_sessions(State(state): State<AppState>) -> Json<Vec<WorkbenchSession>> {
@@ -213,20 +213,12 @@ pub(crate) async fn post_session_inbox(
     };
     rt.update_snapshot(|s| {
         s.inbox.insert(0, item.clone());
-        s.messages.push(ChatMessageRecord {
-            id: format!("u-{}", now_unix_ms()),
-            role: "user".to_owned(),
-            tag: Some(tag.to_owned()),
-            text: req.content.clone(),
-            reasoning: None,
-            reasoning_duration: None,
-            tools: Vec::new(),
-            parts: vec![MessagePartRecord::Text {
-                text: req.content.clone(),
-            }],
-            attachments: req.attachments.clone(),
-            created_at_ms: now_unix_ms(),
-        });
+        s.messages.push(ChatMessageRecord::user(
+            format!("u-{}", now_unix_ms()),
+            Some(tag.to_owned()),
+            req.content.clone(),
+            req.attachments.clone(),
+        ));
     });
     rt.emit(ServerSseEvent::InboxAck {
         session_id: rt.public_id.clone(),
@@ -368,22 +360,16 @@ fn build_initial_session(
         progress: 0,
         context_pct: 0,
         updated_at: time_label(),
-        messages: vec![ChatMessageRecord {
-            id: format!("u-{}", now_unix_ms()),
-            role: "user".to_owned(),
-            tag: Some(initial_tag),
-            text: if prompt.is_empty() {
+        messages: vec![ChatMessageRecord::user(
+            format!("u-{}", now_unix_ms()),
+            Some(initial_tag),
+            if prompt.is_empty() {
                 url.to_owned()
             } else {
                 prompt.to_owned()
             },
-            reasoning: None,
-            reasoning_duration: None,
-            tools: Vec::new(),
-            parts: Vec::new(),
-            attachments: Vec::new(),
-            created_at_ms: now_unix_ms(),
-        }],
+            Vec::new(),
+        )],
         board: BoardSnapshot {
             facts: initial_facts,
             lanes: Vec::new(),
@@ -448,20 +434,11 @@ fn force_stop_session(
                 "failed".clone_into(&mut job.status);
             }
         }
-        s.messages.push(ChatMessageRecord {
-            id: stop_msg_id.clone(),
-            role: "assistant".to_owned(),
-            tag: Some("已终止".to_owned()),
-            text: stop_notice.clone(),
-            reasoning: None,
-            reasoning_duration: None,
-            tools: Vec::new(),
-            parts: vec![MessagePartRecord::Text {
-                text: stop_notice.clone(),
-            }],
-            attachments: Vec::new(),
-            created_at_ms: now_unix_ms(),
-        });
+        s.messages.push(ChatMessageRecord::assistant_text(
+            stop_msg_id.clone(),
+            Some("已终止".to_owned()),
+            stop_notice.clone(),
+        ));
     });
     for (message_id, tool) in stopped_tools {
         rt.emit(ServerSseEvent::ToolLifecycle {

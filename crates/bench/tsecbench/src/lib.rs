@@ -11,9 +11,7 @@ pub use client::{
     Challenge, CloseResult, HintResult, StartResult, SubmitResult, TSecBenchClient, TSecError,
 };
 pub use driver::{DriverError, TsecBenchConfig, TsecBenchDriver};
-pub use summary::{
-    ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary, save_summary, scale_challenge_budget,
-};
+pub use summary::{ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary, save_summary};
 pub use tool::{
     ChallengeFlagGuard, FlagProgressRegistry, HINT_BUDGET_EXTENSION_SECS, PlatformHintProvider,
     SUBMIT_FLAG_TOOL, SubmitFlagTool,

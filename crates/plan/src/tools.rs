@@ -151,10 +151,6 @@ impl<S: PlanStore> Tool for PlanUpdateTool<S> {
         EffectClass::Idempotent
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "single exhaustive plan action dispatch; each arm is one plan operation"
-    )]
     fn execute(
         &self,
         call: ToolInvocation,
@@ -169,97 +165,108 @@ impl<S: PlanStore> Tool for PlanUpdateTool<S> {
                     )));
                 }
             };
-            let now = self.clock.now_unix_ms();
-            match args {
-                PlanUpdateArgs::Add {
+            self.dispatch_update(args, &ctx)
+        })
+    }
+}
+
+impl<S: PlanStore> PlanUpdateTool<S> {
+    fn dispatch_update(
+        &self,
+        args: PlanUpdateArgs,
+        ctx: &ToolExecContext,
+    ) -> Result<ToolOutput, ProtocolError> {
+        let now = self.clock.now_unix_ms();
+        match args {
+            PlanUpdateArgs::Add {
+                key,
+                title,
+                description,
+                phase,
+                lane,
+                priority,
+                after,
+            } => Ok(self.handle_add(
+                ctx,
+                PlanItem {
+                    id: PlanItemId::new(),
                     key,
                     title,
                     description,
                     phase,
                     lane,
+                    status: PlanItemStatus::Pending,
                     priority,
                     after,
-                } => {
-                    let item = PlanItem {
-                        id: PlanItemId::new(),
-                        key,
-                        title,
-                        description,
-                        phase,
-                        lane,
-                        status: PlanItemStatus::Pending,
-                        priority,
-                        after,
-                        waiting_on: None,
-                        owner: None,
-                        lease_expires_at_ms: None,
-                    };
-                    let id = item.id;
-                    let key_copy = item.key.clone();
-                    match self
-                        .store
-                        .mutate_for_session(ctx.session_id, |state| state.add_item(item))
-                    {
-                        Ok(()) => {
-                            record_audit(
-                                event_kind::PLAN_CHANGED,
-                                Some(ctx.session_id),
-                                Some(ctx.agent_id),
-                                None,
-                                json!({ "action": "add", "plan_item_id": id, "key": key_copy }),
-                            );
-                            Ok(ToolOutput::ok(format!(
-                                "Added plan item `{key_copy}` ({id})."
-                            )))
-                        }
-                        Err(err) => Ok(ToolOutput::error(err.to_string())),
-                    }
-                }
-                PlanUpdateArgs::ClaimNext => {
-                    match self.store.claim_next(ctx.session_id, ctx.agent_id, now)? {
-                        Some(item) => Ok(ToolOutput::ok(format!(
-                            "Claimed `{}` ({}) in lane `{}`.",
-                            item.key, item.id, item.lane
-                        ))),
-                        None => Ok(ToolOutput::ok("No ready plan items available to claim.")),
-                    }
-                }
-                PlanUpdateArgs::Complete { id } => {
-                    match self.store.mutate_for_session(ctx.session_id, |state| {
-                        state.complete_item(id, ctx.agent_id)
-                    }) {
-                        Ok(item) => {
-                            record_audit(
-                                event_kind::PLAN_CHANGED,
-                                Some(ctx.session_id),
-                                Some(ctx.agent_id),
-                                None,
-                                json!({ "action": "complete", "plan_item_id": item.id }),
-                            );
-                            Ok(ToolOutput::ok(format!(
-                                "Completed plan item `{}` ({}).",
-                                item.key, item.id
-                            )))
-                        }
-                        Err(err) => Ok(ToolOutput::error(err.to_string())),
-                    }
-                }
-                PlanUpdateArgs::Cancel { id, reason } => {
-                    match self.store.cancel_item(
-                        ctx.session_id,
-                        id,
-                        &reason,
-                        &ctx.agent_id.to_string(),
-                        now,
-                    ) {
-                        Ok(rec) => Ok(ToolOutput::ok(format!(
-                            "Cancelled plan item `{}` ({}): {}",
-                            rec.item.key, rec.item.id, rec.reason
-                        ))),
-                        Err(err) => Ok(ToolOutput::error(err.to_string())),
-                    }
+                    waiting_on: None,
+                    owner: None,
+                    lease_expires_at_ms: None,
+                },
+            )),
+            PlanUpdateArgs::ClaimNext => {
+                match self.store.claim_next(ctx.session_id, ctx.agent_id, now)? {
+                    Some(item) => Ok(ToolOutput::ok(format!(
+                        "Claimed `{}` ({}) in lane `{}`.",
+                        item.key, item.id, item.lane
+                    ))),
+                    None => Ok(ToolOutput::ok("No ready plan items available to claim.")),
                 }
             }
-        })
+            PlanUpdateArgs::Complete { id } => Ok(self.handle_complete(ctx, id)),
+            PlanUpdateArgs::Cancel { id, reason } => {
+                match self.store.cancel_item(
+                    ctx.session_id,
+                    id,
+                    &reason,
+                    &ctx.agent_id.to_string(),
+                    now,
+                ) {
+                    Ok(rec) => Ok(ToolOutput::ok(format!(
+                        "Cancelled plan item `{}` ({}): {}",
+                        rec.item.key, rec.item.id, rec.reason
+                    ))),
+                    Err(err) => Ok(ToolOutput::error(err.to_string())),
+                }
+            }
+        }
+    }
+
+    fn handle_add(&self, ctx: &ToolExecContext, item: PlanItem) -> ToolOutput {
+        let id = item.id;
+        let key_copy = item.key.clone();
+        match self
+            .store
+            .mutate_for_session(ctx.session_id, |state| state.add_item(item))
+        {
+            Ok(()) => {
+                record_audit(
+                    event_kind::PLAN_CHANGED,
+                    Some(ctx.session_id),
+                    Some(ctx.agent_id),
+                    None,
+                    json!({ "action": "add", "plan_item_id": id, "key": key_copy }),
+                );
+                ToolOutput::ok(format!("Added plan item `{key_copy}` ({id})."))
+            }
+            Err(err) => ToolOutput::error(err.to_string()),
+        }
+    }
+
+    fn handle_complete(&self, ctx: &ToolExecContext, id: PlanItemId) -> ToolOutput {
+        match self.store.mutate_for_session(ctx.session_id, |state| {
+            state.complete_item(id, ctx.agent_id)
+        }) {
+            Ok(item) => {
+                record_audit(
+                    event_kind::PLAN_CHANGED,
+                    Some(ctx.session_id),
+                    Some(ctx.agent_id),
+                    None,
+                    json!({ "action": "complete", "plan_item_id": item.id }),
+                );
+                ToolOutput::ok(format!("Completed plan item `{}` ({}).", item.key, item.id))
+            }
+            Err(err) => ToolOutput::error(err.to_string()),
+        }
     }
 }

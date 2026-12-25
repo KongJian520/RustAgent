@@ -32,7 +32,9 @@ use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::bridge::{BridgeHandle, BridgeLimits, HARNESS_HOST_PY, start_bridge_with_context};
+use crate::bridge::{
+    BridgeHandle, BridgeLimits, BridgeStartConfig, HARNESS_HOST_PY, start_bridge_with_context,
+};
 
 /// Configuration governing [`WorkbenchRunTool`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,19 +359,19 @@ impl WorkbenchRunTool {
         };
         let shim_path = self.store.root.join("harness_host.py");
         let _ = std::fs::write(&shim_path, HARNESS_HOST_PY);
-        let handle = start_bridge_with_context(
-            Arc::clone(registry),
-            Arc::clone(&ctx.workspace),
-            call.session_id,
-            call.agent_id,
-            ctx.cancel.clone(),
-            BridgeLimits {
+        let handle = start_bridge_with_context(BridgeStartConfig {
+            registry: Arc::clone(registry),
+            workspace: Arc::clone(&ctx.workspace),
+            session_id: call.session_id,
+            agent_id: call.agent_id,
+            cancel: ctx.cancel.clone(),
+            limits: BridgeLimits {
                 max_subcalls: self.config.max_subcalls,
                 max_subcall_output_bytes: self.config.max_subcall_output_bytes,
             },
-            ctx.interceptors.clone(),
-            ctx.tool_executor.clone(),
-        )
+            interceptors: ctx.interceptors.clone(),
+            tool_executor: ctx.tool_executor.clone(),
+        })
         .await?;
         Ok(Some(handle))
     }

@@ -20,14 +20,6 @@ pub enum FactStatus {
     Retired,
 }
 
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if requires fn(&T) -> bool"
-)]
-fn is_active_fact(status: &FactStatus) -> bool {
-    *status == FactStatus::Active
-}
-
 /// A confirmed, objective finding written to the board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fact {
@@ -49,7 +41,7 @@ pub struct Fact {
     /// Creation timestamp in Unix epoch milliseconds.
     pub created_at_ms: i64,
     /// Current validity state (defaults to [`FactStatus::Active`] for legacy snapshots).
-    #[serde(default, skip_serializing_if = "is_active_fact")]
+    #[serde(default)]
     pub status: FactStatus,
     /// Reason this fact was retired, if retracted or disproven.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -14,8 +14,7 @@ use super::super::driver::SessionDriver;
 use super::super::files::extract_image_attachments;
 use super::super::runtime::{AppState, SessionRuntime, finish_with_error};
 use super::super::types::{
-    ChatMessageRecord, MessagePartRecord, ServerSseEvent, SessionStatus, SteerIntent,
-    UploadedFileItem,
+    ChatMessageRecord, ServerSseEvent, SessionStatus, SteerIntent, UploadedFileItem,
 };
 
 /// Workbench driver for direct multi-turn `ReAct` chat (`mode = "chat"`).
@@ -180,20 +179,11 @@ fn finalize_chat_turn(
                         .last()
                         .is_none_or(|m| m.role != "assistant" || m.text.is_empty())
                 {
-                    s.messages.push(ChatMessageRecord {
-                        id: format!("a-{}", now_unix_ms()),
-                        role: "assistant".to_owned(),
-                        tag: None,
-                        text: final_text.clone(),
-                        reasoning: None,
-                        reasoning_duration: None,
-                        tools: Vec::new(),
-                        parts: vec![MessagePartRecord::Text {
-                            text: final_text.clone(),
-                        }],
-                        attachments: Vec::new(),
-                        created_at_ms: now_unix_ms(),
-                    });
+                    s.messages.push(ChatMessageRecord::assistant_text(
+                        format!("a-{}", now_unix_ms()),
+                        None,
+                        final_text.clone(),
+                    ));
                 }
             });
             rt_task.emit(ServerSseEvent::SessionStatus {

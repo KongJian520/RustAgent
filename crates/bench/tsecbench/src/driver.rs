@@ -731,14 +731,11 @@ impl TsecBenchDriver {
             reason_provider: self.config.reason_provider.clone(),
             explore_provider: self.config.explore_provider.clone(),
             intent_lease_ms: self.config.intent_lease_ms,
-            max_in_progress_per_lane: 1,
             worker_name: self.config.worker_name.clone(),
             status_file: Some(self.config.state_dir.join(format!("status-{stem}.json"))),
             workspace_root: Some(challenge_workspace),
             completion_guard,
-            goal_tracker: None,
-            inbox: None,
-            board_observer: None,
+            ..DispatcherConfig::default()
         }
     }
 

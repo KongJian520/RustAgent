@@ -26,9 +26,8 @@ use super::super::runtime::{
 };
 use super::super::types::{
     BoardSnapshot, CandidateFlagItem, CandidateFlagStatus, ChatMessageRecord, CompletionNodeItem,
-    FactItem, HintNodeItem, IntentNodeItem, JobItem, LaneItem, MessagePartRecord, PlanStep,
-    ReviewFlagRequest, ServerSseEvent, SessionMode, SessionStatus, SteerIntent, UploadedFileItem,
-    WorkbenchSession,
+    FactItem, HintNodeItem, IntentNodeItem, JobItem, LaneItem, PlanStep, ReviewFlagRequest,
+    ServerSseEvent, SessionMode, SessionStatus, SteerIntent, UploadedFileItem, WorkbenchSession,
 };
 
 /// Workbench driver for autonomous blackboard problem solving (`mode = "solve"`).
@@ -800,20 +799,11 @@ fn apply_solve_report(rt_task: &SessionRuntime, report: &RunReport) {
         if merge_board_flags(&mut s.candidate_flags, &report.board) {
             updated_flags = Some(s.candidate_flags.clone());
         }
-        s.messages.push(ChatMessageRecord {
-            id: msg_id.clone(),
-            role: "assistant".to_owned(),
-            tag: outcome.message_tag.clone(),
-            text: outcome.summary_text.clone(),
-            reasoning: None,
-            reasoning_duration: None,
-            tools: Vec::new(),
-            parts: vec![MessagePartRecord::Text {
-                text: outcome.summary_text.clone(),
-            }],
-            attachments: Vec::new(),
-            created_at_ms: now_unix_ms(),
-        });
+        s.messages.push(ChatMessageRecord::assistant_text(
+            msg_id.clone(),
+            outcome.message_tag.clone(),
+            outcome.summary_text.clone(),
+        ));
     });
     let snap_after = rt_task.read_snapshot();
     rt_task.emit(ServerSseEvent::BoardSnapshot {
@@ -1242,22 +1232,16 @@ fn handle_verified_flag(
     };
     let msg_id = format!("u-{}", now_unix_ms());
     rt.update_snapshot(|s| {
-        s.messages.push(ChatMessageRecord {
-            id: msg_id.clone(),
-            role: "user".to_owned(),
-            tag: Some(if continue_solving {
+        s.messages.push(ChatMessageRecord::user(
+            msg_id.clone(),
+            Some(if continue_solving {
                 "Flag 已确认 · 继续作战".to_owned()
             } else {
                 "Flag 已确认 · 完结".to_owned()
             }),
-            text: msg_text.clone(),
-            reasoning: None,
-            reasoning_duration: None,
-            tools: Vec::new(),
-            parts: Vec::new(),
-            attachments: Vec::new(),
-            created_at_ms: now_unix_ms(),
-        });
+            msg_text.clone(),
+            Vec::new(),
+        ));
     });
 
     if !continue_solving {
@@ -1330,18 +1314,12 @@ fn handle_rejected_flag(
     ));
     let msg_id = format!("u-{}", now_unix_ms());
     rt.update_snapshot(|s| {
-        s.messages.push(ChatMessageRecord {
-            id: msg_id.clone(),
-            role: "user".to_owned(),
-            tag: Some("Flag 打回 · 自动重试".to_owned()),
-            text: feedback.clone(),
-            reasoning: None,
-            reasoning_duration: None,
-            tools: Vec::new(),
-            parts: Vec::new(),
-            attachments: Vec::new(),
-            created_at_ms: now_unix_ms(),
-        });
+        s.messages.push(ChatMessageRecord::user(
+            msg_id.clone(),
+            Some("Flag 打回 · 自动重试".to_owned()),
+            feedback.clone(),
+            Vec::new(),
+        ));
     });
 
     if session_mode == SessionMode::Solve

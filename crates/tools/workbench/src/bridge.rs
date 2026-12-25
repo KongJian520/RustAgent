@@ -161,7 +161,7 @@ pub async fn start_bridge_with_hooks(
     limits: BridgeLimits,
     interceptors: Option<InterceptorRegistry>,
 ) -> Result<BridgeHandle, ProtocolError> {
-    start_bridge_with_context(
+    start_bridge_with_context(BridgeStartConfig {
         registry,
         workspace,
         session_id,
@@ -169,9 +169,29 @@ pub async fn start_bridge_with_hooks(
         cancel,
         limits,
         interceptors,
-        None,
-    )
+        tool_executor: None,
+    })
     .await
+}
+
+/// Caller-scoped runtime context passed to [`start_bridge_with_context`].
+pub struct BridgeStartConfig {
+    /// Tool registry serving bridge subcalls.
+    pub registry: Arc<dyn ToolRegistry>,
+    /// Workspace view scoped to the calling session.
+    pub workspace: Arc<dyn WorkspaceView>,
+    /// Owning session identifier.
+    pub session_id: SessionId,
+    /// Owning agent identifier.
+    pub agent_id: AgentId,
+    /// Cancellation token propagated to subcalls and bridge shutdown.
+    pub cancel: CancellationToken,
+    /// Subcall count and output byte limits.
+    pub limits: BridgeLimits,
+    /// Optional caller interceptor chain.
+    pub interceptors: Option<InterceptorRegistry>,
+    /// Optional guarded tool executor (e.g. effect journal guard).
+    pub tool_executor: Option<Arc<dyn GuardedToolExecutor>>,
 }
 
 /// Starts a bridge that routes every tool subcall through the caller's hook registry
@@ -180,20 +200,19 @@ pub async fn start_bridge_with_hooks(
 /// # Errors
 ///
 /// Returns [`ProtocolError::Tool`] if binding the loopback TCP listener fails.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "bridge setup forwards caller-scoped runtime context explicitly"
-)]
 pub async fn start_bridge_with_context(
-    registry: Arc<dyn ToolRegistry>,
-    workspace: Arc<dyn WorkspaceView>,
-    session_id: SessionId,
-    agent_id: AgentId,
-    cancel: CancellationToken,
-    limits: BridgeLimits,
-    interceptors: Option<InterceptorRegistry>,
-    tool_executor: Option<Arc<dyn GuardedToolExecutor>>,
+    config: BridgeStartConfig,
 ) -> Result<BridgeHandle, ProtocolError> {
+    let BridgeStartConfig {
+        registry,
+        workspace,
+        session_id,
+        agent_id,
+        cancel,
+        limits,
+        interceptors,
+        tool_executor,
+    } = config;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|err| ProtocolError::Tool {
