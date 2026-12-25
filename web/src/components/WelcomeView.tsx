@@ -1,11 +1,21 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { useNavigate } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowUp, FileText, Globe, Image as ImageIcon, Link2, MessageSquare, Paperclip, Wrench, X } from "lucide-react";
-import { ModelSelector } from "./ModelSelector";
+import {
+  ArrowUp,
+  FileText,
+  Image as ImageIcon,
+  Link2,
+  MessageSquare,
+  Paperclip,
+  Wrench,
+  X,
+} from "lucide-react";
+import { getActiveDomainPlugins, getDomainPluginByMode } from "../sdk/registry";
 import { useWorkbenchStore } from "../store/workbenchStore";
 import type { SessionMode } from "../types/protocol";
+import { ModelSelector } from "./ModelSelector";
 
 const SPRING_TAB = { type: "spring" as const, stiffness: 460, damping: 34 };
 
@@ -18,7 +28,17 @@ function formatFileSize(bytes: number): string {
 export function WelcomeView() {
   const navigate = useNavigate();
   const { createSession, connected, runtimeConfig } = useWorkbenchStore();
-  const [mode, setMode] = useState<SessionMode>("solve");
+  const activePlugins = getActiveDomainPlugins(runtimeConfig?.modes);
+  const modeOptions = [
+    ...activePlugins.map((p) => ({
+      id: p.mode as SessionMode,
+      label: p.welcomeTabLabel,
+      Icon: p.Icon,
+    })),
+    { id: "chat" as SessionMode, label: "直接对话 (ReAct)", Icon: MessageSquare },
+  ];
+
+  const [mode, setMode] = useState<SessionMode>(modeOptions[0]?.id ?? "chat");
   const [url, setUrl] = useState("");
   const [prompt, setPrompt] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -27,12 +47,21 @@ export function WelcomeView() {
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // If the backend does not expose the currently selected mode, fall back cleanly.
+  useEffect(() => {
+    if (!modeOptions.some((opt) => opt.id === mode)) {
+      setMode(modeOptions[0]?.id ?? "chat");
+    }
+  }, [mode, runtimeConfig?.modes]);
+
+  const selectedPlugin = getDomainPluginByMode(mode);
   const slots = runtimeConfig?.kernelSlots ?? [];
-  const hasOrchestrator =
-    slots.length === 0 ? true : slots.some((s) => s.capability === "Orchestrator" && s.mounted);
-  const hasRunner =
-    slots.length === 0 ? true : slots.some((s) => s.capability === "AgentRunner" && s.mounted);
-  const modeReady = mode === "solve" ? hasOrchestrator : hasRunner;
+  const requiredSlot = selectedPlugin?.requiredSlot ?? "AgentRunner";
+  const requiredPluginHint = selectedPlugin?.requiredPluginHint ?? "runner.react";
+  const modeReady =
+    slots.length === 0
+      ? true
+      : slots.some((s) => s.capability === requiredSlot && s.mounted);
 
   const appendFiles = (incoming: FileList | File[]) => {
     const list = Array.from(incoming);
@@ -40,7 +69,11 @@ export function WelcomeView() {
     setFiles((prev) => {
       const next = [...prev];
       for (const f of list) {
-        if (!next.some((x) => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified)) {
+        if (
+          !next.some(
+            (x) => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified,
+          )
+        ) {
           next.push(f);
         }
       }
@@ -61,11 +94,11 @@ export function WelcomeView() {
       setUrl("");
       setPrompt("");
       setFiles([]);
-      if (res.session.mode === "solve") {
+      const targetPlugin = getDomainPluginByMode(res.session.mode);
+      if (targetPlugin) {
         void navigate({
-          to: "/solve/$sessionId",
-          params: { sessionId: res.session.id },
-          search: { chat: "closed" },
+          to: `${targetPlugin.routePrefix}/${res.session.id}` as never,
+          search: { chat: "closed" } as never,
         });
       } else {
         void navigate({
@@ -79,6 +112,7 @@ export function WelcomeView() {
   };
 
   const toolCount = runtimeConfig?.loadedTools.length ?? 0;
+  const hasDomainModes = activePlugins.length > 0;
 
   return (
     <section className="flex-1 overflow-y-auto thin-scroll flex flex-col items-center justify-center px-4 py-8">
@@ -90,16 +124,22 @@ export function WelcomeView() {
       >
         <div className="text-center space-y-2">
           <h2 className="text-[26px] sm:text-[30px] font-medium tracking-tight">
-            发起黑板作战或直接对话
+            {hasDomainModes ? "发起领域任务或直接对话" : "发起直接对话"}
           </h2>
           <p className="text-[14px]" style={{ color: "var(--text-muted)" }}>
-            黑板作战模式进入全画布 Fact/Intent 节点图 + 悬浮对话；直接对话模式保持纯净全屏交互
+            {hasDomainModes
+              ? "领域模式进入专属作战画布 + 悬浮对话；直接对话模式保持纯净全屏交互"
+              : "通用微内核 ReAct 对话模式，支持工具调用、多模态附件与模型热切换"}
           </p>
         </div>
 
         <div
           className="composer-shell rounded-2xl p-3.5 space-y-3 transition-colors"
-          style={dragOver ? { borderColor: "var(--accent-solid)", background: "var(--bg-subtle)" } : undefined}
+          style={
+            dragOver
+              ? { borderColor: "var(--accent-solid)", background: "var(--bg-subtle)" }
+              : undefined
+          }
           onDragOver={(e) => {
             e.preventDefault();
             if (!dragOver) setDragOver(true);
@@ -131,17 +171,12 @@ export function WelcomeView() {
           />
 
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <Tabs.Root value={mode} onValueChange={(v) => setMode(v as SessionMode)}>
+            <Tabs.Root value={mode} onValueChange={(v) => setMode(String(v))}>
               <Tabs.List
                 className="relative inline-flex p-0.5 rounded-lg text-[12px] font-medium"
                 style={{ background: "var(--bg-subtle)" }}
               >
-                {(
-                  [
-                    { id: "solve" as const, label: "黑板作战 (Solve DAG)", Icon: Globe },
-                    { id: "chat" as const, label: "直接对话 (ReAct)", Icon: MessageSquare },
-                  ] as const
-                ).map(({ id, label, Icon }) => {
+                {modeOptions.map(({ id, label, Icon }) => {
                   const selected = mode === id;
                   return (
                     <Tabs.Tab
@@ -166,7 +201,7 @@ export function WelcomeView() {
               </Tabs.List>
             </Tabs.Root>
             <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-              支持拖拽/粘贴题目附件 · ⌘↵ 快速启动
+              支持拖拽/粘贴附件 · ⌘↵ 快速启动
             </span>
           </div>
 
@@ -189,9 +224,7 @@ export function WelcomeView() {
                 >
                   当前内核未挂载{" "}
                   <code className="font-mono">
-                    {mode === "solve"
-                      ? "Orchestrator (orch.blackboard)"
-                      : "AgentRunner (runner.react)"}
+                    {requiredSlot} ({requiredPluginHint})
                   </code>{" "}
                   槽位，可在左下角「运行期设置 → 插件与工具」中热挂载。
                 </div>
@@ -200,9 +233,9 @@ export function WelcomeView() {
           </AnimatePresence>
 
           <AnimatePresence initial={false}>
-            {mode === "solve" && (
+            {selectedPlugin?.showUrlInput && (
               <motion.div
-                key="solve-url-bar"
+                key="domain-url-bar"
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: "auto" }}
                 exit={{ opacity: 0, height: 0 }}
@@ -304,7 +337,7 @@ export function WelcomeView() {
                   borderColor: "var(--border-hairline)",
                   color: "var(--text-primary)",
                 }}
-                title="上传题目附件、源码包、流量包或截图（自动隔离到会话工作区）"
+                title="上传附件（自动隔离到会话工作区）"
               >
                 <Paperclip className="w-3.5 h-3.5" />
                 <span>附件{files.length > 0 ? ` (${files.length})` : ""}</span>

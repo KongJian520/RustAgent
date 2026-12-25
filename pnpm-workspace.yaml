@@ -1,0 +1,5 @@
+packages:
+  - "web"
+  - "domains/*/web"
+allowBuilds:
+  esbuild: true

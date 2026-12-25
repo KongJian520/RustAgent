@@ -29,17 +29,21 @@ import {
   Settings2,
   Square,
 } from "lucide-react";
-import { ComposerAttachmentsStrip } from "./AttachmentChips";
-import { ContextMeter } from "./ContextMeter";
-import { useWorkbenchStore } from "../store/workbenchStore";
+import {
+  ComposerAttachmentsStrip,
+  ContextMeter,
+  ModelSelector,
+  ThreadView,
+  useWorkbenchStore,
+  type SteerIntent,
+  type WorkbenchSession,
+} from "@ai-harness/workbench-core";
+import { getCandidateFlags } from "../types";
 import { BlackboardGraph } from "./BlackboardGraph";
 import { EvidenceAssetLedgerView } from "./EvidenceAssetLedgerView";
 import { FlagReviewBar } from "./FlagReviewBar";
-import { ModelSelector } from "./ModelSelector";
 import { ParallelBattleTree } from "./ParallelBattleTree";
-import { ThreadView } from "./ThreadView";
 import { TimelineGanttView } from "./TimelineGanttView";
-import type { SteerIntent, WorkbenchSession } from "../types/protocol";
 
 export type SolveViewMode = "tree" | "dag" | "timeline" | "ledger";
 
@@ -218,7 +222,7 @@ export function SolveWarRoomView({
   const intentNodes = session.board.intentNodes ?? [];
   const activeWorkers = intentNodes.filter((i) => i.status === "claimed");
   const waitingLanes = session.board.lanes.filter((l) => l.status === "waiting");
-  const flags = session.candidateFlags ?? [];
+  const flags = getCandidateFlags(session);
   const pendingFlags = flags.filter((f) => f.status === "pending").length;
 
   const inputPlaceholder = "输入线索注入 SessionInbox，或输入 / 派发步骤・询问进度…";
@@ -435,7 +439,7 @@ export function SolveWarRoomView({
             sessionTitle={session.title}
             sessionUrl={session.url}
             messages={session.messages}
-            candidateFlags={session.candidateFlags ?? []}
+            candidateFlags={flags}
             focusNodeId={focusNodeId}
             onFocusNodeChange={onFocusNodeChange}
           />

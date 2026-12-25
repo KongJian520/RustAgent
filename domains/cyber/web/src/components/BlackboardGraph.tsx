@@ -31,18 +31,19 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useWorkbenchStore } from "../store/workbenchStore";
-import { ToolPayloadViewer } from "./ToolPayloadViewer";
-import type {
-  BoardSnapshot,
-  CandidateFlagItem,
-  ChatMessageRecord,
-  CompletionNodeItem,
-  FactItem,
-  HintNodeItem,
-  IntentNodeItem,
-  ToolCallItem,
-} from "../types/protocol";
+import {
+  ToolPayloadViewer,
+  useWorkbenchStore,
+  type BoardSnapshot,
+  type ChatMessageRecord,
+  type CompletionNodeItem,
+  type FactItem,
+  type HintNodeItem,
+  type IntentNodeItem,
+  type ToolCallItem,
+} from "@ai-harness/workbench-core";
+import { clearLaneWait } from "../api";
+import type { CandidateFlagItem } from "../types";
 
 type LayoutDir = "LR" | "TB";
 
@@ -596,7 +597,7 @@ export function BlackboardGraph({
   focusNodeId,
   onFocusNodeChange,
 }: BlackboardGraphProps) {
-  const { clearLaneWait, sendSteering, theme } = useWorkbenchStore();
+  const { sendSteering, theme } = useWorkbenchStore();
   const [direction, setDirection] = useState<LayoutDir>("LR");
   const [selectedId, setSelectedId] = useState<string | undefined>(focusNodeId);
   const [dispatchText, setDispatchText] = useState("");

@@ -19,10 +19,17 @@ import {
   Unlock,
   XCircle,
 } from "lucide-react";
-import { useWorkbenchStore } from "../store/workbenchStore";
+import {
+  ToolPayloadViewer,
+  useWorkbenchStore,
+  type FactItem,
+  type IntentNodeItem,
+  type ToolCallItem,
+  type WorkbenchSession,
+} from "@ai-harness/workbench-core";
+import { clearLaneWait } from "../api";
+import { getCandidateFlags } from "../types";
 import { FlagReviewBar } from "./FlagReviewBar";
-import { ToolPayloadViewer } from "./ToolPayloadViewer";
-import type { FactItem, IntentNodeItem, ToolCallItem, WorkbenchSession } from "../types/protocol";
 
 interface WorkerColumn {
   id: string;
@@ -43,7 +50,7 @@ interface ParallelBattleTreeProps {
 }
 
 export function ParallelBattleTree({ session, onInspectInDag }: ParallelBattleTreeProps) {
-  const { clearLaneWait, stopSession, togglePause } = useWorkbenchStore();
+  const { stopSession, togglePause } = useWorkbenchStore();
   // undefined => follow auto-collapse rule (expanded while running/waiting, auto-collapsed when done)
   const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>({});
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
@@ -169,7 +176,7 @@ export function ParallelBattleTree({ session, onInspectInDag }: ParallelBattleTr
   const totalCols = columns.length;
   const allConverged = totalCols > 0 && doneCols === totalCols;
   const totalEvidence = activeFacts.reduce((acc, f) => acc + (f.evidence?.length ?? 0), 0);
-  const flags = session.candidateFlags ?? [];
+  const flags = getCandidateFlags(session);
 
   const executedTools: ToolCallItem[] = useMemo(() => {
     const list: ToolCallItem[] = [];

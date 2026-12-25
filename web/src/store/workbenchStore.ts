@@ -1,6 +1,6 @@
 import { create } from "zustand";
+import { getDomainPlugins } from "../sdk/registry";
 import type {
-  CandidateFlagItem,
   ChatMessageRecord,
   CredentialInfo,
   RuntimeConfigPatch,
@@ -26,7 +26,7 @@ export interface WorkbenchState {
   theme: "light" | "dark";
   sidebarOpen: boolean;
   inspectorOpen: boolean;
-  workspaceFilter: "all" | "solve" | "chat";
+  workspaceFilter: string;
   steerIntent: SteerIntent;
   sessions: WorkbenchSession[];
   activeSessionId: string;
@@ -35,10 +35,15 @@ export interface WorkbenchState {
   lastReconcile: ReconcileSummary | null;
 
   setApiBase: (base: string) => void;
+  setConnectionError: (error: string | null) => void;
+  updateSession: (
+    sessionId: string,
+    updater: (sess: WorkbenchSession) => WorkbenchSession,
+  ) => void;
   toggleTheme: () => void;
   setSidebarOpen: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
-  setWorkspaceFilter: (f: "all" | "solve" | "chat") => void;
+  setWorkspaceFilter: (f: string) => void;
   setSteerIntent: (i: SteerIntent) => void;
   selectSession: (id: string) => void;
   syncFromServer: () => Promise<void>;
@@ -69,12 +74,6 @@ export interface WorkbenchState {
     intentOverride?: SteerIntent,
     attachments?: UploadedFileItem[],
   ) => Promise<void>;
-  clearLaneWait: (laneId: string) => Promise<void>;
-  reviewFlag: (
-    flagId: string,
-    action: "verify" | "reject",
-    options?: { continueSolving?: boolean; note?: string },
-  ) => Promise<{ ok: boolean; error?: string }>;
   togglePause: () => Promise<void>;
   stopSession: () => Promise<void>;
   applySseEvent: (ev: ServerSseEvent) => void;
@@ -96,6 +95,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   lastReconcile: null,
 
   setApiBase: (apiBase) => set({ apiBase }),
+
+  setConnectionError: (connectionError) => set({ connectionError }),
+
+  updateSession: (sessionId, updater) =>
+    set((s) => ({
+      sessions: s.sessions.map((sess) => (sess.id === sessionId ? updater(sess) : sess)),
+    })),
 
   toggleTheme: () =>
     set((s) => {
@@ -242,8 +248,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const list = (await res.json()) as WorkbenchSession[];
       const prevActive = get().activeSessionId;
-      const nextActive =
-        list.find((s) => s.id === prevActive)?.id ?? prevActive;
+      const nextActive = list.find((s) => s.id === prevActive)?.id ?? prevActive;
 
       set({
         connected: true,
@@ -473,62 +478,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  clearLaneWait: async (laneId) => {
-    const { activeSessionId, apiBase } = get();
-    if (!activeSessionId) return;
-    const base = apiBase.replace(/\/$/, "");
-    try {
-      const res = await fetch(
-        `${base}/api/sessions/${encodeURIComponent(activeSessionId)}/lanes/${encodeURIComponent(laneId)}/clear-wait`,
-        { method: "POST" },
-      );
-      if (!res.ok) {
-        set({ connectionError: `清除等待失败: HTTP ${res.status}` });
-      }
-    } catch (e) {
-      set({
-        connectionError: e instanceof Error ? `清除等待失败: ${e.message}` : "清除等待失败",
-      });
-    }
-  },
-
-  reviewFlag: async (flagId, action, options) => {
-    const { activeSessionId, apiBase } = get();
-    if (!activeSessionId) return { ok: false, error: "无活动会话" };
-    const base = apiBase.replace(/\/$/, "");
-    try {
-      const res = await fetch(
-        `${base}/api/sessions/${encodeURIComponent(activeSessionId)}/flags/${encodeURIComponent(flagId)}/review`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action,
-            continueSolving: options?.continueSolving,
-            note: options?.note,
-          }),
-        },
-      );
-      if (!res.ok) {
-        const errText = await res.text();
-        const msg = errText || `HTTP ${res.status}`;
-        set({ connectionError: `提交 Flag 校验结果失败: ${msg}` });
-        return { ok: false, error: msg };
-      }
-      const flags = (await res.json()) as CandidateFlagItem[];
-      set((s) => ({
-        sessions: s.sessions.map((sess) =>
-          sess.id === activeSessionId ? { ...sess, candidateFlags: flags } : sess,
-        ),
-      }));
-      return { ok: true };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "网络请求失败";
-      set({ connectionError: `提交 Flag 校验结果失败: ${msg}` });
-      return { ok: false, error: msg };
-    }
-  },
-
   togglePause: async () => {
     const { activeSessionId, apiBase } = get();
     const current = get().sessions.find((x) => x.id === activeSessionId);
@@ -577,49 +526,50 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (sess.id !== ev.session_id) return sess;
         switch (ev.type) {
           case "token.delta": {
-            const exists = sess.messages.some((m) => m.id === ev.message_id);
+            const deltaEv = ev as Extract<ServerSseEvent, { type: "token.delta" }>;
+            const exists = sess.messages.some((m) => m.id === deltaEv.message_id);
             const messages = exists
               ? sess.messages.map((m) => {
-                  if (m.id !== ev.message_id) return m;
+                  if (m.id !== deltaEv.message_id) return m;
                   const prevParts = m.parts ? [...m.parts] : [];
                   const lastPart = prevParts[prevParts.length - 1];
-                  if (ev.channel === "reasoning") {
+                  if (deltaEv.channel === "reasoning") {
                     if (lastPart && lastPart.type === "reasoning") {
                       prevParts[prevParts.length - 1] = {
                         type: "reasoning",
-                        text: lastPart.text + ev.delta,
+                        text: lastPart.text + deltaEv.delta,
                       };
-                    } else if (ev.delta) {
-                      prevParts.push({ type: "reasoning", text: ev.delta });
+                    } else if (deltaEv.delta) {
+                      prevParts.push({ type: "reasoning", text: deltaEv.delta });
                     }
                     return {
                       ...m,
-                      reasoning: (m.reasoning || "") + ev.delta,
+                      reasoning: (m.reasoning || "") + deltaEv.delta,
                       parts: prevParts,
                     };
                   }
                   if (lastPart && lastPart.type === "text") {
                     prevParts[prevParts.length - 1] = {
                       type: "text",
-                      text: lastPart.text + ev.delta,
+                      text: lastPart.text + deltaEv.delta,
                     };
-                  } else if (ev.delta) {
-                    prevParts.push({ type: "text", text: ev.delta });
+                  } else if (deltaEv.delta) {
+                    prevParts.push({ type: "text", text: deltaEv.delta });
                   }
-                  return { ...m, text: m.text + ev.delta, parts: prevParts };
+                  return { ...m, text: m.text + deltaEv.delta, parts: prevParts };
                 })
               : [
                   ...sess.messages,
                   {
-                    id: ev.message_id,
+                    id: deltaEv.message_id,
                     role: "assistant" as const,
-                    text: ev.channel === "text" ? ev.delta : "",
-                    reasoning: ev.channel === "reasoning" ? ev.delta : undefined,
-                    parts: ev.delta
+                    text: deltaEv.channel === "text" ? deltaEv.delta : "",
+                    reasoning: deltaEv.channel === "reasoning" ? deltaEv.delta : undefined,
+                    parts: deltaEv.delta
                       ? [
-                          ev.channel === "reasoning"
-                            ? { type: "reasoning" as const, text: ev.delta }
-                            : { type: "text" as const, text: ev.delta },
+                          deltaEv.channel === "reasoning"
+                            ? { type: "reasoning" as const, text: deltaEv.delta }
+                            : { type: "text" as const, text: deltaEv.delta },
                         ]
                       : [],
                     createdAtMs: Date.now(),
@@ -628,57 +578,73 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             return { ...sess, messages };
           }
           case "tool.lifecycle": {
-            const exists = sess.messages.some((m) => m.id === ev.message_id);
+            const toolEv = ev as Extract<ServerSseEvent, { type: "tool.lifecycle" }>;
+            const exists = sess.messages.some((m) => m.id === toolEv.message_id);
             const messages = exists
               ? sess.messages.map((m) => {
-                  if (m.id !== ev.message_id) return m;
+                  if (m.id !== toolEv.message_id) return m;
                   const prevTools = m.tools ?? [];
-                  const found = prevTools.some((t) => t.id === ev.tool.id);
+                  const found = prevTools.some((t) => t.id === toolEv.tool.id);
                   const nextTools = found
-                    ? prevTools.map((t) => (t.id === ev.tool.id ? ev.tool : t))
-                    : [...prevTools, ev.tool];
+                    ? prevTools.map((t) => (t.id === toolEv.tool.id ? toolEv.tool : t))
+                    : [...prevTools, toolEv.tool];
                   const prevParts = m.parts ? [...m.parts] : [];
                   const hasToolPart = prevParts.some(
-                    (p) => p.type === "tool" && p.callId === ev.tool.id,
+                    (p) => p.type === "tool" && p.callId === toolEv.tool.id,
                   );
                   if (!hasToolPart) {
-                    prevParts.push({ type: "tool", callId: ev.tool.id });
+                    prevParts.push({ type: "tool", callId: toolEv.tool.id });
                   }
                   return { ...m, tools: nextTools, parts: prevParts };
                 })
               : [
                   ...sess.messages,
                   {
-                    id: ev.message_id,
+                    id: toolEv.message_id,
                     role: "assistant" as const,
                     text: "",
-                    tools: [ev.tool],
-                    parts: [{ type: "tool" as const, callId: ev.tool.id }],
+                    tools: [toolEv.tool],
+                    parts: [{ type: "tool" as const, callId: toolEv.tool.id }],
                     createdAtMs: Date.now(),
                   },
                 ];
             return { ...sess, messages };
           }
-          case "board.snapshot":
+          case "board.snapshot": {
+            const boardEv = ev as Extract<ServerSseEvent, { type: "board.snapshot" }>;
             return {
               ...sess,
-              board: ev.board,
-              plan: ev.plan,
-              jobs: ev.jobs,
-              step: ev.step,
-              progress: ev.progress,
-              contextPct: ev.context_pct,
+              board: boardEv.board,
+              plan: boardEv.plan,
+              jobs: boardEv.jobs,
+              step: boardEv.step,
+              progress: boardEv.progress,
+              contextPct: boardEv.context_pct,
             };
-          case "inbox.ack":
-            return { ...sess, inbox: [ev.item, ...sess.inbox.filter((x) => x.id !== ev.item.id)] };
-          case "audit.event":
-            return { ...sess, audit: [ev.entry, ...sess.audit] };
-          case "session.status":
-            return { ...sess, status: ev.status };
-          case "flags.updated":
-            return { ...sess, candidateFlags: ev.flags };
-          default:
+          }
+          case "inbox.ack": {
+            const inboxEv = ev as Extract<ServerSseEvent, { type: "inbox.ack" }>;
+            return {
+              ...sess,
+              inbox: [inboxEv.item, ...sess.inbox.filter((x) => x.id !== inboxEv.item.id)],
+            };
+          }
+          case "audit.event": {
+            const auditEv = ev as Extract<ServerSseEvent, { type: "audit.event" }>;
+            return { ...sess, audit: [auditEv.entry, ...sess.audit] };
+          }
+          case "session.status": {
+            const statusEv = ev as Extract<ServerSseEvent, { type: "session.status" }>;
+            return { ...sess, status: statusEv.status };
+          }
+          default: {
+            for (const plugin of getDomainPlugins()) {
+              if (!plugin.reduceSseEvent) continue;
+              const next = plugin.reduceSseEvent(sess, ev);
+              if (next) return next;
+            }
             return sess;
+          }
         }
       }),
     }));

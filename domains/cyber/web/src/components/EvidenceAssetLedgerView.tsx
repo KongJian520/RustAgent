@@ -20,13 +20,14 @@ import {
   Terminal,
   XCircle,
 } from "lucide-react";
+import {
+  ToolPayloadViewer,
+  type FactItem,
+  type ToolCallItem,
+  type WorkbenchSession,
+} from "@ai-harness/workbench-core";
+import { getCandidateFlags } from "../types";
 import { FlagReviewBar } from "./FlagReviewBar";
-import { ToolPayloadViewer } from "./ToolPayloadViewer";
-import type {
-  FactItem,
-  ToolCallItem,
-  WorkbenchSession,
-} from "../types/protocol";
 
 interface EvidenceAssetLedgerViewProps {
   session: WorkbenchSession;
@@ -130,7 +131,7 @@ function buildMarkdownWriteup(
   assets: ExtractedAsset[],
 ): string {
   const lines: string[] = [];
-  const flags = session.candidateFlags ?? [];
+  const flags = getCandidateFlags(session);
   const activeFacts = session.board.facts.filter((f) => f.status !== "retired");
   const allTools = session.messages.flatMap((m) => m.tools ?? []);
 
@@ -223,7 +224,7 @@ export function EvidenceAssetLedgerView({
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const flags = session.candidateFlags ?? [];
+  const flags = getCandidateFlags(session);
   const facts = session.board.facts ?? [];
   const tools = useMemo<ToolCallItem[]>(
     () => session.messages.flatMap((m) => m.tools ?? []),

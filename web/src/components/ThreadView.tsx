@@ -33,7 +33,7 @@ import {
 import { useWorkbenchStore } from "../store/workbenchStore";
 import { ComposerAttachmentsStrip, MessageAttachmentList } from "./AttachmentChips";
 import { ContextMeter } from "./ContextMeter";
-import { FlagReviewBar } from "./FlagReviewBar";
+import { getDomainPluginByMode } from "../sdk/registry";
 import { ModelSelector } from "./ModelSelector";
 import type { SteerIntent, UploadedFileItem } from "../types/protocol";
 
@@ -995,7 +995,10 @@ export function ThreadView({
         </div>
       )}
 
-      {!hideFlagsBar && !isChatMode && <FlagReviewBar flags={sess?.candidateFlags ?? []} compact={compact} />}
+      {!hideFlagsBar && !isChatMode && sess && (() => {
+        const Banner = getDomainPluginByMode(sess.mode)?.ThreadBanner;
+        return Banner ? <Banner session={sess} compact={compact} /> : null;
+      })()}
 
       <ThreadPrimitive.Viewport className={`flex-1 overflow-y-auto thin-scroll ${compact ? "px-3.5 py-4" : "px-4 py-6"}`}>
         <div className={`w-full ${compact ? "space-y-4 pb-3" : "max-w-[740px] mx-auto space-y-6 pb-4"}`}>

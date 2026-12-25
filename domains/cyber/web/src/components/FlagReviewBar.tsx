@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check, CheckCircle2, Copy, Flag, RotateCcw, ShieldCheck, XCircle } from "lucide-react";
-import { useWorkbenchStore } from "../store/workbenchStore";
-import type { CandidateFlagItem } from "../types/protocol";
+import { reviewFlag } from "../api";
+import type { CandidateFlagItem } from "../types";
 
 interface FlagReviewBarProps {
   flags: CandidateFlagItem[];
@@ -9,7 +9,6 @@ interface FlagReviewBarProps {
 }
 
 export function FlagReviewBar({ flags, compact = false }: FlagReviewBarProps) {
-  const { reviewFlag } = useWorkbenchStore();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);

@@ -1,14 +1,17 @@
 {
-  "name": "rustagent-workbench",
+  "name": "@ai-harness/workbench-web",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:core": "VITE_ENABLED_DOMAINS=none vite",
     "build": "tsc --noEmit && vite build",
+    "build:core": "VITE_ENABLED_DOMAINS=none tsc --noEmit && VITE_ENABLED_DOMAINS=none vite build",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@ai-harness/domain-cyber-web": "workspace:*",
     "@assistant-ui/react": "^0.15.45",
     "@assistant-ui/react-lexical": "^0.2.26",
     "@base-ui/react": "^1.10.0",
@@ -27,6 +30,7 @@
     "zustand": "^5.0.3"
   },
   "devDependencies": {
+    "@types/node": "^22.10.0",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.7.0",

@@ -4,14 +4,20 @@ import {
   createRoute,
   createRouter,
   useNavigate,
+  useParams,
+  useSearch,
 } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
 import { App } from "./App";
 import { PresetTopologyEditor } from "./components/PresetTopologyEditor";
-import { SolveWarRoomView, type SolveViewMode } from "./components/SolveWarRoomView";
 import { ThreadView } from "./components/ThreadView";
 import { WelcomeView } from "./components/WelcomeView";
+import { registerEnabledDomains } from "./domains";
+import type { DomainPlugin } from "./sdk/domainPlugin";
+import { getDomainPlugins } from "./sdk/registry";
 import { useWorkbenchStore } from "./store/workbenchStore";
+
+registerEnabledDomains();
 
 function SessionNotFound({ sessionId }: { sessionId: string }) {
   const navigate = useNavigate();
@@ -22,7 +28,7 @@ function SessionNotFound({ sessionId }: { sessionId: string }) {
         {connected ? `未找到会话 (${sessionId})` : "正在连接后端并加载会话…"}
       </div>
       <p className="text-[12.5px] max-w-md" style={{ color: "var(--text-muted)" }}>
-        该会话可能已被删除或尚未同步。你可以返回工作台首页新建对话或黑板任务。
+        该会话可能已被删除或尚未同步。你可以返回工作台首页新建对话或任务。
       </p>
       <button
         type="button"
@@ -52,65 +58,41 @@ function ChatSessionPage() {
   return <ThreadView />;
 }
 
-function SolveSessionPage() {
-  const { sessionId } = solveRoute.useParams();
-  const search = solveRoute.useSearch();
-  const navigate = useNavigate();
-  const { sessions, selectSession } = useWorkbenchStore();
+function createDomainSessionPage(plugin: DomainPlugin) {
+  return function DomainSessionPage() {
+    const params = useParams({ strict: false }) as { sessionId?: string };
+    const sessionId = params.sessionId ?? "";
+    const search = (useSearch({ strict: false }) ?? {}) as Record<string, unknown>;
+    const navigate = useNavigate();
+    const { sessions, selectSession } = useWorkbenchStore();
 
-  useEffect(() => {
-    selectSession(sessionId);
-  }, [sessionId, selectSession]);
+    useEffect(() => {
+      if (sessionId) {
+        selectSession(sessionId);
+      }
+    }, [sessionId, selectSession]);
 
-  const sess = sessions.find((s) => s.id === sessionId);
-  if (!sess) {
-    return <SessionNotFound sessionId={sessionId} />;
-  }
+    const sess = sessions.find((s) => s.id === sessionId);
+    if (!sess) {
+      return <SessionNotFound sessionId={sessionId} />;
+    }
 
-  const viewMode: SolveViewMode =
-    search.view === "dag" || search.view === "timeline" || search.view === "ledger"
-      ? search.view
-      : "tree";
-
-  return (
-    <SolveWarRoomView
-      session={sess}
-      viewMode={viewMode}
-      chatOpen={search.chat === "open"}
-      focusNodeId={search.focus}
-      onSetViewMode={(view) => {
-        void navigate({
-          to: "/solve/$sessionId",
-          params: { sessionId },
-          search: (prev) => ({ ...prev, view }),
-          replace: true,
-        });
-      }}
-      onSetChatOpen={(open) => {
-        void navigate({
-          to: "/solve/$sessionId",
-          params: { sessionId },
-          search: (prev) => ({ ...prev, chat: open ? "open" : "closed" }),
-          replace: true,
-        });
-      }}
-      onFocusNodeChange={(focus) => {
-        void navigate({
-          to: "/solve/$sessionId",
-          params: { sessionId },
-          search: (prev) => ({ ...prev, focus }),
-          replace: true,
-        });
-      }}
-      onInspectInDag={(nodeId) => {
-        void navigate({
-          to: "/solve/$sessionId",
-          params: { sessionId },
-          search: (prev) => ({ ...prev, view: "dag", focus: nodeId }),
-        });
-      }}
-    />
-  );
+    const SessionView = plugin.SessionView;
+    return (
+      <SessionView
+        session={sess}
+        search={search}
+        onUpdateSearch={(updater, replace = true) => {
+          const nextSearch = updater(search);
+          void navigate({
+            to: `${plugin.routePrefix}/${sessionId}`,
+            search: nextSearch as never,
+            replace,
+          });
+        }}
+      />
+    );
+  };
 }
 
 const rootRoute = createRootRoute({
@@ -129,43 +111,25 @@ const chatRoute = createRoute({
   component: ChatSessionPage,
 });
 
-const solveRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/solve/$sessionId",
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { view?: SolveViewMode; chat?: "open" | "closed"; focus?: string } => ({
-    view:
-      search.view === "dag" ||
-      search.view === "tree" ||
-      search.view === "timeline" ||
-      search.view === "ledger"
-        ? search.view
-        : undefined,
-    chat:
-      search.chat === "open"
-        ? "open"
-        : search.chat === "closed"
-          ? "closed"
-          : undefined,
-    focus:
-      typeof search.focus === "string" && search.focus.length > 0
-        ? search.focus
-        : undefined,
-  }),
-  component: SolveSessionPage,
-});
-
 const presetsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/presets",
   component: PresetTopologyEditor,
 });
 
+const domainRoutes = getDomainPlugins().map((plugin) =>
+  createRoute({
+    getParentRoute: () => rootRoute,
+    path: `${plugin.routePrefix}/$sessionId`,
+    validateSearch: (search: Record<string, unknown>) => search,
+    component: createDomainSessionPage(plugin),
+  }),
+);
+
 const routeTree = rootRoute.addChildren([
   indexRoute,
   chatRoute,
-  solveRoute,
+  ...domainRoutes,
   presetsRoute,
 ]);
 

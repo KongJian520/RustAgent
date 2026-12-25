@@ -45,7 +45,7 @@ function computeContextBreakdown(session?: WorkbenchSession) {
   }
 
   let boardChars = 0;
-  if (session.mode === "solve") {
+  if (session.board.facts.length > 0) {
     for (const f of session.board.facts) {
       boardChars += f.key.length + f.val.length;
     }
@@ -68,7 +68,7 @@ function computeContextBreakdown(session?: WorkbenchSession) {
     { id: "reasoning", label: "思考过程", tokens: reasoningTokens, color: "#8b5cf6" },
     { id: "tools", label: "工具调用与输出", tokens: toolTokens, color: "#f59e0b" },
   ];
-  if (session.mode === "solve") {
+  if (session.board.facts.length > 0) {
     buckets.push({ id: "board", label: "黑板事实", tokens: boardTokens, color: "#10b981" });
   }
 

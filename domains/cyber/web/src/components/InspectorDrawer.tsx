@@ -2,11 +2,11 @@ import { useState } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { motion } from "motion/react";
 import { CheckCircle2, Circle, Loader, X } from "lucide-react";
-import { useWorkbenchStore } from "../store/workbenchStore";
+import { useWorkbenchStore } from "@ai-harness/workbench-core";
+import { clearLaneWait } from "../api";
 
 export function InspectorDrawer() {
-  const { sessions, activeSessionId, inspectorOpen, setInspectorOpen, clearLaneWait } =
-    useWorkbenchStore();
+  const { sessions, activeSessionId, inspectorOpen, setInspectorOpen } = useWorkbenchStore();
   const [tab, setTab] = useState("board");
 
   if (!inspectorOpen) return null;

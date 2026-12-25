@@ -1,11 +1,11 @@
-export type SessionMode = "solve" | "chat";
+export type SessionMode = string;
 export type SessionStatus = "running" | "paused" | "done" | "stopped" | "error";
 export type SteerIntent = "hint" | "dispatch" | "progress";
 
 export interface WorkerRoleConfig {
   id: string;
   name: string;
-  role: "recon" | "solver" | "exploit" | "verifier" | "custom" | string;
+  role: string;
   provider?: string | null;
   model?: string | null;
   lane: string;
@@ -97,6 +97,7 @@ export interface RuntimeConfigView {
   plugins: PluginRuntimeView[];
   loadedTools: string[];
   kernelSlots: KernelSlotView[];
+  modes?: string[];
   executionBackend?: ExecutionBackendConfig;
   profilePatchPath: string;
 }
@@ -202,18 +203,6 @@ export interface CompletionNodeItem {
   createdAtMs: number;
 }
 
-export type CandidateFlagStatus = "pending" | "verified" | "rejected";
-
-export interface CandidateFlagItem {
-  id: string;
-  value: string;
-  source: string;
-  status: CandidateFlagStatus;
-  note?: string;
-  detectedAtMs: number;
-  reviewedAtMs?: number;
-}
-
 export interface LaneItem {
   id: string;
   name: string;
@@ -274,8 +263,9 @@ export interface WorkbenchSession {
   jobs: JobItem[];
   inbox: InboxItem[];
   audit: AuditItem[];
-  candidateFlags?: CandidateFlagItem[];
   uploads?: UploadedFileItem[];
+  /** Domain-specific flattened extension fields (e.g. candidateFlags in Cyber). */
+  [extra: string]: unknown;
 }
 
 export type ServerSseEvent =
@@ -294,4 +284,4 @@ export type ServerSseEvent =
   | { type: "inbox.ack"; session_id: string; item: InboxItem }
   | { type: "audit.event"; session_id: string; entry: AuditItem }
   | { type: "session.status"; session_id: string; status: SessionStatus }
-  | { type: "flags.updated"; session_id: string; flags: CandidateFlagItem[] };
+  | { type: string; session_id: string; [key: string]: unknown };

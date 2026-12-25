@@ -21,15 +21,15 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { ToolPayloadViewer } from "./ToolPayloadViewer";
-import type {
-  CandidateFlagItem,
-  FactItem,
-  HintNodeItem,
-  IntentNodeItem,
-  ToolCallItem,
-  WorkbenchSession,
-} from "../types/protocol";
+import {
+  ToolPayloadViewer,
+  type FactItem,
+  type HintNodeItem,
+  type IntentNodeItem,
+  type ToolCallItem,
+  type WorkbenchSession,
+} from "@ai-harness/workbench-core";
+import { getCandidateFlags, type CandidateFlagItem } from "../types";
 
 interface TimelineGanttViewProps {
   session: WorkbenchSession;
@@ -359,7 +359,7 @@ export function TimelineGanttView({
     const intentNodes = session.board.intentNodes ?? [];
     const facts = session.board.facts ?? [];
     const hints = session.board.hints ?? [];
-    const flags = session.candidateFlags ?? [];
+    const flags = getCandidateFlags(session);
     const completion = session.board.completion;
 
     const factByKey = new Map<string, FactItem>();
@@ -1229,7 +1229,7 @@ export function TimelineGanttView({
                   className="text-[10.5px] font-mono truncate"
                   style={{ color: "var(--text-muted)" }}
                 >
-                  {(session.board.hints ?? []).length} 线索 · {(session.candidateFlags ?? []).length} Flag
+                  {(session.board.hints ?? []).length} 线索 · {getCandidateFlags(session).length} Flag
                   {session.board.completion ? " · 已收敛" : ""}
                 </div>
               </div>

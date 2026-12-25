@@ -4,7 +4,6 @@ import { Tabs } from "@base-ui/react/tabs";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  Flag,
   Moon,
   PanelLeftClose,
   Plus,
@@ -13,6 +12,7 @@ import {
   Trash2,
   Workflow,
 } from "lucide-react";
+import { getActiveDomainPlugins, getDomainPluginByMode } from "../sdk/registry";
 import { useWorkbenchStore } from "../store/workbenchStore";
 
 interface SidebarProps {
@@ -29,6 +29,7 @@ export function Sidebar({ onOpenConnection }: SidebarProps) {
     workspaceFilter,
     theme,
     connected,
+    runtimeConfig,
     setSidebarOpen,
     setWorkspaceFilter,
     deleteSession,
@@ -40,15 +41,25 @@ export function Sidebar({ onOpenConnection }: SidebarProps) {
 
   if (!sidebarOpen) return null;
 
+  const activePlugins = getActiveDomainPlugins(runtimeConfig?.modes);
+  const filterTabs = [
+    { id: "all", label: "全部" },
+    ...activePlugins.map((p) => ({ id: p.mode, label: p.modeLabel })),
+    { id: "chat", label: "直接对话" },
+  ];
+
   const filtered = sessions.filter((s) =>
     workspaceFilter === "all" ? true : s.mode === workspaceFilter,
   );
   const activeList = filtered.filter((s) => s.status === "running" || s.status === "paused");
-  const doneList = filtered.filter((s) => s.status === "done" || s.status === "stopped" || s.status === "error");
+  const doneList = filtered.filter(
+    (s) => s.status === "done" || s.status === "stopped" || s.status === "error",
+  );
 
-  const openSessionRoute = (id: string, mode: "solve" | "chat") => {
-    if (mode === "solve") {
-      void navigate({ to: "/solve/$sessionId", params: { sessionId: id }, search: {} });
+  const openSessionRoute = (id: string, mode: string) => {
+    const plugin = getDomainPluginByMode(mode);
+    if (plugin) {
+      void navigate({ to: `${plugin.routePrefix}/${id}` as never });
     } else {
       void navigate({ to: "/chat/$sessionId", params: { sessionId: id } });
     }
@@ -80,9 +91,10 @@ export function Sidebar({ onOpenConnection }: SidebarProps) {
         <div className="space-y-0.5">
           <AnimatePresence initial={false}>
             {list.map((s) => {
-              const targetPath = s.mode === "solve" ? `/solve/${s.id}` : `/chat/${s.id}`;
+              const plugin = getDomainPluginByMode(s.mode);
+              const targetPath = plugin ? `${plugin.routePrefix}/${s.id}` : `/chat/${s.id}`;
               const active = pathname === targetPath;
-              const pendingFlags = (s.candidateFlags ?? []).filter((f) => f.status === "pending").length;
+              const SidebarBadge = plugin?.SidebarBadge;
               const dotColor =
                 s.status === "running"
                   ? "var(--status-run)"
@@ -112,24 +124,18 @@ export function Sidebar({ onOpenConnection }: SidebarProps) {
                       style={{ background: dotColor }}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="text-[13px] truncate flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                      <div
+                        className="text-[13px] truncate flex items-center gap-1.5"
+                        style={{ color: "var(--text-primary)" }}
+                      >
                         <span className="truncate">{s.title}</span>
-                        {pendingFlags > 0 && (
-                          <span
-                            className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[9.5px] font-mono shrink-0"
-                            style={{ background: "rgba(217, 119, 6, 0.16)", color: "#b45309" }}
-                            title={`${pendingFlags} 个待核验 Flag`}
-                          >
-                            <Flag className="w-2.5 h-2.5" />
-                            {pendingFlags}
-                          </span>
-                        )}
+                        {SidebarBadge && <SidebarBadge session={s} />}
                       </div>
                       <div
                         className="text-[11px] mt-0.5 flex items-center gap-1.5"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        <span>{s.mode === "solve" ? "黑板作战" : "直接对话"}</span>
+                        <span>{plugin?.modeLabel ?? "直接对话"}</span>
                         <span>·</span>
                         <span>{s.updatedAt}</span>
                       </div>
@@ -222,45 +228,44 @@ export function Sidebar({ onOpenConnection }: SidebarProps) {
         </button>
       </div>
 
-      <div className="px-3 pb-2 shrink-0">
-        <Tabs.Root
-          value={workspaceFilter}
-          onValueChange={(val) => setWorkspaceFilter(val as "all" | "solve" | "chat")}
-        >
-          <Tabs.List
-            className="relative grid grid-cols-3 p-0.5 rounded-lg text-[12px] font-medium"
-            style={{ background: "var(--bg-hover)" }}
+      {filterTabs.length > 2 && (
+        <div className="px-3 pb-2 shrink-0">
+          <Tabs.Root
+            value={workspaceFilter}
+            onValueChange={(val) => setWorkspaceFilter(String(val))}
           >
-            {(
-              [
-                { id: "all" as const, label: "全部" },
-                { id: "solve" as const, label: "黑板作战" },
-                { id: "chat" as const, label: "直接对话" },
-              ] as const
-            ).map((tab) => {
-              const selected = workspaceFilter === tab.id;
-              return (
-                <Tabs.Tab
-                  key={tab.id}
-                  value={tab.id}
-                  className="relative z-10 py-1 rounded-md transition-colors outline-none"
-                  style={{ color: selected ? "var(--text-primary)" : "var(--text-muted)" }}
-                >
-                  {selected && (
-                    <motion.span
-                      layoutId="sidebar-filter-pill"
-                      transition={{ type: "spring", stiffness: 460, damping: 34 }}
-                      className="absolute inset-0 rounded-md -z-10 shadow-sm"
-                      style={{ background: "var(--bg-surface)" }}
-                    />
-                  )}
-                  {tab.label}
-                </Tabs.Tab>
-              );
-            })}
-          </Tabs.List>
-        </Tabs.Root>
-      </div>
+            <Tabs.List
+              className="relative grid p-0.5 rounded-lg text-[12px] font-medium"
+              style={{
+                background: "var(--bg-hover)",
+                gridTemplateColumns: `repeat(${filterTabs.length}, minmax(0, 1fr))`,
+              }}
+            >
+              {filterTabs.map((tab) => {
+                const selected = workspaceFilter === tab.id;
+                return (
+                  <Tabs.Tab
+                    key={tab.id}
+                    value={tab.id}
+                    className="relative z-10 py-1 rounded-md transition-colors outline-none"
+                    style={{ color: selected ? "var(--text-primary)" : "var(--text-muted)" }}
+                  >
+                    {selected && (
+                      <motion.span
+                        layoutId="sidebar-filter-pill"
+                        transition={{ type: "spring", stiffness: 460, damping: 34 }}
+                        className="absolute inset-0 rounded-md -z-10 shadow-sm"
+                        style={{ background: "var(--bg-surface)" }}
+                      />
+                    )}
+                    {tab.label}
+                  </Tabs.Tab>
+                );
+              })}
+            </Tabs.List>
+          </Tabs.Root>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto thin-scroll px-2 py-1 space-y-4">
         {renderGroup("进行中", activeList)}
