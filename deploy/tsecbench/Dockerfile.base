@@ -6,10 +6,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 # 切换清华 Kali 镜像源提速。新版 Kali 使用 deb822 文件 (/etc/apt/sources.list.d/kali.sources)，
 # 没有旧的 /etc/apt/sources.list；同时兼容两种布局。
 RUN for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do \
-        if [ -f "$f" ]; then sed -i 's|http://http.kali.org/kali|http://mirrors.cernet.edu.cn/kali|g' "$f"; fi; \
+    if [ -f "$f" ]; then sed -i 's|http://http.kali.org/kali|http://mirrors.cernet.edu.cn/kali|g' "$f"; fi; \
     done
 
-# 对应 flake.nix 里的全部工具（不含巨型 seclists 全家桶，词典下面按需拉取）
+# 安装评测常用工具（不含完整 SecLists 全家桶，词典下面按需拉取）
 # 注意：ltrace 在 arm64 源里可能缺失，单独做可选安装
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \

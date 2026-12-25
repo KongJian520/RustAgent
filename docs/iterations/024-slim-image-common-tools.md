@@ -14,8 +14,8 @@
 
 ## 变更
 
-- 删除 Ghidra 与 QEMU（apt / Nix 清单及对应提示词）。
-- 在 `deploy/tsecbench/Dockerfile.base` 单独补回常用工具：
+- 删除 Ghidra 与 QEMU（工具清单及对应提示词）。
+- 在 TSecBench Docker 工具镜像中补回常用工具：
   - Java：`default-jdk-headless`（含 `javac/javap/jdb`）
   - 远程/隧道：`openssh-client`、`sshpass`、`socat`、`ncat`、`telnet`
   - 网络/诊断：`net-tools`、`iptables`、`xxd`、`bsdextrautils`
@@ -50,7 +50,6 @@
 
 ## 说明
 
-- 当前 TSecBench 上传镜像走 `Dockerfile.base` + `Dockerfile.app`（Debian/Kali）路径；
-  `Dockerfile`（Nix）与 `flake.nix` 同步移除了 Ghidra/QEMU，但未为 Nix 路径补装上述工具。
+- 当前 TSecBench 上传镜像走 `Dockerfile.base` + `Dockerfile.app`（Debian/Kali）路径。
 - 旧版 `tsecbench-run:slim-check`（2.04GB，缺 JDK）和
   `tsecbench-run:prev-55f5243` 仍保留用于对比/回退。
