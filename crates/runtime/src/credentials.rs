@@ -8,9 +8,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
+    SettingsSection, SettingsSectionSchema, define_settings,
+};
 use harness_protocol::{
-    CredentialInfo, CredentialSource, CredentialStore, ProtocolError, capability,
+    CredentialInfo, CredentialSource, CredentialStore, HarnessPaths, ProtocolError, capability,
     mask_secret_preview,
 };
 use serde::{Deserialize, Serialize};
@@ -18,16 +21,14 @@ use serde::{Deserialize, Serialize};
 /// Canonical plugin identifier for the local file-backed credential store.
 pub const CREDENTIAL_PLUGIN_ID: &str = "credentials.local";
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-struct LocalCredentialConfig {
-    path: PathBuf,
-}
-
-impl Default for LocalCredentialConfig {
-    fn default() -> Self {
-        Self {
-            path: PathBuf::from(".harness-state/.credentials.toml"),
+define_settings! {
+    /// Configuration for the local file-backed credential store (`credentials.local`).
+    pub struct LocalCredentialConfig {
+        plugin = CREDENTIAL_PLUGIN_ID,
+        scope = SettingsScope::HostControlPlane,
+        fields {
+            /// Optional explicit path for `.credentials.toml`; defaults to `<state_dir>/.credentials.toml`.
+            pub path: Option<PathBuf> = None,
         }
     }
 }
@@ -285,11 +286,21 @@ impl Plugin for LocalCredentialPlugin {
                     plugin_id: id.clone(),
                     source,
                 })?;
-            let store = LocalCredentialStore::open(&cfg.path)
+            let cred_path = cfg.path.unwrap_or_else(|| {
+                scope.resolve::<HarnessPaths>().map_or_else(
+                    || HarnessPaths::resolve_default_state_dir().join(".credentials.toml"),
+                    |paths| paths.credentials_path(),
+                )
+            });
+            let store = LocalCredentialStore::open(&cred_path)
                 .map_err(|err| KernelError::mount_failed(id.clone(), err))?;
             scope.provide::<dyn CredentialStore>(Arc::new(store))?;
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(LocalCredentialConfig::schema())
     }
 }
 

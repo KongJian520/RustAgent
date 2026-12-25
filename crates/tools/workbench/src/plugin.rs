@@ -3,8 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
-use harness_protocol::{SystemClock, ToolRegistry, WorkspaceView, capability};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
+    SettingsSection, SettingsSectionSchema, define_settings,
+};
+use harness_protocol::{HarnessPaths, SystemClock, ToolRegistry, WorkspaceView, capability};
 use serde::Deserialize;
 
 use crate::{ScriptStore, WorkbenchConfig, WorkbenchRunTool};
@@ -12,13 +15,19 @@ use crate::{ScriptStore, WorkbenchConfig, WorkbenchRunTool};
 /// Plugin ID for the script workbench tool.
 pub const CAP_WORKBENCH_PLUGIN_ID: &str = "cap.workbench";
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WorkbenchCapConfig {
-    #[serde(default)]
-    scripts_dir: Option<PathBuf>,
-    #[serde(default)]
-    bridge: bool,
+define_settings! {
+    /// Configuration for the `cap.workbench` script execution plugin.
+    pub struct WorkbenchCapConfig {
+        plugin = CAP_WORKBENCH_PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        deny_unknown_fields,
+        fields {
+            /// Optional directory for materialized workbench scripts; defaults to `<workspace>/.harness/workbench-scripts`.
+            pub scripts_dir: Option<PathBuf> = None,
+            /// Enable the ephemeral loopback tool bridge (only for trusted local use).
+            pub bridge: bool = false,
+        }
+    }
 }
 
 fn parse_table<T: for<'de> Deserialize<'de>>(
@@ -86,7 +95,12 @@ impl Plugin for WorkbenchCapabilityPlugin {
                 .ok_or_else(|| mount_error(&plugin_id, "tools.local must be mounted"))?;
             let workspace_root = workspace_root_of(scope);
             let root = cfg.scripts_dir.as_ref().map_or_else(
-                || workspace_root.join(".harness/workbench"),
+                || {
+                    scope.resolve::<HarnessPaths>().map_or_else(
+                        || workspace_root.join(".harness/workbench-scripts"),
+                        |paths| paths.scripts_dir.clone(),
+                    )
+                },
                 |path| resolve_path(&workspace_root, path),
             );
             let store = Arc::new(ScriptStore::new(root));
@@ -104,5 +118,9 @@ impl Plugin for WorkbenchCapabilityPlugin {
                 .register(Arc::new(tool))
                 .map_err(|err| KernelError::mount_failed(plugin_id, err))
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(WorkbenchCapConfig::schema())
     }
 }

@@ -264,6 +264,9 @@ pub struct RuntimeConfigView {
     /// Process execution backend configuration (`local` | `docker`).
     #[serde(default)]
     pub execution_backend: ExecutionBackendConfig,
+    /// Auto-derived typed settings schemas registered by kernel plugins.
+    #[serde(default)]
+    pub settings_schemas: Vec<harness_kernel::SettingsSectionSchema>,
     /// Filesystem path of the persisted runtime profile overlay (`profile.patch.toml`).
     #[serde(default)]
     pub profile_patch_path: String,

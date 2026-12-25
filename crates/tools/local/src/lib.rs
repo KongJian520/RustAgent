@@ -18,9 +18,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
+    SettingsSection, SettingsSectionSchema, define_settings,
+};
 use harness_protocol::{Tool, ToolRegistry, WorkspaceAccess, WorkspaceView, capability};
-use serde::Deserialize;
 
 pub use artifact::ArtifactReadTool;
 pub use backend::ExecutionBackend;
@@ -77,59 +79,42 @@ fn default_artifacts_dir() -> String {
     ".harness/artifacts".into()
 }
 
-/// Configuration table deserialized for `tools.local`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct LocalToolsConfig {
-    /// Workspace root directory; resolves relative to the process working directory.
-    pub workspace_root: String,
-    /// Directory for spilled tool output; relative paths resolve against the workspace root.
-    pub artifacts_dir: String,
-    /// Inline byte budget before output is spilled to an artifact.
-    pub max_inline_output_bytes: usize,
-    /// Default shell timeout in seconds.
-    pub default_timeout_secs: u64,
-    /// Hard upper bound for shell timeouts in seconds.
-    pub max_timeout_secs: u64,
-    /// Default maximum lines returned by `fs_read`.
-    pub max_read_lines: usize,
-    /// Maximum characters kept per line by `fs_read` / `fs_search`.
-    pub max_line_chars: usize,
-    /// Default maximum matches returned by `fs_search`.
-    pub max_search_results: usize,
-    /// Maximum size of a single file scanned by `fs_search`.
-    pub max_search_file_bytes: u64,
-    /// Opt-in gate for persistent interactive session tools (`session_*`).
-    /// Keep `false` outside trusted sandbox/benchmark environments because interactive stdin
-    /// bypasses command-level policy rules after `session_start`.
-    pub enable_sessions: bool,
-    /// Process execution backend (`local` | `docker`).
-    pub execution_backend: String,
-    /// Docker image used when `execution_backend = "docker"`.
-    pub docker_image: String,
-    /// Docker network mode used when `execution_backend = "docker"`.
-    pub docker_network: String,
-    /// Mount container rootfs read-only when `execution_backend = "docker"`.
-    pub docker_read_only_root: bool,
-}
-
-impl Default for LocalToolsConfig {
-    fn default() -> Self {
-        Self {
-            workspace_root: default_workspace_root(),
-            artifacts_dir: default_artifacts_dir(),
-            max_inline_output_bytes: default_max_inline_output_bytes(),
-            default_timeout_secs: default_timeout_secs(),
-            max_timeout_secs: default_max_timeout_secs(),
-            max_read_lines: default_max_read_lines(),
-            max_line_chars: default_max_line_chars(),
-            max_search_results: default_max_search_results(),
-            max_search_file_bytes: default_max_search_file_bytes(),
-            enable_sessions: false,
-            execution_backend: "local".into(),
-            docker_image: "ubuntu:24.04".into(),
-            docker_network: "bridge".into(),
-            docker_read_only_root: false,
+define_settings! {
+    /// Configuration table deserialized for `tools.local`.
+    pub struct LocalToolsConfig {
+        plugin = PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        fields {
+            /// Workspace root directory; resolves relative to the process working directory.
+            pub workspace_root: String = default_workspace_root(),
+            /// Directory for spilled tool output; relative paths resolve against the workspace root.
+            pub artifacts_dir: String = default_artifacts_dir(),
+            /// Inline byte budget before output is spilled to an artifact.
+            pub max_inline_output_bytes: usize = default_max_inline_output_bytes(),
+            /// Default shell timeout in seconds.
+            pub default_timeout_secs: u64 = default_timeout_secs(),
+            /// Hard upper bound for shell timeouts in seconds.
+            pub max_timeout_secs: u64 = default_max_timeout_secs(),
+            /// Default maximum lines returned by `fs_read`.
+            pub max_read_lines: usize = default_max_read_lines(),
+            /// Maximum characters kept per line by `fs_read` / `fs_search`.
+            pub max_line_chars: usize = default_max_line_chars(),
+            /// Default maximum matches returned by `fs_search`.
+            pub max_search_results: usize = default_max_search_results(),
+            /// Maximum size of a single file scanned by `fs_search`.
+            pub max_search_file_bytes: u64 = default_max_search_file_bytes(),
+            /// Opt-in gate for persistent interactive session tools (`session_*`).
+            /// Keep `false` outside trusted sandbox/benchmark environments because interactive stdin
+            /// bypasses command-level policy rules after `session_start`.
+            pub enable_sessions: bool = false,
+            /// Process execution backend (`local` | `docker`).
+            pub execution_backend: String = "local".into(),
+            /// Docker image used when `execution_backend = "docker"`.
+            pub docker_image: String = "ubuntu:24.04".into(),
+            /// Docker network mode used when `execution_backend = "docker"`.
+            pub docker_network: String = "bridge".into(),
+            /// Mount container rootfs read-only when `execution_backend = "docker"`.
+            pub docker_read_only_root: bool = false,
         }
     }
 }
@@ -285,6 +270,10 @@ impl Plugin for LocalToolsPlugin {
             log_mounted_tools(&settings, &root, &names);
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(LocalToolsConfig::schema())
     }
 }
 

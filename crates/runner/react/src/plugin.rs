@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SlotName};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsSection,
+    SettingsSectionSchema, SlotName,
+};
 use harness_protocol::{AgentRunner, ProtocolError, WorkspaceAccess, WorkspaceView, capability};
 
 use crate::{PLUGIN_ID, ReactRunner, ReactRunnerConfig};
@@ -110,5 +113,9 @@ impl Plugin for ReactRunnerPlugin {
             }
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(ReactRunnerConfig::schema())
     }
 }

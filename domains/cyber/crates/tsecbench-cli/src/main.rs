@@ -5,20 +5,19 @@
 //! `harness-tools-security-cli`.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use harness_bench_tsecbench::{TSecBenchClient, TsecBenchConfig, TsecBenchDriver, save_summary};
 use harness_domain_cyber::CyberDomainPlugin;
-use harness_kernel::{Kernel, PluginCatalog, PluginConfigEntry, ProfileDocument, ReloadMode};
+use harness_kernel::{PluginCatalog, PluginConfigEntry, PluginId, ProfileDocument, ReloadMode};
 use harness_orch_blackboard::Orchestrator;
-use harness_protocol::ToolRegistry;
+use harness_protocol::{HarnessPaths, ToolRegistry};
 use harness_runtime::{
-    default_catalog, flush_builtin_audit, init_builtin_audit, wait_for_shutdown_signal,
+    SkillsConfig, boot_kernel_with_catalog_and_paths, default_catalog, flush_builtin_audit,
+    init_builtin_audit, prune_unknown_plugins, wait_for_shutdown_signal,
 };
-use harness_skills::SkillsPlugin;
 use harness_tools_security_cli::SecurityCliToolsPlugin;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -36,7 +35,7 @@ struct TsecArgs {
     /// Directory containing `<skill>/SKILL.md` definitions (repeatable; overrides profile dirs)
     #[arg(long = "skills-dir", value_name = "DIR")]
     skills_dirs: Vec<PathBuf>,
-    /// Snapshot directory (default .harness/tsecbench)
+    /// Snapshot directory (defaults to host control-plane state dir / tsecbench)
     #[arg(long, value_name = "DIR")]
     state_dir: Option<PathBuf>,
     /// Only run this challenge code (repeatable)
@@ -174,22 +173,14 @@ fn load_tsec_profile(opts: &TsecArgs) -> Result<ProfileDocument> {
     };
 
     if !opts.skills_dirs.is_empty() {
-        let mut settings = toml::Table::new();
-        settings.insert(
-            "dirs".into(),
-            toml::Value::Array(
-                opts.skills_dirs
-                    .iter()
-                    .map(|dir| toml::Value::String(dir.display().to_string()))
-                    .collect(),
-            ),
-        );
-        let mut overlay = ProfileDocument::new();
-        overlay.insert(
-            SkillsPlugin::plugin_id(),
-            PluginConfigEntry::with_settings(settings),
-        );
-        profile = profile.merge(&overlay);
+        let dirs: Vec<String> = opts
+            .skills_dirs
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect();
+        profile
+            .update_section::<SkillsConfig>(|cfg| cfg.dirs = dirs)
+            .context("failed to apply --skills-dir override")?;
     }
 
     let mut cyber_overlay = ProfileDocument::new();
@@ -211,18 +202,30 @@ async fn main() -> Result<()> {
         .with_env_filter(filter)
         .try_init();
 
-    let audit_path = std::env::var_os("AI_HARNESS_AUDIT_LOG")
-        .map_or_else(|| PathBuf::from(".harness/audit.jsonl"), PathBuf::from);
-    init_builtin_audit(audit_path).context("failed to open audit sink")?;
+    let state_dir = opts
+        .state_dir
+        .clone()
+        .unwrap_or_else(|| HarnessPaths::resolve_default_state_dir().join("tsecbench"));
+    let workspace_root = opts
+        .workspace_root
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("/workspace"));
+    let paths = HarnessPaths::default_for_workspace(workspace_root, Some(state_dir.clone()));
 
-    let profile = load_tsec_profile(&opts)?;
+    init_builtin_audit(paths.audit_log_path()).context("failed to open audit sink")?;
 
-    let kernel = Arc::new(Kernel::new(build_headless_catalog()?));
-    kernel
-        .root_scope()
-        .provide_local::<Kernel>(Arc::clone(&kernel))?;
-    kernel
-        .reconcile(profile, ReloadMode::Drain(Duration::from_secs(5)))
+    let mut profile = load_tsec_profile(&opts)?;
+    let catalog = build_headless_catalog()?;
+    let pruned = prune_unknown_plugins(&catalog, &mut profile);
+    if !pruned.is_empty() {
+        let names: Vec<&str> = pruned.iter().map(PluginId::as_str).collect();
+        tracing::warn!(
+            plugins = ?names,
+            "ignoring unknown plugins from tsecbench profile"
+        );
+    }
+
+    let kernel = boot_kernel_with_catalog_and_paths(catalog, profile, Some(paths))
         .await
         .context("failed to boot headless cyber kernel")?;
 
@@ -235,10 +238,6 @@ async fn main() -> Result<()> {
         .context("tools.local must be enabled so the submit_flag tool can be mounted")?;
     let client = TSecBenchClient::from_env()?;
 
-    let state_dir = opts
-        .state_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(".harness/tsecbench"));
     let config = tsec_config_from_args(&opts, state_dir.clone());
     let driver = TsecBenchDriver::new(client, orchestrator, Some(registry), config);
     let selection = (!opts.challenges.is_empty()).then_some(opts.challenges.as_slice());

@@ -44,8 +44,8 @@ pub use types::{
 };
 
 use self::config::{
-    delete_credential, discover_provider_models, get_runtime_config, patch_runtime_config,
-    put_credential,
+    delete_credential, discover_provider_models, get_config_schemas, get_runtime_config,
+    patch_runtime_config, put_credential,
 };
 use self::driver::ModeRegistry;
 use self::event_bus::spawn_event_bus_bridge;
@@ -127,6 +127,7 @@ impl WorkbenchBuilder {
             .allow_headers(Any);
 
         let core_api = Router::new()
+            .route("/config/schemas", get(get_config_schemas))
             .route(
                 "/runtime/config",
                 get(get_runtime_config).patch(patch_runtime_config),

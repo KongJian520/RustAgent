@@ -33,7 +33,7 @@ enabled = true
 
 [plugins."cap.workbench"]
 enabled = true
-scripts_dir = ".harness/workbench"
+scripts_dir = ".harness/workbench-scripts"
 # The workbench is NOT an OS sandbox. Enable the tool bridge only for trusted local use.
 bridge = false
 

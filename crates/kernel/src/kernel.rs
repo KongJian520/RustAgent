@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
@@ -14,6 +14,7 @@ use crate::interceptor::InterceptorRegistry;
 use crate::plugin::{PluginCatalog, PluginManifest};
 use crate::profile::{PluginConfigEntry, ProfileDocument};
 use crate::scope::{ReloadMode, Scope, ScopeSnapshot};
+use crate::settings::SettingsRegistry;
 
 /// Summary returned after reconciling the kernel to a new [`ProfileDocument`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +64,7 @@ struct MountedPlugin {
 pub struct Kernel {
     root_scope: Scope,
     catalog: PluginCatalog,
+    settings_registry: Arc<SettingsRegistry>,
     active_profile: RwLock<ProfileDocument>,
     mounted: RwLock<BTreeMap<PluginId, MountedPlugin>>,
     reconcile_gate: AsyncMutex<()>,
@@ -81,13 +83,26 @@ impl Kernel {
     /// Creates a new kernel instance backed by the provided [`PluginCatalog`].
     #[must_use]
     pub fn new(catalog: PluginCatalog) -> Self {
+        let root_scope = Scope::root("kernel");
+        let settings_registry = Arc::new(SettingsRegistry::new());
+        for schema in catalog.settings_schemas() {
+            settings_registry.register_schema(schema);
+        }
+        let _ = root_scope.provide_local::<SettingsRegistry>(Arc::clone(&settings_registry));
         Self {
-            root_scope: Scope::root("kernel"),
+            root_scope,
             catalog,
+            settings_registry,
             active_profile: RwLock::new(ProfileDocument::new()),
             mounted: RwLock::new(BTreeMap::new()),
             reconcile_gate: AsyncMutex::new(()),
         }
+    }
+
+    /// Returns a handle to the kernel's [`SettingsRegistry`].
+    #[must_use]
+    pub fn settings_registry(&self) -> Arc<SettingsRegistry> {
+        Arc::clone(&self.settings_registry)
     }
 
     /// Returns a clone of the kernel's root [`Scope`].

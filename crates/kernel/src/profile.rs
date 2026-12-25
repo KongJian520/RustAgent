@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::KernelError;
 use crate::id::PluginId;
+use crate::settings::SettingsSection;
 
 const fn default_enabled() -> bool {
     true
@@ -146,6 +147,72 @@ impl ProfileDocument {
     /// Inserts or replaces a plugin entry in this profile.
     pub fn insert(&mut self, plugin_id: PluginId, entry: PluginConfigEntry) {
         self.plugins.insert(plugin_id, entry);
+    }
+
+    /// Reads and deserializes a strongly typed [`SettingsSection`] from this profile.
+    ///
+    /// Returns `Ok(T::default())` when the plugin entry is absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KernelError::InvalidPluginConfig`] if the stored TOML table cannot be
+    /// deserialized into `T`.
+    pub fn section<T: SettingsSection>(&self) -> Result<T, KernelError> {
+        let plugin_id = T::plugin_id();
+        match self.plugins.get(&plugin_id) {
+            Some(entry) => entry.parse_settings(&plugin_id),
+            None => Ok(T::default()),
+        }
+    }
+
+    /// Serializes and writes a strongly typed [`SettingsSection`] into this profile.
+    ///
+    /// Preserves the existing `enabled` flag if the entry is already present; otherwise inserts
+    /// an enabled entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KernelError::SettingsSerialize`] if `config` cannot be serialized as a TOML table.
+    pub fn set_section<T: SettingsSection>(&mut self, config: &T) -> Result<(), KernelError> {
+        let plugin_id = T::plugin_id();
+        let value =
+            toml::Value::try_from(config).map_err(|source| KernelError::SettingsSerialize {
+                plugin_id: plugin_id.clone(),
+                source,
+            })?;
+        let table = match value {
+            toml::Value::Table(table) => table,
+            _ => toml::Table::new(),
+        };
+        let entry = self
+            .plugins
+            .entry(plugin_id)
+            .or_insert_with(PluginConfigEntry::enabled);
+        entry.settings = table;
+        Ok(())
+    }
+
+    /// Reads a strongly typed [`SettingsSection`], applies `f`, and writes the result back.
+    ///
+    /// # Errors
+    ///
+    /// Propagates deserialization or serialization errors from [`Self::section`] / [`Self::set_section`].
+    pub fn update_section<T: SettingsSection>(
+        &mut self,
+        f: impl FnOnce(&mut T),
+    ) -> Result<(), KernelError> {
+        let mut current = self.section::<T>()?;
+        f(&mut current);
+        self.set_section(&current)
+    }
+
+    /// Enables or disables the plugin entry associated with [`SettingsSection`] type `T`.
+    pub fn set_section_enabled<T: SettingsSection>(&mut self, enabled: bool) {
+        let entry = self
+            .plugins
+            .entry(T::plugin_id())
+            .or_insert_with(PluginConfigEntry::disabled);
+        entry.enabled = enabled;
     }
 
     /// Deep-merges `overlay` on top of `self` and returns the combined profile.

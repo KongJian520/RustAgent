@@ -9,6 +9,7 @@ use crate::error::KernelError;
 use crate::future::BoxFuture;
 use crate::id::{CapabilityKey, PluginId};
 use crate::scope::Scope;
+use crate::settings::{SettingsSection, SettingsSectionSchema, TypedPlugin, TypedPluginAdapter};
 
 /// Declarative capability metadata describing what a [`Plugin`] provides and depends on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +80,11 @@ pub trait Plugin: Send + Sync + 'static {
         scope: &'a Scope,
         config: &'a toml::Table,
     ) -> BoxFuture<'a, Result<(), KernelError>>;
+
+    /// Returns the optional auto-derived [`SettingsSectionSchema`] exposed by this plugin.
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        None
+    }
 }
 
 /// Factory able to instantiate fresh [`Plugin`] instances across profile reconciliations.
@@ -93,6 +99,11 @@ pub trait PluginFactory: Send + Sync + 'static {
     /// Propagates any error returned by [`Plugin::manifest`].
     fn manifest(&self, config: &toml::Table) -> Result<PluginManifest, KernelError> {
         self.create().manifest(config)
+    }
+
+    /// Returns the optional [`SettingsSectionSchema`] exposed by plugins created by this factory.
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        self.create().settings_schema()
     }
 
     /// Instantiates a fresh plugin instance.
@@ -163,6 +174,30 @@ impl PluginCatalog {
         F: Fn() -> Box<dyn Plugin> + Send + Sync + 'static,
     {
         self.register(FnPluginFactory { id, build })
+    }
+
+    /// Convenience helper registering a [`TypedPlugin`] whose config type derives both its
+    /// [`PluginId`] and [`SettingsSectionSchema`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KernelError::DuplicatePlugin`] if the plugin ID is already registered.
+    pub fn register_typed<P>(&mut self) -> Result<&mut Self, KernelError>
+    where
+        P: TypedPlugin + Default + 'static,
+    {
+        self.register_fn(P::Config::plugin_id(), || {
+            Box::new(TypedPluginAdapter(P::default()))
+        })
+    }
+
+    /// Collects all auto-derived [`SettingsSectionSchema`] definitions declared by registered factories.
+    #[must_use]
+    pub fn settings_schemas(&self) -> Vec<SettingsSectionSchema> {
+        self.factories
+            .values()
+            .filter_map(|factory| factory.settings_schema())
+            .collect()
     }
 
     /// Looks up a registered factory by identifier.

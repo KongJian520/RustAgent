@@ -17,6 +17,7 @@ mod hooks;
 mod id;
 mod io;
 mod model;
+mod paths;
 mod policy;
 pub mod sha256;
 mod storage;
@@ -70,6 +71,8 @@ pub mod capability {
     pub const JOB_TOOLS: &str = "harness.tools.jobs";
     /// Interface key for workbench script execution tools.
     pub const WORKBENCH_TOOLS: &str = "harness.tools.workbench";
+    /// Interface key for [`crate::HarnessPaths`].
+    pub const HARNESS_PATHS: &str = "harness.paths";
 
     /// Helper building a default-slot [`CapabilityKey`] for a well-known interface constant.
     #[must_use]
@@ -115,6 +118,7 @@ pub use model::{
     MessageRole, ModelDelta, ModelEventStream, ModelProvider, ModelResponse, TokenUsage,
     ToolCallRequest,
 };
+pub use paths::HarnessPaths;
 pub use policy::PolicyVerdict;
 pub use storage::{EventLogStore, SessionMeta, StateStore};
 pub use tool::{
@@ -142,4 +146,5 @@ const _: () = {
     assert_send_sync::<ToolCapability>();
     assert_send_sync::<SessionInbox>();
     assert_send_sync::<EffectClass>();
+    assert_send_sync::<HarnessPaths>();
 };

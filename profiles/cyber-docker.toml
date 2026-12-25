@@ -1,9 +1,9 @@
-# Local host `ai-harness-cyber serve` with Docker-sandboxed security tool execution.
+# Local host `harness-cyber serve` with Docker-sandboxed security tool execution.
 #
 # 1. Build the Kali security tools base image once:
 #      docker build -f deploy/tsecbench/Dockerfile.base -t tsecbench-base:v1 .
 # 2. Launch the Cyber workbench server on your workstation:
-#      cargo run -p ai-harness-cyber -- serve \
+#      cargo run -p harness-cyber-app -- serve \
 #        -p profiles/base.toml \
 #        -p profiles/local-coding.toml \
 #        -p profiles/cyber-docker.toml

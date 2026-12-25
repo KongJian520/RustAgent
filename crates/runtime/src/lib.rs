@@ -9,6 +9,7 @@ use harness_feedback::FeedbackPlugin;
 use harness_kernel::{Kernel, KernelError, PluginCatalog, ProfileDocument, ReloadMode};
 use harness_orch_blackboard::BlackboardPlugin;
 use harness_policy::PolicyPlugin;
+use harness_protocol::HarnessPaths;
 use harness_provider::{DemoModelPlugin, OpenAiModelPlugin};
 use harness_runner_react::ReactRunnerPlugin;
 use harness_skills::SkillsPlugin;
@@ -19,14 +20,20 @@ use harness_tools_local::LocalToolsPlugin;
 pub mod credentials;
 mod inbox;
 
-pub use credentials::{CREDENTIAL_PLUGIN_ID, LocalCredentialPlugin, LocalCredentialStore};
+pub use credentials::{
+    CREDENTIAL_PLUGIN_ID, LocalCredentialConfig, LocalCredentialPlugin, LocalCredentialStore,
+};
 pub use harness_context::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
 pub use harness_effect::{CAP_EFFECTS_PLUGIN_ID, EffectsCapabilityPlugin};
 pub use harness_goal::{CAP_GOAL_PLUGIN_ID, GoalCapabilityPlugin};
 pub use harness_plan::{CAP_PLAN_PLUGIN_ID, PlanCapabilityPlugin};
+pub use harness_runner_react::ReactRunnerConfig;
+pub use harness_skills::SkillsConfig;
 pub use harness_tools_jobs::{CAP_JOBS_PLUGIN_ID, JobsCapabilityPlugin};
-pub use harness_tools_local::LocalWorkspace;
-pub use harness_tools_workbench::{CAP_WORKBENCH_PLUGIN_ID, WorkbenchCapabilityPlugin};
+pub use harness_tools_local::{LocalToolsConfig, LocalWorkspace};
+pub use harness_tools_workbench::{
+    CAP_WORKBENCH_PLUGIN_ID, WorkbenchCapConfig, WorkbenchCapabilityPlugin,
+};
 pub use inbox::{CAP_INBOX_PLUGIN_ID, InboxCapabilityPlugin};
 
 /// Registers all 6 fine-grained capability plugins (`cap.*`) into `catalog`.
@@ -160,10 +167,29 @@ pub async fn boot_kernel_with_catalog(
     catalog: PluginCatalog,
     profile: ProfileDocument,
 ) -> Result<Arc<Kernel>, KernelError> {
+    boot_kernel_with_catalog_and_paths(catalog, profile, None).await
+}
+
+/// Boots a [`Kernel`] from an explicit plugin catalog, optionally injects [`HarnessPaths`]
+/// into the root scope before reconciliation, and reconciles to `profile`.
+///
+/// # Errors
+///
+/// Propagates catalog or reconciliation errors.
+pub async fn boot_kernel_with_catalog_and_paths(
+    catalog: PluginCatalog,
+    profile: ProfileDocument,
+    paths: Option<HarnessPaths>,
+) -> Result<Arc<Kernel>, KernelError> {
     let kernel = Arc::new(Kernel::new(catalog));
     kernel
         .root_scope()
         .provide_local::<Kernel>(Arc::clone(&kernel))?;
+    if let Some(paths) = paths {
+        kernel
+            .root_scope()
+            .provide_local::<HarnessPaths>(Arc::new(paths))?;
+    }
     if harness_protocol::audit_sink_installed() {
         let root_scope_id = kernel.root_scope().id();
         let mut kernel_events = kernel

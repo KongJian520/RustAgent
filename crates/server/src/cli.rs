@@ -7,13 +7,13 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use harness_kernel::{Kernel, PluginCatalog, PluginConfigEntry, PluginId, ProfileDocument};
-use harness_skills::SkillsPlugin;
+use harness_protocol::HarnessPaths;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 use harness_runtime::{
-    CREDENTIAL_PLUGIN_ID, InboxCapabilityPlugin, boot_kernel_with_catalog, init_builtin_audit,
-    prune_unknown_plugins, wait_for_shutdown_signal,
+    InboxCapabilityPlugin, LocalCredentialConfig, SkillsConfig, boot_kernel_with_catalog_and_paths,
+    init_builtin_audit, prune_unknown_plugins, wait_for_shutdown_signal,
 };
 
 use crate::ServerConfig;
@@ -67,17 +67,21 @@ impl WorkbenchLaunchArgs {
         }
 
         let audit_path = std::env::var_os("AI_HARNESS_AUDIT_LOG")
-            .map_or_else(|| PathBuf::from(".harness/audit.jsonl"), PathBuf::from);
+            .filter(|val| !val.is_empty())
+            .map_or_else(
+                || HarnessPaths::resolve_default_state_dir().join("audit.jsonl"),
+                PathBuf::from,
+            );
         init_builtin_audit(audit_path).context("failed to initialize built-in audit trail")?;
         Ok(())
     }
 
-    /// Resolves the state directory, defaulting to `.harness/workbench`.
+    /// Resolves the host control-plane state directory, defaulting outside the workspace.
     #[must_use]
     pub fn resolve_state_dir(&self) -> PathBuf {
         self.state_dir
             .clone()
-            .unwrap_or_else(|| PathBuf::from(".harness/workbench"))
+            .unwrap_or_else(HarnessPaths::resolve_default_state_dir)
     }
 
     /// Resolves the static web frontend directory, falling back to `web/dist` when present.
@@ -112,20 +116,11 @@ impl WorkbenchLaunchArgs {
             InboxCapabilityPlugin::plugin_id(),
             PluginConfigEntry::enabled(),
         );
-        let mut cred_settings = toml::Table::new();
-        cred_settings.insert(
-            "path".into(),
-            toml::Value::String(
-                state_dir
-                    .join(".credentials.toml")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-        );
-        wb_overlay.insert(
-            PluginId::from_static(CREDENTIAL_PLUGIN_ID),
-            PluginConfigEntry::with_settings(cred_settings),
-        );
+        wb_overlay
+            .set_section(&LocalCredentialConfig {
+                path: Some(state_dir.join(".credentials.toml")),
+            })
+            .context("failed to configure credentials.local section")?;
         Ok(profile.merge(&wb_overlay))
     }
 
@@ -150,7 +145,10 @@ impl WorkbenchLaunchArgs {
                 "ignoring unknown or cross-distribution plugins from persisted profile overlay"
             );
         }
-        let kernel = boot_kernel_with_catalog(catalog, profile.clone())
+        let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let paths =
+            HarnessPaths::default_for_workspace(workspace_root, Some(state_dir.to_path_buf()));
+        let kernel = boot_kernel_with_catalog_and_paths(catalog, profile.clone(), Some(paths))
             .await
             .with_context(|| format!("failed to boot {kernel_label} kernel"))?;
         Ok((kernel, profile))
@@ -234,21 +232,13 @@ impl WorkbenchLaunchArgs {
         if self.skills_dirs.is_empty() {
             return;
         }
-        let mut settings = toml::Table::new();
-        settings.insert(
-            "dirs".into(),
-            toml::Value::Array(
-                self.skills_dirs
-                    .iter()
-                    .map(|dir| toml::Value::String(dir.display().to_string()))
-                    .collect(),
-            ),
-        );
-        let mut overlay = ProfileDocument::new();
-        overlay.insert(
-            SkillsPlugin::plugin_id(),
-            PluginConfigEntry::with_settings(settings),
-        );
-        *profile = profile.merge(&overlay);
+        let dirs: Vec<String> = self
+            .skills_dirs
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect();
+        if let Err(err) = profile.update_section::<SkillsConfig>(|cfg| cfg.dirs = dirs) {
+            tracing::warn!(error = %err, "failed to apply --skills-dir override");
+        }
     }
 }

@@ -92,6 +92,16 @@ pub enum KernelError {
         source: toml::de::Error,
     },
 
+    /// Failed to serialize a typed settings section into a TOML table.
+    #[error("failed to serialize configuration for plugin `{plugin_id}`: {source}")]
+    SettingsSerialize {
+        /// Identifier of the plugin whose settings failed to serialize.
+        plugin_id: PluginId,
+        /// TOML serialization error.
+        #[source]
+        source: toml::ser::Error,
+    },
+
     /// Failed to read a profile file from disk.
     #[error("failed to read profile `{path}`: {source}")]
     ProfileIo {

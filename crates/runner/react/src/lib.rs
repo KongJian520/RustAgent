@@ -12,13 +12,12 @@ mod turn;
 
 use std::sync::Arc;
 
-use harness_kernel::BoxFuture;
+use harness_kernel::{BoxFuture, SettingsScope, define_settings};
 use harness_protocol::{
     AgentContext, AgentRunner, ChatMessage, EventLogStore, HarnessEvent, ModelProvider,
     ProtocolError, StateStore, TokenUsage, ToolCapability, ToolRegistry, TurnInput, TurnOutcome,
     TurnSummary,
 };
-use serde::Deserialize;
 
 use events::{EventTracker, ensure_session_indexed, update_session_head};
 pub use plugin::ReactRunnerPlugin;
@@ -31,32 +30,22 @@ const fn default_max_steps_per_turn() -> u32 {
     32
 }
 
-/// Configuration table deserialized for `runner.react`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ReactRunnerConfig {
-    /// Optional named capability slot (`None` or `"default"` registers the default runner).
-    #[serde(default)]
-    pub slot: Option<String>,
-    /// Maximum model/tool loop iterations permitted in a single turn.
-    #[serde(default = "default_max_steps_per_turn")]
-    pub max_steps_per_turn: u32,
-    /// Optional additional system instructions injected as a `StaticSystem` context section.
-    #[serde(default)]
-    pub system_prompt: Option<String>,
-    /// Optional weighted token budget for one turn using actual provider usage:
-    /// `uncached_prompt + cached_prompt/10 + 4*completion`. On reaching it the runner makes
-    /// one forced terminal `submit_final_report` tool call instead of new exploration.
-    #[serde(default)]
-    pub token_budget: Option<u64>,
-}
-
-impl Default for ReactRunnerConfig {
-    fn default() -> Self {
-        Self {
-            slot: None,
-            max_steps_per_turn: default_max_steps_per_turn(),
-            system_prompt: None,
-            token_budget: None,
+define_settings! {
+    /// Configuration table deserialized for `runner.react`.
+    pub struct ReactRunnerConfig {
+        plugin = PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        fields {
+            /// Optional named capability slot (`None` or `"default"` registers the default runner).
+            pub slot: Option<String> = None,
+            /// Maximum model/tool loop iterations permitted in a single turn.
+            pub max_steps_per_turn: u32 = default_max_steps_per_turn(),
+            /// Optional additional system instructions injected as a `StaticSystem` context section.
+            pub system_prompt: Option<String> = None,
+            /// Optional weighted token budget for one turn using actual provider usage:
+            /// `uncached_prompt + cached_prompt/10 + 4*completion`. On reaching it the runner makes
+            /// one forced terminal `submit_final_report` tool call instead of new exploration.
+            pub token_budget: Option<u64> = None,
         }
     }
 }

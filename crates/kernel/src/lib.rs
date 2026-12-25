@@ -17,6 +17,7 @@ mod kernel;
 mod plugin;
 mod profile;
 mod scope;
+mod settings;
 
 pub use bus::{BusRecvError, DEFAULT_CHANNEL_CAPACITY, EventBus, EventSubscription, KernelEvent};
 pub use error::KernelError;
@@ -30,6 +31,11 @@ pub use kernel::{Kernel, KernelSnapshot, MountedPluginSnapshot, ReconcileReport}
 pub use plugin::{Plugin, PluginCatalog, PluginFactory, PluginManifest};
 pub use profile::{PluginConfigEntry, ProfileDocument};
 pub use scope::{ReloadMode, Scope, ScopeSnapshot};
+pub use settings::{
+    __join_doc_lines, __setting_default_json, SettingFieldSchema, SettingValueKind,
+    SettingValueType, SettingsRegistry, SettingsScope, SettingsSection, SettingsSectionSchema,
+    TypedPlugin, TypedPluginAdapter,
+};
 
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
@@ -38,4 +44,5 @@ const _: () = {
     assert_send_sync::<Scope>();
     assert_send_sync::<Kernel>();
     assert_send_sync::<KernelError>();
+    assert_send_sync::<SettingsRegistry>();
 };

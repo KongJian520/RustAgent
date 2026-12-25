@@ -10,11 +10,15 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use harness_kernel::{Kernel, PluginConfigEntry, PluginId, ProfileDocument, ReloadMode, Scope};
+use harness_kernel::{
+    Kernel, PluginConfigEntry, PluginId, ProfileDocument, ReloadMode, Scope, SettingsRegistry,
+    SettingsSection, SettingsSectionSchema,
+};
 use harness_orch_blackboard::Orchestrator;
 use harness_protocol::{
     AgentRunner, CredentialInfo, CredentialStore, ModelProvider, StateStore, ToolRegistry,
 };
+use harness_runtime::{LocalToolsConfig, ReactRunnerConfig, SkillsConfig};
 
 use super::driver::WorkbenchContext;
 use super::runtime::{AppState, save_dispatcher_tunables};
@@ -50,26 +54,11 @@ impl<'a> RuntimeConfigService<'a> {
         let (default_provider, providers) =
             ProviderConfigCodec::new(&scope).extract_providers(profile);
 
-        let max_steps_per_turn = profile
-            .plugins
-            .get(&PluginId::from_static("runner.react"))
-            .and_then(|e| e.settings.get("max_steps_per_turn"))
-            .and_then(toml::Value::as_integer)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(32);
+        let runner_cfg: ReactRunnerConfig = profile.section().unwrap_or_default();
+        let max_steps_per_turn = runner_cfg.max_steps_per_turn;
 
-        let skills_dirs = profile
-            .plugins
-            .get(&PluginId::from_static("skills"))
-            .and_then(|e| e.settings.get("dirs"))
-            .and_then(toml::Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(toml::Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let skills_cfg: SkillsConfig = profile.section().unwrap_or_default();
+        let skills_dirs = skills_cfg.dirs;
 
         let plugins = profile
             .plugins
@@ -108,6 +97,10 @@ impl<'a> RuntimeConfigService<'a> {
             .unwrap_or_default();
 
         let execution_backend = Self::extract_execution_backend(profile);
+        let settings_schemas = scope
+            .resolve::<SettingsRegistry>()
+            .map(|registry| registry.list())
+            .unwrap_or_default();
 
         RuntimeConfigView {
             modes,
@@ -121,6 +114,7 @@ impl<'a> RuntimeConfigService<'a> {
             loaded_tools,
             kernel_slots,
             execution_backend,
+            settings_schemas,
             profile_patch_path: self
                 .state_dir
                 .join("profile.patch.toml")
@@ -130,30 +124,12 @@ impl<'a> RuntimeConfigService<'a> {
     }
 
     fn extract_execution_backend(profile: &ProfileDocument) -> ExecutionBackendConfig {
-        let local_settings = profile
-            .plugins
-            .get(&PluginId::from_static("tools.local"))
-            .map(|e| &e.settings);
+        let local_cfg: LocalToolsConfig = profile.section().unwrap_or_default();
         ExecutionBackendConfig {
-            mode: local_settings
-                .and_then(|t| t.get("execution_backend"))
-                .and_then(toml::Value::as_str)
-                .unwrap_or("local")
-                .to_owned(),
-            docker_image: local_settings
-                .and_then(|t| t.get("docker_image"))
-                .and_then(toml::Value::as_str)
-                .unwrap_or("ubuntu:24.04")
-                .to_owned(),
-            docker_network: local_settings
-                .and_then(|t| t.get("docker_network"))
-                .and_then(toml::Value::as_str)
-                .unwrap_or("bridge")
-                .to_owned(),
-            docker_read_only_root: local_settings
-                .and_then(|t| t.get("docker_read_only_root"))
-                .and_then(toml::Value::as_bool)
-                .unwrap_or(false),
+            mode: local_cfg.execution_backend,
+            docker_image: local_cfg.docker_image,
+            docker_network: local_cfg.docker_network,
+            docker_read_only_root: local_cfg.docker_read_only_root,
         }
     }
 
@@ -279,53 +255,43 @@ impl<'a> RuntimeConfigService<'a> {
         }
 
         if let Some(steps) = max_steps_per_turn {
-            let entry = next_profile
+            if !next_profile
                 .plugins
-                .entry(PluginId::from_static("runner.react"))
-                .or_insert_with(PluginConfigEntry::disabled);
-            entry.settings.insert(
-                "max_steps_per_turn".into(),
-                toml::Value::Integer(i64::from(steps)),
-            );
+                .contains_key(&ReactRunnerConfig::plugin_id())
+            {
+                next_profile.set_section_enabled::<ReactRunnerConfig>(false);
+            }
+            next_profile
+                .update_section::<ReactRunnerConfig>(|cfg| cfg.max_steps_per_turn = steps)
+                .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?;
         }
 
         if let Some(dirs) = skills_dirs {
-            let entry = next_profile
-                .plugins
-                .entry(PluginId::from_static("skills"))
-                .or_insert_with(PluginConfigEntry::enabled);
-            entry.settings.insert(
-                "dirs".into(),
-                toml::Value::Array(dirs.into_iter().map(toml::Value::String).collect()),
-            );
+            next_profile
+                .update_section::<SkillsConfig>(|cfg| cfg.dirs = dirs)
+                .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?;
         }
 
         if let Some(exec_backend) = execution_backend {
-            let entry = next_profile
-                .plugins
-                .entry(PluginId::from_static("tools.local"))
-                .or_insert_with(PluginConfigEntry::enabled);
             let mode = if exec_backend.mode.eq_ignore_ascii_case("docker") {
                 "docker"
             } else {
                 "local"
             };
-            entry.settings.insert(
-                "execution_backend".into(),
-                toml::Value::String(mode.to_owned()),
-            );
-            entry.settings.insert(
-                "docker_image".into(),
-                toml::Value::String(exec_backend.docker_image.trim().to_owned()),
-            );
-            entry.settings.insert(
-                "docker_network".into(),
-                toml::Value::String(exec_backend.docker_network.trim().to_owned()),
-            );
-            entry.settings.insert(
-                "docker_read_only_root".into(),
-                toml::Value::Boolean(exec_backend.docker_read_only_root),
-            );
+            next_profile
+                .update_section::<LocalToolsConfig>(|cfg| {
+                    mode.clone_into(&mut cfg.execution_backend);
+                    exec_backend
+                        .docker_image
+                        .trim()
+                        .clone_into(&mut cfg.docker_image);
+                    exec_backend
+                        .docker_network
+                        .trim()
+                        .clone_into(&mut cfg.docker_network);
+                    cfg.docker_read_only_root = exec_backend.docker_read_only_root;
+                })
+                .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?;
         }
         Ok(())
     }
@@ -361,6 +327,12 @@ impl<'a> RuntimeConfigService<'a> {
             .map_err(|err| format!("failed to replace {}: {err}", target.display()))?;
         Ok(())
     }
+}
+
+pub(crate) async fn get_config_schemas(
+    State(state): State<AppState>,
+) -> Json<Vec<SettingsSectionSchema>> {
+    Json(state.kernel.settings_registry().list())
 }
 
 pub(crate) async fn get_runtime_config(State(state): State<AppState>) -> Json<RuntimeConfigView> {

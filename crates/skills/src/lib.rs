@@ -19,12 +19,12 @@ use std::sync::Arc;
 
 use harness_kernel::{
     BoxFuture, InterceptOutcome, InterceptResult, Interceptor, KernelError, Plugin, PluginId,
-    PluginManifest, Priority, Scope,
+    PluginManifest, Priority, Scope, SettingsScope, SettingsSection, SettingsSectionSchema,
+    define_settings,
 };
 use harness_protocol::{
     BeforeAssembleHook, ContextAssembleRequest, ContextSection, ToolRegistry, capability,
 };
-use serde::Deserialize;
 use thiserror::Error;
 
 pub use parser::{ParsedSkill, parse_skill_markdown};
@@ -94,27 +94,18 @@ pub enum SkillError {
     },
 }
 
-/// Configuration table deserialized for `skills`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct SkillsConfig {
-    /// Ordered list of directories to scan for `<dir>/<skill>/SKILL.md` (later overrides earlier).
-    #[serde(default = "default_dirs")]
-    pub dirs: Vec<String>,
-    /// Maximum allowed byte size for a single `SKILL.md` file.
-    #[serde(default = "default_max_skill_bytes")]
-    pub max_skill_bytes: usize,
-    /// Maximum allowed byte size for a single bundled resource file.
-    #[serde(default = "default_max_resource_bytes")]
-    pub max_resource_bytes: usize,
-}
-
-impl Default for SkillsConfig {
-    fn default() -> Self {
-        Self {
-            dirs: default_dirs(),
-            max_skill_bytes: default_max_skill_bytes(),
-            max_resource_bytes: default_max_resource_bytes(),
+define_settings! {
+    /// Configuration table deserialized for `skills`.
+    pub struct SkillsConfig {
+        plugin = PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        fields {
+            /// Ordered list of directories to scan for `<dir>/<skill>/SKILL.md` (later overrides earlier).
+            pub dirs: Vec<String> = default_dirs(),
+            /// Maximum allowed byte size for a single `SKILL.md` file.
+            pub max_skill_bytes: usize = default_max_skill_bytes(),
+            /// Maximum allowed byte size for a single bundled resource file.
+            pub max_resource_bytes: usize = default_max_resource_bytes(),
         }
     }
 }
@@ -224,5 +215,9 @@ impl Plugin for SkillsPlugin {
 
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(SkillsConfig::schema())
     }
 }

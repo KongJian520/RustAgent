@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::{
     BridgeHandle, BridgeLimits, BridgeStartConfig, HARNESS_HOST_PY, start_bridge_with_context,
 };
-pub use plugin::{CAP_WORKBENCH_PLUGIN_ID, WorkbenchCapabilityPlugin};
+pub use plugin::{CAP_WORKBENCH_PLUGIN_ID, WorkbenchCapConfig, WorkbenchCapabilityPlugin};
 
 /// Configuration governing [`WorkbenchRunTool`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
