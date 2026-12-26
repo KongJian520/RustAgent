@@ -126,6 +126,41 @@ const fn default_tail() -> usize {
     200
 }
 
+/// One assistant thought or tool event extracted from a live worker session JSONL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSessionEventItem {
+    /// Timestamp in Unix milliseconds.
+    pub timestamp_ms: u64,
+    /// Event role (`assistant` or `tool`).
+    pub role: String,
+    /// Short summary text (assistant text or truncated tool output).
+    pub text: String,
+    /// Optional tool calls invoked in this assistant step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<String>,
+}
+
+/// Rich inspection payload for `GET /api/cyber/runs/{run_id}/boards/{challenge}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChallengeInspectResponse {
+    /// Challenge code.
+    pub code: String,
+    /// Live `status-{code}.json` snapshot if present.
+    pub status: Option<serde_json::Value>,
+    /// Persisted `{code}.board.json` if written.
+    pub board: Option<serde_json::Value>,
+    /// Persisted `{code}.report.json` if written.
+    pub report: Option<serde_json::Value>,
+    /// Live `# Graph` markdown extracted from the newest worker session for this challenge.
+    pub live_graph_markdown: Option<String>,
+    /// Latest worker session ID matched for this challenge.
+    pub latest_session_id: Option<String>,
+    /// Recent assistant / tool events from the newest worker session.
+    pub live_events: Vec<LiveSessionEventItem>,
+}
+
 /// Response payload for `GET /api/cyber/containers/{name}/logs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -513,22 +548,161 @@ pub(crate) async fn get_benchmark_run(
     Ok(Json(detail))
 }
 
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out: String = text.chars().take(max_chars).collect();
+    if text.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+fn extract_graph_section(prompt: &str) -> Option<String> {
+    let start = prompt.find("# Graph")?;
+    let tail = &prompt[start..];
+    let end = tail
+        .find("\n# Assigned intent")
+        .or_else(|| tail.find("\n# Output contract"))
+        .unwrap_or(tail.len());
+    Some(tail[..end].trim().to_owned())
+}
+
+fn collect_live_session_for_challenge(
+    run_dir: &Path,
+    challenge: &str,
+) -> (Option<String>, Option<String>, Vec<LiveSessionEventItem>) {
+    let sessions_dir = run_dir.join("state").join("sessions");
+    let Ok(entries) = fs::read_dir(&sessions_dir) else {
+        return (None, None, Vec::new());
+    };
+    let mut files: Vec<(u64, PathBuf)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+        .map(|p| (dir_mtime_ms(&p), p))
+        .collect();
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+    let needle = format!("- project_id: tsecbench:{challenge}");
+    let alt_needle = format!("/workspace/{challenge}");
+    for (_, path) in files.into_iter().take(60) {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut lines = raw.lines();
+        let Some(first_line) = lines.next() else {
+            continue;
+        };
+        let Ok(first_val) = serde_json::from_str::<serde_json::Value>(first_line) else {
+            continue;
+        };
+        let prompt = first_val
+            .pointer("/payload/prompt")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if !prompt.contains(&needle) && !prompt.contains(&alt_needle) {
+            continue;
+        }
+        let session_id = first_val
+            .get("session_id")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned);
+        let graph_md = extract_graph_section(prompt);
+        let mut events = Vec::new();
+        for line in lines {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if val
+                .pointer("/payload/type")
+                .and_then(serde_json::Value::as_str)
+                != Some("message_recorded")
+            {
+                continue;
+            }
+            let Some(role) = val
+                .pointer("/payload/message/role")
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            if role == "user" || role == "system" {
+                continue;
+            }
+            let ts = val
+                .get("timestamp_ms")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let content = val
+                .pointer("/payload/message/content")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let tool_calls = val
+                .pointer("/payload/message/tool_calls")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|tc| {
+                            let name = tc.get("name").and_then(serde_json::Value::as_str)?;
+                            let args = tc
+                                .get("arguments")
+                                .map(|a| truncate_chars(&a.to_string(), 180))
+                                .unwrap_or_default();
+                            Some(format!("{name}({args})"))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            events.push(LiveSessionEventItem {
+                timestamp_ms: ts,
+                role: role.to_owned(),
+                text: truncate_chars(content.trim(), 600),
+                tool_calls,
+            });
+        }
+        if events.len() > 30 {
+            let drain_count = events.len() - 30;
+            events.drain(..drain_count);
+        }
+        return (session_id, graph_md, events);
+    }
+    (None, None, Vec::new())
+}
+
 pub(crate) async fn get_benchmark_board(
     AxumPath((run_id, challenge)): AxumPath<(String, String)>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
+) -> Result<Json<ChallengeInspectResponse>, StatusCode> {
     if !is_safe_segment(&run_id) || !is_safe_segment(&challenge) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let tsec_dir = tsecbench_dir_of(&runs_root().join(&run_id));
-    let Some(board_path) = find_board_file(&tsec_dir, &challenge) else {
+    let run_dir = runs_root().join(&run_id);
+    if !run_dir.is_dir() {
         return Err(StatusCode::NOT_FOUND);
-    };
-    let raw = tokio::fs::read_to_string(&board_path)
-        .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-    let parsed: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(parsed))
+    }
+    let payload = tokio::task::spawn_blocking(move || {
+        let tsec_dir = tsecbench_dir_of(&run_dir);
+        let read_json = |path: PathBuf| -> Option<serde_json::Value> {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+        };
+        let status = read_json(tsec_dir.join(format!("status-{challenge}.json")));
+        let board = find_board_file(&tsec_dir, &challenge).and_then(read_json);
+        let report = read_json(tsec_dir.join(format!("{challenge}.report.json")));
+        let (latest_session_id, live_graph_markdown, live_events) =
+            collect_live_session_for_challenge(&run_dir, &challenge);
+        ChallengeInspectResponse {
+            code: challenge,
+            status,
+            board,
+            report,
+            live_graph_markdown,
+            latest_session_id,
+            live_events,
+        }
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(payload))
 }
 
 pub(crate) async fn get_container_logs(
