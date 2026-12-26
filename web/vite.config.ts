@@ -171,5 +171,11 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      input: {
+        main: path.resolve(webRoot, "index.html"),
+        observatory: path.resolve(webRoot, "observatory.html"),
+      },
+    },
   },
 });

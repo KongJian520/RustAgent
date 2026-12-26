@@ -1,0 +1,1017 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Code2,
+  Cpu,
+  Flag,
+  GitBranch,
+  Moon,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  Sun,
+  Terminal,
+  Wrench,
+} from "lucide-react";
+import { BlackboardGraph } from "@ai-harness/domain-cyber-web";
+import { MarkdownRenderer } from "../components/MarkdownRenderer";
+import { ToolPayloadViewer } from "../components/ToolPayloadViewer";
+import { useWorkbenchStore } from "../store/workbenchStore";
+import type {
+  BoardSnapshot,
+  ChatMessageRecord,
+  FactItem,
+  HintNodeItem,
+  IntentNodeItem,
+  ToolCallItem,
+} from "../types/protocol";
+
+interface ProbeChallengeItem {
+  code: string;
+  state: string;
+  taskKind?: string | null;
+  intentId?: string | null;
+  tasksDone: number;
+  facts: number;
+  intents: number;
+  hints: number;
+  completed: boolean;
+  elapsedMs: number;
+  updatedAtMs: number;
+  correctFlagCount: number;
+  flagCount: number;
+  stopReason?: string | null;
+  error?: string | null;
+  hasBoard: boolean;
+}
+
+interface ProbeAuditItem {
+  timestampMs: number;
+  kind: string;
+  summary: string;
+}
+
+interface ProbeOverviewResponse {
+  stateDir: string;
+  uptimeSecs: number;
+  challenges: ProbeChallengeItem[];
+  recentAudit: ProbeAuditItem[];
+}
+
+interface ParsedFactItem {
+  id: string;
+  text: string;
+  tags: string[];
+  evidence?: string | null;
+  status: string;
+}
+
+interface ParsedIntentItem {
+  id: string;
+  status: string;
+  meta: string;
+  description: string;
+  note?: string | null;
+}
+
+interface StructuredBoardView {
+  source: string;
+  revision?: number | null;
+  origin: string;
+  goal: string;
+  facts: ParsedFactItem[];
+  intents: ParsedIntentItem[];
+  hints: string[];
+}
+
+interface ProbeSessionEvent {
+  timestampMs: number;
+  role: string;
+  reasoning?: string | null;
+  text: string;
+  toolCalls?: string[];
+}
+
+interface ProbeWorkerSession {
+  sessionId: string;
+  roleLabel: string;
+  updatedAtMs: number;
+  events: ProbeSessionEvent[];
+}
+
+interface ProbeChallengeDetailResponse {
+  code: string;
+  status: Record<string, unknown> | null;
+  board: Record<string, unknown> | null;
+  report: Record<string, unknown> | null;
+  structuredBoard: StructuredBoardView | null;
+  latestSessionId?: string | null;
+  liveEvents: ProbeSessionEvent[];
+  sessions: ProbeWorkerSession[];
+}
+
+type ViewTab = "dag" | "mind" | "raw";
+type QueueFilter = "all" | "running" | "solved";
+
+function fmtMs(ms: number): string {
+  const sec = Math.max(0, Math.floor((ms || 0) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+function fmtClock(ms: number): string {
+  return ms ? new Date(ms).toLocaleTimeString() : "";
+}
+
+function normalizeIntentStatus(raw: string): IntentNodeItem["status"] {
+  const s = (raw || "").toLowerCase();
+  if (s.includes("conclud") || s.includes("done")) return "concluded";
+  if (s.includes("claim") || s.includes("run")) return "claimed";
+  if (s.includes("abandon")) return "abandoned";
+  return "open";
+}
+
+function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardSnapshot | null {
+  if (!detail) return null;
+  const rawBoard = detail.board as
+    | {
+        origin?: string;
+        goal?: string;
+        facts?: Array<{
+          id?: string;
+          description?: string;
+          text?: string;
+          evidence?: string[];
+          from_intent?: string;
+          from_facts?: string[];
+          status?: string;
+          tags?: string[];
+          created_at_ms?: number;
+        }>;
+        intents?: Array<{
+          id?: string;
+          description?: string;
+          goal?: string;
+          from?: string[];
+          after?: string[];
+          creator?: string;
+          status?: string;
+          owner?: string;
+          lane?: string;
+          waiting_on?: string;
+          conclusion_fact?: string;
+          note?: string;
+          created_at_ms?: number;
+        }>;
+        hints?: Array<{ id?: string; text?: string; creator?: string; created_at_ms?: number }>;
+        completions?: Array<{ from?: string[]; description?: string; by?: string; created_at_ms?: number }>;
+      }
+    | null;
+
+  if (rawBoard && (rawBoard.facts?.length || rawBoard.intents?.length || rawBoard.origin)) {
+    const facts: FactItem[] = (rawBoard.facts ?? []).map((f, idx) => ({
+      key: f.id || `f${idx + 1}`,
+      val: f.description || f.text || "",
+      source: f.from_intent || "blackboard",
+      evidence: f.evidence,
+      fromIntent: f.from_intent,
+      fromFacts: f.from_facts,
+      status: f.status === "retired" ? "retired" : "active",
+      tags: f.tags,
+      createdAtMs: f.created_at_ms,
+    }));
+    const intentNodes: IntentNodeItem[] = (rawBoard.intents ?? []).map((it, idx) => ({
+      id: it.id || `i${idx + 1}`,
+      description: it.description || it.goal || "",
+      from: it.from ?? [],
+      after: it.after ?? [],
+      creator: it.creator || "reasoner",
+      status: normalizeIntentStatus(it.status || "open"),
+      worker: it.owner,
+      lane: it.lane,
+      waitingOn: it.waiting_on,
+      conclusionFact: it.conclusion_fact,
+      conclusionNote: it.note,
+      createdAtMs: it.created_at_ms ?? 0,
+    }));
+    const hints: HintNodeItem[] = (rawBoard.hints ?? []).map((h, idx) => ({
+      id: h.id || `h${idx + 1}`,
+      content: h.text || "",
+      creator: h.creator || "tsecbench",
+      createdAtMs: h.created_at_ms ?? 0,
+    }));
+    const firstCompletion = rawBoard.completions?.[0];
+    const completion = firstCompletion
+      ? {
+          from: firstCompletion.from ?? [],
+          description: firstCompletion.description || "",
+          by: firstCompletion.by || "worker",
+          createdAtMs: firstCompletion.created_at_ms ?? 0,
+        }
+      : undefined;
+    return {
+      origin: rawBoard.origin || detail.code,
+      goal: rawBoard.goal || "",
+      facts,
+      intents: intentNodes.map((i) => i.description),
+      intentNodes,
+      hints,
+      completion,
+      lanes: [],
+    };
+  }
+
+  const sb = detail.structuredBoard;
+  if (!sb) return null;
+
+  const facts: FactItem[] = sb.facts.map((f) => ({
+    key: f.id,
+    val: f.text,
+    source: "live_session",
+    evidence: f.evidence ? [f.evidence] : undefined,
+    status: f.status === "retired" ? "retired" : "active",
+    tags: f.tags,
+  }));
+
+  const intentNodes: IntentNodeItem[] = sb.intents.map((it) => {
+    const fromMatch = it.meta.match(/from \[([^\]]+)\]/);
+    const from = fromMatch
+      ? fromMatch[1]
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    const conclMatch = it.meta.match(/->\s*(f\d+)/);
+    return {
+      id: it.id,
+      description: it.description,
+      from,
+      after: [],
+      creator: "reasoner",
+      status: normalizeIntentStatus(it.status),
+      conclusionFact: conclMatch?.[1],
+      conclusionNote: it.note ?? undefined,
+      createdAtMs: 0,
+    };
+  });
+
+  const hints: HintNodeItem[] = sb.hints.map((h, idx) => ({
+    id: `h${idx + 1}`,
+    content: h,
+    creator: "tsecbench",
+    createdAtMs: 0,
+  }));
+
+  return {
+    origin: sb.origin || detail.code,
+    goal: sb.goal || "",
+    revision: sb.revision ?? undefined,
+    facts,
+    intents: intentNodes.map((i) => i.description),
+    intentNodes,
+    hints,
+    lanes: [],
+  };
+}
+
+function adaptFallbackMessages(detail: ProbeChallengeDetailResponse | null): ChatMessageRecord[] {
+  const latest = detail?.sessions?.[0];
+  if (!latest) return [];
+  const tools: ToolCallItem[] = [];
+  latest.events.forEach((ev, idx) => {
+    (ev.toolCalls ?? []).forEach((tc, tIdx) => {
+      const paren = tc.indexOf("(");
+      const name = paren > 0 ? tc.slice(0, paren) : tc;
+      const argsJson = paren > 0 ? tc.slice(paren + 1, tc.endsWith(")") ? -1 : undefined) : undefined;
+      tools.push({
+        id: `probe-tc-${idx}-${tIdx}`,
+        name,
+        effect: "exec",
+        summary: tc,
+        argsJson,
+        status: "done",
+        startedAtMs: ev.timestampMs,
+      });
+    });
+  });
+  return [
+    {
+      id: latest.sessionId,
+      role: "assistant",
+      text: "",
+      tools,
+      createdAtMs: latest.updatedAtMs,
+    },
+  ];
+}
+
+function parseToolCallParts(raw: string): { toolName: string; argsJson?: string } {
+  const paren = raw.indexOf("(");
+  const toolName = paren > 0 ? raw.slice(0, paren) : raw;
+  const argsJson = paren > 0 ? raw.slice(paren + 1, raw.endsWith(")") ? -1 : undefined) : undefined;
+  return { toolName, argsJson };
+}
+
+export function ObservatoryApp() {
+  const { theme, toggleTheme } = useWorkbenchStore();
+  const [overview, setOverview] = useState<ProbeOverviewResponse | null>(null);
+  const [selectedCode, setSelectedCode] = useState<string | null>(null);
+  const [detail, setDetail] = useState<ProbeChallengeDetailResponse | null>(null);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ViewTab>("dag");
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [thinkingOnly, setThinkingOnly] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(true);
+  const [stickyAudit, setStickyAudit] = useState(true);
+  const [auditQuery, setAuditQuery] = useState("");
+  const auditRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+
+  const fetchDetail = useCallback(async (code: string) => {
+    try {
+      const res = await fetch(`/api/probe/challenges/${encodeURIComponent(code)}`);
+      if (res.ok) {
+        const data = (await res.json()) as ProbeChallengeDetailResponse;
+        setDetail(data);
+      }
+    } catch {
+      // ignore transient network errors while polling
+    }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const res = await fetch("/api/probe/overview");
+      if (res.ok) {
+        const data = (await res.json()) as ProbeOverviewResponse;
+        setOverview(data);
+        setSelectedCode((prev) => {
+          if (prev) return prev;
+          return data.challenges[0]?.code ?? null;
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    if (selectedCode) {
+      void fetchDetail(selectedCode);
+    }
+  }, [selectedCode, fetchDetail]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(() => {
+      void refreshAll();
+      if (selectedCode) {
+        void fetchDetail(selectedCode);
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, selectedCode, refreshAll, fetchDetail]);
+
+  useEffect(() => {
+    if (stickyAudit && auditOpen && auditRef.current) {
+      auditRef.current.scrollTop = auditRef.current.scrollHeight;
+    }
+  }, [overview?.recentAudit, stickyAudit, auditOpen]);
+
+  const challenges = overview?.challenges ?? [];
+  const runningCount = useMemo(
+    () => challenges.filter((c) => c.state === "running_task" && !c.completed).length,
+    [challenges],
+  );
+  const solvedCount = useMemo(
+    () => challenges.filter((c) => c.completed || c.correctFlagCount > 0).length,
+    [challenges],
+  );
+  const filteredChallenges = useMemo(() => {
+    return challenges.filter((c) => {
+      if (queueFilter === "running") return c.state === "running_task" && !c.completed;
+      if (queueFilter === "solved") return c.completed || c.correctFlagCount > 0;
+      return true;
+    });
+  }, [challenges, queueFilter]);
+
+  const boardSnapshot = useMemo(() => adaptBoardSnapshot(detail), [detail]);
+  const fallbackMessages = useMemo(() => adaptFallbackMessages(detail), [detail]);
+
+  const sessions = detail?.sessions ?? [];
+  const activeSession = useMemo(() => {
+    if (sessions.length === 0) return null;
+    return sessions.find((s) => s.sessionId === selectedSessionId) ?? sessions[0];
+  }, [sessions, selectedSessionId]);
+
+  const latestThought = useMemo(() => {
+    for (const s of sessions) {
+      for (let i = s.events.length - 1; i >= 0; i--) {
+        if (s.events[i].reasoning) {
+          return { roleLabel: s.roleLabel, ts: s.events[i].timestampMs, text: s.events[i].reasoning! };
+        }
+      }
+    }
+    return null;
+  }, [sessions]);
+
+  const filteredAudit = useMemo(() => {
+    const q = auditQuery.trim().toLowerCase();
+    return (overview?.recentAudit ?? []).filter(
+      (it) => !q || it.kind.toLowerCase().includes(q) || it.summary.toLowerCase().includes(q),
+    );
+  }, [overview?.recentAudit, auditQuery]);
+
+  return (
+    <div className="root">
+      {/* Left Sidebar Rail (reuses exact Workbench rail surface) */}
+      <aside
+        className="w-[320px] shrink-0 h-full flex flex-col border-r"
+        style={{
+          background: "var(--bg-rail)",
+          borderColor: "var(--border-hairline)",
+        }}
+      >
+        {/* Brand Header */}
+        <div className="px-4 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{
+                background: "var(--status-run)",
+                boxShadow: "0 0 0 3px rgba(16, 185, 129, 0.18)",
+              }}
+            />
+            <div className="min-w-0">
+              <div className="editorial-title text-[16px] leading-tight truncate">TSecBench Observatory</div>
+              <div className="text-[10.5px] font-mono truncate" style={{ color: "var(--text-muted)" }}>
+                {overview ? `uptime ${fmtMs(overview.uptimeSecs * 1000)}` : "connecting…"}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            title="切换主题"
+            onClick={toggleTheme}
+            className="bui-icon-btn p-1.5"
+          >
+            {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {/* KPI Cards */}
+        <div className="px-3 pb-2.5 grid grid-cols-3 gap-1.5">
+          <div
+            className="px-2.5 py-2 rounded-xl border"
+            style={{ background: "var(--bg-surface)", borderColor: "var(--border-hairline)" }}
+          >
+            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+              解题中
+            </div>
+            <div className="text-[18px] font-bold font-mono" style={{ color: "#2563eb" }}>
+              {runningCount}
+            </div>
+          </div>
+          <div
+            className="px-2.5 py-2 rounded-xl border"
+            style={{ background: "var(--bg-surface)", borderColor: "var(--border-hairline)" }}
+          >
+            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+              已解出
+            </div>
+            <div className="text-[18px] font-bold font-mono" style={{ color: "var(--status-run)" }}>
+              {solvedCount}
+            </div>
+          </div>
+          <div
+            className="px-2.5 py-2 rounded-xl border"
+            style={{ background: "var(--bg-surface)", borderColor: "var(--border-hairline)" }}
+          >
+            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+              已观测
+            </div>
+            <div className="text-[18px] font-bold font-mono">{challenges.length}</div>
+          </div>
+        </div>
+
+        {/* Queue Filter Tabs */}
+        <div className="px-3 pb-2 flex items-center justify-between gap-2">
+          <div
+            className="inline-flex p-0.5 rounded-lg w-full"
+            style={{ background: "var(--bg-subtle)" }}
+          >
+            {(
+              [
+                ["all", "全部"],
+                ["running", "解题中"],
+                ["solved", "已解出"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                data-selected={queueFilter === k ? "true" : "false"}
+                onClick={() => setQueueFilter(k)}
+                className="bui-tab flex-1 py-1 text-[11.5px] font-medium rounded-md"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Challenge List */}
+        <div className="flex-1 min-h-0 overflow-y-auto thin-scroll px-2 pb-3 space-y-1">
+          {filteredChallenges.map((c) => {
+            const isRun = c.state === "running_task" && !c.completed;
+            const isOk = c.completed || c.correctFlagCount > 0;
+            const phase = c.taskKind ? `${c.taskKind}${c.intentId ? `:${c.intentId}` : ""}` : c.state;
+            const active = selectedCode === c.code;
+            return (
+              <button
+                key={c.code}
+                type="button"
+                data-active={active ? "true" : "false"}
+                onClick={() => {
+                  setSelectedCode(c.code);
+                  setSelectedSessionId(null);
+                }}
+                className="bui-nav-item w-full text-left px-2.5 py-2 border transition-colors"
+                style={{
+                  background: active ? "var(--bg-surface)" : "transparent",
+                  borderColor: active ? "var(--border-strong)" : "transparent",
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {isOk ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--status-run)" }} />
+                    ) : isRun ? (
+                      <Activity className="w-3.5 h-3.5 shrink-0 animate-pulse" style={{ color: "#2563eb" }} />
+                    ) : (
+                      <Cpu className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+                    )}
+                    <span className="font-mono font-semibold text-[12.5px] truncate">{c.code}</span>
+                    <span
+                      className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-medium shrink-0"
+                      style={{
+                        background: isOk
+                          ? "rgba(16, 185, 129, 0.12)"
+                          : isRun
+                            ? "rgba(37, 99, 235, 0.11)"
+                            : "var(--bg-subtle)",
+                        color: isOk
+                          ? "var(--status-run)"
+                          : isRun
+                            ? "#2563eb"
+                            : "var(--text-secondary)",
+                      }}
+                    >
+                      {phase}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[10.5px] shrink-0" style={{ color: "var(--text-muted)" }}>
+                    {fmtMs(c.elapsedMs)}
+                  </span>
+                </div>
+                <div
+                  className="mt-1 flex items-center justify-between text-[10.5px] font-mono"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <span>
+                    tasks:{c.tasksDone} · facts:{c.facts} · intents:{c.intents}
+                  </span>
+                  {c.flagCount > 0 && (
+                    <span className="flex items-center gap-0.5" style={{ color: "var(--status-run)" }}>
+                      <Flag className="w-3 h-3" />
+                      {c.correctFlagCount}/{c.flagCount}
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+          {filteredChallenges.length === 0 && (
+            <div className="py-10 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+              暂无匹配题目
+            </div>
+          )}
+        </div>
+
+        {/* Footer Probe Links */}
+        <div
+          className="px-3 py-2 border-t flex items-center justify-between text-[11px] font-mono"
+          style={{ borderColor: "var(--border-hairline)", color: "var(--text-muted)" }}
+        >
+          <a href="/healthz" target="_blank" rel="noreferrer" className="hover:underline">
+            /healthz
+          </a>
+          <a href="/api/probe/overview" target="_blank" rel="noreferrer" className="hover:underline">
+            /api/probe/overview
+          </a>
+        </div>
+      </aside>
+
+      {/* Main Floating Inset Canvas (exact Workbench `.app-canvas-wrap` + `.app-main-canvas`) */}
+      <div className="app-canvas-wrap">
+        <main className="app-main-canvas">
+          {/* Top Canvas Header */}
+          <header
+            className="h-12 px-4 border-b flex items-center justify-between gap-3 shrink-0"
+            style={{ borderColor: "var(--border-hairline)" }}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="editorial-title text-[16px] truncate">
+                {detail?.code ?? "请选择左侧题目"}
+              </span>
+              {detail?.structuredBoard && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10.5px] font-mono"
+                  style={{ background: "var(--bg-subtle)", color: "var(--text-secondary)" }}
+                >
+                  {detail.structuredBoard.source}
+                  {detail.structuredBoard.revision != null ? ` · rev ${detail.structuredBoard.revision}` : ""}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div
+                className="inline-flex p-0.5 rounded-lg"
+                style={{ background: "var(--bg-subtle)" }}
+              >
+                <button
+                  type="button"
+                  data-selected={activeTab === "dag" ? "true" : "false"}
+                  onClick={() => setActiveTab("dag")}
+                  className="bui-tab px-2.5 py-1 text-[12px] font-medium rounded-md flex items-center gap-1.5"
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  黑板 DAG
+                </button>
+                <button
+                  type="button"
+                  data-selected={activeTab === "mind" ? "true" : "false"}
+                  onClick={() => setActiveTab("mind")}
+                  className="bui-tab px-2.5 py-1 text-[12px] font-medium rounded-md flex items-center gap-1.5"
+                >
+                  <Brain className="w-3.5 h-3.5" />
+                  AI 思维流
+                </button>
+                <button
+                  type="button"
+                  data-selected={activeTab === "raw" ? "true" : "false"}
+                  onClick={() => setActiveTab("raw")}
+                  className="bui-tab px-2.5 py-1 text-[12px] font-medium rounded-md flex items-center gap-1.5"
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  原始 JSON
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAutoRefresh((v) => !v)}
+                className="h-7 px-2.5 rounded-lg border text-[11.5px] font-medium flex items-center gap-1"
+                style={{
+                  borderColor: autoRefresh ? "var(--accent-solid)" : "var(--border-strong)",
+                  background: autoRefresh ? "var(--accent-solid)" : "var(--bg-surface)",
+                  color: autoRefresh ? "var(--accent-solid-text)" : "var(--text-secondary)",
+                }}
+              >
+                {autoRefresh ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                {autoRefresh ? "3s 自动" : "已暂停"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void refreshAll();
+                  if (selectedCode) void fetchDetail(selectedCode);
+                }}
+                className="bui-icon-btn p-1.5 border"
+                style={{ borderColor: "var(--border-hairline)" }}
+                title="立即刷新"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </header>
+
+          {/* Latest AI Thought Banner (visible on DAG tab too so you always see what AI is thinking!) */}
+          {activeTab === "dag" && latestThought && (
+            <div
+              className="px-4 py-2 border-b flex items-center justify-between gap-3 shrink-0"
+              style={{
+                borderColor: "var(--border-hairline)",
+                background: "rgba(201, 100, 66, 0.06)",
+              }}
+            >
+              <div className="flex items-center gap-2 min-w-0 text-[12px]">
+                <Brain className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--accent-warm)" }} />
+                <span className="font-semibold shrink-0" style={{ color: "var(--accent-warm)" }}>
+                  {latestThought.roleLabel} 正在想：
+                </span>
+                <span className="truncate" style={{ color: "var(--text-primary)" }}>
+                  {latestThought.text}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("mind")}
+                className="text-[11.5px] font-medium shrink-0 hover:underline"
+                style={{ color: "var(--accent-warm)" }}
+              >
+                查看完整思维流 →
+              </button>
+            </div>
+          )}
+
+          {/* Main Tab Content */}
+          <div className="flex-1 min-h-0 relative overflow-hidden">
+            {activeTab === "dag" && (
+              boardSnapshot ? (
+                <BlackboardGraph
+                  board={boardSnapshot}
+                  sessionTitle={detail?.code ?? ""}
+                  sessionUrl={boardSnapshot.origin ?? ""}
+                  messages={fallbackMessages}
+                  readOnly
+                />
+              ) : (
+                <div className="h-full flex items-center justify-center text-[13px]" style={{ color: "var(--text-muted)" }}>
+                  该题尚无黑板快照，等待首个 Worker 写入…
+                </div>
+              )
+            )}
+
+            {activeTab === "mind" && (
+              <div className="h-full overflow-y-auto thin-scroll p-4 space-y-3">
+                {/* Worker Session Switcher + Thinking-only toggle */}
+                <div
+                  className="pb-3 border-b flex flex-wrap items-center justify-between gap-2"
+                  style={{ borderColor: "var(--border-hairline)" }}
+                >
+                  <div className="flex flex-wrap gap-1.5">
+                    {sessions.map((s, idx) => {
+                      const thoughtCount = s.events.filter((e) => Boolean(e.reasoning)).length;
+                      const isCur = activeSession?.sessionId === s.sessionId;
+                      return (
+                        <button
+                          key={s.sessionId}
+                          type="button"
+                          onClick={() => setSelectedSessionId(s.sessionId)}
+                          className="px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors"
+                          style={{
+                            background: isCur ? "var(--accent-warm)" : "var(--bg-surface)",
+                            borderColor: isCur ? "var(--accent-warm)" : "var(--border-hairline)",
+                            color: isCur ? "#ffffff" : "var(--text-secondary)",
+                          }}
+                        >
+                          {idx === 0 ? "● " : ""}
+                          {s.roleLabel}{" "}
+                          <span className="font-mono opacity-80">
+                            ({thoughtCount} 思考 / {s.events.length} 步)
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {sessions.length === 0 && (
+                      <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                        暂无 Worker 会话记录
+                      </span>
+                    )}
+                  </div>
+
+                  <label
+                    className="text-[12px] flex items-center gap-1.5 cursor-pointer select-none"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={thinkingOnly}
+                      onChange={(e) => setThinkingOnly(e.target.checked)}
+                    />
+                    仅看 AI 思考过程
+                  </label>
+                </div>
+
+                {/* Events */}
+                <div className="space-y-2.5 max-w-4xl">
+                  {(activeSession?.events ?? [])
+                    .filter((ev) => !thinkingOnly || Boolean(ev.reasoning))
+                    .map((ev, idx) => {
+                      const isAssistant = ev.role === "assistant";
+                      if (!isAssistant) {
+                        const preview = (ev.text || "").split("\n")[0]?.slice(0, 120) || "(空输出)";
+                        return (
+                          <div
+                            key={`ev-${idx}`}
+                            className="rounded-xl border px-3 py-2"
+                            style={{
+                              background: "var(--bg-subtle)",
+                              borderColor: "var(--border-hairline)",
+                            }}
+                          >
+                            <details open={(ev.text?.length ?? 0) < 220}>
+                              <summary
+                                className="cursor-pointer text-[11.5px] font-mono flex items-center justify-between gap-2"
+                                style={{ color: "var(--text-secondary)" }}
+                              >
+                                <span className="flex items-center gap-1.5 truncate">
+                                  <Terminal className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="truncate">{preview}</span>
+                                </span>
+                                <span className="shrink-0" style={{ color: "var(--text-muted)" }}>
+                                  {fmtClock(ev.timestampMs)}
+                                </span>
+                              </summary>
+                              <pre
+                                className="mt-2 p-2.5 rounded-lg text-[11.5px] font-mono whitespace-pre-wrap break-all overflow-x-auto max-h-72 overflow-y-auto thin-scroll"
+                                style={{ background: "var(--bg-surface)", color: "var(--text-primary)" }}
+                              >
+                                {ev.text}
+                              </pre>
+                            </details>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={`ev-${idx}`}
+                          className="rounded-2xl border p-3.5 space-y-2.5"
+                          style={{
+                            background: "var(--bg-surface)",
+                            borderColor: "var(--border-hairline)",
+                          }}
+                        >
+                          {ev.reasoning && (
+                            <div
+                              className="rounded-xl px-3.5 py-2.5 border-l-[3px]"
+                              style={{
+                                background: "rgba(201, 100, 66, 0.07)",
+                                borderLeftColor: "var(--accent-warm)",
+                              }}
+                            >
+                              <div
+                                className="flex items-center justify-between text-[11px] font-semibold mb-1"
+                                style={{ color: "var(--accent-warm)" }}
+                              >
+                                <span className="flex items-center gap-1.5">
+                                  <Brain className="w-3.5 h-3.5" />
+                                  AI 脑内思考 (Reasoning)
+                                </span>
+                                <span className="font-mono font-normal opacity-80">{fmtClock(ev.timestampMs)}</span>
+                              </div>
+                              <div className="text-[12.5px] leading-relaxed whitespace-pre-wrap break-words">
+                                {ev.reasoning}
+                              </div>
+                            </div>
+                          )}
+
+                          {ev.text && (
+                            <div className="text-[12.5px] leading-relaxed">
+                              <MarkdownRenderer content={ev.text} />
+                            </div>
+                          )}
+
+                          {(ev.toolCalls ?? []).length > 0 && (
+                            <div className="space-y-1.5 pt-1">
+                              {(ev.toolCalls ?? []).map((tc, tIdx) => (
+                                <details
+                                  key={`tc-${tIdx}`}
+                                  className="rounded-lg border px-2.5 py-1.5"
+                                  style={{
+                                    background: "var(--bg-canvas)",
+                                    borderColor: "var(--border-hairline)",
+                                  }}
+                                >
+                                  <summary className="cursor-pointer font-mono text-[11.5px] flex items-center gap-1.5">
+                                    <Wrench className="w-3 h-3 shrink-0" style={{ color: "#2563eb" }} />
+                                    <span className="truncate">{tc}</span>
+                                  </summary>
+                                  <div className="mt-2">
+                                    <ToolPayloadViewer
+                                      {...parseToolCallParts(tc)}
+                                      compact
+                                    />
+                                  </div>
+                                </details>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+            {activeTab === "raw" && (
+              <div className="h-full overflow-y-auto thin-scroll p-4">
+                <pre
+                  className="p-3.5 rounded-xl border text-[11.5px] font-mono whitespace-pre-wrap break-words"
+                  style={{
+                    background: "var(--bg-surface)",
+                    borderColor: "var(--border-hairline)",
+                  }}
+                >
+                  {JSON.stringify(
+                    { status: detail?.status, board: detail?.board, report: detail?.report },
+                    null,
+                    2,
+                  )}
+                </pre>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Collapsible Audit Strip */}
+          <div
+            className="border-t shrink-0"
+            style={{ borderColor: "var(--border-hairline)", background: "var(--bg-surface)" }}
+          >
+            <div className="px-3.5 py-1.5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setAuditOpen((v) => !v)}
+                className="flex items-center gap-1.5 text-[11.5px] font-mono font-semibold"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                {auditOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+                audit.jsonl 实时事件流 ({filteredAudit.length})
+              </button>
+              <div className="flex items-center gap-2.5">
+                <label
+                  className="text-[11px] flex items-center gap-1 cursor-pointer"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={stickyAudit}
+                    onChange={(e) => setStickyAudit(e.target.checked)}
+                  />
+                  粘底
+                </label>
+                <div
+                  className="flex items-center gap-1 px-2 py-0.5 rounded-md border"
+                  style={{ borderColor: "var(--border-hairline)", background: "var(--bg-canvas)" }}
+                >
+                  <Search className="w-3 h-3" style={{ color: "var(--text-muted)" }} />
+                  <input
+                    type="text"
+                    value={auditQuery}
+                    onChange={(e) => setAuditQuery(e.target.value)}
+                    placeholder="过滤事件…"
+                    className="bg-transparent outline-none text-[11px] font-mono w-32"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {auditOpen && (
+              <div
+                ref={auditRef}
+                className="h-32 overflow-y-auto thin-scroll px-3.5 py-1.5 border-t font-mono text-[11px] space-y-0.5"
+                style={{
+                  borderColor: "var(--border-hairline)",
+                  background: "var(--bg-canvas)",
+                }}
+              >
+                {filteredAudit.map((it, idx) => {
+                  const color = it.kind.includes("flag")
+                    ? "var(--status-run)"
+                    : it.kind.includes("error") || it.kind.includes("denied")
+                      ? "#dc2626"
+                      : "var(--accent-warm)";
+                  return (
+                    <div key={`a-${idx}`} className="break-all">
+                      <span style={{ color: "var(--text-muted)" }}>[{fmtClock(it.timestampMs)}]</span>{" "}
+                      <span style={{ color, fontWeight: 600 }}>{it.kind}</span>{" "}
+                      <span>{it.summary}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}

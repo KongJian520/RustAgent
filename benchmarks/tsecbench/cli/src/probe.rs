@@ -246,14 +246,18 @@ async fn handle_connection(
     let dir_owned = state_dir.to_path_buf();
 
     match path {
-        "/" | "/index.html" => {
-            write_response(
-                &mut stream,
-                "200 OK",
-                "text/html; charset=utf-8",
-                PROBE_HTML.as_bytes(),
-            )
-            .await?;
+        "/" | "/index.html" | "/observatory.html" => {
+            if let Some(html) = read_observatory_asset("observatory.html") {
+                write_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await?;
+            } else {
+                write_response(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    PROBE_HTML.as_bytes(),
+                )
+                .await?;
+            }
         }
         "/healthz" => {
             let payload =
@@ -287,6 +291,11 @@ async fn handle_connection(
                         .await
                         .unwrap_or_else(|_| br#"{"error":"internal"}"#.to_vec());
                 write_response(&mut stream, "200 OK", "application/json", &payload).await?;
+            } else if let Some(rel) = other.strip_prefix('/')
+                && let Some(bytes) = read_observatory_asset(rel)
+            {
+                let mime = content_type_for_path(rel);
+                write_response(&mut stream, "200 OK", mime, &bytes).await?;
             } else {
                 write_response(
                     &mut stream,
@@ -299,6 +308,57 @@ async fn handle_connection(
         }
     }
     Ok(())
+}
+
+fn resolve_observatory_ui_dir() -> Option<PathBuf> {
+    if let Ok(env_dir) = std::env::var("AI_HARNESS_PROBE_UI_DIR")
+        && !env_dir.trim().is_empty()
+    {
+        let p = PathBuf::from(env_dir.trim());
+        if p.join("observatory.html").is_file() {
+            return Some(p);
+        }
+    }
+    for candidate in ["web/dist", "/app/web/dist"] {
+        let p = PathBuf::from(candidate);
+        if p.join("observatory.html").is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn read_observatory_asset(rel_path: &str) -> Option<Vec<u8>> {
+    if rel_path.is_empty()
+        || rel_path.contains("..")
+        || rel_path.contains('\\')
+        || rel_path.starts_with('/')
+    {
+        return None;
+    }
+    let root = resolve_observatory_ui_dir()?;
+    let full = root.join(rel_path);
+    if !full.is_file() {
+        return None;
+    }
+    fs::read(full).ok()
+}
+
+fn content_type_for_path(path: &str) -> &'static str {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("html") => "text/html; charset=utf-8",
+        Some("json") => "application/json",
+        Some("woff2") => "font/woff2",
+        _ => "application/octet-stream",
+    }
 }
 
 async fn write_response(

@@ -586,6 +586,7 @@ interface BlackboardGraphProps {
   candidateFlags?: CandidateFlagItem[];
   focusNodeId?: string;
   onFocusNodeChange?: (nodeId?: string) => void;
+  readOnly?: boolean;
 }
 
 export function BlackboardGraph({
@@ -596,6 +597,7 @@ export function BlackboardGraph({
   candidateFlags = [],
   focusNodeId,
   onFocusNodeChange,
+  readOnly = false,
 }: BlackboardGraphProps) {
   const { sendSteering, theme } = useWorkbenchStore();
   const [direction, setDirection] = useState<LayoutDir>("LR");
@@ -1284,19 +1286,21 @@ export function BlackboardGraph({
                     <div className="text-[11.5px] font-mono truncate" style={{ color: "#b45309" }}>
                       等待：{selectedNode.data.intent.waitingOn}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void clearLaneWait(
-                          `lane-${selectedNode.data.kind === "intent" ? selectedNode.data.intent.lane || "default" : "default"}`,
-                        )
-                      }
-                      className="h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 shrink-0"
-                      style={{ background: "var(--bg-surface)", color: "var(--text-primary)" }}
-                    >
-                      <Unlock className="w-3 h-3" />
-                      清除等待
-                    </button>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void clearLaneWait(
+                            `lane-${selectedNode.data.kind === "intent" ? selectedNode.data.intent.lane || "default" : "default"}`,
+                          )
+                        }
+                        className="h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 shrink-0"
+                        style={{ background: "var(--bg-surface)", color: "var(--text-primary)" }}
+                      >
+                        <Unlock className="w-3 h-3" />
+                        清除等待
+                      </button>
+                    )}
                   </div>
                 )}
                 {selectedNode.data.intent.conclusionNote && (
@@ -1316,35 +1320,37 @@ export function BlackboardGraph({
             )}
           </div>
 
-          <div
-            className="p-2.5 border-t flex items-center gap-1.5 shrink-0"
-            style={{ borderColor: "var(--border-hairline)", background: "var(--bg-canvas)" }}
-          >
-            <input
-              type="text"
-              value={dispatchText}
-              onChange={(e) => setDispatchText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void handleDispatchFromNode();
-                }
-              }}
-              placeholder={`基于 ${selectedNode.id} 派发新步骤…`}
-              className="flex-1 h-8 px-2.5 rounded-lg border bg-transparent outline-none text-[12px]"
-              style={{ borderColor: "var(--border-strong)" }}
-            />
-            <button
-              type="button"
-              disabled={!dispatchText.trim()}
-              onClick={() => void handleDispatchFromNode()}
-              className="h-8 px-2.5 rounded-lg text-[11.5px] font-medium flex items-center gap-1 disabled:opacity-40"
-              style={{ background: "var(--accent-solid)", color: "var(--accent-solid-text)" }}
+          {!readOnly && (
+            <div
+              className="p-2.5 border-t flex items-center gap-1.5 shrink-0"
+              style={{ borderColor: "var(--border-hairline)", background: "var(--bg-canvas)" }}
             >
-              <Send className="w-3 h-3" />
-              派发
-            </button>
-          </div>
+              <input
+                type="text"
+                value={dispatchText}
+                onChange={(e) => setDispatchText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleDispatchFromNode();
+                  }
+                }}
+                placeholder={`基于 ${selectedNode.id} 派发新步骤…`}
+                className="flex-1 h-8 px-2.5 rounded-lg border bg-transparent outline-none text-[12px]"
+                style={{ borderColor: "var(--border-strong)" }}
+              />
+              <button
+                type="button"
+                disabled={!dispatchText.trim()}
+                onClick={() => void handleDispatchFromNode()}
+                className="h-8 px-2.5 rounded-lg text-[11.5px] font-medium flex items-center gap-1 disabled:opacity-40"
+                style={{ background: "var(--accent-solid)", color: "var(--accent-solid-text)" }}
+              >
+                <Send className="w-3 h-3" />
+                派发
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
