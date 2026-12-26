@@ -102,7 +102,7 @@ pub use context::{
 pub use control::{ControlMessage, ControlPriority, ControlSource, SessionInbox};
 pub use credentials::{mask_secret_preview, CredentialInfo, CredentialSource, CredentialStore};
 pub use error::{ProtocolError, ProviderErrorKind};
-pub use event::{now_unix_ms, EventEnvelope, HarnessEvent};
+pub use event::{now_unix_ms, EventEnvelope, HarnessEvent, ParentSessionId};
 pub use goal::{GoalContinuationDecision, GoalMonitor};
 pub use hooks::{
     AfterModelHook, AfterToolHook, BeforeAssembleHook, BeforeModelHook, BeforeToolHook,
@@ -122,11 +122,11 @@ pub use paths::HarnessPaths;
 pub use policy::PolicyVerdict;
 pub use storage::{EventLogStore, SessionMeta, StateStore};
 pub use tool::{
-    default_side_effect_idempotency_key, normalize_lexically, resolve_lexical_in_root,
-    ConcurrencyClass, EffectClass, GuardedToolExecutor, OutputSink, OutputStream, Tool,
-    ToolCapability, ToolExecContext, ToolFilter, ToolInvocation, ToolMutability, ToolOutput,
-    ToolProgressKind, ToolProgressSignal, ToolRegistry, ToolSpec, ToolStatus, WorkspaceAccess,
-    WorkspaceView,
+    default_side_effect_idempotency_key, normalize_lexically, resolve_canonical_in_root,
+    resolve_lexical_in_root, ConcurrencyClass, EffectClass, GuardedToolExecutor, OutputSink,
+    OutputStream, Tool, ToolCapability, ToolExecContext, ToolFilter, ToolInvocation,
+    ToolMutability, ToolOutput, ToolProgressKind, ToolProgressSignal, ToolRegistry, ToolSpec,
+    ToolStatus, WorkspaceAccess, WorkspaceView,
 };
 
 const _: () = {

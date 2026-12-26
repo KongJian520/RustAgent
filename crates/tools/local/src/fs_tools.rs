@@ -326,12 +326,12 @@ impl Tool for FsWriteTool {
             if resolved.is_dir() {
                 return Ok(ToolOutput::error(format!("`{}` is a directory", args.path)));
             }
-            if let Some(parent) = resolved.parent() {
-                if let Err(err) = tokio::fs::create_dir_all(parent).await {
-                    return Ok(ToolOutput::error(format!(
-                        "cannot create parent directory: {err}"
-                    )));
-                }
+            if let Some(parent) = resolved.parent()
+                && let Err(err) = tokio::fs::create_dir_all(parent).await
+            {
+                return Ok(ToolOutput::error(format!(
+                    "cannot create parent directory: {err}"
+                )));
             }
             let result = if args.append {
                 use tokio::io::AsyncWriteExt;

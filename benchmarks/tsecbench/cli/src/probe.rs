@@ -27,7 +27,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-const PROBE_HTML: &str = include_str!("probe.html");
 const PROBE_RING_CAPACITY: usize = 2048;
 const PROBE_BROADCAST_CAPACITY: usize = 512;
 const AUDIT_TAIL_BYTES: u64 = 128 * 1024;
@@ -718,16 +717,25 @@ async fn handle_connection(mut stream: TcpStream, ctx: &ProbeContext) -> Result<
 }
 
 async fn serve_observatory_index(stream: &mut TcpStream, cors_origin: Option<&str>) -> Result<()> {
-    let body = read_observatory_asset("observatory.html");
-    let bytes = body.as_deref().unwrap_or(PROBE_HTML.as_bytes());
-    write_response(
-        stream,
-        "200 OK",
-        "text/html; charset=utf-8",
-        bytes,
-        cors_origin,
-    )
-    .await
+    if let Some(html) = read_observatory_asset("observatory.html") {
+        write_response(
+            stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            &html,
+            cors_origin,
+        )
+        .await
+    } else {
+        write_response(
+            stream,
+            "503 Service Unavailable",
+            "application/json",
+            br#"{"error":"observatory UI assets not found; build web/dist or set AI_HARNESS_PROBE_UI_DIR"}"#,
+            cors_origin,
+        )
+        .await
+    }
 }
 
 async fn route_dynamic_path(
@@ -1037,12 +1045,8 @@ fn resolve_tsec_and_root(state_dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 fn find_board_file(tsec_dir: &Path, code: &str) -> Option<PathBuf> {
-    [
-        tsec_dir.join(format!("{code}.board.json")),
-        tsec_dir.join(format!("board-{code}.json")),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
+    let path = tsec_dir.join(format!("{code}.board.json"));
+    path.is_file().then_some(path)
 }
 
 fn merge_summary_file(
@@ -1341,7 +1345,6 @@ fn parse_board_fact(f: &serde_json::Value) -> ParsedFactItem {
             .to_owned(),
         text: f
             .get("description")
-            .or_else(|| f.get("text"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_owned(),
@@ -1387,19 +1390,16 @@ fn parse_board_intent(it: &serde_json::Value) -> ParsedIntentItem {
             .to_owned(),
         meta: it
             .get("worker")
-            .or_else(|| it.get("owner"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_owned(),
         description: it
             .get("description")
-            .or_else(|| it.get("goal"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_owned(),
         note: it
             .get("conclusion_note")
-            .or_else(|| it.get("note"))
             .and_then(serde_json::Value::as_str)
             .map(ToOwned::to_owned),
     }
@@ -1434,7 +1434,6 @@ fn structured_from_board_json(board: &serde_json::Value) -> StructuredBoardView 
             arr.iter()
                 .filter_map(|h| {
                     h.get("content")
-                        .or_else(|| h.get("text"))
                         .and_then(serde_json::Value::as_str)
                         .map(ToOwned::to_owned)
                 })
@@ -1512,13 +1511,13 @@ fn parse_session_events(reader: BufReader<File>) -> Vec<ProbeSessionEvent> {
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| truncate_chars(s, 2400));
+            .map(|s| truncate_chars(s, 8_000));
         let content = val
             .pointer("/payload/message/content")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .trim();
-        let text_limit = if role == "assistant" { 1600 } else { 800 };
+        let text_limit = if role == "assistant" { 16_000 } else { 4_000 };
         let tool_calls = val
             .pointer("/payload/message/tool_calls")
             .and_then(serde_json::Value::as_array)
@@ -1528,7 +1527,7 @@ fn parse_session_events(reader: BufReader<File>) -> Vec<ProbeSessionEvent> {
                         let name = tc.get("name").and_then(serde_json::Value::as_str)?;
                         let args = tc
                             .get("arguments")
-                            .map(|a| truncate_chars(&a.to_string(), 220))
+                            .map(|a| truncate_chars(&a.to_string(), 2_000))
                             .unwrap_or_default();
                         Some(format!("{name}({args})"))
                     })

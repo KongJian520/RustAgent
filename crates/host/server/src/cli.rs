@@ -156,11 +156,16 @@ impl WorkbenchLaunchArgs {
     #[must_use]
     pub fn into_server_config(self, profile: ProfileDocument, state_dir: PathBuf) -> ServerConfig {
         let static_dir = self.resolve_static_dir();
+        let api_token = std::env::var("HARNESS_API_TOKEN")
+            .ok()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
         ServerConfig {
             bind: self.bind,
             profile,
             state_dir,
             static_dir,
+            api_token,
         }
     }
 

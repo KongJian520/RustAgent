@@ -14,6 +14,7 @@ use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::Stream;
+use tokio_util::sync::CancellationToken;
 
 use super::driver::{SessionHandle, WorkbenchContext};
 use super::event_bus::push_audit;
@@ -43,7 +44,8 @@ pub(crate) async fn create_session(
         .as_ref()
         .map_or("会话", |d| d.initial_message_tag())
         .to_owned();
-    let initial = build_initial_session(&public_id, req.mode, &prompt, &url, initial_tag);
+    let initial =
+        build_initial_session(session_id, &public_id, req.mode, &prompt, &url, initial_tag);
 
     let session_dir = state.state_dir.join(&public_id);
     let session_path = session_dir.join("session.json");
@@ -143,14 +145,10 @@ fn encode_resync_event(latest_seq: u64, reason: &str, skipped: Option<u64>) -> E
         .data(payload)
 }
 
-fn matches_session_filter(item: &SequencedEvent, session_filter: Option<&str>) -> bool {
-    session_filter.is_none_or(|target| item.event.session_id() == Some(target))
-}
-
 fn build_sse_stream(
     hub: Arc<EventStreamHub>,
     after_seq: Option<u64>,
-    session_filter: Option<String>,
+    shutdown: CancellationToken,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let outcome = hub.subscribe(after_seq);
     let (out_tx, out_rx) = mpsc::channel::<Result<Event, Infallible>>(256);
@@ -175,9 +173,6 @@ fn build_sse_stream(
                 let mut cursor = after_seq.unwrap_or(0);
                 for item in replay {
                     cursor = cursor.max(item.seq);
-                    if !matches_session_filter(&item, session_filter.as_deref()) {
-                        continue;
-                    }
                     if out_tx
                         .send(Ok(encode_sequenced_event(&item)))
                         .await
@@ -215,6 +210,7 @@ fn build_sse_stream(
         loop {
             tokio::select! {
                 biased;
+                () = shutdown.cancelled() => break,
                 () = out_tx.closed() => break,
                 recv = rx.recv() => match recv {
                     Ok(item) => {
@@ -222,9 +218,6 @@ fn build_sse_stream(
                             continue;
                         }
                         last_sent_seq = item.seq;
-                        if !matches_session_filter(&item, session_filter.as_deref()) {
-                            continue;
-                        }
                         if out_tx.send(Ok(encode_sequenced_event(&item))).await.is_err() {
                             break;
                         }
@@ -260,23 +253,7 @@ pub(crate) async fn stream_global_events(
     Query(query): Query<EventStreamQuery>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let after_seq = parse_after_seq(&headers, &query);
-    build_sse_stream(Arc::clone(&state.events), after_seq, None)
-}
-
-#[allow(clippy::needless_pass_by_value)] // Axum extracts HeaderMap by value
-pub(crate) async fn stream_session_events(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(query): Query<EventStreamQuery>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    let _ = state.get_session(&id).ok_or(StatusCode::NOT_FOUND)?;
-    let after_seq = parse_after_seq(&headers, &query);
-    Ok(build_sse_stream(
-        Arc::clone(&state.events),
-        after_seq,
-        Some(id),
-    ))
+    build_sse_stream(Arc::clone(&state.events), after_seq, state.shutdown.clone())
 }
 
 pub(crate) async fn post_session_inbox(
@@ -428,6 +405,7 @@ pub(crate) async fn control_session(
 }
 
 fn build_initial_session(
+    session_id: SessionId,
     public_id: &str,
     mode: super::types::SessionMode,
     prompt: &str,
@@ -467,6 +445,7 @@ fn build_initial_session(
     let mode_detail = mode.as_driver_id().to_owned();
     WorkbenchSession {
         id: public_id.to_owned(),
+        kernel_session_id: Some(session_id),
         title,
         mode,
         status: SessionStatus::Running,

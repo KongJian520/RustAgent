@@ -219,17 +219,7 @@ impl<'a> ModelStepper<'a> {
     }
 
     fn is_retryable_stream_error(err: &ProtocolError) -> bool {
-        let ProtocolError::Model {
-            message,
-            retryable: true,
-        } = err
-        else {
-            return false;
-        };
-        message.contains("error reading model stream")
-            || message.contains("non-utf8 SSE line")
-            || message.contains("malformed model SSE JSON")
-            || message.contains("stream ended without a finish reason")
+        err.is_retryable_stream_error()
     }
 
     fn is_tool_choice_rejection(err: &ProtocolError) -> bool {

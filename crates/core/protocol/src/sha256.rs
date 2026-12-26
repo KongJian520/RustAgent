@@ -95,7 +95,7 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         compress_block(&mut state, block);
     }
 
@@ -106,10 +106,10 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     out
 }
 
-fn compress_block(state: &mut [u32; 8], block: &[u8]) {
+fn compress_block(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut schedule = [0u32; 64];
-    for (idx, chunk) in block.chunks_exact(4).enumerate() {
-        schedule[idx] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (idx, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+        schedule[idx] = u32::from_be_bytes(*chunk);
     }
     for i in 16..64 {
         let s0 = schedule[i - 15].rotate_right(7)

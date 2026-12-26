@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use harness_protocol::{FinishReason, ModelDelta, ProtocolError, TokenUsage, ToolCallId};
+use harness_protocol::{
+    FinishReason, ModelDelta, ProtocolError, ProviderErrorKind, TokenUsage, ToolCallId,
+};
 use serde::Deserialize;
 
 const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -11,11 +13,16 @@ const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) struct SseDecoder {
     buffer: Vec<u8>,
     tool_call_ids: HashMap<usize, ToolCallId>,
+    saw_done: bool,
 }
 
 impl SseDecoder {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) const fn saw_done(&self) -> bool {
+        self.saw_done
     }
 
     pub(crate) fn push_bytes(&mut self, bytes: &[u8]) -> Result<Vec<ModelDelta>, ProtocolError> {
@@ -39,9 +46,12 @@ impl SseDecoder {
 
             if self.buffer.is_empty() {
                 let line_bytes = segment.strip_suffix(b"\r").unwrap_or(segment);
-                let line = std::str::from_utf8(line_bytes).map_err(|err| ProtocolError::Model {
-                    message: format!("non-utf8 SSE line from model: {err}"),
-                    retryable: false,
+                let line = std::str::from_utf8(line_bytes).map_err(|err| {
+                    ProtocolError::ModelClassified {
+                        kind: ProviderErrorKind::StreamDecode,
+                        message: format!("non-utf8 SSE line from model: {err}"),
+                        retryable: true,
+                    }
                 })?;
                 self.process_line(line, &mut out)?;
             } else {
@@ -50,11 +60,13 @@ impl SseDecoder {
                 if line_bytes.last() == Some(&b'\r') {
                     line_bytes.pop();
                 }
-                let line =
-                    std::str::from_utf8(&line_bytes).map_err(|err| ProtocolError::Model {
+                let line = std::str::from_utf8(&line_bytes).map_err(|err| {
+                    ProtocolError::ModelClassified {
+                        kind: ProviderErrorKind::StreamDecode,
                         message: format!("non-utf8 SSE line from model: {err}"),
-                        retryable: false,
-                    })?;
+                        retryable: true,
+                    }
+                })?;
                 self.process_line(line, &mut out)?;
             }
         }
@@ -93,37 +105,23 @@ impl SseDecoder {
             return Ok(());
         };
         let data = payload.trim();
-        if data.is_empty() || data == "[DONE]" {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if data == "[DONE]" {
+            self.saw_done = true;
             return Ok(());
         }
 
         let chunk: StreamChunk =
-            serde_json::from_str(data).map_err(|err| ProtocolError::Model {
+            serde_json::from_str(data).map_err(|err| ProtocolError::ModelClassified {
+                kind: ProviderErrorKind::StreamDecode,
                 message: format!("malformed model SSE JSON `{data}`: {err}"),
-                retryable: false,
+                retryable: true,
             })?;
 
-        if let Some(usage) = chunk.usage {
-            let cached = usage
-                .prompt_cache_hit_tokens
-                .or_else(|| {
-                    usage
-                        .prompt_tokens_details
-                        .as_ref()
-                        .and_then(|d| d.cached_tokens)
-                })
-                .unwrap_or(0);
-            let reasoning = usage
-                .completion_tokens_details
-                .as_ref()
-                .and_then(|d| d.reasoning_tokens)
-                .unwrap_or(0);
-            out.push(ModelDelta::Usage(TokenUsage {
-                prompt_tokens: usage.prompt_tokens.unwrap_or(0),
-                cached_prompt_tokens: cached,
-                completion_tokens: usage.completion_tokens.unwrap_or(0),
-                reasoning_tokens: reasoning,
-            }));
+        if let Some(usage) = &chunk.usage {
+            out.push(Self::decode_usage(usage));
         }
 
         for choice in chunk.choices {
@@ -140,44 +138,7 @@ impl SseDecoder {
                 }
                 if let Some(tool_calls) = delta.tool_calls {
                     for tc in tool_calls {
-                        // Some OpenAI-compatible gateways send `id: ""` (and/or an empty
-                        // function name) on every continuation chunk instead of omitting the
-                        // field. Treat an empty id as a continuation of the existing call for
-                        // this stream index rather than inventing a second blank ToolCallId.
-                        let call_id =
-                            match tc.id.filter(|id| !id.trim().is_empty()) {
-                                Some(id) => {
-                                    let typed = ToolCallId::new(id);
-                                    self.tool_call_ids.insert(tc.index, typed.clone());
-                                    typed
-                                }
-                                None => self.tool_call_ids.get(&tc.index).cloned().unwrap_or_else(
-                                    || {
-                                        let generated = ToolCallId::generate();
-                                        self.tool_call_ids.insert(tc.index, generated.clone());
-                                        generated
-                                    },
-                                ),
-                            };
-
-                        if let Some(func) = tc.function {
-                            if let Some(name) = func.name
-                                && !name.is_empty()
-                            {
-                                out.push(ModelDelta::ToolCallStart {
-                                    id: call_id.clone(),
-                                    name,
-                                });
-                            }
-                            if let Some(args) = func.arguments
-                                && !args.is_empty()
-                            {
-                                out.push(ModelDelta::ToolCallArgsDelta {
-                                    id: call_id,
-                                    delta: args,
-                                });
-                            }
-                        }
+                        self.decode_tool_call(tc, out);
                     }
                 }
             }
@@ -194,6 +155,70 @@ impl SseDecoder {
         }
 
         Ok(())
+    }
+
+    fn decode_usage(usage: &StreamUsage) -> ModelDelta {
+        let cached = usage
+            .prompt_cache_hit_tokens
+            .or_else(|| {
+                usage
+                    .prompt_tokens_details
+                    .as_ref()
+                    .and_then(|d| d.cached_tokens)
+            })
+            .unwrap_or(0);
+        let reasoning = usage
+            .completion_tokens_details
+            .as_ref()
+            .and_then(|d| d.reasoning_tokens)
+            .unwrap_or(0);
+        ModelDelta::Usage(TokenUsage {
+            prompt_tokens: usage.prompt_tokens.unwrap_or(0),
+            cached_prompt_tokens: cached,
+            completion_tokens: usage.completion_tokens.unwrap_or(0),
+            reasoning_tokens: reasoning,
+        })
+    }
+
+    fn decode_tool_call(&mut self, tc: StreamToolCall, out: &mut Vec<ModelDelta>) {
+        // Some OpenAI-compatible gateways send `id: ""` (and/or an empty function name) on every
+        // continuation chunk instead of omitting the field. Treat an empty id as a continuation
+        // of the existing call for this stream index rather than inventing a second blank id.
+        let call_id = match tc.id.filter(|id| !id.trim().is_empty()) {
+            Some(id) => {
+                let typed = ToolCallId::new(id);
+                self.tool_call_ids.insert(tc.index, typed.clone());
+                typed
+            }
+            None => self
+                .tool_call_ids
+                .get(&tc.index)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let generated = ToolCallId::generate();
+                    self.tool_call_ids.insert(tc.index, generated.clone());
+                    generated
+                }),
+        };
+
+        if let Some(func) = tc.function {
+            if let Some(name) = func.name
+                && !name.is_empty()
+            {
+                out.push(ModelDelta::ToolCallStart {
+                    id: call_id.clone(),
+                    name,
+                });
+            }
+            if let Some(args) = func.arguments
+                && !args.is_empty()
+            {
+                out.push(ModelDelta::ToolCallArgsDelta {
+                    id: call_id,
+                    delta: args,
+                });
+            }
+        }
     }
 }
 
@@ -400,5 +425,49 @@ mod tests {
             decoder.buffer.is_empty(),
             "internal buffer must be cleared after oversized line error"
         );
+    }
+
+    #[test]
+    fn tracks_done_marker_separately_from_finish_reason() {
+        let mut decoder = SseDecoder::new();
+        let deltas = decoder
+            .push_bytes(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n")
+            .expect("decode sse");
+        assert!(decoder.saw_done());
+        assert!(!deltas
+            .iter()
+            .any(|d| matches!(d, ModelDelta::Finish { .. })));
+
+        let mut incomplete = SseDecoder::new();
+        incomplete
+            .push_bytes(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+            .expect("decode sse");
+        assert!(!incomplete.saw_done());
+    }
+
+    #[test]
+    fn marks_malformed_json_as_retryable_stream_decode_error() {
+        let mut decoder = SseDecoder::new();
+        let err = decoder
+            .push_bytes(b"data: {not valid json\n\n")
+            .expect_err("malformed json must fail");
+        assert_eq!(
+            err.provider_error_kind(),
+            Some(ProviderErrorKind::StreamDecode)
+        );
+        assert!(err.is_retryable_stream_error());
+    }
+
+    #[test]
+    fn marks_non_utf8_line_as_retryable_stream_decode_error() {
+        let mut decoder = SseDecoder::new();
+        let err = decoder
+            .push_bytes(b"data: \xff\xfe\n")
+            .expect_err("non-utf8 line must fail");
+        assert_eq!(
+            err.provider_error_kind(),
+            Some(ProviderErrorKind::StreamDecode)
+        );
+        assert!(err.is_retryable_stream_error());
     }
 }

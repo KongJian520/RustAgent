@@ -483,10 +483,10 @@ async fn runner_task_executor_cancels_and_cleans_up_a_hung_worker() {
     let mut saw_conclude_prompt = false;
     for entry in std::fs::read_dir(env.root.join("sessions")).expect("sessions dir") {
         let path = entry.expect("entry").path();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if text.contains("You have reached the time limit for this task") {
-                saw_conclude_prompt = true;
-            }
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && text.contains("You have reached the time limit for this task")
+        {
+            saw_conclude_prompt = true;
         }
     }
     assert!(

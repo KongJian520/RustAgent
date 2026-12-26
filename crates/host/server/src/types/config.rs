@@ -19,6 +19,11 @@ pub struct ServerConfig {
     pub state_dir: PathBuf,
     /// Optional path to built frontend static assets (`web/dist`).
     pub static_dir: Option<PathBuf>,
+    /// Optional API bearer token protecting `/api/*` routes.
+    ///
+    /// Required whenever `bind` is a non-loopback address (can also be supplied via
+    /// the `HARNESS_API_TOKEN` environment variable).
+    pub api_token: Option<String>,
 }
 
 /// Configurable worker role in a multi-agent orchestration roster.

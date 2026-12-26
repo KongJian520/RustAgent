@@ -147,10 +147,10 @@ impl CompiledRule {
         if !self.has_conditions() {
             return false;
         }
-        if let Some(tool) = &self.rule.tool {
-            if tool != &invocation.tool {
-                return false;
-            }
+        if let Some(tool) = &self.rule.tool
+            && tool != &invocation.tool
+        {
+            return false;
         }
         if !self.rule.mutability.is_empty()
             && !self.rule.mutability.contains(&invocation.mutability)

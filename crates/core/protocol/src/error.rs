@@ -19,6 +19,10 @@ pub enum ProviderErrorKind {
     PayloadTooLarge,
     /// Transient transport, rate-limit (429), or 5xx failure.
     Transient,
+    /// Streaming response ended before emitting a finish reason or `[DONE]` marker.
+    StreamTruncated,
+    /// Streaming SSE payload was malformed or contained invalid UTF-8.
+    StreamDecode,
 }
 
 /// Errors returned across cross-plugin protocol boundaries.
@@ -170,6 +174,22 @@ impl ProtocolError {
             self,
             Self::ModelClassified {
                 kind: ProviderErrorKind::PayloadTooLarge,
+                ..
+            }
+        )
+    }
+
+    /// Returns `true` when this error represents a retryable model stream interruption
+    /// or decoding failure (truncated stream, malformed SSE chunk, or transient transport error).
+    #[must_use]
+    pub const fn is_retryable_stream_error(&self) -> bool {
+        matches!(
+            self,
+            Self::ModelClassified {
+                kind: ProviderErrorKind::StreamTruncated
+                    | ProviderErrorKind::StreamDecode
+                    | ProviderErrorKind::Transient,
+                retryable: true,
                 ..
             }
         )

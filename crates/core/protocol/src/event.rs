@@ -17,6 +17,12 @@ pub fn now_unix_ms() -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// Scoped capability marking child worker runs with their owning parent session ID so
+/// orchestrator-spawned sub-sessions route live events without global fallbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ParentSessionId(pub SessionId);
+
 /// Persisted and broadcastable wrapper carrying causal tree links and routing metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventEnvelope {
@@ -32,6 +38,9 @@ pub struct EventEnvelope {
     /// Associated session identifier, if session-scoped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
+    /// Optional owning parent session identifier when emitted by an ephemeral child worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<SessionId>,
     /// Associated agent identifier, if agent-scoped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentId>,

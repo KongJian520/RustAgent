@@ -524,7 +524,7 @@ fn write_json_atomic_replaces_target_without_leaving_temp_files() {
 }
 
 #[test]
-fn session_directory_routes_by_session_id_and_active_background_fallback() {
+fn session_directory_routes_by_explicit_parent_session_id_without_crosstalk() {
     use std::sync::{Arc, RwLock};
 
     use harness_protocol::SessionId;
@@ -535,6 +535,7 @@ fn session_directory_routes_by_session_id_and_active_background_fallback() {
         let sid = SessionId::new();
         let snap = WorkbenchSession {
             id: public_id.to_owned(),
+            kernel_session_id: Some(sid),
             title: public_id.to_owned(),
             mode: SessionMode::chat(),
             status: SessionStatus::Running,
@@ -587,24 +588,35 @@ fn session_directory_routes_by_session_id_and_active_background_fallback() {
         directory: Arc::new(RwLock::new(super::runtime::SessionDirectory::default())),
         modes: ModeRegistry::new(),
         events,
+        shutdown: CancellationToken::new(),
     };
 
     state.insert_session(Arc::clone(&rt_a));
     state.insert_session(Arc::clone(&rt_b));
+
+    // Direct match by session_id
     assert_eq!(
         state
-            .resolve_target_session(Some(rt_a.session_id))
+            .resolve_target_session(Some(rt_a.session_id), None)
             .map(|r| r.public_id.clone()),
         Some("sess-a".to_owned())
     );
+    // Ephemeral worker without parent_session_id never falls back to another session
     assert!(state
-        .resolve_target_session(Some(SessionId::new()))
+        .resolve_target_session(Some(SessionId::new()), None)
         .is_none());
-
-    state.set_active_background_session("sess-b".to_owned());
+    // Concurrent ephemeral workers route cleanly via explicit parent_session_id
+    let worker_a = SessionId::new();
+    let worker_b = SessionId::new();
     assert_eq!(
         state
-            .resolve_target_session(Some(SessionId::new()))
+            .resolve_target_session(Some(worker_a), Some(rt_a.session_id))
+            .map(|r| r.public_id.clone()),
+        Some("sess-a".to_owned())
+    );
+    assert_eq!(
+        state
+            .resolve_target_session(Some(worker_b), Some(rt_b.session_id))
             .map(|r| r.public_id.clone()),
         Some("sess-b".to_owned())
     );
@@ -612,12 +624,55 @@ fn session_directory_routes_by_session_id_and_active_background_fallback() {
     let removed = state.remove_session("sess-b").expect("remove sess-b");
     assert_eq!(removed.public_id, "sess-b");
     assert!(state
-        .resolve_target_session(Some(SessionId::new()))
+        .resolve_target_session(Some(worker_b), Some(rt_b.session_id))
         .is_none());
     assert!(state
-        .resolve_target_session(Some(rt_b.session_id))
+        .resolve_target_session(Some(rt_b.session_id), None)
         .is_none());
     assert_eq!(state.list_snapshots().len(), 1);
+}
+
+#[test]
+fn load_persisted_sessions_preserves_original_session_id() {
+    use harness_protocol::SessionId;
+
+    let tmp_state = std::env::temp_dir().join(format!("harness-restore-id-{}", now_unix_ms()));
+    let original_sid = SessionId::new();
+    let public_id = original_sid.to_string();
+    let sess_dir = tmp_state.join(&public_id);
+    std::fs::create_dir_all(&sess_dir).expect("mkdir session dir");
+    let snap = WorkbenchSession {
+        id: public_id.clone(),
+        kernel_session_id: Some(original_sid),
+        title: "persist check".to_owned(),
+        mode: SessionMode::chat(),
+        status: SessionStatus::Running,
+        url: String::new(),
+        step: 1,
+        progress: 50,
+        context_pct: 10,
+        updated_at: "00:00:00".to_owned(),
+        messages: Vec::new(),
+        board: BoardSnapshot::default(),
+        plan: Vec::new(),
+        jobs: Vec::new(),
+        inbox: Vec::new(),
+        audit: Vec::new(),
+        uploads: Vec::new(),
+        mode_state: serde_json::Value::Null,
+        extra: std::collections::BTreeMap::new(),
+    };
+    super::runtime::SessionRuntime::persist_snapshot(&sess_dir.join("session.json"), &snap);
+
+    let events = Arc::new(super::event_stream::EventStreamHub::new());
+    let modes = ModeRegistry::new();
+    let restored = super::runtime::load_persisted_sessions(&tmp_state, &modes, &events);
+    let rt = restored.get(&public_id).expect("restored session");
+    assert_eq!(rt.session_id, original_sid);
+    assert_eq!(rt.read_snapshot().kernel_session_id, Some(original_sid));
+    assert_eq!(rt.read_snapshot().status, SessionStatus::Paused);
+
+    let _ = std::fs::remove_dir_all(tmp_state);
 }
 
 #[test]
@@ -724,22 +779,19 @@ fn session_status_and_role_enums_preserve_snake_case_wire_format() {
 }
 
 #[test]
-fn cors_allowlist_permits_loopback_and_configured_origins_only() {
+fn cors_allowlist_permits_bind_port_dev_ports_and_configured_origins_only() {
     let extra = vec!["https://workbench.example.com".to_owned()];
     for allowed in [
-        "http://localhost",
         "http://localhost:5173",
-        "http://127.0.0.1",
+        "http://localhost:5174",
         "http://127.0.0.1:8787",
-        "http://[::1]",
-        "http://[::1]:3000",
-        "http://[::1]:9999/",
+        "http://[::1]:8787",
         "https://workbench.example.com",
         "https://workbench.example.com/",
     ] {
         let header = HeaderValue::from_str(allowed).expect("valid header value");
         assert!(
-            is_allowed_origin(&header, &extra),
+            is_allowed_origin(&header, 8787, &extra),
             "expected origin to be allowed: {allowed}"
         );
     }
@@ -747,14 +799,19 @@ fn cors_allowlist_permits_loopback_and_configured_origins_only() {
     for denied in [
         "https://evil.example.com",
         "http://localhost.evil.com",
-        "http://127.0.0.1:8080/path",
+        "http://127.0.0.1:9999",
+        "http://[::1]:9999/",
+        "http://localhost:8080",
+        "http://localhost",
+        "http://127.0.0.1",
+        "http://127.0.0.1:8787/path",
         "http://localhost:",
         "http://localhost:abc",
         "https://localhost:5173",
     ] {
         let header = HeaderValue::from_str(denied).expect("valid header value");
         assert!(
-            !is_allowed_origin(&header, &extra),
+            !is_allowed_origin(&header, 8787, &extra),
             "expected origin to be denied: {denied}"
         );
     }
@@ -856,6 +913,143 @@ async fn global_sse_replays_after_seq_and_signals_resync_on_stale_cursor() {
         "expected server_restarted resync reason, got:\n{resync_buf}"
     );
     drop(resync_resp);
+
+    cancel.cancel();
+    let _ = server_task.await;
+    let _ = std::fs::remove_dir_all(tmp_state);
+}
+
+#[tokio::test]
+async fn sse_stream_terminates_promptly_on_shutdown_cancel() {
+    let tmp_state = std::env::temp_dir().join(format!("rustagent-wb-sse-stop-{}", now_unix_ms()));
+    let profile = ProfileDocument::new();
+    let kernel = boot_kernel(profile.clone())
+        .await
+        .expect("boot kernel for sse shutdown test");
+    let cancel = CancellationToken::new();
+    let app = WorkbenchBuilder::new(
+        kernel,
+        ServerConfig {
+            bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            profile,
+            state_dir: tmp_state.clone(),
+            static_dir: None,
+            api_token: None,
+        },
+    )
+    .build_router_with_cancel(cancel.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local addr");
+    let shutdown = cancel.clone();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move { shutdown.cancelled().await })
+            .await;
+    });
+
+    let client = reqwest::Client::new();
+    let mut resp = client
+        .get(format!("http://{addr}/api/events"))
+        .send()
+        .await
+        .expect("connect sse");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp.chunk())
+        .await
+        .expect("timed out reading ready event")
+        .expect("read ready chunk")
+        .expect("ready chunk present");
+
+    cancel.cancel();
+    let drain = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while let Ok(Some(_)) = resp.chunk().await {}
+    })
+    .await;
+    assert!(drain.is_ok(), "SSE stream must close promptly on shutdown");
+    let server_done = tokio::time::timeout(std::time::Duration::from_secs(2), server_task).await;
+    assert!(
+        server_done.is_ok(),
+        "server graceful shutdown must finish promptly"
+    );
+    let _ = std::fs::remove_dir_all(tmp_state);
+}
+
+#[tokio::test]
+async fn api_token_middleware_protects_routes_and_non_loopback_bind_requires_token() {
+    let tmp_state = std::env::temp_dir().join(format!("rustagent-wb-auth-{}", now_unix_ms()));
+    let profile = ProfileDocument::new();
+    let kernel = boot_kernel(profile.clone())
+        .await
+        .expect("boot kernel for auth test");
+
+    // Non-loopback bind without api_token must fail closed.
+    let err = WorkbenchBuilder::new(
+        Arc::clone(&kernel),
+        ServerConfig {
+            bind: std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
+            profile: profile.clone(),
+            state_dir: tmp_state.clone(),
+            static_dir: None,
+            api_token: None,
+        },
+    )
+    .serve(CancellationToken::new())
+    .await
+    .expect_err("non-loopback bind without token must fail");
+    assert!(err.to_string().contains("HARNESS_API_TOKEN"));
+
+    // Protected router rejects missing/wrong tokens and accepts Bearer token.
+    let cancel = CancellationToken::new();
+    let app = WorkbenchBuilder::new(
+        kernel,
+        ServerConfig {
+            bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            profile,
+            state_dir: tmp_state.clone(),
+            static_dir: None,
+            api_token: Some("secret-test-token".to_owned()),
+        },
+    )
+    .build_router_with_cancel(cancel.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local addr");
+    let shutdown = cancel.clone();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move { shutdown.cancelled().await })
+            .await;
+    });
+
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/sessions");
+    assert_eq!(
+        client.get(&url).send().await.expect("no token").status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(&url)
+            .bearer_auth("wrong-token")
+            .send()
+            .await
+            .expect("wrong token")
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .get(&url)
+            .bearer_auth("secret-test-token")
+            .send()
+            .await
+            .expect("valid token")
+            .status(),
+        reqwest::StatusCode::OK
+    );
 
     cancel.cancel();
     let _ = server_task.await;

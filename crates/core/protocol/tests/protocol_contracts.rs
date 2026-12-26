@@ -205,6 +205,7 @@ fn domain_ids_and_events_round_trip_cleanly() {
         seq: 7,
         timestamp_ms: 1_766_050_000_000,
         session_id: Some(session_id),
+        parent_session_id: None,
         agent_id: Some(agent_id),
         scope_id: ScopeId::new(3),
         payload: HarnessEvent::ModelDelta {

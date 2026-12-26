@@ -115,6 +115,18 @@ define_settings! {
             pub docker_network: String = "bridge".into(),
             /// Mount container rootfs read-only when `execution_backend = "docker"`.
             pub docker_read_only_root: bool = false,
+            /// Drop all Linux capabilities (`--cap-drop=ALL`) for Docker executions.
+            pub docker_drop_all_caps: bool = true,
+            /// Enable `--security-opt=no-new-privileges:true` for Docker executions.
+            pub docker_no_new_privileges: bool = true,
+            /// Add `--add-host=host.docker.internal:host-gateway` for Docker executions.
+            pub docker_allow_host_gateway: bool = false,
+            /// Optional Docker memory limit (e.g. `"2g"`).
+            pub docker_memory_limit: Option<String> = Some("2g".into()),
+            /// Optional Docker CPU limit (e.g. `"2"`).
+            pub docker_cpus: Option<String> = Some("2".into()),
+            /// Optional Docker PID limit (e.g. `256`).
+            pub docker_pids_limit: Option<u32> = Some(256),
         }
     }
 }
@@ -144,6 +156,12 @@ impl LocalToolsConfig {
                     self.docker_network.trim().to_owned()
                 },
                 read_only_root: self.docker_read_only_root,
+                drop_all_caps: self.docker_drop_all_caps,
+                no_new_privileges: self.docker_no_new_privileges,
+                allow_host_gateway: self.docker_allow_host_gateway,
+                memory_limit: self.docker_memory_limit.clone(),
+                cpus: self.docker_cpus.clone(),
+                pids_limit: self.docker_pids_limit,
             }
         } else {
             ExecutionBackend::Local
@@ -291,12 +309,19 @@ fn log_mounted_tools(settings: &ToolSettings, root: &std::path::Path, names: &[S
             image,
             network,
             read_only_root,
+            drop_all_caps,
+            no_new_privileges,
+            allow_host_gateway,
+            ..
         } => {
             tracing::info!(
                 backend = "docker",
                 image = %image,
                 network = %network,
                 read_only_root,
+                drop_all_caps,
+                no_new_privileges,
+                allow_host_gateway,
                 tools = names.len(),
                 workspace = %root.display(),
                 "mounted tools.local"

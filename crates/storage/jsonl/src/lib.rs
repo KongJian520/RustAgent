@@ -299,6 +299,7 @@ mod tests {
             seq,
             timestamp_ms: 1_766_050_000_000,
             session_id: Some(session_id),
+            parent_session_id: None,
             agent_id: None,
             scope_id: ScopeId::new(1),
             payload: HarnessEvent::MessageRecorded {

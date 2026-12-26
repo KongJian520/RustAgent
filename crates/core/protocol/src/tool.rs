@@ -284,6 +284,44 @@ pub fn resolve_lexical_in_root(root: &Path, candidate: &Path) -> Result<PathBuf,
     }
 }
 
+/// Resolves `candidate` against `root` while canonicalizing the deepest existing ancestor
+/// so symlinks inside the workspace cannot escape `root`.
+///
+/// `root` itself should already be canonicalized.
+///
+/// # Errors
+///
+/// Returns [`ProtocolError::WorkspaceBoundary`] if either the lexical path or the
+/// canonicalized existing ancestor escapes `root`.
+pub fn resolve_canonical_in_root(root: &Path, candidate: &Path) -> Result<PathBuf, ProtocolError> {
+    let normalized = resolve_lexical_in_root(root, candidate)?;
+
+    let mut probe: &Path = &normalized;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(probe) {
+            if !canonical.starts_with(root) {
+                return Err(ProtocolError::WorkspaceBoundary {
+                    path: candidate.display().to_string(),
+                });
+            }
+            let mut resolved = canonical;
+            for segment in tail.iter().rev() {
+                resolved.push(segment);
+            }
+            return Ok(resolved);
+        }
+        let Some(name) = probe.file_name() else {
+            return Ok(normalized);
+        };
+        tail.push(name.to_os_string());
+        match probe.parent() {
+            Some(parent) if parent != probe => probe = parent,
+            _ => return Ok(normalized),
+        }
+    }
+}
+
 /// Optional execution wrapper (such as an effect journal guard) applied to tool calls,
 /// including nested subcalls dispatched through the workbench bridge.
 pub trait GuardedToolExecutor: Send + Sync + 'static {

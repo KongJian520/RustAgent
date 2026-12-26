@@ -38,12 +38,6 @@ impl LocalWorkspace {
     pub fn normalize_lexically(path: &Path) -> PathBuf {
         harness_protocol::normalize_lexically(path)
     }
-
-    fn boundary(candidate: &Path) -> ProtocolError {
-        ProtocolError::WorkspaceBoundary {
-            path: candidate.display().to_string(),
-        }
-    }
 }
 
 impl WorkspaceView for LocalWorkspace {
@@ -56,40 +50,7 @@ impl WorkspaceView for LocalWorkspace {
     }
 
     fn resolve_path(&self, candidate: &Path) -> Result<PathBuf, ProtocolError> {
-        let joined = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            self.root.join(candidate)
-        };
-        let normalized = Self::normalize_lexically(&joined);
-        if !normalized.starts_with(&self.root) {
-            return Err(Self::boundary(candidate));
-        }
-
-        // Resolve symlinks on the deepest existing ancestor so that a symlink inside the
-        // workspace cannot be used to escape the root.
-        let mut probe: &Path = &normalized;
-        let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        loop {
-            if let Ok(canonical) = std::fs::canonicalize(probe) {
-                if !canonical.starts_with(&self.root) {
-                    return Err(Self::boundary(candidate));
-                }
-                let mut resolved = canonical;
-                for segment in tail.iter().rev() {
-                    resolved.push(segment);
-                }
-                return Ok(resolved);
-            }
-            let Some(name) = probe.file_name() else {
-                return Ok(normalized);
-            };
-            tail.push(name.to_os_string());
-            match probe.parent() {
-                Some(parent) if parent != probe => probe = parent,
-                _ => return Ok(normalized),
-            }
-        }
+        harness_protocol::resolve_canonical_in_root(&self.root, candidate)
     }
 }
 

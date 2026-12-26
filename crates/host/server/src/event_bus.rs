@@ -21,7 +21,11 @@ pub(crate) fn spawn_event_bus_bridge(state: AppState) {
         loop {
             match rx.recv().await {
                 Ok(envelope) => {
-                    let runtime = resolve_target_session(&state, envelope.session_id);
+                    let runtime = resolve_target_session(
+                        &state,
+                        envelope.session_id,
+                        envelope.parent_session_id,
+                    );
                     let Some(rt) = runtime else {
                         continue;
                     };
@@ -39,8 +43,9 @@ pub(crate) fn spawn_event_bus_bridge(state: AppState) {
 pub(crate) fn resolve_target_session(
     state: &AppState,
     session_id: Option<SessionId>,
+    parent_session_id: Option<SessionId>,
 ) -> Option<Arc<SessionRuntime>> {
-    state.resolve_target_session(session_id)
+    state.resolve_target_session(session_id, parent_session_id)
 }
 
 fn forward_envelope_to_session(

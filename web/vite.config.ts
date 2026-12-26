@@ -160,6 +160,12 @@ export default defineConfig({
       allow: [repoRoot],
     },
     proxy: {
+      "/api/probe": {
+        target: "http://127.0.0.1:9090",
+        changeOrigin: true,
+        timeout: 0,
+        proxyTimeout: 0,
+      },
       "/api": {
         target: "http://127.0.0.1:8787",
         changeOrigin: true,

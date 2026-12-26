@@ -256,10 +256,6 @@ impl SessionDriver for SolveDriver {
         }
     }
 
-    fn on_deactivate(&self, ctx: &WorkbenchContext, session_id: &str) {
-        ctx.clear_active_background_session(session_id);
-    }
-
     fn on_output_text(&self, session: &SessionHandle, text: &str, source: &str) {
         let mut new_flags = None;
         session.update_snapshot(|s| {

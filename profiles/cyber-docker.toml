@@ -22,7 +22,13 @@ enable_sessions = true
 execution_backend = "docker"
 docker_image = "tsecbench-base:v1"
 docker_network = "bridge"
-docker_read_only_root = false
+docker_read_only_root = true
+docker_drop_all_caps = true
+docker_no_new_privileges = true
+docker_allow_host_gateway = false
+docker_memory_limit = "2g"
+docker_cpus = "2"
+docker_pids_limit = 256
 
 [plugins."orch.blackboard"]
 enabled = true
@@ -42,7 +48,7 @@ Preinstalled offline tooling inside the container (reuse, do not reinstall):
 - nmap, sqlmap, ffuf, feroxbuster, gobuster, hydra, smbclient, binwalk, 7z, gdb, strace, pwntools, checksec, objdump/readelf
 - java/javac/javap/jdb, ssh/scp/sftp/sshpass, socat/ncat/nc/telnet, xxd/hexdump, iproute2/net-tools/iptables
 - redis-cli, Python 3 (requests, pwntools, pycryptodome, pymysql, redis, scapy, ldap3, impacket), Node.js + pnpm
-- To reach services listening on the host machine, use `host.docker.internal`
+- Host access (`host.docker.internal`) is disabled by default; set `docker_allow_host_gateway = true` only when intentionally targeting host services
 - For interactive debugging (gdb), reverse listeners (nc), or SSH/pivot tunnels, use session_start / session_send / session_read / session_close
 """
 

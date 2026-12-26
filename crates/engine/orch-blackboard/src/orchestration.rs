@@ -5,8 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_kernel::BoxFuture;
-use harness_protocol::GoalMonitor;
-use harness_protocol::{ProtocolError, SessionInbox};
+use harness_protocol::{GoalMonitor, ProtocolError, SessionId, SessionInbox};
 use tokio::sync::watch;
 
 use crate::board::{Board, TaskKind};
@@ -208,6 +207,9 @@ pub struct DispatcherConfig {
     /// scope providing this [`WorkspaceView`](crate::WorkspaceView) locally so concurrent
     /// challenge projects do not share one working directory.
     pub workspace_root: Option<PathBuf>,
+    /// Optional owning parent session ID propagated onto child worker scopes via
+    /// [`harness_protocol::ParentSessionId`] for deterministic live event routing.
+    pub parent_session_id: Option<SessionId>,
     /// Optional domain-specific completion guard and external progress feed.
     pub completion_guard: Option<Arc<dyn CompletionGuard>>,
     /// Optional generic goal tracker bridged from board facts, guard progress, and clues.
@@ -246,6 +248,7 @@ impl Default for DispatcherConfig {
             worker_name: "blackboard-worker".into(),
             status_file: None,
             workspace_root: None,
+            parent_session_id: None,
             completion_guard: None,
             goal_tracker: None,
             inbox: None,
@@ -318,10 +321,10 @@ pub trait Orchestrator: Send + Sync + 'static {
 ///
 /// Returns filesystem or serialization errors.
 pub fn save_board(path: &Path, board: &Board) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(board).map_err(std::io::Error::other)?;

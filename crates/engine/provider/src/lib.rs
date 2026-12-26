@@ -362,7 +362,8 @@ impl ModelProvider for OpenAiModelProvider {
                         }
                         Some(Err(err)) => {
                             let _ = tx
-                                .send(Err(ProtocolError::Model {
+                                .send(Err(ProtocolError::ModelClassified {
+                                    kind: ProviderErrorKind::Transient,
                                     message: format!("error reading model stream: {err}"),
                                     retryable: true,
                                 }))
@@ -373,23 +374,36 @@ impl ModelProvider for OpenAiModelProvider {
                     }
                 }
 
-                if let Ok(trailing) = decoder.finish() {
-                    for delta in trailing {
-                        if matches!(delta, ModelDelta::Finish { .. }) {
-                            saw_finish = true;
+                match decoder.finish() {
+                    Ok(trailing) => {
+                        for delta in trailing {
+                            if matches!(delta, ModelDelta::Finish { .. }) {
+                                saw_finish = true;
+                            }
+                            if tx.send(Ok(delta)).await.is_err() {
+                                return;
+                            }
                         }
-                        if tx.send(Ok(delta)).await.is_err() {
-                            return;
-                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err)).await;
+                        return;
                     }
                 }
 
                 if !saw_finish {
-                    let _ = tx
-                        .send(Ok(ModelDelta::Finish {
+                    let final_item = if decoder.saw_done() {
+                        Ok(ModelDelta::Finish {
                             reason: FinishReason::Stop,
-                        }))
-                        .await;
+                        })
+                    } else {
+                        Err(ProtocolError::ModelClassified {
+                            kind: ProviderErrorKind::StreamTruncated,
+                            message: "stream ended without a finish reason or [DONE] marker".into(),
+                            retryable: true,
+                        })
+                    };
+                    let _ = tx.send(final_item).await;
                 }
             });
 
@@ -534,5 +548,117 @@ mod tests {
             rate.provider_error_kind(),
             Some(ProviderErrorKind::Transient)
         );
+    }
+
+    async fn spawn_mock_sse_server(body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock sse");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0_u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn stream_truncation_without_finish_or_done_returns_retryable_error() {
+        let base_url =
+            spawn_mock_sse_server("data: {\"choices\":[{\"delta\":{\"content\":\"half\"}}]}\n\n")
+                .await;
+        let provider = OpenAiModelProvider::new(OpenAiModelConfig {
+            base_url,
+            default_model: "mock".into(),
+            max_retries: 0,
+            ..OpenAiModelConfig::default()
+        })
+        .expect("provider");
+        let mut stream = provider
+            .stream_chat(
+                ChatRequest {
+                    model: None,
+                    messages: vec![harness_protocol::ChatMessage::user("hi")],
+                    tools: Vec::new(),
+                    tool_choice: None,
+                    max_tokens: None,
+                    temperature: None,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("stream start");
+
+        let mut saw_error = false;
+        let mut saw_finish = false;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(ModelDelta::Finish { .. }) => saw_finish = true,
+                Ok(_) => {}
+                Err(err) => {
+                    assert_eq!(
+                        err.provider_error_kind(),
+                        Some(ProviderErrorKind::StreamTruncated)
+                    );
+                    assert!(err.is_retryable_stream_error());
+                    saw_error = true;
+                }
+            }
+        }
+        assert!(
+            saw_error,
+            "truncated stream must emit StreamTruncated error"
+        );
+        assert!(
+            !saw_finish,
+            "truncated stream must not synthesize Finish::Stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_ending_with_done_marker_finishes_cleanly() {
+        let base_url = spawn_mock_sse_server(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+        )
+        .await;
+        let provider = OpenAiModelProvider::new(OpenAiModelConfig {
+            base_url,
+            default_model: "mock".into(),
+            max_retries: 0,
+            ..OpenAiModelConfig::default()
+        })
+        .expect("provider");
+        let mut stream = provider
+            .stream_chat(
+                ChatRequest {
+                    model: None,
+                    messages: vec![harness_protocol::ChatMessage::user("hi")],
+                    tools: Vec::new(),
+                    tool_choice: None,
+                    max_tokens: None,
+                    temperature: None,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("stream start");
+
+        let mut finish = None;
+        while let Some(item) = stream.next().await {
+            let delta = item.expect("stream ending with [DONE] must succeed");
+            if let ModelDelta::Finish { reason } = delta {
+                finish = Some(reason);
+            }
+        }
+        assert_eq!(finish, Some(FinishReason::Stop));
     }
 }

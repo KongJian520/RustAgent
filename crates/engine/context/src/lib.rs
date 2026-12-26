@@ -210,6 +210,10 @@ impl DefaultContextAssembler {
             seq: 0,
             timestamp_ms: now_unix_ms(),
             session_id: Some(session_id),
+            parent_session_id: self
+                .scope
+                .resolve::<harness_protocol::ParentSessionId>()
+                .map(|p| p.0),
             agent_id: None,
             scope_id: self.scope.id(),
             payload: HarnessEvent::ContextCompacted {

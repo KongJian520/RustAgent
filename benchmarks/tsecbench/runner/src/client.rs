@@ -232,14 +232,14 @@ impl TSecBenchClient {
             return serde_json::from_str::<T>(&text)
                 .map_err(|err| TSecError::Decode(format!("{err}; body: {}", preview(&text))));
         }
-        if let Ok(body) = serde_json::from_str::<ApiErrorBody>(&text) {
-            if let Some(code) = body.code {
-                return Err(TSecError::Api {
-                    status: status.as_u16(),
-                    code,
-                    message: body.message.unwrap_or_default(),
-                });
-            }
+        if let Ok(body) = serde_json::from_str::<ApiErrorBody>(&text)
+            && let Some(code) = body.code
+        {
+            return Err(TSecError::Api {
+                status: status.as_u16(),
+                code,
+                message: body.message.unwrap_or_default(),
+            });
         }
         Err(TSecError::UnexpectedStatus {
             status: status.as_u16(),

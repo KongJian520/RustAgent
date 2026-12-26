@@ -9,7 +9,8 @@ use harness_kernel::{
 };
 use harness_protocol::GoalMonitor;
 use harness_protocol::{
-    capability, AgentRunner, ProtocolError, SessionInbox, WorkspaceAccess, WorkspaceView,
+    capability, AgentRunner, ParentSessionId, ProtocolError, SessionInbox, WorkspaceAccess,
+    WorkspaceView,
 };
 
 use crate::{Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport};
@@ -76,7 +77,7 @@ impl WorkspaceView for ChallengeWorkspace {
     }
 
     fn resolve_path(&self, candidate: &Path) -> Result<PathBuf, ProtocolError> {
-        harness_protocol::resolve_lexical_in_root(&self.root, candidate)
+        harness_protocol::resolve_canonical_in_root(&self.root, candidate)
     }
 }
 
@@ -92,8 +93,9 @@ impl Orchestrator for BlackboardOrchestrator {
         config: &'a DispatcherConfig,
     ) -> BoxFuture<'a, Result<RunReport, OrchestrationError>> {
         Box::pin(async move {
-            let (base_scope, owns_scope) = match &config.workspace_root {
-                Some(root) => {
+            let (base_scope, owns_scope) = match (&config.workspace_root, config.parent_session_id)
+            {
+                (Some(root), parent_sid) => {
                     let workspace = ChallengeWorkspace::create(root).await?;
                     let child = self
                         .scope
@@ -102,9 +104,24 @@ impl Orchestrator for BlackboardOrchestrator {
                     child
                         .provide_local::<dyn WorkspaceView>(Arc::new(workspace))
                         .map_err(ProtocolError::from)?;
+                    if let Some(pid) = parent_sid {
+                        child
+                            .provide_local::<ParentSessionId>(Arc::new(ParentSessionId(pid)))
+                            .map_err(ProtocolError::from)?;
+                    }
                     (child, true)
                 }
-                None => (self.scope.clone(), false),
+                (None, Some(pid)) => {
+                    let child = self
+                        .scope
+                        .fork("orch:challenge")
+                        .map_err(ProtocolError::from)?;
+                    child
+                        .provide_local::<ParentSessionId>(Arc::new(ParentSessionId(pid)))
+                        .map_err(ProtocolError::from)?;
+                    (child, true)
+                }
+                (None, None) => (self.scope.clone(), false),
             };
             let mut effective = config.clone();
             if owns_scope {
@@ -276,5 +293,41 @@ mod tests {
         assert!(runner.distinct_inbox.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(workspace);
         root.dispose().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn challenge_workspace_rejects_symlink_escape() {
+        let base =
+            std::env::temp_dir().join(format!("blackboard-symlink-escape-{}", SessionId::new()));
+        let ws_root = base.join("ws");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(&outside_dir).expect("mkdir outside");
+        let outside_file = outside_dir.join("secret.txt");
+        std::fs::write(&outside_file, "secret").expect("write secret");
+
+        let ws = ChallengeWorkspace::create(&ws_root)
+            .await
+            .expect("create ws");
+        let link_file = ws.root().join("escape_file");
+        std::os::unix::fs::symlink(&outside_file, &link_file).expect("symlink file");
+        let err = ws
+            .resolve_path(Path::new("escape_file"))
+            .expect_err("symlink file must be rejected");
+        assert!(matches!(err, ProtocolError::WorkspaceBoundary { .. }));
+
+        let link_dir = ws.root().join("escape_dir");
+        std::os::unix::fs::symlink(&outside_dir, &link_dir).expect("symlink dir");
+        let err = ws
+            .resolve_path(Path::new("escape_dir/new_file.txt"))
+            .expect_err("non-existent path under symlinked dir must be rejected");
+        assert!(matches!(err, ProtocolError::WorkspaceBoundary { .. }));
+
+        let safe = ws
+            .resolve_path(Path::new("subdir/ok.txt"))
+            .expect("safe relative path inside root");
+        assert!(safe.starts_with(ws.root()));
+
+        let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -72,11 +72,29 @@ impl WorkbenchContext {
         self.state.get_session(public_id).map(SessionHandle::new)
     }
 
-    /// Resolves the owning session handle for an event/tool call's optional [`SessionId`],
-    /// falling back to the active background session if registered.
+    /// Resolves the owning session handle for an event's optional [`SessionId`] and
+    /// explicit parent [`SessionId`].
     #[must_use]
-    pub fn resolve_session(&self, session_id: Option<SessionId>) -> Option<SessionHandle> {
-        resolve_target_session(&self.state, session_id).map(SessionHandle::new)
+    pub fn resolve_session(
+        &self,
+        session_id: Option<SessionId>,
+        parent_session_id: Option<SessionId>,
+    ) -> Option<SessionHandle> {
+        resolve_target_session(&self.state, session_id, parent_session_id).map(SessionHandle::new)
+    }
+
+    /// Resolves the owning session handle for a tool execution by matching `session_id`
+    /// first, then falling back to the session owning `workspace_root` (used by ephemeral
+    /// orchestrator child workers whose workspace is rooted under the parent session dir).
+    #[must_use]
+    pub fn resolve_session_for_workspace(
+        &self,
+        session_id: Option<SessionId>,
+        workspace_root: &Path,
+    ) -> Option<SessionHandle> {
+        resolve_target_session(&self.state, session_id, None)
+            .or_else(|| self.state.resolve_session_by_workspace(workspace_root))
+            .map(SessionHandle::new)
     }
 
     /// Returns a snapshot of the live orchestrator dispatcher tunables.
@@ -87,16 +105,6 @@ impl WorkbenchContext {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
-    }
-
-    /// Marks `public_id` as the fallback session receiving ephemeral child-worker events.
-    pub fn set_active_background_session(&self, public_id: impl Into<String>) {
-        self.state.set_active_background_session(public_id.into());
-    }
-
-    /// Clears the active background session marker if it currently matches `public_id`.
-    pub fn clear_active_background_session(&self, public_id: &str) {
-        self.state.clear_active_background_session(public_id);
     }
 }
 

@@ -102,7 +102,6 @@ impl SolveRunner {
     pub(crate) fn spawn(ctx: WorkbenchContext, session: &SessionHandle, mut board: Board) {
         let _ = session.abort_active_task();
         let cancel = session.reset_cancel();
-        ctx.set_active_background_session(session.public_id().to_owned());
         let tunables = ctx.dispatcher_defaults();
 
         let short_sess = session
@@ -116,7 +115,6 @@ impl SolveRunner {
             async move {
                 tracing::info!("starting blackboard solve session");
                 let Some(orchestrator) = ctx.root_scope().resolve::<dyn Orchestrator>() else {
-                    ctx.clear_active_background_session(session_task.public_id());
                     session_task.clear_task_handle();
                     session_task.finish_with_error(
                         "orch.blackboard plugin is not enabled in current profile",
@@ -130,7 +128,6 @@ impl SolveRunner {
                         if let Err(err) = save_board(&Self::board_path(&session_task), &board) {
                             tracing::warn!(error = %err, "failed to persist blackboard snapshot");
                         }
-                        ctx.clear_active_background_session(session_task.public_id());
                         session_task.clear_task_handle();
                         if session_task.read_snapshot().status != SessionStatus::Stopped {
                             session_task.update_snapshot(|s| s.status = SessionStatus::Paused);
@@ -145,7 +142,6 @@ impl SolveRunner {
                     res = orchestrator.run(&mut board, &config) => res,
                 };
 
-                ctx.clear_active_background_session(session_task.public_id());
                 session_task.clear_task_handle();
 
                 match result {
@@ -230,6 +226,7 @@ impl SolveRunner {
                 .clone()
                 .filter(|s| !s.trim().is_empty()),
             workspace_root: Some(session.workspace_dir().to_path_buf()),
+            parent_session_id: Some(session.session_id()),
             completion_guard,
             inbox: Some(session.inbox()),
             board_observer: Some(observer),

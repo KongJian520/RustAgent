@@ -24,12 +24,11 @@ static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const DELTA_PERSIST_DEBOUNCE: Duration = Duration::from_millis(1500);
 
 /// Consolidated session lookup directory guarded by a single lock so session insertion,
-/// removal, `SessionId` reverse lookup, and active background routing stay consistent.
+/// removal, and `SessionId` reverse lookup stay consistent.
 #[derive(Default)]
 pub(crate) struct SessionDirectory {
     sessions: HashMap<String, Arc<SessionRuntime>>,
     by_session_id: HashMap<SessionId, String>,
-    active_background: Option<String>,
 }
 
 impl SessionDirectory {
@@ -41,7 +40,6 @@ impl SessionDirectory {
         Self {
             sessions,
             by_session_id,
-            active_background: None,
         }
     }
 }
@@ -56,6 +54,7 @@ pub(crate) struct AppState {
     pub(crate) directory: Arc<RwLock<SessionDirectory>>,
     pub(crate) modes: ModeRegistry,
     pub(crate) events: Arc<EventStreamHub>,
+    pub(crate) shutdown: CancellationToken,
 }
 
 impl AppState {
@@ -96,47 +95,46 @@ impl AppState {
             .unwrap_or_else(PoisonError::into_inner);
         let removed = dir.sessions.remove(public_id)?;
         dir.by_session_id.remove(&removed.session_id);
-        if dir.active_background.as_deref() == Some(public_id) {
-            dir.active_background = None;
-        }
         Some(removed)
     }
 
     pub(crate) fn resolve_target_session(
         &self,
         session_id: Option<SessionId>,
+        parent_session_id: Option<SessionId>,
     ) -> Option<Arc<SessionRuntime>> {
         let dir = self
             .directory
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(sid) = session_id
-            && let Some(public_id) = dir.by_session_id.get(&sid)
-            && let Some(rt) = dir.sessions.get(public_id)
-        {
-            return Some(Arc::clone(rt));
+        for candidate in [session_id, parent_session_id].into_iter().flatten() {
+            if let Some(public_id) = dir.by_session_id.get(&candidate)
+                && let Some(rt) = dir.sessions.get(public_id)
+            {
+                return Some(Arc::clone(rt));
+            }
         }
-        // Child workers spawned inside orchestrators may use ephemeral SessionIds;
-        // route their live streaming deltas & tool events to the currently active background session.
-        let active_bg = dir.active_background.as_deref()?;
-        dir.sessions.get(active_bg).cloned()
+        None
     }
 
-    pub(crate) fn set_active_background_session(&self, public_id: String) {
-        self.directory
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .active_background = Some(public_id);
-    }
-
-    pub(crate) fn clear_active_background_session(&self, public_id: &str) {
-        let mut dir = self
+    pub(crate) fn resolve_session_by_workspace(
+        &self,
+        workspace_root: &Path,
+    ) -> Option<Arc<SessionRuntime>> {
+        let canonical =
+            std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let dir = self
             .directory
-            .write()
+            .read()
             .unwrap_or_else(PoisonError::into_inner);
-        if dir.active_background.as_deref() == Some(public_id) {
-            dir.active_background = None;
-        }
+        dir.sessions
+            .values()
+            .find(|rt| {
+                let rt_canon = std::fs::canonicalize(&rt.workspace_dir)
+                    .unwrap_or_else(|_| rt.workspace_dir.clone());
+                rt_canon == canonical
+            })
+            .cloned()
     }
 }
 
@@ -575,12 +573,17 @@ pub(crate) fn load_persisted_sessions(
         }
         snap.context_pct = estimate_context_pct(&snap);
         let public_id = snap.id.clone();
+        let restored_session_id = snap
+            .kernel_session_id
+            .or_else(|| public_id.parse::<SessionId>().ok())
+            .unwrap_or_else(SessionId::new);
+        snap.kernel_session_id = Some(restored_session_id);
         let workspace_dir = dir.join("workspace");
         let _ = std::fs::create_dir_all(&workspace_dir);
         out.insert(
             public_id.clone(),
             Arc::new(SessionRuntime::new(
-                SessionId::new(),
+                restored_session_id,
                 public_id,
                 session_path,
                 workspace_dir,

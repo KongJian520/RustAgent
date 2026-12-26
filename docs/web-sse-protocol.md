@@ -1,32 +1,50 @@
-# RustAgent Web Workbench — HTTP, SSE & Runtime Hot-Reconcile Protocol
+# Harness Web Workbench — HTTP, SSE & Runtime Hot-Reconcile Protocol
 
 Backend command:
-`ai-harness serve --bind 127.0.0.1:8787 --state-dir .harness-state --static-dir web/dist`
+`harness serve --bind 127.0.0.1:8787 --static-dir web/dist`
 
-`ai-harness serve` automatically mounts `orch.blackboard` and `app.capabilities` on top of the active profile so `solve` mode, `SessionInbox`, and live `Board` observation work out of the box.
+By default, the workbench binds to `127.0.0.1` and accepts CORS requests only from its own loopback port, local Vite dev ports (`5173`/`5174`), and origins explicitly listed in `HARNESS_CORS_ALLOW_ORIGINS`.
+Binding to a non-loopback address requires `HARNESS_API_TOKEN`; when set, `/api/*` routes enforce `Authorization: Bearer <token>` (or `?token=<token>` on the `/api/events` SSE endpoint for browser `EventSource`).
+
+`harness serve` automatically mounts `orch.blackboard` and the enabled extension drivers (such as Cyber's `solve` mode) on top of the active profile.
 
 ## REST Endpoints
 
 ### Sessions & Steering
 - `GET /api/sessions` → `WorkbenchSession[]`
-- `POST /api/sessions` → body `{ mode: "solve" | "chat", url: string, prompt: string }` → `WorkbenchSession`
-  - Persists `board.json` under `<state_dir>/<session_id>/board.json` and attaches a live `BoardObserver` to `DispatcherConfig`.
-- `POST /api/sessions/{id}/inbox` → body `{ intent: "hint" | "dispatch" | "progress", content: string }` → `202 Accepted`
+- `POST /api/sessions` → body `{ mode: "chat" | "solve" | <driver_id>, url: string, prompt: string, deferStart?: boolean }` → `WorkbenchSession`
+  - Persists `session.json` (including `kernelSessionId` so restarts resume the exact conversation history) under `<state_dir>/<session_id>/`.
+  - Cyber `solve` mode persists `board.json` under `<state_dir>/<session_id>/board.json` and attaches a live `BoardObserver` plus explicit `parent_session_id` routing.
+- `DELETE /api/sessions/{id}` → `204 No Content`
+- `POST /api/sessions/{id}/inbox` → body `{ intent: "hint" | "dispatch" | "progress", content: string, attachments?: UploadedFileItem[] }` → `202 Accepted`
   - Maps `hint` / `dispatch` into `harness_protocol::SessionInbox` (`ControlMessage::new(ControlSource::User, ...)`), or appends a new turn in `chat` mode.
+- `POST /api/sessions/{id}/control` → body `{ action: "start" | "pause" | "resume" | "stop" | "abort" }`
+  - `pause`: aborts the active task while preserving persisted state.
+  - `resume`: reloads persisted state and respawns execution.
+- `GET /api/sessions/{id}/files` / `POST /api/sessions/{id}/files` → list or upload files into the session's isolated `workspace/uploads/` directory.
+
+### Cyber Extension Endpoints (when enabled)
 - `POST /api/sessions/{id}/lanes/{lane_id}/clear-wait` → clears `waiting_on` on both the live snapshot and persisted `board.json`.
-- `POST /api/sessions/{id}/control` → body `{ action: "pause" | "resume" | "stop" }`
-  - `pause`: aborts the active orchestrator task while preserving persisted `board.json`.
-  - `resume`: reloads persisted `board.json` via `load_board` and respawns `Orchestrator::run`.
 
 ### Runtime Configuration & Zero-Restart Hot-Reconcile
+- `GET /api/config/schemas` / `GET /api/config/sections` / `PATCH /api/config/sections/{plugin_id}` → typed plugin settings registration & live updates (`provider.openai` is rejected here and managed via `/api/runtime/config`).
 - `GET /api/runtime/config` → `RuntimeConfigView`
-  - Returns live `DispatcherTunables`, active `provider.openai` summary (`defaultName`, `preset`, `model`, `baseUrl`, `hasApiKey`), `runner.react.maxStepsPerTurn`, `skillsDirs`, and all profile plugins with enabled states.
+  - Returns live `DispatcherTunables`, active `provider.openai` slots, `runner.react.maxStepsPerTurn`, `skillsDirs`, kernel slots, and all profile plugins with enabled states.
 - `PATCH /api/runtime/config` → body `RuntimeConfigPatch` → `RuntimeConfigUpdateResponse` (`{ added, reloaded, removed, config }`)
-  - Mutates the in-memory `ProfileDocument` and invokes `Kernel::reconcile(next_profile, ReloadMode::Drain(5s))` live without restarting `ai-harness serve`.
+  - Mutates the in-memory `ProfileDocument` and invokes `Kernel::reconcile(next_profile, ReloadMode::Drain(5s))` live without restarting `harness serve`.
+- `PUT /api/credentials/{key_ref}` / `DELETE /api/credentials/{key_ref}` → manages host control-plane credentials.
+- `POST /api/providers/discover-models` → queries upstream OpenAI-compatible `/models` endpoints.
 
-## SSE Stream (`GET /api/sessions/{id}/events`)
+## Unified SSE Stream (`GET /api/events`)
 
-Each `data:` frame is a JSON-encoded `ServerSseEvent`:
+All live updates flow through the single global SSE endpoint `/api/events`.
+
+- **Sequence replay**: clients pass `Last-Event-ID` (automatically sent by `EventSource`) or `?after_seq=<seq>`.
+- **Control events**:
+  - `event: ready` — `{ "latest_seq": <u64> }` once replay finishes and live streaming starts.
+  - `event: resync` — `{ "reason": "server_restarted" | "evicted" | "lagged", "latest_seq": <u64>, "skipped"?: <u64> }` when the cursor cannot be replayed contiguously.
+- **Graceful shutdown**: open SSE streams listen to the server shutdown `CancellationToken` and close promptly on `Ctrl+C` / `SIGTERM`.
+- **Data frames**: each `data:` frame has an incrementing SSE `id:` and a JSON-encoded `ServerSseEvent`:
 
 ```json
 { "type": "token.delta", "session_id": "...", "message_id": "...", "delta": "...", "channel": "text" }

@@ -209,7 +209,6 @@ impl FlagReviewer {
 
         if !continue_solving {
             let _ = session.abort_active_task();
-            ctx.clear_active_background_session(session.public_id());
             session.update_snapshot(|s| {
                 s.status = SessionStatus::Done;
                 s.progress = 100;
@@ -327,6 +326,7 @@ impl Tool for ReportFlagTool {
     > {
         let ctx = self.ctx.clone();
         let session_id = exec_ctx.session_id;
+        let workspace_root = exec_ctx.workspace.root().to_path_buf();
         Box::pin(async move {
             let raw_flag = invocation
                 .arguments
@@ -354,7 +354,9 @@ impl Tool for ReportFlagTool {
                 );
 
             let mut already_reported = false;
-            if let Some(session) = ctx.resolve_session(Some(session_id)) {
+            if let Some(session) =
+                ctx.resolve_session_for_workspace(Some(session_id), &workspace_root)
+            {
                 let mut updated_flags: Option<Vec<CandidateFlagItem>> = None;
                 let now = now_unix_ms();
                 session.update_snapshot(|s| {

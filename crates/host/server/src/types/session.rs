@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use harness_protocol::SessionId;
 use serde::{Deserialize, Serialize};
 
 /// Open-ended execution mode identifier for a workbench session (serialized as a plain string).
@@ -504,6 +505,11 @@ pub struct BoardSnapshot {
 pub struct WorkbenchSession {
     /// Public string session identifier.
     pub id: String,
+    /// Kernel [`SessionId`] used by event logs, SQLite indexes, and live event routing.
+    ///
+    /// Persisted in `session.json` so restarts resume the exact same conversation history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel_session_id: Option<SessionId>,
     /// Session display title.
     pub title: String,
     /// Execution mode.

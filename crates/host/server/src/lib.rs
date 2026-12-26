@@ -21,8 +21,10 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use axum::extract::DefaultBodyLimit;
-use axum::http::HeaderValue;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
 use harness_kernel::{Kernel, ProfileDocument};
@@ -55,7 +57,7 @@ use self::event_stream::EventStreamHub;
 use self::files::{list_session_files, upload_session_files};
 use self::handlers::{
     control_session, create_session, delete_session, list_sessions, post_session_inbox,
-    stream_global_events, stream_session_events,
+    stream_global_events,
 };
 use self::runtime::{load_dispatcher_tunables, load_persisted_sessions, AppState};
 
@@ -95,6 +97,12 @@ impl WorkbenchBuilder {
 
     /// Builds the Axum router with all `/api/*` endpoints, driver routes, and static fallback.
     pub fn build_router(self) -> Router {
+        self.build_router_with_cancel(CancellationToken::new())
+    }
+
+    /// Builds the Axum router wired to `cancel` so open SSE streams terminate immediately
+    /// when graceful shutdown begins.
+    pub fn build_router_with_cancel(self, cancel: CancellationToken) -> Router {
         let mut modes = ModeRegistry::new();
         modes::register_default_modes(&mut modes);
         for driver in self.extra_drivers {
@@ -115,6 +123,7 @@ impl WorkbenchBuilder {
             ))),
             modes,
             events,
+            shutdown: cancel,
         };
 
         let ctx = WorkbenchContext::new(state.clone());
@@ -123,13 +132,16 @@ impl WorkbenchBuilder {
         }
         spawn_event_bus_bridge(state.clone());
 
+        let bind_port = self.config.bind.port();
         let extra_origins = parse_extra_cors_origins();
         let cors = CorsLayer::new()
             .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
-                is_allowed_origin(origin, &extra_origins)
+                is_allowed_origin(origin, bind_port, &extra_origins)
             }))
             .allow_methods(Any)
             .allow_headers(Any);
+
+        let effective_token = resolve_api_token(self.config.api_token.as_deref());
 
         let core_api = Router::new()
             .route("/config/schemas", get(get_config_schemas))
@@ -150,7 +162,6 @@ impl WorkbenchBuilder {
             .route("/events", get(stream_global_events))
             .route("/sessions", get(list_sessions).post(create_session))
             .route("/sessions/{id}", delete(delete_session))
-            .route("/sessions/{id}/events", get(stream_session_events))
             .route("/sessions/{id}/inbox", post(post_session_inbox))
             .route(
                 "/sessions/{id}/files",
@@ -164,6 +175,12 @@ impl WorkbenchBuilder {
         let mut api = core_api;
         for driver in state.modes.iter() {
             api = api.merge(driver.extra_routes(ctx.clone()));
+        }
+        if let Some(token) = effective_token {
+            api = api.layer(middleware::from_fn_with_state(
+                Arc::new(token),
+                require_api_token,
+            ));
         }
 
         let mut router = Router::new()
@@ -190,9 +207,15 @@ impl WorkbenchBuilder {
     /// Returns TCP bind or Axum serve errors.
     pub async fn serve(self, cancel: CancellationToken) -> anyhow::Result<()> {
         let bind = self.config.bind;
+        if !bind.ip().is_loopback() && resolve_api_token(self.config.api_token.as_deref()).is_none()
+        {
+            anyhow::bail!(
+                "refusing to bind workbench server to non-loopback address {bind} without HARNESS_API_TOKEN"
+            );
+        }
         let state_dir = self.config.state_dir.clone();
         std::fs::create_dir_all(&state_dir)?;
-        let router = self.build_router();
+        let router = self.build_router_with_cancel(cancel.clone());
         let listener = tokio::net::TcpListener::bind(bind).await?;
         tracing::info!(
             bind = %bind,
@@ -206,6 +229,60 @@ impl WorkbenchBuilder {
             })
             .await?;
         Ok(())
+    }
+}
+
+fn resolve_api_token(configured: Option<&str>) -> Option<String> {
+    configured
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            std::env::var("HARNESS_API_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+async fn require_api_token(
+    State(expected): State<Arc<String>>,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let bearer_ok = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.strip_prefix("Bearer "))
+        .is_some_and(|tok| constant_time_eq(tok.trim(), expected.as_str()));
+
+    let query_ok = !bearer_ok
+        && req.uri().path() == "/events"
+        && req.uri().query().is_some_and(|q| {
+            q.split('&').any(|pair| {
+                pair.split_once('=')
+                    .is_some_and(|(k, v)| k == "token" && constant_time_eq(v, expected.as_str()))
+            })
+        });
+
+    if bearer_ok || query_ok {
+        Ok(next.run(req).await)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
     }
 }
 
@@ -223,9 +300,13 @@ fn parse_extra_cors_origins() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Returns `true` when `origin` is a loopback HTTP origin (with optional port) or matches an
-/// explicit entry in `extra_origins`.
-pub(crate) fn is_allowed_origin(origin: &HeaderValue, extra_origins: &[String]) -> bool {
+/// Returns `true` when `origin` matches an explicit entry in `extra_origins` or is a
+/// loopback HTTP origin on the server's own `bind_port` or standard Vite dev ports (`5173`/`5174`).
+pub(crate) fn is_allowed_origin(
+    origin: &HeaderValue,
+    bind_port: u16,
+    extra_origins: &[String],
+) -> bool {
     let Ok(raw) = origin.to_str() else {
         return false;
     };
@@ -239,13 +320,16 @@ pub(crate) fn is_allowed_origin(origin: &HeaderValue, extra_origins: &[String]) 
     ["http://localhost", "http://127.0.0.1", "http://[::1]"]
         .iter()
         .any(|prefix| {
-            trimmed == *prefix
-                || trimmed
-                    .strip_prefix(prefix)
-                    .and_then(|rest| rest.strip_prefix(':'))
-                    .is_some_and(|port| {
-                        !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
-                    })
+            let Some(port_str) = trimmed
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_prefix(':'))
+            else {
+                return false;
+            };
+            let Ok(port) = port_str.parse::<u16>() else {
+                return false;
+            };
+            port == 5173 || port == 5174 || (bind_port != 0 && port == bind_port)
         })
 }
 
@@ -263,6 +347,7 @@ pub fn build_router(
             profile,
             state_dir,
             static_dir,
+            api_token: None,
         },
     )
     .build_router()

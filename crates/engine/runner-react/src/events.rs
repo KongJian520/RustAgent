@@ -5,8 +5,8 @@ use std::sync::Arc;
 use harness_kernel::BoxFuture;
 use harness_protocol::{
     now_unix_ms, AgentContext, ChatMessage, EventEnvelope, EventId, EventLogStore, HarnessEvent,
-    OutputSink, OutputStream, ProtocolError, SessionId, SessionMeta, StateStore, TokenUsage,
-    ToolCallId,
+    OutputSink, OutputStream, ParentSessionId, ProtocolError, SessionId, SessionMeta, StateStore,
+    TokenUsage, ToolCallId,
 };
 
 pub(crate) struct BusOutputSink {
@@ -23,6 +23,7 @@ impl OutputSink for BusOutputSink {
                 seq: 0,
                 timestamp_ms: now_unix_ms(),
                 session_id: Some(self.agent.session_id),
+                parent_session_id: self.agent.scope.resolve::<ParentSessionId>().map(|p| p.0),
                 agent_id: Some(self.agent.agent_id),
                 scope_id: self.agent.scope.id(),
                 payload: HarnessEvent::ToolOutputChunk {
@@ -91,6 +92,7 @@ impl EventTracker {
             seq: self.next_seq,
             timestamp_ms: now_unix_ms(),
             session_id: Some(self.agent.session_id),
+            parent_session_id: self.agent.scope.resolve::<ParentSessionId>().map(|p| p.0),
             agent_id: Some(self.agent.agent_id),
             scope_id: self.agent.scope.id(),
             payload,
@@ -112,6 +114,7 @@ impl EventTracker {
             seq: 0,
             timestamp_ms: now_unix_ms(),
             session_id: Some(self.agent.session_id),
+            parent_session_id: self.agent.scope.resolve::<ParentSessionId>().map(|p| p.0),
             agent_id: Some(self.agent.agent_id),
             scope_id: self.agent.scope.id(),
             payload,
