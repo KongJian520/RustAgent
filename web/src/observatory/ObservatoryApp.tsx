@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   Activity,
   Brain,
@@ -11,12 +12,10 @@ import {
   Play,
   RefreshCw,
   Sun,
-  XCircle,
 } from "lucide-react";
 import { SolveWarRoomView, type SolveViewMode } from "@ai-harness/domain-cyber-web";
-import { MarkdownRenderer } from "../components/MarkdownRenderer";
-import { ModelAvatar } from "../components/ModelAvatar";
-import { ToolPayloadViewer } from "../components/ToolPayloadViewer";
+import { ThreadView } from "../components/ThreadView";
+import { useReadOnlyThreadRuntime } from "../runtime/useWorkbenchRuntime";
 import { useWorkbenchStore } from "../store/workbenchStore";
 import type {
   BoardSnapshot,
@@ -24,6 +23,7 @@ import type {
   FactItem,
   HintNodeItem,
   IntentNodeItem,
+  MessagePartRecord,
   ToolCallItem,
   WorkbenchSession,
 } from "../types/protocol";
@@ -407,101 +407,59 @@ function describeMissionForSession(
   };
 }
 
-function renderAssistantOutput(rawText: string) {
-  const trimmed = rawText.trim();
-  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-    try {
-      const obj = JSON.parse(trimmed) as {
-        fact?: { description?: string; text?: string };
-        facts?: Array<{ description?: string; text?: string }>;
-        intents?: Array<{ description?: string; goal?: string; lane?: string }>;
-        complete?: { description?: string };
-        abandon?: { reason?: string } | string | boolean;
-        reason?: string;
-      };
-      const facts: string[] = [];
-      if (obj.fact?.description || obj.fact?.text) {
-        facts.push(obj.fact.description || obj.fact.text || "");
-      }
-      for (const f of obj.facts ?? []) {
-        if (f.description || f.text) facts.push(f.description || f.text || "");
-      }
-      const intents = (obj.intents ?? [])
-        .map((it) => it.description || it.goal || "")
-        .filter(Boolean);
-      const completeDesc = obj.complete?.description;
-      const abandonReason =
-        typeof obj.abandon === "object" && obj.abandon !== null
-          ? obj.abandon.reason
-          : obj.abandon
-            ? obj.reason || "放弃当前路径"
-            : undefined;
+function buildThreadMessages(
+  sessions: ProbeWorkerSession[],
+  board: BoardSnapshot | null,
+  thinkingOnly: boolean,
+): ChatMessageRecord[] {
+  const result: ChatMessageRecord[] = [];
+  const ordered = [...sessions].reverse();
+  ordered.forEach((sess, sIdx) => {
+    const turns = pairSessionTurns(sess, sIdx);
+    const parts: MessagePartRecord[] = [];
+    const tools: ToolCallItem[] = [];
+    const textChunks: string[] = [];
+    const reasoningChunks: string[] = [];
 
-      if (facts.length > 0 || intents.length > 0 || completeDesc || abandonReason) {
-        return (
-          <div
-            className="rounded-xl border px-3.5 py-2.5 space-y-2 text-[12.5px]"
-            style={{
-              background: "var(--bg-surface)",
-              borderColor: "var(--border-hairline)",
-            }}
-          >
-            {completeDesc && (
-              <div>
-                <span
-                  className="inline-block px-1.5 py-0.5 rounded text-[10.5px] font-semibold mr-1.5"
-                  style={{ background: "rgba(16, 185, 129, 0.14)", color: "var(--status-run)" }}
-                >
-                  任务完成
-                </span>
-                <span>{completeDesc}</span>
-              </div>
-            )}
-            {facts.map((f, idx) => (
-              <div key={`bf-${idx}`} className="leading-relaxed">
-                <span
-                  className="inline-block px-1.5 py-0.5 rounded text-[10.5px] font-semibold mr-1.5"
-                  style={{ background: "rgba(16, 185, 129, 0.12)", color: "var(--status-run)" }}
-                >
-                  写入事实
-                </span>
-                <span>{f}</span>
-              </div>
-            ))}
-            {intents.map((it, idx) => (
-              <div key={`bi-${idx}`} className="leading-relaxed">
-                <span
-                  className="inline-block px-1.5 py-0.5 rounded text-[10.5px] font-semibold mr-1.5"
-                  style={{ background: "rgba(37, 99, 235, 0.11)", color: "#2563eb" }}
-                >
-                  规划意图 #{idx + 1}
-                </span>
-                <span>{it}</span>
-              </div>
-            ))}
-            {abandonReason && (
-              <div className="leading-relaxed">
-                <span
-                  className="inline-block px-1.5 py-0.5 rounded text-[10.5px] font-semibold mr-1.5"
-                  style={{ background: "rgba(217, 119, 6, 0.14)", color: "#b45309" }}
-                >
-                  放弃路径
-                </span>
-                <span>{abandonReason}</span>
-              </div>
-            )}
-          </div>
-        );
+    for (const turn of turns) {
+      if (turn.reasoning) {
+        parts.push({ type: "reasoning", text: turn.reasoning });
+        reasoningChunks.push(turn.reasoning);
       }
-    } catch {
-      // Fall through to MarkdownRenderer
+      if (!thinkingOnly) {
+        for (const tool of turn.tools ?? []) {
+          tools.push(tool);
+          parts.push({ type: "tool", callId: tool.id });
+        }
+        if (turn.text) {
+          parts.push({ type: "text", text: turn.text });
+          textChunks.push(turn.text);
+        }
+      }
     }
-  }
-  return (
-    <div className="text-[13.5px] leading-relaxed">
-      <MarkdownRenderer content={rawText} />
-    </div>
-  );
+
+    if (parts.length === 0) return;
+    const mission = describeMissionForSession(sess, board);
+    result.push({
+      id: `mission-${sess.sessionId}`,
+      role: "user",
+      tag: mission.badge,
+      text: `[${mission.badge}] ${mission.prompt}`,
+      createdAtMs: turns[0]?.createdAtMs ?? sess.updatedAtMs,
+    });
+    result.push({
+      id: `reply-${sess.sessionId}`,
+      role: "assistant",
+      model: "VLLM-Qwen4-35B-A3B-DeepConf",
+      tag: mission.badge,
+      text: textChunks.join("\n\n"),
+      reasoning: reasoningChunks.join("\n\n") || undefined,
+      tools,
+      parts,
+      createdAtMs: turns[turns.length - 1]?.createdAtMs ?? sess.updatedAtMs,
+    });
+  });
+  return result;
 }
 
 export function ObservatoryApp() {
@@ -756,6 +714,13 @@ export function ObservatoryApp() {
     () => allTurns.filter((t) => Boolean(t.reasoning)).length,
     [allTurns],
   );
+  const threadMessages = useMemo(
+    () => buildThreadMessages(sessions, boardSnapshot, thinkingOnly),
+    [sessions, boardSnapshot, thinkingOnly],
+  );
+  const isSelectedRunning =
+    selectedChallengeItem?.state === "running_task" && !selectedChallengeItem.completed;
+  const readOnlyThreadRuntime = useReadOnlyThreadRuntime(threadMessages, isSelectedRunning);
 
   const latestThought = useMemo(() => {
     for (const s of sessions) {
@@ -1095,204 +1060,40 @@ export function ObservatoryApp() {
             )}
 
             {activeTab === "mind" && (
-              <div className="h-full overflow-y-auto thin-scroll">
-                <div className="max-w-[780px] mx-auto px-5 py-5 space-y-6">
-                  {/* Subtle Header Strip */}
-                  <div
-                    className="pb-2.5 border-b flex items-center justify-between gap-3"
-                    style={{ borderColor: "var(--border-hairline)" }}
+              <div className="flex-1 min-h-0 flex flex-col">
+                <div
+                  className="px-5 py-2 border-b flex items-center justify-between gap-3 shrink-0"
+                  style={{ borderColor: "var(--border-hairline)", background: "var(--bg-canvas)" }}
+                >
+                  <span className="text-[12px] font-mono" style={{ color: "var(--text-muted)" }}>
+                    {threadMessages.filter((m) => m.role === "assistant").length} 轮任务 · 共{" "}
+                    {allTurns.length} 步 · {totalThoughts} 段思考
+                  </span>
+                  <label
+                    className="text-[12px] flex items-center gap-1.5 cursor-pointer select-none"
+                    style={{ color: "var(--text-secondary)" }}
                   >
-                    <span className="text-[12px] font-mono" style={{ color: "var(--text-muted)" }}>
-                      {sessions.filter((s) => pairSessionTurns(s, 0).length > 0).length} 轮任务 · 共{" "}
-                      {allTurns.length} 步 · {totalThoughts} 段思考
-                    </span>
-                    <label
-                      className="text-[12px] flex items-center gap-1.5 cursor-pointer select-none"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={thinkingOnly}
-                        onChange={(e) => setThinkingOnly(e.target.checked)}
-                      />
-                      仅看思考过程
-                    </label>
-                  </div>
-
-                  {/* Chat Thread Grouped by Worker Dispatch */}
-                  {[...sessions]
-                    .reverse()
-                    .map((sess, sIdx) => {
-                      const turns = pairSessionTurns(sess, sIdx).filter(
-                        (t) => !thinkingOnly || Boolean(t.reasoning),
-                      );
-                      if (turns.length === 0) return null;
-                      const mission = describeMissionForSession(sess, boardSnapshot);
-                      return (
-                        <div key={sess.sessionId} className="space-y-4">
-                          {/* Right-aligned Dispatcher / Mission Bubble (User side) */}
-                          <div className="flex flex-col items-end">
-                            <div
-                              className="max-w-[85%] rounded-2xl px-4 py-2.5 text-[13.5px] leading-relaxed"
-                              style={{
-                                background: "var(--bg-subtle)",
-                                color: "var(--text-primary)",
-                              }}
-                            >
-                              <div className="flex items-center gap-2 mb-1">
-                                <span
-                                  className="px-1.5 py-0.5 rounded font-mono text-[10.5px] font-semibold"
-                                  style={{
-                                    background: "var(--bg-surface)",
-                                    color: "var(--accent-warm)",
-                                  }}
-                                >
-                                  {mission.badge}
-                                </span>
-                                <span
-                                  className="text-[10.5px] font-mono"
-                                  style={{ color: "var(--text-muted)" }}
-                                >
-                                  {fmtClock(turns[0]?.createdAtMs ?? sess.updatedAtMs)}
-                                </span>
-                              </div>
-                              <div className="whitespace-pre-wrap break-words">{mission.prompt}</div>
-                            </div>
-                          </div>
-
-                          {/* Left-aligned Assistant Reply Flow (with ModelAvatar, like ThreadView) */}
-                          <div className="flex items-start gap-3">
-                            <ModelAvatar model="qwen" className="mt-0.5" />
-                            <div className="flex-1 min-w-0 space-y-2.5">
-                              {turns.map((turn) => (
-                                <div key={turn.id} className="space-y-2">
-                                  {turn.reasoning && (
-                                    <details
-                                      open
-                                      className="group"
-                                    >
-                                      <summary
-                                        className="cursor-pointer inline-flex items-center gap-1.5 text-[12px] font-medium select-none list-none"
-                                        style={{ color: "var(--accent-warm)" }}
-                                      >
-                                        <Brain className="w-3.5 h-3.5" />
-                                        <span>思考过程</span>
-                                        <span
-                                          className="font-mono text-[10.5px] font-normal"
-                                          style={{ color: "var(--text-muted)" }}
-                                        >
-                                          {fmtClock(turn.createdAtMs)}
-                                        </span>
-                                      </summary>
-                                      <div
-                                        className="mt-1.5 pl-3 border-l-2 text-[13px] leading-relaxed whitespace-pre-wrap break-words"
-                                        style={{
-                                          borderColor: "rgba(201, 100, 66, 0.35)",
-                                          color: "var(--text-secondary)",
-                                        }}
-                                      >
-                                        {turn.reasoning}
-                                      </div>
-                                    </details>
-                                  )}
-
-                                  {!thinkingOnly && (turn.tools ?? []).length > 0 && (
-                                    <div className="space-y-1.5">
-                                      {(turn.tools ?? []).map((tool) => {
-                                        const isErr = tool.status === "error";
-                                        const durMs =
-                                          tool.startedAtMs &&
-                                          tool.finishedAtMs &&
-                                          tool.finishedAtMs >= tool.startedAtMs
-                                            ? tool.finishedAtMs - tool.startedAtMs
-                                            : null;
-                                        return (
-                                          <details
-                                            key={tool.id}
-                                            className="rounded-xl border transition-colors"
-                                            style={{
-                                              background: "var(--bg-surface)",
-                                              borderColor: isErr
-                                                ? "rgba(220, 38, 38, 0.28)"
-                                                : "var(--border-hairline)",
-                                            }}
-                                          >
-                                            <summary className="cursor-pointer px-3 py-1.5 flex items-center justify-between gap-2 text-[12px] list-none select-none">
-                                              <span className="flex items-center gap-2 min-w-0">
-                                                {isErr ? (
-                                                  <XCircle
-                                                    className="w-3.5 h-3.5 shrink-0"
-                                                    style={{ color: "#dc2626" }}
-                                                  />
-                                                ) : (
-                                                  <CheckCircle2
-                                                    className="w-3.5 h-3.5 shrink-0"
-                                                    style={{ color: "var(--status-run)" }}
-                                                  />
-                                                )}
-                                                <span
-                                                  className="font-mono text-[11px] font-medium shrink-0"
-                                                  style={{ color: "var(--text-muted)" }}
-                                                >
-                                                  {tool.name}
-                                                </span>
-                                                <span
-                                                  className="font-mono text-[11.5px] truncate"
-                                                  style={{ color: "var(--text-primary)" }}
-                                                >
-                                                  {tool.summary}
-                                                </span>
-                                              </span>
-                                              <span
-                                                className="flex items-center gap-2 shrink-0 font-mono text-[10.5px]"
-                                                style={{
-                                                  color: isErr ? "#dc2626" : "var(--text-muted)",
-                                                }}
-                                              >
-                                                {durMs !== null && (
-                                                  <span>
-                                                    {durMs >= 1000
-                                                      ? `${(durMs / 1000).toFixed(1)}s`
-                                                      : `${durMs}ms`}
-                                                  </span>
-                                                )}
-                                              </span>
-                                            </summary>
-                                            <div
-                                              className="px-3 pb-3 pt-2 border-t"
-                                              style={{ borderColor: "var(--border-hairline)" }}
-                                            >
-                                              <ToolPayloadViewer
-                                                toolName={tool.name}
-                                                argsJson={tool.argsJson}
-                                                output={tool.output}
-                                                compact
-                                              />
-                                            </div>
-                                          </details>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-
-                                  {!thinkingOnly && turn.text && renderAssistantOutput(turn.text)}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-
-                  {allTurns.length === 0 && (
-                    <div
-                      className="py-16 text-center text-[13px]"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      等待 AI 输出首个思考或工具步骤…
-                    </div>
-                  )}
+                    <input
+                      type="checkbox"
+                      checked={thinkingOnly}
+                      onChange={(e) => setThinkingOnly(e.target.checked)}
+                    />
+                    仅看思考过程
+                  </label>
                 </div>
+
+                {threadMessages.length > 0 ? (
+                  <AssistantRuntimeProvider runtime={readOnlyThreadRuntime}>
+                    <ThreadView readOnly />
+                  </AssistantRuntimeProvider>
+                ) : (
+                  <div
+                    className="flex-1 flex items-center justify-center text-[13px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    等待 AI 输出首个思考或工具步骤…
+                  </div>
+                )}
               </div>
             )}
           </div>

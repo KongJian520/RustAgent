@@ -931,6 +931,7 @@ function AssistantMessage() {
 
 interface ThreadViewProps {
   compact?: boolean;
+  readOnly?: boolean;
   hideFlagsBar?: boolean;
   hideComposer?: boolean;
   hideUrlBar?: boolean;
@@ -939,11 +940,15 @@ interface ThreadViewProps {
 
 export function ThreadView({
   compact = false,
+  readOnly = false,
   hideFlagsBar = false,
   hideComposer = false,
   hideUrlBar = false,
   viewportRef,
 }: ThreadViewProps = {}) {
+  const effectiveHideFlagsBar = hideFlagsBar || readOnly;
+  const effectiveHideComposer = hideComposer || readOnly;
+  const effectiveHideUrlBar = hideUrlBar || readOnly;
   const { sessions, activeSessionId, steerIntent, setSteerIntent, stopSession } = useWorkbenchStore();
   const messagesColRef = useRef<HTMLDivElement | null>(null);
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
@@ -1002,7 +1007,7 @@ export function ThreadView({
 
   return (
     <ThreadPrimitive.Root className="flex-1 min-h-0 flex flex-col">
-      {!hideUrlBar && !isChatMode && sess?.url && (
+      {!effectiveHideUrlBar && !isChatMode && sess?.url && (
         <div
           className="px-4 py-2 border-b flex items-center justify-center shrink-0"
           style={{ borderColor: "var(--border-hairline)" }}
@@ -1021,7 +1026,7 @@ export function ThreadView({
         </div>
       )}
 
-      {!hideFlagsBar && !isChatMode && sess && (() => {
+      {!effectiveHideFlagsBar && !isChatMode && sess && (() => {
         const plugin = getDomainPluginByMode(sess.mode);
         const Banner = plugin?.ThreadBanner;
         return plugin && Banner ? (
@@ -1058,7 +1063,7 @@ export function ThreadView({
         </ThreadPrimitive.Viewport>
       </div>
 
-      {!hideComposer && (
+      {!effectiveHideComposer && (
       <div className={compact ? "px-3 pb-3 pt-1.5 shrink-0" : "px-6 pb-4 pt-2 shrink-0"}>
         <div className={compact ? "w-full" : "chat-width-col"}>
           <ComposerPrimitive.Root className="composer-shell rounded-2xl p-2.5">

@@ -98,6 +98,20 @@ function extractUploadedAttachments(message: AppendMessage): UploadedFileItem[] 
   return items;
 }
 
+export function useReadOnlyThreadRuntime(
+  messages: ChatMessageRecord[],
+  isRunning = false,
+) {
+  return useExternalStoreRuntime<ChatMessageRecord>({
+    isRunning,
+    messages,
+    convertMessage,
+    onNew: async () => {
+      // Read-only thread: ignore user submissions.
+    },
+  });
+}
+
 export function useWorkbenchRuntime() {
   const sessions = useWorkbenchStore((s) => s.sessions);
   const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
