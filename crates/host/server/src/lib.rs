@@ -44,8 +44,8 @@ pub use types::{
 };
 
 use self::config::{
-    delete_credential, discover_provider_models, get_config_schemas, get_runtime_config,
-    patch_runtime_config, put_credential,
+    delete_credential, discover_provider_models, get_config_schemas, get_config_sections,
+    get_runtime_config, patch_config_section, patch_runtime_config, put_credential,
 };
 use self::driver::ModeRegistry;
 use self::event_bus::spawn_event_bus_bridge;
@@ -128,6 +128,11 @@ impl WorkbenchBuilder {
 
         let core_api = Router::new()
             .route("/config/schemas", get(get_config_schemas))
+            .route("/config/sections", get(get_config_sections))
+            .route(
+                "/config/sections/{plugin_id}",
+                axum::routing::patch(patch_config_section),
+            )
             .route(
                 "/runtime/config",
                 get(get_runtime_config).patch(patch_runtime_config),

@@ -102,6 +102,35 @@ export interface KernelSlotView {
   detail: string;
 }
 
+export type SettingsScope = "host_control_plane" | "workspace";
+
+export type SettingValueKind =
+  | "bool"
+  | "int"
+  | "uint"
+  | "float"
+  | "string"
+  | "path"
+  | "string_list"
+  | "secret"
+  | "object";
+
+export interface SettingFieldSchema {
+  name: string;
+  kind: SettingValueKind;
+  doc: string;
+  defaultValue?: unknown;
+  secret?: boolean;
+  optional?: boolean;
+}
+
+export interface SettingsSectionSchema {
+  pluginId: string;
+  doc: string;
+  scope: SettingsScope;
+  fields: SettingFieldSchema[];
+}
+
 export interface RuntimeConfigView {
   dispatcher: DispatcherTunables;
   defaultProvider: string;
@@ -114,6 +143,8 @@ export interface RuntimeConfigView {
   kernelSlots: KernelSlotView[];
   modes?: string[];
   executionBackend?: ExecutionBackendConfig;
+  settingsSchemas?: SettingsSectionSchema[];
+  settingsSections?: Record<string, Record<string, unknown>>;
   profilePatchPath: string;
 }
 

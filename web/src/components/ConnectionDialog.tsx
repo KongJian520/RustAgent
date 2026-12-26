@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useWorkbenchStore } from "../store/workbenchStore";
 import { toast } from "./GlobalToaster";
+import { PluginSettingsPanel } from "./PluginSettingsPanel";
 import type {
   CredentialInfo,
   DiscoveredModelInfo,
@@ -2294,6 +2295,12 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                             );
                           })}
                         </div>
+
+                        <PluginSettingsPanel
+                          schemas={runtimeConfig.settingsSchemas ?? []}
+                          sections={runtimeConfig.settingsSections ?? {}}
+                          onOpenProvidersTab={() => setActiveTab("providers")}
+                        />
 
                         <div className="space-y-1.5 pt-1">
                           <div

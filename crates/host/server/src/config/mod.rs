@@ -3,7 +3,7 @@
 mod discovery;
 mod providers;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
@@ -101,6 +101,7 @@ impl<'a> RuntimeConfigService<'a> {
             .resolve::<SettingsRegistry>()
             .map(|registry| registry.list())
             .unwrap_or_default();
+        let settings_sections = Self::extract_settings_sections(profile);
 
         RuntimeConfigView {
             modes,
@@ -115,12 +116,33 @@ impl<'a> RuntimeConfigService<'a> {
             kernel_slots,
             execution_backend,
             settings_schemas,
+            settings_sections,
             profile_patch_path: self
                 .state_dir
                 .join("profile.patch.toml")
                 .to_string_lossy()
                 .into_owned(),
         }
+    }
+
+    fn extract_settings_sections(profile: &ProfileDocument) -> BTreeMap<String, serde_json::Value> {
+        let mut out = BTreeMap::new();
+        for (id, entry) in &profile.plugins {
+            let mut table = entry.settings.clone();
+            if id.as_str() == "provider.openai"
+                && let Some(toml::Value::Array(arr)) = table.get_mut("providers")
+            {
+                for item in arr {
+                    if let Some(tbl) = item.as_table_mut() {
+                        tbl.remove("api_key");
+                    }
+                }
+            }
+            if let Ok(json_val) = serde_json::to_value(table) {
+                out.insert(id.as_str().to_owned(), json_val);
+            }
+        }
+        out
     }
 
     fn extract_execution_backend(profile: &ProfileDocument) -> ExecutionBackendConfig {
@@ -333,6 +355,122 @@ pub(crate) async fn get_config_schemas(
     State(state): State<AppState>,
 ) -> Json<Vec<SettingsSectionSchema>> {
     Json(state.kernel.settings_registry().list())
+}
+
+pub(crate) async fn get_config_sections(
+    State(state): State<AppState>,
+) -> Json<BTreeMap<String, serde_json::Value>> {
+    let profile = state.profile.read().await;
+    Json(RuntimeConfigService::extract_settings_sections(&profile))
+}
+
+pub(crate) async fn patch_config_section(
+    State(state): State<AppState>,
+    AxumPath(plugin_id_raw): AxumPath<String>,
+    Json(values): Json<serde_json::Map<String, serde_json::Value>>,
+) -> Result<Json<RuntimeConfigUpdateResponse>, (StatusCode, String)> {
+    let plugin_id = PluginId::try_new(plugin_id_raw.clone()).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid plugin id: {plugin_id_raw}"),
+        )
+    })?;
+    if state.kernel.settings_registry().get(&plugin_id).is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("no registered settings schema for plugin `{plugin_id}`"),
+        ));
+    }
+
+    // Strip JSON nulls (representing unset Option<T> fields) before converting to TOML table.
+    let mut filtered = serde_json::Map::new();
+    for (k, v) in values {
+        if !v.is_null() {
+            filtered.insert(k, v);
+        }
+    }
+    let toml_val = toml::Value::try_from(serde_json::Value::Object(filtered)).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid settings payload for `{plugin_id}`: {err}"),
+        )
+    })?;
+    let toml::Value::Table(next_table) = toml_val else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "settings section payload must be a JSON object".to_owned(),
+        ));
+    };
+
+    let mut next_profile = state.profile.read().await.clone();
+    let entry = next_profile
+        .plugins
+        .entry(plugin_id.clone())
+        .or_insert_with(PluginConfigEntry::disabled);
+    entry.settings = next_table;
+
+    let report = state
+        .kernel
+        .reconcile(
+            next_profile.clone(),
+            ReloadMode::Drain(Duration::from_secs(5)),
+        )
+        .await
+        .map_err(|err| {
+            tracing::warn!(plugin = %plugin_id, error = %err, "section hot-reconcile failed");
+            (StatusCode::BAD_REQUEST, err.to_string())
+        })?;
+
+    let ctx = WorkbenchContext::new(state.clone());
+    for driver in state.modes.iter() {
+        driver.register_tools(&ctx);
+    }
+
+    let service = RuntimeConfigService::new(&state.kernel, &state.state_dir);
+    service
+        .persist_profile_patch(&next_profile)
+        .map_err(|err| {
+            tracing::warn!(error = %err, "failed to persist profile.patch.toml");
+            (StatusCode::INTERNAL_SERVER_ERROR, err)
+        })?;
+
+    *state.profile.write().await = next_profile.clone();
+
+    let dispatcher = state
+        .dispatcher_defaults
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let config = service.extract_view(&next_profile, &dispatcher, state.modes.ids());
+    let added: Vec<String> = report
+        .added
+        .into_iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
+    let reloaded: Vec<String> = report
+        .reloaded
+        .into_iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
+    let removed: Vec<String> = report
+        .removed
+        .into_iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
+    tracing::info!(
+        plugin = %plugin_id,
+        added = ?added,
+        reloaded = ?reloaded,
+        removed = ?removed,
+        "plugin settings section hot-reconciled and persisted"
+    );
+
+    Ok(Json(RuntimeConfigUpdateResponse {
+        added,
+        reloaded,
+        removed,
+        config,
+    }))
 }
 
 pub(crate) async fn get_runtime_config(State(state): State<AppState>) -> Json<RuntimeConfigView> {

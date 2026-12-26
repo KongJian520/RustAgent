@@ -73,6 +73,10 @@ export interface WorkbenchState {
   syncFromServer: () => Promise<void>;
   fetchRuntimeConfig: () => Promise<void>;
   patchRuntimeConfig: (patch: RuntimeConfigPatch) => Promise<{ ok: boolean; error?: string }>;
+  patchPluginSection: (
+    pluginId: string,
+    values: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; error?: string }>;
   switchActiveModel: (providerName: string, model: string) => Promise<{ ok: boolean; error?: string }>;
   setCredential: (keyRef: string, secret: string) => Promise<{ ok: boolean; info?: CredentialInfo; error?: string }>;
   unsetCredential: (keyRef: string) => Promise<{ ok: boolean; info?: CredentialInfo; error?: string }>;
@@ -199,6 +203,36 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     } catch (e) {
       const msg = e instanceof Error ? e.message : "网络请求失败";
       set({ connected: false, connectionError: `热更新失败: ${msg}` });
+      return { ok: false, error: msg };
+    }
+  },
+
+  patchPluginSection: async (pluginId, values) => {
+    const base = get().apiBase.replace(/\/$/, "");
+    try {
+      const res = await fetch(`${base}/api/config/sections/${encodeURIComponent(pluginId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(values),
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        return { ok: false, error: errText || `HTTP ${res.status}` };
+      }
+      const data = (await res.json()) as RuntimeConfigUpdateResponse;
+      set({
+        connected: true,
+        connectionError: null,
+        runtimeConfig: data.config,
+        lastReconcile: {
+          added: data.added,
+          reloaded: data.reloaded,
+          removed: data.removed,
+        },
+      });
+      return { ok: true };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "网络请求失败";
       return { ok: false, error: msg };
     }
   },

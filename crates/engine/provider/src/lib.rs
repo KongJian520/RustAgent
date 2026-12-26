@@ -10,7 +10,10 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingFieldSchema,
+    SettingValueKind, SettingsScope, SettingsSectionSchema,
+};
 use harness_protocol::{
     ChatRequest, CredentialStore, FinishReason, InputModality, ModelDelta, ModelEventStream,
     ModelProvider, ProtocolError, ProviderErrorKind, capability,
@@ -477,6 +480,34 @@ impl Plugin for OpenAiModelPlugin {
                 scope.provide_named::<dyn ModelProvider>(entry.slot, provider)?;
             }
             Ok(())
+        })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(SettingsSectionSchema {
+            plugin_id: Self::plugin_id(),
+            doc: "OpenAI-compatible streaming model provider slots and default routing.".to_owned(),
+            scope: SettingsScope::HostControlPlane,
+            fields: vec![
+                SettingFieldSchema {
+                    name: "default".to_owned(),
+                    kind: SettingValueKind::String,
+                    doc: "Default provider slot name used when callers omit an explicit slot."
+                        .to_owned(),
+                    default_value: None,
+                    secret: false,
+                    optional: true,
+                },
+                SettingFieldSchema {
+                    name: "providers".to_owned(),
+                    kind: SettingValueKind::Object,
+                    doc: "Configured OpenAI-compatible provider entries (managed via the Providers tab)."
+                        .to_owned(),
+                    default_value: Some(serde_json::json!([])),
+                    secret: false,
+                    optional: false,
+                },
+            ],
         })
     }
 }

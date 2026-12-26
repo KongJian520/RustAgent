@@ -267,6 +267,9 @@ pub struct RuntimeConfigView {
     /// Auto-derived typed settings schemas registered by kernel plugins.
     #[serde(default)]
     pub settings_schemas: Vec<harness_kernel::SettingsSectionSchema>,
+    /// Current per-plugin settings values projected as JSON (secrets redacted).
+    #[serde(default)]
+    pub settings_sections: BTreeMap<String, serde_json::Value>,
     /// Filesystem path of the persisted runtime profile overlay (`profile.patch.toml`).
     #[serde(default)]
     pub profile_patch_path: String,
