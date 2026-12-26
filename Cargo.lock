@@ -885,6 +885,8 @@ dependencies = [
  "harness-protocol",
  "harness-runtime",
  "harness-tools-security-cli",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",

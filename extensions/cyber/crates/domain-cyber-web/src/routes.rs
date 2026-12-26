@@ -4,16 +4,13 @@ use std::future::{ready, Ready};
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use harness_domain_cyber::CandidateFlagItem;
 use harness_orch_blackboard::{load_board, save_board};
 use harness_server::{CoreSseEvent, LaneStatus, WorkbenchContext};
 
 use crate::flags::{FlagReviewer, ReviewFlagRequest};
-use crate::monitor::{
-    get_benchmark_board, get_benchmark_run, get_container_logs, list_benchmark_runs,
-};
 use crate::solve::SolveRunner;
 
 /// Builds the Axum router exposing Cyber lane and candidate-flag endpoints.
@@ -30,13 +27,6 @@ impl CyberRoutes {
                 "/sessions/{id}/flags/{flag_id}/review",
                 post(Self::review_candidate_flag),
             )
-            .route("/cyber/runs", get(list_benchmark_runs))
-            .route("/cyber/runs/{run_id}", get(get_benchmark_run))
-            .route(
-                "/cyber/runs/{run_id}/boards/{challenge}",
-                get(get_benchmark_board),
-            )
-            .route("/cyber/containers/{name}/logs", get(get_container_logs))
             .with_state(ctx)
     }
 

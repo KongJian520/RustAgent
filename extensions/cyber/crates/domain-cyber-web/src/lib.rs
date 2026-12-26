@@ -5,7 +5,6 @@
 //! [`WorkbenchContext`] and [`SessionHandle`] without accessing internal server locks.
 
 mod flags;
-mod monitor;
 mod projection;
 mod routes;
 mod solve;

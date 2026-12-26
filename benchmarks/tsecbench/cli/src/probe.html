@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TSecBench Autonomous Probe Observatory</title>
+<style>
+  :root {
+    --bg: #0b0f19;
+    --panel: #111827;
+    --panel-2: #161f33;
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --green: #22c55e;
+    --blue: #38bdf8;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  header {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 20px;
+    background: rgba(11, 15, 25, 0.92); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .title-wrap { display: flex; align-items: center; gap: 10px; }
+  .dot { width: 9px; height: 9px; border-radius: 999px; background: var(--green); box-shadow: 0 0 0 0 rgba(34,197,94,0.6); animation: pulse 2s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(34,197,94,0.6);} 70% { box-shadow: 0 0 0 8px rgba(34,197,94,0);} 100% { box-shadow: 0 0 0 0 rgba(34,197,94,0);} }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); font-size: 11px; color: var(--muted); text-decoration: none; }
+  .pill:hover { color: var(--text); border-color: rgba(148,163,184,0.4); }
+  .btn { cursor: pointer; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 12px; }
+  .btn:hover { background: var(--panel-2); }
+  .btn.active { border-color: var(--blue); color: var(--blue); }
+  main { display: grid; grid-template-columns: 420px 1fr; gap: 16px; padding: 16px 20px; min-height: calc(100vh - 58px); }
+  @media (max-width: 1024px) { main { grid-template-columns: 1fr; } }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+  .kpi { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); }
+  .kpi-label { font-size: 11px; color: var(--muted); }
+  .kpi-val { font-size: 20px; font-weight: 700; margin-top: 2px; }
+  .panel { border-radius: 12px; border: 1px solid var(--border); background: var(--panel); overflow: hidden; display: flex; flex-direction: column; }
+  .panel-head { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--panel-2); }
+  .challenge-list { max-height: calc(100vh - 240px); overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .ch-card {
+    width: 100%; text-align: left; cursor: pointer;
+    padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text);
+  }
+  .ch-card:hover { background: rgba(255,255,255,0.03); }
+  .ch-card.selected { border-color: var(--blue); background: rgba(56,189,248,0.08); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .badge { padding: 1px 6px; border-radius: 6px; font-size: 10.5px; font-weight: 600; background: rgba(148,163,184,0.14); color: var(--text); }
+  .badge.run { background: rgba(56,189,248,0.16); color: var(--blue); }
+  .badge.ok { background: rgba(34,197,94,0.16); color: var(--green); }
+  .badge.warn { background: rgba(245,158,11,0.16); color: var(--amber); }
+  .badge.err { background: rgba(239,68,68,0.16); color: var(--red); }
+  .tabs { display: flex; gap: 6px; }
+  .inspector-body { padding: 14px; overflow-y: auto; max-height: calc(100vh - 280px); display: flex; flex-direction: column; gap: 12px; }
+  .card { padding: 11px 13px; border-radius: 10px; border: 1px solid var(--border); background: rgba(255,255,255,0.02); }
+  .card h4 { margin: 0 0 6px; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  details summary { cursor: pointer; color: var(--blue); font-size: 11.5px; margin-top: 6px; }
+  pre { margin: 6px 0 0; padding: 10px; border-radius: 8px; background: #090d16; border: 1px solid var(--border); overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; color: #cbd5e1; }
+  .audit-box { margin-top: 12px; }
+  .audit-log { max-height: 210px; overflow-y: auto; padding: 8px 12px; font-size: 11.5px; background: #090d16; }
+  .audit-line { padding: 2px 0; border-bottom: 1px dashed rgba(148,163,184,0.08); white-space: pre-wrap; word-break: break-all; }
+  input.search { padding: 4px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 11.5px; width: 180px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title-wrap">
+    <span class="dot"></span>
+    <div>
+      <div style="font-weight:700;font-size:14px;">TSecBench Autonomous Probe Observatory</div>
+      <div id="stateDirLabel" class="mono" style="font-size:11px;color:var(--muted);">connecting…</div>
+    </div>
+  </div>
+  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+    <a class="pill mono" href="/healthz" target="_blank">/healthz</a>
+    <a class="pill mono" href="/api/probe/overview" target="_blank">/api/probe/overview</a>
+    <button id="autoBtn" class="btn active" type="button">3s 自动刷新</button>
+    <button id="refreshBtn" class="btn" type="button">立即刷新</button>
+  </div>
+</header>
+
+<main>
+  <!-- Left column: KPIs + challenge queue -->
+  <section>
+    <div class="kpis">
+      <div class="kpi"><div class="kpi-label">进行中</div><div id="kpiRun" class="kpi-val mono" style="color:var(--blue)">0</div></div>
+      <div class="kpi"><div class="kpi-label">已观察</div><div id="kpiSeen" class="kpi-val mono">0</div></div>
+      <div class="kpi"><div class="kpi-label">已解出</div><div id="kpiSolved" class="kpi-val mono" style="color:var(--green)">0</div></div>
+      <div class="kpi"><div class="kpi-label">Flags</div><div id="kpiFlags" class="kpi-val mono" style="color:var(--purple)">0</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span style="font-weight:600;">题目队列快照</span>
+        <div style="display:flex;gap:4px;">
+          <button class="btn active" data-filter="all">全部</button>
+          <button class="btn" data-filter="running">解题中</button>
+          <button class="btn" data-filter="solved">已解出</button>
+        </div>
+      </div>
+      <div id="challengeList" class="challenge-list"></div>
+    </div>
+  </section>
+
+  <!-- Right column: Structured Blackboard + Tool Steps + Audit -->
+  <section style="display:flex;flex-direction:column;min-width:0;">
+    <div class="panel" style="flex:1;">
+      <div class="panel-head">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span id="inspectTitle" class="mono" style="font-weight:700;">请选择左侧题目查看内部黑板</span>
+          <span id="inspectMeta" class="badge" style="display:none;"></span>
+        </div>
+        <div class="tabs">
+          <button class="btn active" data-tab="board">黑板图谱</button>
+          <button class="btn" data-tab="steps">工具轨迹</button>
+          <button class="btn" data-tab="raw">原始 JSON</button>
+        </div>
+      </div>
+      <div id="inspectorBody" class="inspector-body">
+        <div style="color:var(--muted);padding:24px;text-align:center;">等待加载题目黑板快照…</div>
+      </div>
+    </div>
+
+    <div class="panel audit-box">
+      <div class="panel-head">
+        <span class="mono" style="font-weight:600;">内置审计流 (audit.jsonl)</span>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer;">
+            <input id="stickyAudit" type="checkbox" checked /> 粘底
+          </label>
+          <input id="auditFilter" class="search mono" placeholder="过滤 kind / 关键字" />
+        </div>
+      </div>
+      <div id="auditLog" class="audit-log mono"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+let autoRefresh = true;
+let filterMode = "all";
+let activeTab = "board";
+let selectedCode = null;
+let lastOverview = null;
+let lastDetail = null;
+
+function esc(s) {
+  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+function fmtMs(ms) {
+  const sec = Math.max(0, Math.floor((ms || 0) / 1000));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m >= 60 ? `${Math.floor(m/60)}h ${m%60}m` : (m > 0 ? `${m}m ${s}s` : `${s}s`);
+}
+function intentBadgeClass(st) {
+  const s = (st || "").toLowerCase();
+  if (s.includes("conclud") || s.includes("done")) return "ok";
+  if (s.includes("claim")) return "run";
+  if (s.includes("abandon")) return "warn";
+  return "";
+}
+
+function renderOverview() {
+  if (!lastOverview) return;
+  document.getElementById("stateDirLabel").textContent = `${lastOverview.stateDir} · probe uptime ${fmtMs(lastOverview.uptimeSecs * 1000)}`;
+  const list = lastOverview.challenges || [];
+  const running = list.filter(c => c.state === "running_task" && !c.completed).length;
+  const solved = list.filter(c => c.completed || c.correctFlagCount > 0).length;
+  const flags = list.reduce((a, c) => a + (c.correctFlagCount || 0), 0);
+  const totalFlags = list.reduce((a, c) => a + (c.flagCount || 0), 0);
+
+  document.getElementById("kpiRun").textContent = running;
+  document.getElementById("kpiSeen").textContent = list.length;
+  document.getElementById("kpiSolved").textContent = solved;
+  document.getElementById("kpiFlags").textContent = totalFlags > 0 ? `${flags}/${totalFlags}` : `${flags}`;
+
+  const filtered = list.filter(c => {
+    if (filterMode === "running") return c.state === "running_task" && !c.completed;
+    if (filterMode === "solved") return c.completed || c.correctFlagCount > 0;
+    return true;
+  });
+
+  if (!selectedCode && list.length > 0) {
+    selectedCode = list[0].code;
+    void fetchDetail(selectedCode);
+  }
+
+  const container = document.getElementById("challengeList");
+  container.innerHTML = filtered.map(c => {
+    const isRun = c.state === "running_task" && !c.completed;
+    const isOk = c.completed || c.correctFlagCount > 0;
+    const cls = isOk ? "ok" : isRun ? "run" : (c.error ? "err" : "");
+    const phase = c.taskKind ? `${c.taskKind}${c.intentId ? ":" + c.intentId : ""}` : c.state;
+    return `
+      <button class="ch-card ${selectedCode === c.code ? "selected" : ""}" data-code="${esc(c.code)}">
+        <div class="row">
+          <div style="display:flex;align-items:center;gap:7px;">
+            <span class="mono" style="font-weight:700;font-size:13.5px;">${esc(c.code)}</span>
+            <span class="badge ${cls} mono">${esc(phase)}</span>
+          </div>
+          <span class="mono" style="color:var(--muted);font-size:11px;">${fmtMs(c.elapsedMs)}</span>
+        </div>
+        <div class="row mono" style="margin-top:6px;font-size:11px;color:var(--muted);">
+          <span>tasks:${c.tasksDone} · facts:${c.facts} · intents:${c.intents} · hints:${c.hints}</span>
+          ${c.flagCount > 0 ? `<span style="color:var(--green)">flags ${c.correctFlagCount}/${c.flagCount}</span>` : ""}
+        </div>
+      </button>`;
+  }).join("") || `<div style="color:var(--muted);padding:18px;text-align:center;">暂无匹配题目</div>`;
+
+  container.querySelectorAll(".ch-card").forEach(btn => {
+    btn.addEventListener("click", () => {
+      selectedCode = btn.getAttribute("data-code");
+      renderOverview();
+      void fetchDetail(selectedCode);
+    });
+  });
+
+  renderAudit();
+}
+
+function renderAudit() {
+  const el = document.getElementById("auditLog");
+  const q = document.getElementById("auditFilter").value.trim().toLowerCase();
+  const items = (lastOverview?.recentAudit || []).filter(it =>
+    !q || it.kind.toLowerCase().includes(q) || it.summary.toLowerCase().includes(q)
+  );
+  el.innerHTML = items.map(it => {
+    const t = it.timestampMs ? new Date(it.timestampMs).toLocaleTimeString() : "";
+    const color = it.kind.includes("flag") ? "var(--green)" : it.kind.includes("error") || it.kind.includes("denied") ? "var(--red)" : "var(--blue)";
+    return `<div class="audit-line"><span style="color:var(--muted)">[${esc(t)}]</span> <span style="color:${color};font-weight:600;">${esc(it.kind)}</span> ${esc(it.summary)}</div>`;
+  }).join("") || `<div style="color:var(--muted);">暂无审计记录</div>`;
+  if (document.getElementById("stickyAudit").checked) {
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+function renderDetail() {
+  const body = document.getElementById("inspectorBody");
+  const title = document.getElementById("inspectTitle");
+  const meta = document.getElementById("inspectMeta");
+  if (!selectedCode || !lastDetail) {
+    body.innerHTML = `<div style="color:var(--muted);padding:24px;text-align:center;">请选择左侧题目</div>`;
+    return;
+  }
+  title.textContent = `黑板实时检视 · ${lastDetail.code}`;
+  const sb = lastDetail.structuredBoard;
+  if (sb) {
+    meta.style.display = "inline-flex";
+    meta.textContent = `${sb.source}${sb.revision != null ? " · rev " + sb.revision : ""}`;
+  } else {
+    meta.style.display = "none";
+  }
+
+  if (activeTab === "board") {
+    if (!sb) {
+      body.innerHTML = `<div style="color:var(--muted);padding:24px;text-align:center;">该题尚无黑板快照</div>`;
+      return;
+    }
+    const factsHtml = (sb.facts || []).map(f => `
+      <div class="card">
+        <div class="row">
+          <span class="badge ok mono">[${esc(f.id)}]</span>
+          <span class="mono" style="font-size:11px;color:var(--muted);">${esc(f.status)}</span>
+        </div>
+        <div style="margin-top:6px;">${esc(f.text)}</div>
+        ${f.evidence ? `<details><summary>查看原始证据 (Evidence)</summary><pre>${esc(f.evidence)}</pre></details>` : ""}
+      </div>`).join("") || `<div style="color:var(--muted);">暂无 Facts</div>`;
+
+    const intentsHtml = (sb.intents || []).map(it => `
+      <div class="card">
+        <div class="row">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="badge mono">[${esc(it.id)}]</span>
+            <span class="badge ${intentBadgeClass(it.status)} mono">${esc(it.status)}</span>
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--muted);">${esc(it.meta)}</span>
+        </div>
+        <div style="margin-top:6px;">${esc(it.description)}</div>
+        ${it.note ? `<details><summary>查看结论 / 放弃说明</summary><pre>${esc(it.note)}</pre></details>` : ""}
+      </div>`).join("") || `<div style="color:var(--muted);">暂无 Intents</div>`;
+
+    const hintsHtml = (sb.hints || []).length > 0
+      ? `<div class="card"><h4>Hints (${sb.hints.length})</h4>${sb.hints.map(h => `<div>• ${esc(h)}</div>`).join("")}</div>`
+      : "";
+
+    body.innerHTML = `
+      <div class="card"><h4>Origin & Goal</h4><div style="white-space:pre-wrap;color:var(--muted);font-size:12px;">${esc(sb.origin)}</div>${sb.goal ? `<div style="margin-top:8px;font-weight:600;">🎯 ${esc(sb.goal)}</div>` : ""}</div>
+      <div><div style="font-weight:600;margin-bottom:6px;">Confirmed Facts (${(sb.facts || []).length})</div><div style="display:flex;flex-direction:column;gap:8px;">${factsHtml}</div></div>
+      <div><div style="font-weight:600;margin-bottom:6px;">Intents (${(sb.intents || []).length})</div><div style="display:flex;flex-direction:column;gap:8px;">${intentsHtml}</div></div>
+      ${hintsHtml}`;
+  } else if (activeTab === "steps") {
+    const evs = lastDetail.liveEvents || [];
+    body.innerHTML = evs.map(ev => `
+      <div class="card">
+        <div class="row mono" style="font-size:11px;">
+          <span class="badge ${ev.role === "assistant" ? "run" : ""}">${esc(ev.role)}</span>
+          <span style="color:var(--muted);">${ev.timestampMs ? new Date(ev.timestampMs).toLocaleTimeString() : ""}</span>
+        </div>
+        ${ev.text ? `<pre>${esc(ev.text)}</pre>` : ""}
+        ${(ev.toolCalls || []).map(tc => `<div class="mono" style="margin-top:5px;padding:5px 8px;border-radius:6px;background:#090d16;color:var(--blue);font-size:11.5px;word-break:break-all;">→ ${esc(tc)}</div>`).join("")}
+      </div>`).join("") || `<div style="color:var(--muted);padding:24px;text-align:center;">暂无工具调用轨迹</div>`;
+  } else {
+    body.innerHTML = `<pre>${esc(JSON.stringify({ status: lastDetail.status, board: lastDetail.board, report: lastDetail.report }, null, 2))}</pre>`;
+  }
+}
+
+async function fetchDetail(code) {
+  if (!code) return;
+  try {
+    const res = await fetch(`/api/probe/challenges/${encodeURIComponent(code)}`);
+    if (res.ok) {
+      lastDetail = await res.json();
+      renderDetail();
+    }
+  } catch {}
+}
+
+async function refreshAll() {
+  try {
+    const res = await fetch("/api/probe/overview");
+    if (res.ok) {
+      lastOverview = await res.json();
+      renderOverview();
+    }
+    if (selectedCode) await fetchDetail(selectedCode);
+  } catch {}
+}
+
+document.getElementById("autoBtn").addEventListener("click", (e) => {
+  autoRefresh = !autoRefresh;
+  e.target.classList.toggle("active", autoRefresh);
+  e.target.textContent = autoRefresh ? "3s 自动刷新" : "已暂停刷新";
+});
+document.getElementById("refreshBtn").addEventListener("click", () => void refreshAll());
+document.getElementById("auditFilter").addEventListener("input", () => renderAudit());
+document.querySelectorAll("[data-filter]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    filterMode = btn.getAttribute("data-filter");
+    document.querySelectorAll("[data-filter]").forEach(b => b.classList.toggle("active", b === btn));
+    renderOverview();
+  });
+});
+document.querySelectorAll("[data-tab]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    activeTab = btn.getAttribute("data-tab");
+    document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("active", b === btn));
+    renderDetail();
+  });
+});
+
+void refreshAll();
+setInterval(() => { if (autoRefresh) void refreshAll(); }, 3000);
+</script>
+</body>
+</html>

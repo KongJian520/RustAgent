@@ -4,6 +4,9 @@
 //! extending [`harness_runtime::default_catalog`] with `harness-domain-cyber` and
 //! `harness-tools-security-cli`.
 
+mod probe;
+
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -104,6 +107,26 @@ struct TsecArgs {
     /// Start from a fresh board instead of resuming a snapshot
     #[arg(long)]
     no_resume: bool,
+    /// Optional read-only HTTP probe & Observatory UI bind address (e.g. `0.0.0.0:9090`, or env `AI_HARNESS_PROBE_BIND`)
+    #[arg(long, value_name = "ADDR")]
+    probe_bind: Option<SocketAddr>,
+    /// Run only the read-only probe server against `--state-dir` without executing challenges
+    #[arg(long)]
+    probe_only: bool,
+}
+
+fn resolve_probe_bind(opts: &TsecArgs) -> Result<Option<SocketAddr>> {
+    if let Some(bind) = opts.probe_bind {
+        return Ok(Some(bind));
+    }
+    match std::env::var("AI_HARNESS_PROBE_BIND") {
+        Ok(raw) if !raw.trim().is_empty() => raw
+            .trim()
+            .parse::<SocketAddr>()
+            .map(Some)
+            .with_context(|| format!("invalid AI_HARNESS_PROBE_BIND value `{raw}`")),
+        _ => Ok(None),
+    }
 }
 
 fn build_headless_catalog() -> Result<PluginCatalog> {
@@ -188,6 +211,16 @@ fn load_tsec_profile(opts: &TsecArgs) -> Result<ProfileDocument> {
     Ok(profile.merge(&cyber_overlay))
 }
 
+async fn run_probe_only(bind: SocketAddr, state_dir: PathBuf) -> Result<()> {
+    let cancel = CancellationToken::new();
+    let probe_handle = probe::start_probe_server(bind, state_dir, cancel.clone()).await?;
+    wait_for_shutdown_signal().await;
+    tracing::info!("shutdown signal received; stopping TSecBench probe server");
+    cancel.cancel();
+    let _ = probe_handle.await;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let opts = TsecArgs::parse();
@@ -206,6 +239,14 @@ async fn main() -> Result<()> {
         .state_dir
         .clone()
         .unwrap_or_else(|| HarnessPaths::resolve_default_state_dir().join("tsecbench"));
+
+    let probe_bind = resolve_probe_bind(&opts)?;
+
+    if opts.probe_only {
+        let bind = probe_bind.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 9090)));
+        return run_probe_only(bind, state_dir).await;
+    }
+
     let workspace_root = opts
         .workspace_root
         .clone()
@@ -243,6 +284,11 @@ async fn main() -> Result<()> {
     let selection = (!opts.challenges.is_empty()).then_some(opts.challenges.as_slice());
 
     let cancel = CancellationToken::new();
+    let probe_handle = if let Some(bind) = probe_bind {
+        Some(probe::start_probe_server(bind, state_dir.clone(), cancel.clone()).await?)
+    } else {
+        None
+    };
     let signal_cancel = cancel.clone();
     let _signal_task = tokio::spawn(async move {
         wait_for_shutdown_signal().await;
@@ -251,9 +297,13 @@ async fn main() -> Result<()> {
     });
 
     let summary = driver
-        .run_cancellable(selection, opts.limit, Some(cancel))
+        .run_cancellable(selection, opts.limit, Some(cancel.clone()))
         .await
         .context("TSecBench driver failed")?;
+    if let Some(handle) = probe_handle {
+        cancel.cancel();
+        let _ = handle.await;
+    }
     let summary_path = save_summary(&state_dir, &summary).context("failed to save summary")?;
 
     tracing::info!(

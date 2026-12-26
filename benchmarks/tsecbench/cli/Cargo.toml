@@ -23,6 +23,8 @@ harness-orch-blackboard = { workspace = true }
 harness-protocol = { workspace = true }
 harness-runtime = { workspace = true }
 harness-tools-security-cli = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }

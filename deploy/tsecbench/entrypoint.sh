@@ -79,6 +79,13 @@ case " $* " in
   *) set -- "$@" --state-dir /var/lib/ai-harness/tsecbench ;;
 esac
 
+if [ -n "${AI_HARNESS_PROBE_BIND:-}" ]; then
+  case " $* " in
+    *" --probe-bind "*) ;;
+    *) set -- "$@" --probe-bind "$AI_HARNESS_PROBE_BIND" ;;
+  esac
+fi
+
 exec harness-tsecbench \
   -p /app/profiles/base.toml \
   -p /app/profiles/local-coding.toml \
