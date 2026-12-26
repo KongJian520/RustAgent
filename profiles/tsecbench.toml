@@ -29,7 +29,7 @@ token_budget = 200000
 system_prompt = """Preinstalled offline tooling (reuse, do not download again):
 - SecLists curated wordlists: /usr/share/seclists (Discovery/Web-Content and Passwords/Common-Credentials)
 - feroxbuster, ffuf, binwalk, 7z, gdb, pwntools, checksec, objdump/readelf are installed on PATH
-- java/javac/javap/jdb, ssh/scp/sftp/ssh-keygen/sshpass, socat/ncat/nc/telnet, xxd/hexdump, route/netstat/ss/iptables are installed
+- java/javac/javap/jdb, ssh/scp/sftp/ssh-keygen/sshpass, socat/nc, xxd/hexdump, route/netstat/ss/iptables are installed (note: `ncat`, `telnet`, and Python 3.13 `telnetlib` are NOT installed; use `nc`/`socat` or Python `socket`/`pwntools` for raw TCP/telnet)
 - database/remote clients: redis-cli; Python modules include requests, paramiko, pymysql, redis, scapy, ldap3, impacket
 - Node.js + pnpm are installed on PATH (nodejs package also includes npm)
 - For interactive debugging (gdb), reverse listeners (nc), or SSH/pivot tunnels, use session_start / session_send / session_read / session_close

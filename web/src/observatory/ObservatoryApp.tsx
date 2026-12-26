@@ -15,8 +15,7 @@ import {
   RefreshCw,
   Search,
   Sun,
-  Terminal,
-  Wrench,
+  XCircle,
 } from "lucide-react";
 import { SolveWarRoomView, type SolveViewMode } from "@ai-harness/domain-cyber-web";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
@@ -263,61 +262,65 @@ function formatToolSummary(name: string, argsJson: string | undefined, fallback:
   return fallback;
 }
 
+function pairSessionTurns(sess: ProbeWorkerSession, sIdx: number): ChatMessageRecord[] {
+  const evs = sess.events ?? [];
+  const messages: ChatMessageRecord[] = [];
+  for (let i = 0; i < evs.length; i++) {
+    const ev = evs[i];
+    if (ev.role !== "assistant") continue;
+    const tools: ToolCallItem[] = [];
+    const calls = ev.toolCalls ?? [];
+    let toolOffset = 0;
+    calls.forEach((tc, tIdx) => {
+      const paren = tc.indexOf("(");
+      const name = paren > 0 ? tc.slice(0, paren) : tc;
+      const argsJson =
+        paren > 0 ? tc.slice(paren + 1, tc.endsWith(")") ? -1 : undefined) : undefined;
+      let output: string | undefined;
+      let finishedAtMs: number | undefined;
+      let status: ToolCallItem["status"] = "done";
+      const nextEv = evs[i + 1 + toolOffset];
+      if (nextEv && nextEv.role === "tool") {
+        output = nextEv.text;
+        finishedAtMs = nextEv.timestampMs || undefined;
+        if (/exit_code:\s*[1-9]|invalid arguments|failed to spawn|timed out|error:/i.test(nextEv.text)) {
+          status = "error";
+        }
+        toolOffset++;
+      }
+      tools.push({
+        id: `probe-${sIdx}-${i}-${tIdx}`,
+        name,
+        effect: "exec",
+        summary: formatToolSummary(name, argsJson, tc),
+        argsJson,
+        output,
+        status,
+        startedAtMs: ev.timestampMs || undefined,
+        finishedAtMs,
+        agentId: sess.roleLabel,
+      });
+    });
+    messages.push({
+      id: `${sess.sessionId}-${i}`,
+      role: "assistant",
+      tag: sess.roleLabel,
+      text: ev.text,
+      reasoning: ev.reasoning ?? undefined,
+      tools,
+      createdAtMs: ev.timestampMs || sess.updatedAtMs,
+    });
+  }
+  return messages;
+}
+
 function adaptSessionsToMessages(detail: ProbeChallengeDetailResponse | null): ChatMessageRecord[] {
   const sessions = detail?.sessions ?? [];
   if (sessions.length === 0) return [];
-  // Order chronologically (oldest session first) so Timeline & Tree show full progression
   const ordered = [...sessions].reverse();
   const messages: ChatMessageRecord[] = [];
   ordered.forEach((sess, sIdx) => {
-    const evs = sess.events ?? [];
-    for (let i = 0; i < evs.length; i++) {
-      const ev = evs[i];
-      if (ev.role !== "assistant") continue;
-      const tools: ToolCallItem[] = [];
-      const calls = ev.toolCalls ?? [];
-      // Pair consecutive following `tool` events with this assistant turn's tool calls
-      let toolOffset = 0;
-      calls.forEach((tc, tIdx) => {
-        const paren = tc.indexOf("(");
-        const name = paren > 0 ? tc.slice(0, paren) : tc;
-        const argsJson =
-          paren > 0 ? tc.slice(paren + 1, tc.endsWith(")") ? -1 : undefined) : undefined;
-        let output: string | undefined;
-        let finishedAtMs: number | undefined;
-        let status: ToolCallItem["status"] = "done";
-        const nextEv = evs[i + 1 + toolOffset];
-        if (nextEv && nextEv.role === "tool") {
-          output = nextEv.text;
-          finishedAtMs = nextEv.timestampMs || undefined;
-          if (/exit_code:\s*[1-9]|invalid arguments|error:/i.test(nextEv.text)) {
-            status = "error";
-          }
-          toolOffset++;
-        }
-        tools.push({
-          id: `probe-${sIdx}-${i}-${tIdx}`,
-          name,
-          effect: "exec",
-          summary: formatToolSummary(name, argsJson, tc),
-          argsJson,
-          output,
-          status,
-          startedAtMs: ev.timestampMs || undefined,
-          finishedAtMs,
-          agentId: sess.roleLabel,
-        });
-      });
-      messages.push({
-        id: `${sess.sessionId}-${i}`,
-        role: "assistant",
-        tag: sess.roleLabel,
-        text: ev.text,
-        reasoning: ev.reasoning ?? undefined,
-        tools,
-        createdAtMs: ev.timestampMs || sess.updatedAtMs,
-      });
-    }
+    messages.push(...pairSessionTurns(sess, sIdx));
   });
   return messages;
 }
@@ -367,13 +370,6 @@ function adaptChallengeToSession(
       detail: a.summary,
     })),
   };
-}
-
-function parseToolCallParts(raw: string): { toolName: string; argsJson?: string } {
-  const paren = raw.indexOf("(");
-  const toolName = paren > 0 ? raw.slice(0, paren) : raw;
-  const argsJson = paren > 0 ? raw.slice(paren + 1, raw.endsWith(")") ? -1 : undefined) : undefined;
-  return { toolName, argsJson };
 }
 
 export function ObservatoryApp() {
@@ -1002,7 +998,8 @@ export function ObservatoryApp() {
                 >
                   <div className="flex flex-wrap gap-1.5">
                     {sessions.map((s, idx) => {
-                      const thoughtCount = s.events.filter((e) => Boolean(e.reasoning)).length;
+                      const turns = pairSessionTurns(s, idx);
+                      const thoughtCount = turns.filter((t) => Boolean(t.reasoning)).length;
                       const isCur = activeSession?.sessionId === s.sessionId;
                       return (
                         <button
@@ -1019,7 +1016,7 @@ export function ObservatoryApp() {
                           {idx === 0 ? "● " : ""}
                           {s.roleLabel}{" "}
                           <span className="font-mono opacity-80">
-                            ({thoughtCount} 思考 / {s.events.length} 步)
+                            ({thoughtCount} 思考 / {turns.length} 步)
                           </span>
                         </button>
                       );
@@ -1044,114 +1041,125 @@ export function ObservatoryApp() {
                   </label>
                 </div>
 
-                {/* Events */}
+                {/* Paired Assistant Turns (Reasoning + Text + Merged Tool Call/Output Rows) */}
                 <div className="space-y-2.5 max-w-4xl">
-                  {(activeSession?.events ?? [])
-                    .filter((ev) => !thinkingOnly || Boolean(ev.reasoning))
-                    .map((ev, idx) => {
-                      const isAssistant = ev.role === "assistant";
-                      if (!isAssistant) {
-                        const preview = (ev.text || "").split("\n")[0]?.slice(0, 120) || "(空输出)";
-                        return (
+                  {(activeSession ? pairSessionTurns(activeSession, 0) : [])
+                    .filter((turn) => !thinkingOnly || Boolean(turn.reasoning))
+                    .map((turn) => (
+                      <div
+                        key={turn.id}
+                        className="rounded-2xl border p-3.5 space-y-2"
+                        style={{
+                          background: "var(--bg-surface)",
+                          borderColor: "var(--border-hairline)",
+                        }}
+                      >
+                        {turn.reasoning && (
                           <div
-                            key={`ev-${idx}`}
-                            className="rounded-xl border px-3 py-2"
+                            className="rounded-xl px-3.5 py-2.5 border-l-[3px]"
                             style={{
-                              background: "var(--bg-subtle)",
-                              borderColor: "var(--border-hairline)",
+                              background: "rgba(201, 100, 66, 0.07)",
+                              borderLeftColor: "var(--accent-warm)",
                             }}
                           >
-                            <details open={(ev.text?.length ?? 0) < 220}>
-                              <summary
-                                className="cursor-pointer text-[11.5px] font-mono flex items-center justify-between gap-2"
-                                style={{ color: "var(--text-secondary)" }}
-                              >
-                                <span className="flex items-center gap-1.5 truncate">
-                                  <Terminal className="w-3.5 h-3.5 shrink-0" />
-                                  <span className="truncate">{preview}</span>
-                                </span>
-                                <span className="shrink-0" style={{ color: "var(--text-muted)" }}>
-                                  {fmtClock(ev.timestampMs)}
-                                </span>
-                              </summary>
-                              <pre
-                                className="mt-2 p-2.5 rounded-lg text-[11.5px] font-mono whitespace-pre-wrap break-all overflow-x-auto max-h-72 overflow-y-auto thin-scroll"
-                                style={{ background: "var(--bg-surface)", color: "var(--text-primary)" }}
-                              >
-                                {ev.text}
-                              </pre>
-                            </details>
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <div
-                          key={`ev-${idx}`}
-                          className="rounded-2xl border p-3.5 space-y-2.5"
-                          style={{
-                            background: "var(--bg-surface)",
-                            borderColor: "var(--border-hairline)",
-                          }}
-                        >
-                          {ev.reasoning && (
                             <div
-                              className="rounded-xl px-3.5 py-2.5 border-l-[3px]"
-                              style={{
-                                background: "rgba(201, 100, 66, 0.07)",
-                                borderLeftColor: "var(--accent-warm)",
-                              }}
+                              className="flex items-center justify-between text-[11px] font-semibold mb-1"
+                              style={{ color: "var(--accent-warm)" }}
                             >
-                              <div
-                                className="flex items-center justify-between text-[11px] font-semibold mb-1"
-                                style={{ color: "var(--accent-warm)" }}
-                              >
-                                <span className="flex items-center gap-1.5">
-                                  <Brain className="w-3.5 h-3.5" />
-                                  AI 脑内思考 (Reasoning)
-                                </span>
-                                <span className="font-mono font-normal opacity-80">{fmtClock(ev.timestampMs)}</span>
-                              </div>
-                              <div className="text-[12.5px] leading-relaxed whitespace-pre-wrap break-words">
-                                {ev.reasoning}
-                              </div>
+                              <span className="flex items-center gap-1.5">
+                                <Brain className="w-3.5 h-3.5" />
+                                AI 脑内思考 (Reasoning)
+                              </span>
+                              <span className="font-mono font-normal opacity-80">
+                                {fmtClock(turn.createdAtMs)}
+                              </span>
                             </div>
-                          )}
-
-                          {ev.text && (
-                            <div className="text-[12.5px] leading-relaxed">
-                              <MarkdownRenderer content={ev.text} />
+                            <div className="text-[12.5px] leading-relaxed whitespace-pre-wrap break-words">
+                              {turn.reasoning}
                             </div>
-                          )}
+                          </div>
+                        )}
 
-                          {(ev.toolCalls ?? []).length > 0 && (
-                            <div className="space-y-1.5 pt-1">
-                              {(ev.toolCalls ?? []).map((tc, tIdx) => (
+                        {turn.text && (
+                          <div className="text-[12.5px] leading-relaxed">
+                            <MarkdownRenderer content={turn.text} />
+                          </div>
+                        )}
+
+                        {(turn.tools ?? []).length > 0 && (
+                          <div className="space-y-1.5">
+                            {(turn.tools ?? []).map((tool) => {
+                              const isErr = tool.status === "error";
+                              const durMs =
+                                tool.startedAtMs && tool.finishedAtMs && tool.finishedAtMs >= tool.startedAtMs
+                                  ? tool.finishedAtMs - tool.startedAtMs
+                                  : null;
+                              const firstLine = (tool.output || "").trim().split("\n")[0]?.slice(0, 72);
+                              return (
                                 <details
-                                  key={`tc-${tIdx}`}
-                                  className="rounded-lg border px-2.5 py-1.5"
+                                  key={tool.id}
+                                  className="rounded-xl border transition-colors"
                                   style={{
                                     background: "var(--bg-canvas)",
-                                    borderColor: "var(--border-hairline)",
+                                    borderColor: isErr
+                                      ? "rgba(220, 38, 38, 0.28)"
+                                      : "var(--border-hairline)",
                                   }}
                                 >
-                                  <summary className="cursor-pointer font-mono text-[11.5px] flex items-center gap-1.5">
-                                    <Wrench className="w-3 h-3 shrink-0" style={{ color: "#2563eb" }} />
-                                    <span className="truncate">{tc}</span>
+                                  <summary className="cursor-pointer px-3 py-2 flex items-center justify-between gap-2 text-[12px] list-none select-none">
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      {isErr ? (
+                                        <XCircle className="w-3.5 h-3.5 shrink-0" style={{ color: "#dc2626" }} />
+                                      ) : (
+                                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--status-run)" }} />
+                                      )}
+                                      <span
+                                        className="px-1.5 py-0.5 rounded font-mono text-[10.5px] font-medium shrink-0"
+                                        style={{
+                                          background: "var(--bg-subtle)",
+                                          color: "var(--text-secondary)",
+                                        }}
+                                      >
+                                        {tool.name}
+                                      </span>
+                                      <span
+                                        className="font-mono text-[11.5px] truncate"
+                                        style={{ color: "var(--text-primary)" }}
+                                      >
+                                        {tool.summary}
+                                      </span>
+                                    </span>
+                                    <span
+                                      className="flex items-center gap-2 shrink-0 font-mono text-[10.5px]"
+                                      style={{ color: isErr ? "#dc2626" : "var(--text-muted)" }}
+                                    >
+                                      {isErr && firstLine && (
+                                        <span className="hidden md:inline max-w-[200px] truncate">
+                                          {firstLine}
+                                        </span>
+                                      )}
+                                      {durMs !== null && <span>{durMs >= 1000 ? `${(durMs / 1000).toFixed(1)}s` : `${durMs}ms`}</span>}
+                                      <span>{fmtClock(tool.finishedAtMs ?? tool.startedAtMs ?? turn.createdAtMs)}</span>
+                                    </span>
                                   </summary>
-                                  <div className="mt-2">
+                                  <div
+                                    className="px-3 pb-3 pt-2 border-t"
+                                    style={{ borderColor: "var(--border-hairline)" }}
+                                  >
                                     <ToolPayloadViewer
-                                      {...parseToolCallParts(tc)}
+                                      toolName={tool.name}
+                                      argsJson={tool.argsJson}
+                                      output={tool.output}
                                       compact
                                     />
                                   </div>
                                 </details>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ))}
                 </div>
               </div>
             )}
