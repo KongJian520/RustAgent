@@ -18,7 +18,7 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { BlackboardGraph } from "@ai-harness/domain-cyber-web";
+import { SolveWarRoomView, type SolveViewMode } from "@ai-harness/domain-cyber-web";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { ToolPayloadViewer } from "../components/ToolPayloadViewer";
 import { useWorkbenchStore } from "../store/workbenchStore";
@@ -29,6 +29,7 @@ import type {
   HintNodeItem,
   IntentNodeItem,
   ToolCallItem,
+  WorkbenchSession,
 } from "../types/protocol";
 
 interface ProbeChallengeItem {
@@ -262,35 +263,110 @@ function formatToolSummary(name: string, argsJson: string | undefined, fallback:
   return fallback;
 }
 
-function adaptFallbackMessages(detail: ProbeChallengeDetailResponse | null): ChatMessageRecord[] {
-  const latest = detail?.sessions?.[0];
-  if (!latest) return [];
-  const tools: ToolCallItem[] = [];
-  latest.events.forEach((ev, idx) => {
-    (ev.toolCalls ?? []).forEach((tc, tIdx) => {
-      const paren = tc.indexOf("(");
-      const name = paren > 0 ? tc.slice(0, paren) : tc;
-      const argsJson = paren > 0 ? tc.slice(paren + 1, tc.endsWith(")") ? -1 : undefined) : undefined;
-      tools.push({
-        id: `probe-tc-${idx}-${tIdx}`,
-        name,
-        effect: "exec",
-        summary: formatToolSummary(name, argsJson, tc),
-        argsJson,
-        status: "done",
-        startedAtMs: ev.timestampMs,
+function adaptSessionsToMessages(detail: ProbeChallengeDetailResponse | null): ChatMessageRecord[] {
+  const sessions = detail?.sessions ?? [];
+  if (sessions.length === 0) return [];
+  // Order chronologically (oldest session first) so Timeline & Tree show full progression
+  const ordered = [...sessions].reverse();
+  const messages: ChatMessageRecord[] = [];
+  ordered.forEach((sess, sIdx) => {
+    const evs = sess.events ?? [];
+    for (let i = 0; i < evs.length; i++) {
+      const ev = evs[i];
+      if (ev.role !== "assistant") continue;
+      const tools: ToolCallItem[] = [];
+      const calls = ev.toolCalls ?? [];
+      // Pair consecutive following `tool` events with this assistant turn's tool calls
+      let toolOffset = 0;
+      calls.forEach((tc, tIdx) => {
+        const paren = tc.indexOf("(");
+        const name = paren > 0 ? tc.slice(0, paren) : tc;
+        const argsJson =
+          paren > 0 ? tc.slice(paren + 1, tc.endsWith(")") ? -1 : undefined) : undefined;
+        let output: string | undefined;
+        let finishedAtMs: number | undefined;
+        let status: ToolCallItem["status"] = "done";
+        const nextEv = evs[i + 1 + toolOffset];
+        if (nextEv && nextEv.role === "tool") {
+          output = nextEv.text;
+          finishedAtMs = nextEv.timestampMs || undefined;
+          if (/exit_code:\s*[1-9]|invalid arguments|error:/i.test(nextEv.text)) {
+            status = "error";
+          }
+          toolOffset++;
+        }
+        tools.push({
+          id: `probe-${sIdx}-${i}-${tIdx}`,
+          name,
+          effect: "exec",
+          summary: formatToolSummary(name, argsJson, tc),
+          argsJson,
+          output,
+          status,
+          startedAtMs: ev.timestampMs || undefined,
+          finishedAtMs,
+          agentId: sess.roleLabel,
+        });
       });
-    });
+      messages.push({
+        id: `${sess.sessionId}-${i}`,
+        role: "assistant",
+        tag: sess.roleLabel,
+        text: ev.text,
+        reasoning: ev.reasoning ?? undefined,
+        tools,
+        createdAtMs: ev.timestampMs || sess.updatedAtMs,
+      });
+    }
   });
-  return [
-    {
-      id: latest.sessionId,
-      role: "assistant",
-      text: "",
-      tools,
-      createdAtMs: latest.updatedAtMs,
-    },
-  ];
+  return messages;
+}
+
+function adaptChallengeToSession(
+  item: ProbeChallengeItem | undefined,
+  detail: ProbeChallengeDetailResponse | null,
+  board: BoardSnapshot | null,
+  audit: ProbeAuditItem[],
+): WorkbenchSession | null {
+  if (!detail || !board) return null;
+  const messages = adaptSessionsToMessages(detail);
+  const status: WorkbenchSession["status"] =
+    item?.completed || (item?.correctFlagCount ?? 0) > 0
+      ? "done"
+      : item?.state === "running_task"
+        ? "running"
+        : item?.error
+          ? "error"
+          : "done";
+  const intentNodes = board.intentNodes ?? [];
+  const concluded = intentNodes.filter((i) => i.status === "concluded").length;
+  const progress =
+    status === "done"
+      ? 100
+      : intentNodes.length > 0
+        ? Math.min(95, Math.round((concluded / intentNodes.length) * 100))
+        : Math.min(90, (item?.tasksDone ?? 0) * 15);
+  return {
+    id: `probe:${detail.code}`,
+    title: detail.code,
+    mode: "solve",
+    status,
+    url: board.origin ?? detail.code,
+    step: item?.tasksDone ?? board.revision ?? 0,
+    progress,
+    contextPct: 0,
+    updatedAt: fmtClock(item?.updatedAtMs ?? 0),
+    messages,
+    board,
+    plan: [],
+    jobs: [],
+    inbox: [],
+    audit: audit.slice(-30).map((a) => ({
+      time: fmtClock(a.timestampMs),
+      event: a.kind,
+      detail: a.summary,
+    })),
+  };
 }
 
 function parseToolCallParts(raw: string): { toolName: string; argsJson?: string } {
@@ -307,6 +383,8 @@ export function ObservatoryApp() {
   const [detail, setDetail] = useState<ProbeChallengeDetailResponse | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ViewTab>("dag");
+  const [warRoomView, setWarRoomView] = useState<SolveViewMode>("dag");
+  const [focusNodeId, setFocusNodeId] = useState<string | undefined>(undefined);
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
   const [liveEnabled, setLiveEnabled] = useState(true);
   const [sseState, setSseState] = useState<"idle" | "connecting" | "open" | "reconnecting">("idle");
@@ -539,8 +617,21 @@ export function ObservatoryApp() {
     });
   }, [challenges, queueFilter]);
 
+  const selectedChallengeItem = useMemo(
+    () => challenges.find((c) => c.code === selectedCode),
+    [challenges, selectedCode],
+  );
   const boardSnapshot = useMemo(() => adaptBoardSnapshot(detail), [detail]);
-  const fallbackMessages = useMemo(() => adaptFallbackMessages(detail), [detail]);
+  const warRoomSession = useMemo(
+    () =>
+      adaptChallengeToSession(
+        selectedChallengeItem,
+        detail,
+        boardSnapshot,
+        overview?.recentAudit ?? [],
+      ),
+    [selectedChallengeItem, detail, boardSnapshot, overview?.recentAudit],
+  );
 
   const sessions = detail?.sessions ?? [];
   const activeSession = useMemo(() => {
@@ -791,7 +882,7 @@ export function ObservatoryApp() {
                   className="bui-tab px-2.5 py-1 text-[12px] font-medium rounded-md flex items-center gap-1.5"
                 >
                   <GitBranch className="w-3.5 h-3.5" />
-                  黑板 DAG
+                  黑板作战室
                 </button>
                 <button
                   type="button"
@@ -878,15 +969,22 @@ export function ObservatoryApp() {
           )}
 
           {/* Main Tab Content */}
-          <div className="flex-1 min-h-0 relative overflow-hidden">
+          <div className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
             {activeTab === "dag" && (
-              boardSnapshot ? (
-                <BlackboardGraph
-                  board={boardSnapshot}
-                  sessionTitle={detail?.code ?? ""}
-                  sessionUrl={boardSnapshot.origin ?? ""}
-                  messages={fallbackMessages}
+              warRoomSession ? (
+                <SolveWarRoomView
+                  session={warRoomSession}
+                  viewMode={warRoomView}
+                  chatOpen={false}
+                  focusNodeId={focusNodeId}
                   readOnly
+                  onSetViewMode={setWarRoomView}
+                  onSetChatOpen={() => {}}
+                  onFocusNodeChange={setFocusNodeId}
+                  onInspectInDag={(nodeId) => {
+                    setWarRoomView("dag");
+                    setFocusNodeId(nodeId);
+                  }}
                 />
               ) : (
                 <div className="h-full flex items-center justify-center text-[13px]" style={{ color: "var(--text-muted)" }}>

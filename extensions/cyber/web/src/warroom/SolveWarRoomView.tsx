@@ -24,6 +24,7 @@ interface SolveWarRoomViewProps {
   viewMode: SolveViewMode;
   chatOpen: boolean;
   focusNodeId?: string;
+  readOnly?: boolean;
   onSetViewMode: (mode: SolveViewMode) => void;
   onSetChatOpen: (open: boolean) => void;
   onFocusNodeChange: (nodeId?: string) => void;
@@ -35,6 +36,7 @@ export function SolveWarRoomView({
   viewMode,
   chatOpen,
   focusNodeId,
+  readOnly = false,
   onSetViewMode,
   onSetChatOpen,
   onFocusNodeChange,
@@ -166,40 +168,42 @@ export function SolveWarRoomView({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (chatOpen) {
-              onSetChatOpen(false);
-              setCollapseSignal((n) => n + 1);
-            } else {
-              onSetChatOpen(true);
-            }
-          }}
-          className="h-7 px-2.5 rounded-lg border text-[11.5px] font-medium flex items-center gap-1.5 shrink-0 transition-colors"
-          style={{
-            background: chatOpen ? "var(--accent-solid)" : "var(--bg-subtle)",
-            color: chatOpen ? "var(--accent-solid-text)" : "var(--text-primary)",
-            borderColor: chatOpen ? "transparent" : "var(--border-hairline)",
-          }}
-        >
-          <MessageSquare className="w-3.5 h-3.5" />
-          <span>{chatOpen ? "取消固定浮窗" : "固定对话浮窗"}</span>
-          <span
-            className="font-mono text-[10.5px] px-1.5 rounded-full"
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={() => {
+              if (chatOpen) {
+                onSetChatOpen(false);
+                setCollapseSignal((n) => n + 1);
+              } else {
+                onSetChatOpen(true);
+              }
+            }}
+            className="h-7 px-2.5 rounded-lg border text-[11.5px] font-medium flex items-center gap-1.5 shrink-0 transition-colors"
             style={{
-              background: chatOpen ? "rgba(255,255,255,0.18)" : "var(--bg-active)",
+              background: chatOpen ? "var(--accent-solid)" : "var(--bg-subtle)",
+              color: chatOpen ? "var(--accent-solid-text)" : "var(--text-primary)",
+              borderColor: chatOpen ? "transparent" : "var(--border-hairline)",
             }}
           >
-            {session.messages.length}
-          </span>
-        </button>
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>{chatOpen ? "取消固定浮窗" : "固定对话浮窗"}</span>
+            <span
+              className="font-mono text-[10.5px] px-1.5 rounded-full"
+              style={{
+                background: chatOpen ? "rgba(255,255,255,0.18)" : "var(--bg-active)",
+              }}
+            >
+              {session.messages.length}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Main Full-Canvas View (Battle Tree / DAG / Timeline Gantt / Evidence Ledger) */}
       <div className="flex-1 min-h-0 flex flex-col relative">
         {/* Floating compact FlagReviewBar in DAG & Timeline modes (Tree embeds it in Aggregation; Ledger has its own Flags tab) */}
-        {(viewMode === "dag" || viewMode === "timeline") && <FlagReviewBar flags={flags} floating />}
+        {!readOnly && (viewMode === "dag" || viewMode === "timeline") && <FlagReviewBar flags={flags} floating />}
 
         {viewMode === "tree" ? (
           <ParallelBattleTree session={session} onInspectInDag={onInspectInDag} />
@@ -216,16 +220,19 @@ export function SolveWarRoomView({
             candidateFlags={flags}
             focusNodeId={focusNodeId}
             onFocusNodeChange={onFocusNodeChange}
+            readOnly={readOnly}
           />
         )}
 
-        <FloatingChatDock
-          session={session}
-          pinned={chatOpen}
-          pendingFlags={pendingFlags}
-          collapseSignal={collapseSignal}
-          onPinnedChange={onSetChatOpen}
-        />
+        {!readOnly && (
+          <FloatingChatDock
+            session={session}
+            pinned={chatOpen}
+            pendingFlags={pendingFlags}
+            collapseSignal={collapseSignal}
+            onPinnedChange={onSetChatOpen}
+          />
+        )}
       </div>
     </div>
   );
