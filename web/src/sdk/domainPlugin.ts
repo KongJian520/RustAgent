@@ -10,6 +10,19 @@ export interface DomainSessionViewProps {
   ) => void;
 }
 
+export interface DomainExtraPage {
+  /** Standalone route path (e.g. "/benchmark"). */
+  path: string;
+  /** Navigation label shown in the Sidebar. */
+  label: string;
+  /** Optional short right-side badge text (e.g. "LIVE"). */
+  badge?: string;
+  /** Sidebar icon component. */
+  Icon: ComponentType<{ className?: string }>;
+  /** Full-canvas page component. */
+  Component: ComponentType;
+}
+
 export interface DomainPlugin {
   /** Unique domain plugin identifier (e.g. "cyber"). */
   id: string;
@@ -45,6 +58,8 @@ export interface DomainPlugin {
   SidebarBadge?: ComponentType<{ session: WorkbenchSession }>;
   /** Optional banner rendered at the top of ThreadView. */
   ThreadBanner?: ComponentType<{ session: WorkbenchSession; compact?: boolean }>;
+  /** Optional standalone pages exposed in the router and Sidebar. */
+  extraPages?: DomainExtraPage[];
   /** Optional reducer for domain-specific custom SSE events. */
   reduceSseEvent?: (session: WorkbenchSession, ev: ServerSseEvent) => WorkbenchSession | null;
 }

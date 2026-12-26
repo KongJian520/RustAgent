@@ -1,8 +1,9 @@
-import { Globe } from "lucide-react";
+import { Activity, Globe } from "lucide-react";
 import type { DomainPlugin, DomainSessionViewProps } from "@ai-harness/workbench-core";
 import { CyberSidebarBadge } from "./slots/CyberSidebarBadge";
 import { CyberThreadBanner } from "./slots/CyberThreadBanner";
 import { InspectorDrawer } from "./slots/InspectorDrawer";
+import { BenchmarkMonitorView } from "./views/benchmark/BenchmarkMonitorView";
 import { SolveWarRoomView, type SolveViewMode } from "./warroom/SolveWarRoomView";
 import { withCandidateFlags, type CandidateFlagItem } from "./types";
 
@@ -55,6 +56,15 @@ export const cyberDomainPlugin: DomainPlugin = {
   InspectorDrawer,
   SidebarBadge: CyberSidebarBadge,
   ThreadBanner: CyberThreadBanner,
+  extraPages: [
+    {
+      path: "/benchmark",
+      label: "容器评测监控",
+      badge: "LIVE",
+      Icon: Activity,
+      Component: BenchmarkMonitorView,
+    },
+  ],
   reduceSseEvent: (session, ev) => {
     if (ev.type === "flags.updated" && Array.isArray(ev.flags)) {
       return withCandidateFlags(session, ev.flags as CandidateFlagItem[]);

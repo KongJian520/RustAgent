@@ -358,6 +358,45 @@ export function Sidebar({ tier, onOpenConnection }: SidebarProps) {
             </div>
           )}
 
+          {/* Extension extra pages (e.g. Benchmark Monitor) */}
+          {activePlugins.flatMap((plugin) =>
+            (plugin.extraPages ?? []).map((page) => {
+              const PageIcon = page.Icon;
+              return (
+                <div key={`${plugin.id}:${page.path}`} className="rail-tip-anchor">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigate({ to: page.path as never });
+                      closeOverlayIfNeeded();
+                    }}
+                    data-active={pathname === page.path}
+                    className="bui-nav-item w-full h-9 flex items-center text-[12.5px]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    <span className="w-9 h-9 flex items-center justify-center shrink-0">
+                      <PageIcon className="w-4 h-4" />
+                    </span>
+                    {!isCollapsedRail && (
+                      <span className="flex-1 flex items-center justify-between pr-2.5 min-w-0">
+                        <span className="truncate">{page.label}</span>
+                        {page.badge && (
+                          <span
+                            className="text-[10px] font-mono"
+                            style={{ color: "var(--status-run)" }}
+                          >
+                            {page.badge}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </button>
+                  {isCollapsedRail && <span className="rail-tip">{page.label}</span>}
+                </div>
+              );
+            }),
+          )}
+
           {/* Collapsed-only History Popover */}
           {isCollapsedRail && (
             <Popover.Root open={historyOpen} onOpenChange={setHistoryOpen}>

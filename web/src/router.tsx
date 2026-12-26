@@ -124,10 +124,34 @@ export function createWorkbenchRouter() {
     }),
   );
 
+  const extraDomainRoutes = getDomainPlugins().flatMap((plugin) =>
+    (plugin.extraPages ?? []).map((page) => {
+      const PageComponent = page.Component;
+      return createRoute({
+        getParentRoute: () => rootRoute,
+        path: page.path,
+        component: function ExtraPluginPage() {
+          const navigate = useNavigate();
+          return (
+            <PluginErrorBoundary
+              pluginId={plugin.id}
+              pluginLabel={page.label}
+              variant="page"
+              onGoHome={() => void navigate({ to: "/" })}
+            >
+              <PageComponent />
+            </PluginErrorBoundary>
+          );
+        },
+      });
+    }),
+  );
+
   const routeTree = rootRoute.addChildren([
     indexRoute,
     chatRoute,
     ...domainRoutes,
+    ...extraDomainRoutes,
     presetsRoute,
   ]);
 
