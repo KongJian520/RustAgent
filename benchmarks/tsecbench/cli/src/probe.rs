@@ -1092,6 +1092,31 @@ fn collect_live_sessions(
     (latest_board, sessions)
 }
 
+fn pick_fresher_board(
+    from_file: Option<StructuredBoardView>,
+    from_live: Option<StructuredBoardView>,
+) -> Option<StructuredBoardView> {
+    match (from_file, from_live) {
+        (Some(file_b), Some(live_b)) => {
+            let file_score = (
+                file_b.revision.unwrap_or(0),
+                file_b.facts.len() + file_b.intents.len(),
+            );
+            let live_score = (
+                live_b.revision.unwrap_or(0),
+                live_b.facts.len() + live_b.intents.len(),
+            );
+            if live_score > file_score {
+                Some(live_b)
+            } else {
+                Some(file_b)
+            }
+        }
+        (Some(b), None) | (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 fn build_challenge_detail(state_dir: &Path, challenge: &str) -> Vec<u8> {
     let (tsec_dir, root_dir) = resolve_tsec_and_root(state_dir);
     let read_json = |path: PathBuf| -> Option<serde_json::Value> {
@@ -1108,10 +1133,8 @@ fn build_challenge_detail(state_dir: &Path, challenge: &str) -> Vec<u8> {
         .first()
         .map(|s| s.events.clone())
         .unwrap_or_default();
-    let structured_board = board
-        .as_ref()
-        .map(structured_from_board_json)
-        .or(live_board);
+    let structured_board =
+        pick_fresher_board(board.as_ref().map(structured_from_board_json), live_board);
 
     let resp = ProbeChallengeDetailResponse {
         code: challenge.to_owned(),

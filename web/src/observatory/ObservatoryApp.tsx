@@ -143,6 +143,7 @@ function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardS
     | {
         origin?: string;
         goal?: string;
+        revision?: number;
         facts?: Array<{
           id?: string;
           description?: string;
@@ -170,22 +171,25 @@ function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardS
           created_at_ms?: number;
         }>;
         hints?: Array<{ id?: string; text?: string; creator?: string; created_at_ms?: number }>;
-        completions?: Array<{ from?: string[]; description?: string; by?: string; created_at_ms?: number }>;
+        completion?: { from?: string[]; description?: string; by?: string; completed_at_ms?: number; created_at_ms?: number };
       }
     | null;
 
-  if (rawBoard && (rawBoard.facts?.length || rawBoard.intents?.length || rawBoard.origin)) {
-    const facts: FactItem[] = (rawBoard.facts ?? []).map((f, idx) => ({
-      key: f.id || `f${idx + 1}`,
-      val: f.description || f.text || "",
-      source: f.from_intent || "blackboard",
-      evidence: f.evidence,
-      fromIntent: f.from_intent,
-      fromFacts: f.from_facts,
-      status: f.status === "retired" ? "retired" : "active",
-      tags: f.tags,
-      createdAtMs: f.created_at_ms,
-    }));
+  const sb = detail.structuredBoard;
+  const rawNodesCount = (rawBoard?.facts?.length ?? 0) + (rawBoard?.intents?.length ?? 0);
+  const rawRev = rawBoard?.revision ?? 0;
+  const sbNodesCount = (sb?.facts?.length ?? 0) + (sb?.intents?.length ?? 0);
+  const sbRev = sb?.revision ?? 0;
+
+  // Prefer whichever snapshot is fresher (higher revision or more nodes).
+  // During Round 2+, board.json on disk may still be a stale Round-1 snapshot (only f1, 0 intents)
+  // while structuredBoard (live_session) already has the active multi-branch DAG!
+  const useRawBoard =
+    Boolean(rawBoard) &&
+    rawNodesCount > 0 &&
+    (rawRev > sbRev || (rawRev === sbRev && rawNodesCount >= sbNodesCount));
+
+  if (useRawBoard && rawBoard) {
     const intentNodes: IntentNodeItem[] = (rawBoard.intents ?? []).map((it, idx) => ({
       id: it.id || `i${idx + 1}`,
       description: it.description || it.goal || "",
@@ -200,24 +204,44 @@ function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardS
       conclusionNote: it.note,
       createdAtMs: it.created_at_ms ?? 0,
     }));
+    const factProducerByFactId = new Map<string, string>();
+    for (const it of intentNodes) {
+      if (it.conclusionFact) {
+        factProducerByFactId.set(it.conclusionFact, it.id);
+      }
+    }
+    const facts: FactItem[] = (rawBoard.facts ?? []).map((f, idx) => {
+      const key = f.id || `f${idx + 1}`;
+      return {
+        key,
+        val: f.description || f.text || "",
+        source: f.from_intent || factProducerByFactId.get(key) || "blackboard",
+        evidence: f.evidence,
+        fromIntent: f.from_intent || factProducerByFactId.get(key),
+        fromFacts: f.from_facts,
+        status: f.status === "retired" ? "retired" : "active",
+        tags: f.tags,
+        createdAtMs: f.created_at_ms,
+      };
+    });
     const hints: HintNodeItem[] = (rawBoard.hints ?? []).map((h, idx) => ({
       id: h.id || `h${idx + 1}`,
       content: h.text || "",
       creator: h.creator || "tsecbench",
       createdAtMs: h.created_at_ms ?? 0,
     }));
-    const firstCompletion = rawBoard.completions?.[0];
-    const completion = firstCompletion
+    const completion = rawBoard.completion
       ? {
-          from: firstCompletion.from ?? [],
-          description: firstCompletion.description || "",
-          by: firstCompletion.by || "worker",
-          createdAtMs: firstCompletion.created_at_ms ?? 0,
+          from: rawBoard.completion.from ?? [],
+          description: rawBoard.completion.description || "",
+          by: rawBoard.completion.by || "system",
+          createdAtMs: rawBoard.completion.completed_at_ms ?? rawBoard.completion.created_at_ms ?? 0,
         }
       : undefined;
     return {
       origin: rawBoard.origin || detail.code,
       goal: rawBoard.goal || "",
+      revision: rawBoard.revision,
       facts,
       intents: intentNodes.map((i) => i.description),
       intentNodes,
@@ -227,17 +251,7 @@ function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardS
     };
   }
 
-  const sb = detail.structuredBoard;
   if (!sb) return null;
-
-  const facts: FactItem[] = sb.facts.map((f) => ({
-    key: f.id,
-    val: f.text,
-    source: "live_session",
-    evidence: f.evidence ? [f.evidence] : undefined,
-    status: f.status === "retired" ? "retired" : "active",
-    tags: f.tags,
-  }));
 
   const intentNodes: IntentNodeItem[] = sb.intents.map((it) => {
     const fromMatch = it.meta.match(/from \[([^\]]+)\]/);
@@ -247,17 +261,46 @@ function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardS
           .map((s) => s.trim())
           .filter(Boolean)
       : [];
+    const afterMatch = it.meta.match(/after \[([^\]]+)\]/);
+    const after = afterMatch
+      ? afterMatch[1]
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
     const conclMatch = it.meta.match(/->\s*(f\d+)/);
     return {
       id: it.id,
       description: it.description,
       from,
-      after: [],
+      after,
       creator: "reasoner",
       status: normalizeIntentStatus(it.status),
       conclusionFact: conclMatch?.[1],
       conclusionNote: it.note ?? undefined,
       createdAtMs: 0,
+    };
+  });
+
+  const factProducerByFactId = new Map<string, string>();
+  for (const it of intentNodes) {
+    if (it.conclusionFact) {
+      factProducerByFactId.set(it.conclusionFact, it.id);
+    }
+  }
+
+  const hasF1 = sb.facts.some((f) => f.id === "f1");
+  const facts: FactItem[] = sb.facts.map((f) => {
+    const producer = factProducerByFactId.get(f.id);
+    return {
+      key: f.id,
+      val: f.text,
+      source: producer ?? "live_session",
+      evidence: f.evidence ? [f.evidence] : undefined,
+      fromIntent: producer,
+      fromFacts: !producer && f.id !== "f1" && hasF1 ? ["f1"] : undefined,
+      status: f.status === "retired" ? "retired" : "active",
+      tags: f.tags,
     };
   });
 
