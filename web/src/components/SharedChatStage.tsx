@@ -73,18 +73,18 @@ export function SharedChatStage({ sessionId }: SharedChatStageProps) {
 
   const activePlugins = getActiveDomainPlugins(runtimeConfig?.modes);
   const modeOptions = [
+    { id: "chat" as SessionMode, label: "直接对话", Icon: MessageSquare },
     ...activePlugins.map((p) => ({
       id: p.mode as SessionMode,
       label: p.welcomeTabLabel,
       Icon: p.Icon,
     })),
-    { id: "chat" as SessionMode, label: "直接对话", Icon: MessageSquare },
   ];
 
-  const [mode, setMode] = useState<SessionMode>(modeOptions[0]?.id ?? "chat");
+  const [mode, setMode] = useState<SessionMode>("chat");
   useEffect(() => {
     if (!modeOptions.some((opt) => opt.id === mode)) {
-      setMode(modeOptions[0]?.id ?? "chat");
+      setMode("chat");
     }
   }, [mode, runtimeConfig?.modes]);
 

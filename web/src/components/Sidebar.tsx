@@ -65,8 +65,8 @@ export function Sidebar({ tier, onOpenConnection }: SidebarProps) {
   const hasDomainModes = activePlugins.length > 0;
   const filterTabs = [
     { id: "all", label: "全部" },
-    ...activePlugins.map((p) => ({ id: p.mode, label: p.modeLabel })),
     { id: "chat", label: "直接对话" },
+    ...activePlugins.map((p) => ({ id: p.mode, label: p.modeLabel })),
   ];
 
   const filtered = sessions.filter((s) =>
