@@ -3,9 +3,6 @@ import {
   Activity,
   Brain,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Code2,
   Cpu,
   Flag,
   GitBranch,
@@ -13,7 +10,6 @@ import {
   Pause,
   Play,
   RefreshCw,
-  Search,
   Sun,
   XCircle,
 } from "lucide-react";
@@ -115,7 +111,7 @@ interface ProbeChallengeDetailResponse {
   sessions: ProbeWorkerSession[];
 }
 
-type ViewTab = "dag" | "mind" | "raw";
+type ViewTab = "dag" | "mind";
 type QueueFilter = "all" | "running" | "solved";
 
 function fmtMs(ms: number): string {
@@ -377,7 +373,6 @@ export function ObservatoryApp() {
   const [overview, setOverview] = useState<ProbeOverviewResponse | null>(null);
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProbeChallengeDetailResponse | null>(null);
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ViewTab>("dag");
   const [warRoomView, setWarRoomView] = useState<SolveViewMode>("dag");
   const [focusNodeId, setFocusNodeId] = useState<string | undefined>(undefined);
@@ -385,10 +380,6 @@ export function ObservatoryApp() {
   const [liveEnabled, setLiveEnabled] = useState(true);
   const [sseState, setSseState] = useState<"idle" | "connecting" | "open" | "reconnecting">("idle");
   const [thinkingOnly, setThinkingOnly] = useState(false);
-  const [auditOpen, setAuditOpen] = useState(true);
-  const [stickyAudit, setStickyAudit] = useState(true);
-  const [auditQuery, setAuditQuery] = useState("");
-  const auditRef = useRef<HTMLDivElement | null>(null);
   const selectedCodeRef = useRef<string | null>(null);
   const lastSeqRef = useRef<number>(0);
 
@@ -590,12 +581,6 @@ export function ObservatoryApp() {
     };
   }, [liveEnabled, refreshAll, fetchDetail]);
 
-  useEffect(() => {
-    if (stickyAudit && auditOpen && auditRef.current) {
-      auditRef.current.scrollTop = auditRef.current.scrollHeight;
-    }
-  }, [overview?.recentAudit, stickyAudit, auditOpen]);
-
   const challenges = overview?.challenges ?? [];
   const runningCount = useMemo(
     () => challenges.filter((c) => c.state === "running_task" && !c.completed).length,
@@ -630,10 +615,11 @@ export function ObservatoryApp() {
   );
 
   const sessions = detail?.sessions ?? [];
-  const activeSession = useMemo(() => {
-    if (sessions.length === 0) return null;
-    return sessions.find((s) => s.sessionId === selectedSessionId) ?? sessions[0];
-  }, [sessions, selectedSessionId]);
+  const allTurns = useMemo(() => adaptSessionsToMessages(detail), [detail]);
+  const totalThoughts = useMemo(
+    () => allTurns.filter((t) => Boolean(t.reasoning)).length,
+    [allTurns],
+  );
 
   const latestThought = useMemo(() => {
     for (const s of sessions) {
@@ -645,13 +631,6 @@ export function ObservatoryApp() {
     }
     return null;
   }, [sessions]);
-
-  const filteredAudit = useMemo(() => {
-    const q = auditQuery.trim().toLowerCase();
-    return (overview?.recentAudit ?? []).filter(
-      (it) => !q || it.kind.toLowerCase().includes(q) || it.summary.toLowerCase().includes(q),
-    );
-  }, [overview?.recentAudit, auditQuery]);
 
   return (
     <div className="root">
@@ -765,7 +744,6 @@ export function ObservatoryApp() {
                 data-active={active ? "true" : "false"}
                 onClick={() => {
                   setSelectedCode(c.code);
-                  setSelectedSessionId(null);
                 }}
                 className="bui-nav-item w-full text-left px-2.5 py-2 border transition-colors"
                 style={{
@@ -889,15 +867,6 @@ export function ObservatoryApp() {
                   <Brain className="w-3.5 h-3.5" />
                   AI 思维流
                 </button>
-                <button
-                  type="button"
-                  data-selected={activeTab === "raw" ? "true" : "false"}
-                  onClick={() => setActiveTab("raw")}
-                  className="bui-tab px-2.5 py-1 text-[12px] font-medium rounded-md flex items-center gap-1.5"
-                >
-                  <Code2 className="w-3.5 h-3.5" />
-                  原始 JSON
-                </button>
               </div>
 
               <button
@@ -991,43 +960,14 @@ export function ObservatoryApp() {
 
             {activeTab === "mind" && (
               <div className="h-full overflow-y-auto thin-scroll p-4 space-y-3">
-                {/* Worker Session Switcher + Thinking-only toggle */}
+                {/* Clean Summary Bar + Thinking-only toggle */}
                 <div
-                  className="pb-3 border-b flex flex-wrap items-center justify-between gap-2"
+                  className="pb-2.5 border-b flex flex-wrap items-center justify-between gap-2 max-w-4xl"
                   style={{ borderColor: "var(--border-hairline)" }}
                 >
-                  <div className="flex flex-wrap gap-1.5">
-                    {sessions.map((s, idx) => {
-                      const turns = pairSessionTurns(s, idx);
-                      const thoughtCount = turns.filter((t) => Boolean(t.reasoning)).length;
-                      const isCur = activeSession?.sessionId === s.sessionId;
-                      return (
-                        <button
-                          key={s.sessionId}
-                          type="button"
-                          onClick={() => setSelectedSessionId(s.sessionId)}
-                          className="px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors"
-                          style={{
-                            background: isCur ? "var(--accent-warm)" : "var(--bg-surface)",
-                            borderColor: isCur ? "var(--accent-warm)" : "var(--border-hairline)",
-                            color: isCur ? "#ffffff" : "var(--text-secondary)",
-                          }}
-                        >
-                          {idx === 0 ? "● " : ""}
-                          {s.roleLabel}{" "}
-                          <span className="font-mono opacity-80">
-                            ({thoughtCount} 思考 / {turns.length} 步)
-                          </span>
-                        </button>
-                      );
-                    })}
-                    {sessions.length === 0 && (
-                      <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                        暂无 Worker 会话记录
-                      </span>
-                    )}
-                  </div>
-
+                  <span className="text-[12px] font-mono" style={{ color: "var(--text-muted)" }}>
+                    共 {allTurns.length} 步 · {totalThoughts} 段思考
+                  </span>
                   <label
                     className="text-[12px] flex items-center gap-1.5 cursor-pointer select-none"
                     style={{ color: "var(--text-secondary)" }}
@@ -1041,9 +981,9 @@ export function ObservatoryApp() {
                   </label>
                 </div>
 
-                {/* Paired Assistant Turns (Reasoning + Text + Merged Tool Call/Output Rows) */}
+                {/* Unified Chronological Assistant Turns */}
                 <div className="space-y-2.5 max-w-4xl">
-                  {(activeSession ? pairSessionTurns(activeSession, 0) : [])
+                  {allTurns
                     .filter((turn) => !thinkingOnly || Boolean(turn.reasoning))
                     .map((turn) => (
                       <div
@@ -1068,7 +1008,7 @@ export function ObservatoryApp() {
                             >
                               <span className="flex items-center gap-1.5">
                                 <Brain className="w-3.5 h-3.5" />
-                                AI 脑内思考 (Reasoning)
+                                {turn.tag ? `${turn.tag} · 思考` : "AI 脑内思考"}
                               </span>
                               <span className="font-mono font-normal opacity-80">
                                 {fmtClock(turn.createdAtMs)}
@@ -1161,94 +1101,6 @@ export function ObservatoryApp() {
                       </div>
                     ))}
                 </div>
-              </div>
-            )}
-
-            {activeTab === "raw" && (
-              <div className="h-full overflow-y-auto thin-scroll p-4">
-                <pre
-                  className="p-3.5 rounded-xl border text-[11.5px] font-mono whitespace-pre-wrap break-words"
-                  style={{
-                    background: "var(--bg-surface)",
-                    borderColor: "var(--border-hairline)",
-                  }}
-                >
-                  {JSON.stringify(
-                    { status: detail?.status, board: detail?.board, report: detail?.report },
-                    null,
-                    2,
-                  )}
-                </pre>
-              </div>
-            )}
-          </div>
-
-          {/* Bottom Collapsible Audit Strip */}
-          <div
-            className="border-t shrink-0"
-            style={{ borderColor: "var(--border-hairline)", background: "var(--bg-surface)" }}
-          >
-            <div className="px-3.5 py-1.5 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setAuditOpen((v) => !v)}
-                className="flex items-center gap-1.5 text-[11.5px] font-mono font-semibold"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                {auditOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-                audit.jsonl 实时事件流 ({filteredAudit.length})
-              </button>
-              <div className="flex items-center gap-2.5">
-                <label
-                  className="text-[11px] flex items-center gap-1 cursor-pointer"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={stickyAudit}
-                    onChange={(e) => setStickyAudit(e.target.checked)}
-                  />
-                  粘底
-                </label>
-                <div
-                  className="flex items-center gap-1 px-2 py-0.5 rounded-md border"
-                  style={{ borderColor: "var(--border-hairline)", background: "var(--bg-canvas)" }}
-                >
-                  <Search className="w-3 h-3" style={{ color: "var(--text-muted)" }} />
-                  <input
-                    type="text"
-                    value={auditQuery}
-                    onChange={(e) => setAuditQuery(e.target.value)}
-                    placeholder="过滤事件…"
-                    className="bg-transparent outline-none text-[11px] font-mono w-32"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {auditOpen && (
-              <div
-                ref={auditRef}
-                className="h-32 overflow-y-auto thin-scroll px-3.5 py-1.5 border-t font-mono text-[11px] space-y-0.5"
-                style={{
-                  borderColor: "var(--border-hairline)",
-                  background: "var(--bg-canvas)",
-                }}
-              >
-                {filteredAudit.map((it, idx) => {
-                  const color = it.kind.includes("flag")
-                    ? "var(--status-run)"
-                    : it.kind.includes("error") || it.kind.includes("denied")
-                      ? "#dc2626"
-                      : "var(--accent-warm)";
-                  return (
-                    <div key={`a-${idx}`} className="break-all">
-                      <span style={{ color: "var(--text-muted)" }}>[{fmtClock(it.timestampMs)}]</span>{" "}
-                      <span style={{ color, fontWeight: 600 }}>{it.kind}</span>{" "}
-                      <span>{it.summary}</span>
-                    </div>
-                  );
-                })}
               </div>
             )}
           </div>
