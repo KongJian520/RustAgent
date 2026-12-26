@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use harness_kernel::{
-    BoxFuture, InterceptOutcome, InterceptResult, Interceptor, KernelError, Plugin, PluginId,
-    PluginManifest, Priority, Scope, SettingsScope, SettingsSection, SettingsSectionSchema,
-    define_settings,
+    define_settings, BoxFuture, InterceptOutcome, InterceptResult, Interceptor, KernelError,
+    Plugin, PluginId, PluginManifest, Priority, Scope, SettingsScope, SettingsSection,
+    SettingsSectionSchema,
 };
 use harness_protocol::{
-    ChatMessage, ChatRequest, CompactionOutcome, CompactionRequest, MessageRole, ModelDelta,
-    ModelProvider, OnCompactionHook, ProtocolError, capability,
+    capability, ChatMessage, ChatRequest, CompactionOutcome, CompactionRequest, MessageRole,
+    ModelDelta, ModelProvider, OnCompactionHook, ProtocolError,
 };
 
 /// Canonical plugin identifier for the model-backed compaction summarizer.

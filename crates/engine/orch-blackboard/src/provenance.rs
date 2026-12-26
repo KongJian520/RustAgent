@@ -8,11 +8,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use harness_kernel::{InterceptOutcome, Priority, Scope, fn_interceptor};
+use harness_kernel::{fn_interceptor, InterceptOutcome, Priority, Scope};
 use harness_protocol::{AfterToolHook, ProtocolError, ToolResultContext};
 
+use crate::parse::{parse_bootstrap, parse_explore, BootstrapOutcome, ExploreOutcome, FactDraft};
 use crate::TaskKind;
-use crate::parse::{BootstrapOutcome, ExploreOutcome, FactDraft, parse_bootstrap, parse_explore};
 
 const MAX_CORPUS_BYTES: usize = 256 * 1024;
 

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use harness_kernel::BoxFuture;
 use harness_protocol::sha256::{canonical_json_string, sha256_hex};
 use harness_protocol::{
-    Clock, EffectClass, GuardedToolExecutor, ProtocolError, SystemClock, Tool, ToolExecContext,
-    ToolInvocation, ToolOutput, ToolStatus, event_kind, record_audit,
+    event_kind, record_audit, Clock, EffectClass, GuardedToolExecutor, ProtocolError, SystemClock,
+    Tool, ToolExecContext, ToolInvocation, ToolOutput, ToolStatus,
 };
 
 use crate::{EffectJournal, EffectRecord, PrepareDecision, PrepareParams};

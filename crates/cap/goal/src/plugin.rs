@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingValueKind,
-    SettingValueType, SettingsScope, SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingValueKind, SettingValueType, SettingsScope, SettingsSection, SettingsSectionSchema,
 };
-use harness_protocol::{GoalId, GoalMonitor, capability};
+use harness_protocol::{capability, GoalId, GoalMonitor};
 use serde::{Deserialize, Serialize};
 
 use crate::{

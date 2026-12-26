@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
-use harness_protocol::{SessionInbox, StateStore, capability, now_unix_ms};
+use harness_protocol::{capability, now_unix_ms, SessionInbox, StateStore};
 use serde::Deserialize;
 
 /// Plugin ID for the persistent control inbox capability.

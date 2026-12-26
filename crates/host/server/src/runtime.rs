@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use harness_kernel::{Kernel, ProfileDocument};
-use harness_protocol::{SessionId, SessionInbox, now_unix_ms};
+use harness_protocol::{now_unix_ms, SessionId, SessionInbox};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
@@ -238,10 +238,39 @@ impl SessionRuntime {
             f(&mut guard);
             guard.context_pct = estimate_context_pct(&guard);
             guard.updated_at = time_label();
-            let rev = self.persist_revision.fetch_add(1, Ordering::AcqRel) + 1;
-            (guard.clone(), rev)
+            let mut prev = self.persist_revision.load(Ordering::Acquire);
+            let next_rev = loop {
+                if prev == u64::MAX {
+                    return;
+                }
+                let next = prev.saturating_add(1);
+                match self.persist_revision.compare_exchange_weak(
+                    prev,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break next,
+                    Err(observed) => prev = observed,
+                }
+            };
+            (guard.clone(), next_rev)
         };
         self.schedule_persist(snap, rev);
+    }
+
+    /// Marks this session as tombstoned so no queued background persistence can recreate its
+    /// directory, waits for any in-flight write to finish, and removes `dir`.
+    pub(crate) async fn tombstone_and_remove_dir(&self, dir: PathBuf) {
+        self.persist_revision.store(u64::MAX, Ordering::Release);
+        let io_lock = Arc::clone(&self.persist_io_lock);
+        let remove = move || {
+            let _io = io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            if dir.exists() {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        };
+        let _ = tokio::task::spawn_blocking(remove).await;
     }
 
     pub(crate) fn current_cancel(&self) -> CancellationToken {

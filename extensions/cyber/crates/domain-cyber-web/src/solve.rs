@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use harness_domain_cyber::CandidateFlagItem;
 use harness_orch_blackboard::{
-    Board, BoardObserver, CompletionGuard, CompletionVerdict, DispatcherConfig, FactStatus,
-    Orchestrator, RunReport, StopReason, TaskRecord, save_board,
+    save_board, Board, BoardObserver, CompletionGuard, CompletionVerdict, DispatcherConfig,
+    FactStatus, Orchestrator, RunReport, StopReason, TaskRecord,
 };
 use harness_protocol::now_unix_ms;
 use harness_server::{
@@ -486,11 +486,9 @@ mod tests {
         assert_eq!(outcome.progress, 0);
         assert_eq!(outcome.message_tag.as_deref(), Some("错误"));
         assert_eq!(outcome.audit_event, "SolveError");
-        assert!(
-            outcome
-                .summary_text
-                .contains("HTTP 503 Service Unavailable")
-        );
+        assert!(outcome
+            .summary_text
+            .contains("HTTP 503 Service Unavailable"));
         assert!(outcome.summary_text.contains("(×3)"));
     }
 

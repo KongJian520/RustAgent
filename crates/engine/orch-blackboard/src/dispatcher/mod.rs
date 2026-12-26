@@ -13,12 +13,12 @@ mod tests;
 use std::time::Duration;
 
 use harness_protocol::{
-    ControlMessage, ControlPriority, ControlSource, ToolProgressKind, now_unix_ms,
+    now_unix_ms, ControlMessage, ControlPriority, ControlSource, ToolProgressKind,
 };
 use tokio::sync::watch;
 
 use crate::pool::{ExploreCompletion, ExplorePool};
-use crate::status::{DispatchChoice, announce_dispatch, announce_stop, log_task_finished};
+use crate::status::{announce_dispatch, announce_stop, log_task_finished, DispatchChoice};
 use crate::{
     Board, DispatcherConfig, IntentStatus, OrchestrationError, RunReport, StopReason, TaskExecutor,
     TaskRecord,

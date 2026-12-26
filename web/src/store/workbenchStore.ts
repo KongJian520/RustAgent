@@ -76,7 +76,7 @@ export interface WorkbenchState {
   patchPluginSection: (
     pluginId: string,
     values: Record<string, unknown>,
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; reloaded?: string[]; error?: string }>;
   switchActiveModel: (providerName: string, model: string) => Promise<{ ok: boolean; error?: string }>;
   setCredential: (keyRef: string, secret: string) => Promise<{ ok: boolean; info?: CredentialInfo; error?: string }>;
   unsetCredential: (keyRef: string) => Promise<{ ok: boolean; info?: CredentialInfo; error?: string }>;
@@ -230,7 +230,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           removed: data.removed,
         },
       });
-      return { ok: true };
+      return { ok: true, reloaded: data.reloaded };
     } catch (e) {
       const msg = e instanceof Error ? e.message : "网络请求失败";
       return { ok: false, error: msg };
@@ -718,8 +718,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           default: {
             for (const plugin of getDomainPlugins()) {
               if (!plugin.reduceSseEvent) continue;
-              const next = plugin.reduceSseEvent(sess, ev);
-              if (next) return next;
+              try {
+                const next = plugin.reduceSseEvent(sess, ev);
+                if (next) return next;
+              } catch (err) {
+                console.error(`[domain-plugin:${plugin.id}] reduceSseEvent failed`, err);
+              }
             }
             return sess;
           }

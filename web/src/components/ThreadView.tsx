@@ -36,6 +36,7 @@ import { ContextMeter } from "./ContextMeter";
 import { ConversationMinimap } from "./ConversationMinimap";
 import { getDomainPluginByMode } from "../sdk/registry";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import { ModelAvatarHoverCard } from "./ModelAvatar";
 import { ModelSelector } from "./ModelSelector";
 import type { SteerIntent, UploadedFileItem } from "../types/protocol";
@@ -1021,8 +1022,17 @@ export function ThreadView({
       )}
 
       {!hideFlagsBar && !isChatMode && sess && (() => {
-        const Banner = getDomainPluginByMode(sess.mode)?.ThreadBanner;
-        return Banner ? <Banner session={sess} compact={compact} /> : null;
+        const plugin = getDomainPluginByMode(sess.mode);
+        const Banner = plugin?.ThreadBanner;
+        return plugin && Banner ? (
+          <PluginErrorBoundary
+            pluginId={plugin.id}
+            pluginLabel={plugin.modeLabel}
+            variant="slot"
+          >
+            <Banner session={sess} compact={compact} />
+          </PluginErrorBoundary>
+        ) : null;
       })()}
 
       <div className="relative flex-1 min-h-0 flex flex-col">

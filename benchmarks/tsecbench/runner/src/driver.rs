@@ -9,18 +9,18 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use harness_orch_blackboard::{
-    Board, CompletionGuard, DispatcherConfig, HintProvider, OrchestrationError, Orchestrator,
-    RunReport, load_board, save_board,
+    load_board, save_board, Board, CompletionGuard, DispatcherConfig, HintProvider,
+    OrchestrationError, Orchestrator, RunReport,
 };
-use harness_protocol::{ToolRegistry, now_unix_ms};
+use harness_protocol::{now_unix_ms, ToolRegistry};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{Challenge, CloseResult, StartResult, TSecBenchClient, TSecError};
-use crate::summary::{ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary, read_non_empty_env};
+use crate::summary::{read_non_empty_env, ChallengeOutcome, ChallengeTelemetry, TsecBenchSummary};
 use crate::tool::{
-    ChallengeFlagGuard, FlagProgressRegistry, PlatformHintProvider, SUBMIT_FLAG_TOOL,
-    SubmitFlagTool,
+    ChallengeFlagGuard, FlagProgressRegistry, PlatformHintProvider, SubmitFlagTool,
+    SUBMIT_FLAG_TOOL,
 };
 
 /// Errors from the `TSecBench` driver.

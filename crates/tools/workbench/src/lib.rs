@@ -21,9 +21,9 @@ use std::time::Duration;
 use harness_kernel::BoxFuture;
 use harness_protocol::sha256::sha256_hex;
 use harness_protocol::{
-    Clock, ConcurrencyClass, EffectClass, ProtocolError, SystemClock, Tool, ToolExecContext,
+    default_side_effect_idempotency_key, event_kind, read_stream_capped, record_audit, Clock,
+    ConcurrencyClass, EffectClass, ProtocolError, SystemClock, Tool, ToolExecContext,
     ToolInvocation, ToolMutability, ToolOutput, ToolRegistry, ToolSpec,
-    default_side_effect_idempotency_key, event_kind, read_stream_capped, record_audit,
 };
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -33,9 +33,9 @@ use process_wrap::tokio::{KillOnDrop, TokioCommandWrap};
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::{
-    BridgeHandle, BridgeLimits, BridgeStartConfig, HARNESS_HOST_PY, start_bridge_with_context,
+    start_bridge_with_context, BridgeHandle, BridgeLimits, BridgeStartConfig, HARNESS_HOST_PY,
 };
-pub use plugin::{CAP_WORKBENCH_PLUGIN_ID, WorkbenchCapConfig, WorkbenchCapabilityPlugin};
+pub use plugin::{WorkbenchCapConfig, WorkbenchCapabilityPlugin, CAP_WORKBENCH_PLUGIN_ID};
 
 /// Configuration governing [`WorkbenchRunTool`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -613,7 +613,7 @@ impl Tool for WorkbenchRunTool {
 
 #[cfg(test)]
 mod tests {
-    use harness_kernel::{InterceptOutcome, InterceptorRegistry, Priority, fn_interceptor};
+    use harness_kernel::{fn_interceptor, InterceptOutcome, InterceptorRegistry, Priority};
     use harness_protocol::{
         AfterToolHook, AgentId, BeforeToolHook, SessionId, ToolCallId, ToolFilter,
         ToolResultContext, WorkspaceAccess, WorkspaceView,

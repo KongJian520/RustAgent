@@ -4,15 +4,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
 use harness_protocol::{
-    SessionInbox, StateStore, SystemClock, ToolRegistry, WorkspaceView, capability, now_unix_ms,
+    capability, now_unix_ms, SessionInbox, StateStore, SystemClock, ToolRegistry, WorkspaceView,
 };
 use serde::Deserialize;
 
-use crate::{JobConfig, JobManager, job_tools};
+use crate::{job_tools, JobConfig, JobManager};
 
 /// Plugin ID for the background job tools.
 pub const CAP_JOBS_PLUGIN_ID: &str = "cap.jobs";

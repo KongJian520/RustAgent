@@ -2,7 +2,7 @@
 
 use harness_kernel::ScopeId;
 use harness_protocol::{
-    ChatMessage, MessageOrigin, MessageRole, SessionId, TokenCountSource, ToolSpec, event_kind,
+    event_kind, ChatMessage, MessageOrigin, MessageRole, SessionId, TokenCountSource, ToolSpec,
 };
 
 pub(crate) struct CompactionMetrics {

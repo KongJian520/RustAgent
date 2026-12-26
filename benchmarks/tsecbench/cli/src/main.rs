@@ -7,16 +7,16 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use clap::Parser;
-use harness_bench_tsecbench::{TSecBenchClient, TsecBenchConfig, TsecBenchDriver, save_summary};
+use harness_bench_tsecbench::{save_summary, TSecBenchClient, TsecBenchConfig, TsecBenchDriver};
 use harness_domain_cyber::CyberDomainPlugin;
 use harness_kernel::{PluginCatalog, PluginConfigEntry, PluginId, ProfileDocument, ReloadMode};
 use harness_orch_blackboard::Orchestrator;
 use harness_protocol::{HarnessPaths, ToolRegistry};
 use harness_runtime::{
-    SkillsConfig, boot_kernel_with_catalog_and_paths, default_catalog, flush_builtin_audit,
-    init_builtin_audit, prune_unknown_plugins, wait_for_shutdown_signal,
+    boot_kernel_with_catalog_and_paths, default_catalog, flush_builtin_audit, init_builtin_audit,
+    prune_unknown_plugins, wait_for_shutdown_signal, SkillsConfig,
 };
 use harness_tools_security_cli::SecurityCliToolsPlugin;
 use tokio_util::sync::CancellationToken;

@@ -124,16 +124,7 @@ fn compress_block(state: &mut [u32; 8], block: &[u8]) {
             .wrapping_add(s1);
     }
 
-    let [
-        mut va,
-        mut vb,
-        mut vc,
-        mut vd,
-        mut ve,
-        mut vf,
-        mut vg,
-        mut vh,
-    ] = *state;
+    let [mut va, mut vb, mut vc, mut vd, mut ve, mut vf, mut vg, mut vh] = *state;
     for i in 0..64 {
         let s1 = ve.rotate_right(6) ^ ve.rotate_right(11) ^ ve.rotate_right(25);
         let ch = (ve & vf) ^ ((!ve) & vg);

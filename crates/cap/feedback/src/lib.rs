@@ -10,18 +10,18 @@
 
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use harness_kernel::{
-    BoxFuture, InterceptOutcome, InterceptResult, Interceptor, KernelError, Plugin, PluginId,
-    PluginManifest, Priority, Scope, SettingValueKind, SettingValueType, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, InterceptOutcome, InterceptResult, Interceptor, KernelError,
+    Plugin, PluginId, PluginManifest, Priority, Scope, SettingValueKind, SettingValueType,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
 use harness_protocol::{
-    AfterToolHook, ToolMutability, ToolResultContext, ToolStatus, event_kind, read_stream_capped,
-    record_audit,
+    event_kind, read_stream_capped, record_audit, AfterToolHook, ToolMutability, ToolResultContext,
+    ToolStatus,
 };
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;

@@ -24,25 +24,25 @@ pub mod credentials;
 mod inbox;
 
 pub use credentials::{
-    CREDENTIAL_PLUGIN_ID, LocalCredentialConfig, LocalCredentialPlugin, LocalCredentialStore,
+    LocalCredentialConfig, LocalCredentialPlugin, LocalCredentialStore, CREDENTIAL_PLUGIN_ID,
 };
-pub use harness_context::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
+pub use harness_context::{ModelCompactorPlugin, MODEL_COMPACTOR_PLUGIN_ID};
 #[cfg(feature = "cap-effects")]
-pub use harness_effect::{CAP_EFFECTS_PLUGIN_ID, EffectsCapabilityPlugin};
+pub use harness_effect::{EffectsCapabilityPlugin, CAP_EFFECTS_PLUGIN_ID};
 #[cfg(feature = "cap-goal")]
-pub use harness_goal::{CAP_GOAL_PLUGIN_ID, GoalCapabilityPlugin};
+pub use harness_goal::{GoalCapabilityPlugin, CAP_GOAL_PLUGIN_ID};
 #[cfg(feature = "cap-plan")]
-pub use harness_plan::{CAP_PLAN_PLUGIN_ID, PlanCapabilityPlugin};
+pub use harness_plan::{PlanCapabilityPlugin, CAP_PLAN_PLUGIN_ID};
 pub use harness_runner_react::ReactRunnerConfig;
 pub use harness_skills::SkillsConfig;
 #[cfg(feature = "cap-jobs")]
-pub use harness_tools_jobs::{CAP_JOBS_PLUGIN_ID, JobsCapabilityPlugin};
+pub use harness_tools_jobs::{JobsCapabilityPlugin, CAP_JOBS_PLUGIN_ID};
 pub use harness_tools_local::{LocalToolsConfig, LocalWorkspace};
 #[cfg(feature = "cap-workbench")]
 pub use harness_tools_workbench::{
-    CAP_WORKBENCH_PLUGIN_ID, WorkbenchCapConfig, WorkbenchCapabilityPlugin,
+    WorkbenchCapConfig, WorkbenchCapabilityPlugin, CAP_WORKBENCH_PLUGIN_ID,
 };
-pub use inbox::{CAP_INBOX_PLUGIN_ID, InboxCapabilityPlugin};
+pub use inbox::{InboxCapabilityPlugin, CAP_INBOX_PLUGIN_ID};
 
 /// Registers all enabled fine-grained capability plugins (`cap.*`) into `catalog`.
 ///

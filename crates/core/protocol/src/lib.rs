@@ -91,8 +91,8 @@ pub use agent::{
     AgentContext, AgentRunState, AgentRunner, TurnInput, TurnOutcome, TurnSummary, WorkspaceMode,
 };
 pub use audit::{
-    AuditError, AuditRecord, AuditSink, CorrelationIds, audit_sink_installed, event_kind,
-    flush_audit_sink, install_audit_sink, record_audit, record_audit_envelope,
+    audit_sink_installed, event_kind, flush_audit_sink, install_audit_sink, record_audit,
+    record_audit_envelope, AuditError, AuditRecord, AuditSink, CorrelationIds,
 };
 pub use clock::{Clock, SystemClock};
 pub use context::{
@@ -100,9 +100,9 @@ pub use context::{
     ContextSection, ContextSectionKind, TokenCountSource,
 };
 pub use control::{ControlMessage, ControlPriority, ControlSource, SessionInbox};
-pub use credentials::{CredentialInfo, CredentialSource, CredentialStore, mask_secret_preview};
+pub use credentials::{mask_secret_preview, CredentialInfo, CredentialSource, CredentialStore};
 pub use error::{ProtocolError, ProviderErrorKind};
-pub use event::{EventEnvelope, HarnessEvent, now_unix_ms};
+pub use event::{now_unix_ms, EventEnvelope, HarnessEvent};
 pub use goal::{GoalContinuationDecision, GoalMonitor};
 pub use hooks::{
     AfterModelHook, AfterToolHook, BeforeAssembleHook, BeforeModelHook, BeforeToolHook,
@@ -122,11 +122,11 @@ pub use paths::HarnessPaths;
 pub use policy::PolicyVerdict;
 pub use storage::{EventLogStore, SessionMeta, StateStore};
 pub use tool::{
+    default_side_effect_idempotency_key, normalize_lexically, resolve_lexical_in_root,
     ConcurrencyClass, EffectClass, GuardedToolExecutor, OutputSink, OutputStream, Tool,
     ToolCapability, ToolExecContext, ToolFilter, ToolInvocation, ToolMutability, ToolOutput,
     ToolProgressKind, ToolProgressSignal, ToolRegistry, ToolSpec, ToolStatus, WorkspaceAccess,
-    WorkspaceView, default_side_effect_idempotency_key, normalize_lexically,
-    resolve_lexical_in_root,
+    WorkspaceView,
 };
 
 const _: () = {

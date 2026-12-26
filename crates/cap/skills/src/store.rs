@@ -5,10 +5,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use harness_protocol::{ContextSection, ContextSectionKind, resolve_lexical_in_root};
+use harness_protocol::{resolve_lexical_in_root, ContextSection, ContextSectionKind};
 
-use crate::SkillError;
 use crate::parser::parse_skill_markdown;
+use crate::SkillError;
 
 /// Canonical filename for a skill definition inside a skill directory.
 pub const SKILL_FILENAME: &str = "SKILL.md";

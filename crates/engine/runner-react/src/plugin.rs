@@ -7,9 +7,9 @@ use harness_kernel::{
     BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsSection,
     SettingsSectionSchema, SlotName,
 };
-use harness_protocol::{AgentRunner, ProtocolError, WorkspaceAccess, WorkspaceView, capability};
+use harness_protocol::{capability, AgentRunner, ProtocolError, WorkspaceAccess, WorkspaceView};
 
-use crate::{PLUGIN_ID, ReactRunner, ReactRunnerConfig};
+use crate::{ReactRunner, ReactRunnerConfig, PLUGIN_ID};
 
 pub(crate) struct FallbackWorkspace {
     root: PathBuf,

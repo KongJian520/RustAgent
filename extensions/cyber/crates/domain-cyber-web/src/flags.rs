@@ -1,11 +1,11 @@
 //! Candidate flag persistence, extraction, `report_flag` tool, and human review workflow.
 
 use axum::http::StatusCode;
-use harness_domain_cyber::{CandidateFlagItem, CandidateFlagStatus, extract_candidate_flags};
-use harness_orch_blackboard::{Board, FactStatus, load_board};
+use harness_domain_cyber::{extract_candidate_flags, CandidateFlagItem, CandidateFlagStatus};
+use harness_orch_blackboard::{load_board, Board, FactStatus};
 use harness_protocol::{
-    ConcurrencyClass, ControlPriority, ProtocolError, Tool, ToolExecContext, ToolInvocation,
-    ToolMutability, ToolOutput, ToolSpec, now_unix_ms,
+    now_unix_ms, ConcurrencyClass, ControlPriority, ProtocolError, Tool, ToolExecContext,
+    ToolInvocation, ToolMutability, ToolOutput, ToolSpec,
 };
 use harness_server::{
     CoreSseEvent, ServerSseEvent, SessionHandle, SessionMode, SessionStatus, WorkbenchContext,
@@ -13,8 +13,8 @@ use harness_server::{
 };
 use serde::Deserialize;
 
-use crate::SOLVE_MODE_ID;
 use crate::solve::SolveRunner;
+use crate::SOLVE_MODE_ID;
 
 const CANDIDATE_FLAGS_KEY: &str = "candidateFlags";
 

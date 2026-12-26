@@ -588,11 +588,9 @@ mod tests {
         assert_eq!(ro_view.specs().len(), 1);
         assert_eq!(ro_view.specs()[0].name, "fs_read");
         assert!(ro_view.get("exec_cmd").is_none());
-        assert!(
-            ro_view
-                .register(Arc::new(DummyTool::read_only("extra", "x")))
-                .is_err()
-        );
+        assert!(ro_view
+            .register(Arc::new(DummyTool::read_only("extra", "x")))
+            .is_err());
 
         // Scoped view inherits ceiling and blocks loading network tools.
         let scoped = ro_view.scoped_view().expect("scoped view");

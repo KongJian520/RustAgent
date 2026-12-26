@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 use harness_effect::{EffectJournal, EffectRecord, EffectState, PrepareDecision, PrepareParams};
 use harness_protocol::{AgentId, EffectId, ProtocolError, SessionId};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::migrations::{open_disk_connection, open_memory_connection};
 

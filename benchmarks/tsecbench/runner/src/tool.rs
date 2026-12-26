@@ -592,11 +592,9 @@ mod tests {
                 matched_flag_index: Some(2),
             },
         );
-        assert!(
-            guard
-                .short_circuit_completion()
-                .is_some_and(|summary| summary.contains("3/3"))
-        );
+        assert!(guard
+            .short_circuit_completion()
+            .is_some_and(|summary| summary.contains("3/3")));
         assert_eq!(guard.drain_budget_extensions(), 2);
         assert_eq!(guard.extensions_granted(), 3);
         assert_eq!(guard.validate_completion(&board), CompletionVerdict::Allow);

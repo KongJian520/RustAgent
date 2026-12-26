@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { getActiveDomainPlugins, getDomainPluginByMode } from "../sdk/registry";
 import { useWorkbenchStore } from "../store/workbenchStore";
+import { PluginErrorBoundary } from "./PluginErrorBoundary";
 
 export type ViewportTier = "desktop" | "split" | "mobile";
 
@@ -171,7 +172,15 @@ export function Sidebar({ tier, onOpenConnection }: SidebarProps) {
                         style={{ color: "var(--text-primary)" }}
                       >
                         <span className="truncate">{s.title}</span>
-                        {SidebarBadge && <SidebarBadge session={s} />}
+                        {plugin && SidebarBadge && (
+                          <PluginErrorBoundary
+                            pluginId={plugin.id}
+                            pluginLabel={plugin.modeLabel}
+                            variant="slot"
+                          >
+                            <SidebarBadge session={s} />
+                          </PluginErrorBoundary>
+                        )}
                       </div>
                       <div
                         className="text-[11px] mt-0.5 flex items-center gap-1.5"

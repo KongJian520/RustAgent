@@ -20,12 +20,13 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::HeaderValue;
 use axum::routing::{delete, get, post, put};
+use axum::Router;
 use harness_kernel::{Kernel, ProfileDocument};
 use tokio_util::sync::CancellationToken;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
@@ -54,7 +55,7 @@ use self::handlers::{
     control_session, create_session, delete_session, list_sessions, post_session_inbox,
     stream_session_events,
 };
-use self::runtime::{AppState, load_dispatcher_tunables, load_persisted_sessions};
+use self::runtime::{load_dispatcher_tunables, load_persisted_sessions, AppState};
 
 /// Builder for assembling an extensible workbench server with pluggable [`SessionDriver`]s.
 pub struct WorkbenchBuilder {
@@ -163,7 +164,8 @@ impl WorkbenchBuilder {
         let mut router = Router::new()
             .nest("/api", api)
             .layer(cors)
-            .layer(TraceLayer::new_for_http());
+            .layer(TraceLayer::new_for_http())
+            .layer(CatchPanicLayer::new());
 
         if let Some(dir) = self.config.static_dir
             && dir.exists()

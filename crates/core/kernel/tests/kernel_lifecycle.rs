@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use harness_kernel::{
-    BoxFuture, CapabilityKey, HookPoint, InterceptOutcome, Kernel, KernelError, KernelEvent,
-    Plugin, PluginCatalog, PluginConfigEntry, PluginId, PluginManifest, Priority, ProfileDocument,
-    ReloadMode, Scope, SlotName, fn_interceptor,
+    fn_interceptor, BoxFuture, CapabilityKey, HookPoint, InterceptOutcome, Kernel, KernelError,
+    KernelEvent, Plugin, PluginCatalog, PluginConfigEntry, PluginId, PluginManifest, Priority,
+    ProfileDocument, ReloadMode, Scope, SlotName,
 };
 use thiserror::Error;
 
@@ -610,7 +610,7 @@ enabled = false
 
 #[tokio::test]
 async fn child_scope_interceptor_registration_is_removed_when_scope_disposes() {
-    use harness_kernel::{BoxFuture, HookPoint, InterceptOutcome, Priority, Scope, fn_interceptor};
+    use harness_kernel::{fn_interceptor, BoxFuture, HookPoint, InterceptOutcome, Priority, Scope};
 
     struct ProbeHook;
     impl HookPoint for ProbeHook {

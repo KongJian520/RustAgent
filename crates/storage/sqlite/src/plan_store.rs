@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use harness_plan::{CancelledPlanItem, PlanConfig, PlanItem, PlanState, PlanStore, WaitCondition};
-use harness_protocol::{AgentId, PlanItemId, ProtocolError, SessionId, event_kind, record_audit};
-use rusqlite::{Connection, OptionalExtension, params};
+use harness_protocol::{event_kind, record_audit, AgentId, PlanItemId, ProtocolError, SessionId};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::migrations::{open_disk_connection, open_memory_connection};
 

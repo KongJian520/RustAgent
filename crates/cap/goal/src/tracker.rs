@@ -4,8 +4,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use harness_kernel::BoxFuture;
 use harness_protocol::{
-    Clock, CorrelationIds, GoalContinuationDecision, GoalId, GoalMonitor, ProtocolError, SessionId,
-    SystemClock, ToolProgressKind, ToolProgressSignal, TurnId, event_kind, record_audit,
+    event_kind, record_audit, Clock, CorrelationIds, GoalContinuationDecision, GoalId, GoalMonitor,
+    ProtocolError, SessionId, SystemClock, ToolProgressKind, ToolProgressSignal, TurnId,
 };
 
 use crate::model::{

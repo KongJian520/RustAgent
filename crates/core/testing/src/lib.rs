@@ -12,6 +12,6 @@ mod provider;
 mod tool;
 
 pub use clock::ManualClock;
-pub use harness::{TestKernelHarness, TestTempDir, test_exec_context};
+pub use harness::{test_exec_context, TestKernelHarness, TestTempDir};
 pub use provider::{ScriptedProvider, ScriptedTurn};
 pub use tool::{FakeTool, FakeToolBehavior, RecordedToolCall};

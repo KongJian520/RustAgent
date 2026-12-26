@@ -8,19 +8,19 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use harness_kernel::{
-    BoxFuture, InterceptOutcome, KernelError, Plugin, PluginId, PluginManifest, Scope,
-    SettingsScope, SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, InterceptOutcome, KernelError, Plugin, PluginId, PluginManifest,
+    Scope, SettingsScope, SettingsSection, SettingsSectionSchema,
 };
 use harness_protocol::{
-    BeforeAssembleHook, ChatMessage, ChatRequest, CompactionRequest, ContextAssembleRequest,
-    ContextAssembler, ContextBudget, ContextSection, EventEnvelope, EventId, HarnessEvent,
-    MessageOrigin, MessageRole, OnCompactionHook, ProtocolError, SessionId, TokenCountSource,
-    TokenUsage, ToolSpec, capability, now_unix_ms,
+    capability, now_unix_ms, BeforeAssembleHook, ChatMessage, ChatRequest, CompactionRequest,
+    ContextAssembleRequest, ContextAssembler, ContextBudget, ContextSection, EventEnvelope,
+    EventId, HarnessEvent, MessageOrigin, MessageRole, OnCompactionHook, ProtocolError, SessionId,
+    TokenCountSource, TokenUsage, ToolSpec,
 };
 
 pub use compaction::emergency_compact;
 use compaction::{CompactionAuditMetrics, CompactionMetrics, HistoryCompactor, TokenBudget};
-pub use model_compactor::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
+pub use model_compactor::{ModelCompactorPlugin, MODEL_COMPACTOR_PLUGIN_ID};
 
 /// Canonical plugin identifier for the default context assembler.
 pub const PLUGIN_ID: &str = "context.default";
@@ -471,7 +471,7 @@ impl Plugin for ContextPlugin {
 mod tests {
     use std::path::PathBuf;
 
-    use harness_kernel::{Priority, fn_interceptor};
+    use harness_kernel::{fn_interceptor, Priority};
     use harness_protocol::{CompactionOutcome, ContextSectionKind, ToolCallId};
 
     use super::*;
@@ -774,11 +774,10 @@ mod tests {
         assert_eq!(req.messages[2].role, MessageRole::Assistant);
         assert_eq!(req.messages[3].role, MessageRole::Tool);
         assert!(req.messages[1].content.contains("Compacted summary"));
-        assert!(
-            !req.messages
-                .iter()
-                .skip(1)
-                .any(|m| m.role == MessageRole::System)
-        );
+        assert!(!req
+            .messages
+            .iter()
+            .skip(1)
+            .any(|m| m.role == MessageRole::System));
     }
 }

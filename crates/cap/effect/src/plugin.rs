@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
-use harness_protocol::{GuardedToolExecutor, capability};
+use harness_protocol::{capability, GuardedToolExecutor};
 use serde::Deserialize;
 
 use crate::{EffectGuard, EffectJournal, InMemoryEffectJournal};

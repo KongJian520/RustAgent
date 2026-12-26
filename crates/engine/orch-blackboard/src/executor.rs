@@ -7,25 +7,26 @@
 //! otherwise be lost with the worker's transcript.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
-use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, SlotName, fn_interceptor};
+use harness_kernel::{fn_interceptor, BoxFuture, InterceptOutcome, Priority, Scope, SlotName};
 use harness_protocol::{
-    AfterToolHook, AgentContext, AgentId, AgentRunner, BeforeToolHook, ModelProvider,
+    record_audit, AfterToolHook, AgentContext, AgentId, AgentRunner, BeforeToolHook, ModelProvider,
     ProtocolError, SessionId, ToolCapability, ToolOutput, ToolRegistry, ToolResultContext, TurnId,
-    TurnInput, TurnOutcome, record_audit,
+    TurnInput, TurnOutcome,
 };
 use tokio::sync::watch;
 
-use crate::parse::{ParseError, parse_bootstrap, parse_explore, parse_reason};
+use crate::parse::{parse_bootstrap, parse_explore, parse_reason, ParseError};
 use crate::provenance::EvidenceObserver;
 use crate::{TaskExecutor, TaskKind, TaskRequest};
 
 const REASON_REPAIR_TIMEOUT: Duration = Duration::from_secs(20);
 
-const CONCLUDE_PROMPT: &str = "You have reached the time limit for this task and must stop doing further work.\n\
+const CONCLUDE_PROMPT: &str =
+    "You have reached the time limit for this task and must stop doing further work.\n\
 Do NOT call any tools; tool use is disabled for this phase.\n\
 Your conversation so far is preserved above. Re-read the task instructions and the output \
 contract of your original task. Based only on evidence you already gathered, return immediately \

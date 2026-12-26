@@ -17,7 +17,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    SKILL_LOAD, SKILL_READ_RESOURCE, SkillError, SkillRegistry, SkillsPlugin, parse_skill_markdown,
+    parse_skill_markdown, SkillError, SkillRegistry, SkillsPlugin, SKILL_LOAD, SKILL_READ_RESOURCE,
 };
 
 struct TempDir {

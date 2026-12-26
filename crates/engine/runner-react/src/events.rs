@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use harness_kernel::BoxFuture;
 use harness_protocol::{
-    AgentContext, ChatMessage, EventEnvelope, EventId, EventLogStore, HarnessEvent, OutputSink,
-    OutputStream, ProtocolError, SessionId, SessionMeta, StateStore, TokenUsage, ToolCallId,
-    now_unix_ms,
+    now_unix_ms, AgentContext, ChatMessage, EventEnvelope, EventId, EventLogStore, HarnessEvent,
+    OutputSink, OutputStream, ProtocolError, SessionId, SessionMeta, StateStore, TokenUsage,
+    ToolCallId,
 };
 
 pub(crate) struct BusOutputSink {

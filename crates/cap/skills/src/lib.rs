@@ -18,20 +18,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use harness_kernel::{
-    BoxFuture, InterceptOutcome, InterceptResult, Interceptor, KernelError, Plugin, PluginId,
-    PluginManifest, Priority, Scope, SettingsScope, SettingsSection, SettingsSectionSchema,
-    define_settings,
+    define_settings, BoxFuture, InterceptOutcome, InterceptResult, Interceptor, KernelError,
+    Plugin, PluginId, PluginManifest, Priority, Scope, SettingsScope, SettingsSection,
+    SettingsSectionSchema,
 };
 use harness_protocol::{
-    BeforeAssembleHook, ContextAssembleRequest, ContextSection, ToolRegistry, capability,
+    capability, BeforeAssembleHook, ContextAssembleRequest, ContextSection, ToolRegistry,
 };
 use thiserror::Error;
 
-pub use parser::{ParsedSkill, parse_skill_markdown};
+pub use parser::{parse_skill_markdown, ParsedSkill};
 pub use store::{
-    LoadedSkill, SKILL_FILENAME, SKILLS_CATALOG_SECTION_LABEL, SkillMeta, SkillRegistry,
+    LoadedSkill, SkillMeta, SkillRegistry, SKILLS_CATALOG_SECTION_LABEL, SKILL_FILENAME,
 };
-pub use tools::{SKILL_LOAD, SKILL_READ_RESOURCE, SkillLoadTool, SkillReadResourceTool};
+pub use tools::{SkillLoadTool, SkillReadResourceTool, SKILL_LOAD, SKILL_READ_RESOURCE};
 
 /// Canonical plugin identifier for the skills loader plugin.
 pub const PLUGIN_ID: &str = "skills";

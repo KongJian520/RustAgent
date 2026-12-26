@@ -3,18 +3,18 @@
 use std::sync::Arc;
 
 use harness_protocol::{
-    AgentContext, ChatMessage, ChatRequest, ConcurrencyClass, ContextAssembler, ContextSection,
-    ContextSectionKind, FinishReason, GoalContinuationDecision, GoalMonitor, HarnessEvent,
-    MessageRole, ModelProvider, ModelResponse, ProtocolError, SessionInbox, StepId, TokenUsage,
-    ToolCallRequest, ToolMutability, ToolRegistry, ToolSpec, TurnId, TurnOutcome, TurnSummary,
-    WorkspaceView, event_kind, now_unix_ms, record_audit,
+    event_kind, now_unix_ms, record_audit, AgentContext, ChatMessage, ChatRequest,
+    ConcurrencyClass, ContextAssembler, ContextSection, ContextSectionKind, FinishReason,
+    GoalContinuationDecision, GoalMonitor, HarnessEvent, MessageRole, ModelProvider, ModelResponse,
+    ProtocolError, SessionInbox, StepId, TokenUsage, ToolCallRequest, ToolMutability, ToolRegistry,
+    ToolSpec, TurnId, TurnOutcome, TurnSummary, WorkspaceView,
 };
 
-use crate::ReactRunnerConfig;
-use crate::events::{EventTracker, accumulate_usage};
+use crate::events::{accumulate_usage, EventTracker};
 use crate::model_step::ModelStepper;
 use crate::plugin::FallbackWorkspace;
 use crate::tool_step::ToolDispatcher;
+use crate::ReactRunnerConfig;
 
 struct StepResources {
     context_assembler: Option<Arc<dyn ContextAssembler>>,

@@ -23,17 +23,17 @@ pub use board::{
 pub use dispatcher::run;
 pub use executor::RunnerTaskExecutor;
 pub use orchestration::{
-    BoardObserver, CompletionGuard, CompletionVerdict, DispatcherConfig, ExternalFact,
-    HintProvider, OrchestrationError, Orchestrator, RunReport, StopReason, TaskExecutor,
-    TaskRecord, TaskRequest, load_board, save_board,
+    load_board, save_board, BoardObserver, CompletionGuard, CompletionVerdict, DispatcherConfig,
+    ExternalFact, HintProvider, OrchestrationError, Orchestrator, RunReport, StopReason,
+    TaskExecutor, TaskRecord, TaskRequest,
 };
 pub use parse::{
-    BootstrapOutcome, CompletionDraft, ExploreOutcome, FactDraft, IntentDraft, ParseError,
-    ReasonOutcome, RetractDraft, extract_json, parse_bootstrap, parse_explore, parse_reason,
+    extract_json, parse_bootstrap, parse_explore, parse_reason, BootstrapOutcome, CompletionDraft,
+    ExploreOutcome, FactDraft, IntentDraft, ParseError, ReasonOutcome, RetractDraft,
 };
 pub use plugin::{BlackboardPlugin, PLUGIN_ID};
 pub use prompts::{
-    PromptAdvisor, bootstrap_prompt, explore_prompt, reason_prompt, reason_prompt_with_skeptic,
-    render_graph,
+    bootstrap_prompt, explore_prompt, reason_prompt, reason_prompt_with_skeptic, render_graph,
+    PromptAdvisor,
 };
 pub use provenance::FactProvenanceAuditor;

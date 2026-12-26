@@ -11,8 +11,8 @@ use harness_protocol::{
 };
 use harness_provider::project_wire_request_json;
 use harness_testing::{
-    FakeTool, FakeToolBehavior, ManualClock, ScriptedProvider, ScriptedTurn, TestKernelHarness,
-    TestTempDir, test_exec_context,
+    test_exec_context, FakeTool, FakeToolBehavior, ManualClock, ScriptedProvider, ScriptedTurn,
+    TestKernelHarness, TestTempDir,
 };
 use tokio::sync::Notify;
 use tokio_stream::StreamExt;
@@ -280,12 +280,10 @@ async fn compacted_history_projects_as_prefixed_user_without_origin_leak() {
     let messages = wire["messages"].as_array().expect("messages array");
     assert_eq!(messages[0]["role"], "system");
     assert_eq!(messages[1]["role"], "user");
-    assert!(
-        messages[1]["content"]
-            .as_str()
-            .expect("summary content")
-            .starts_with("[compaction summary]\n")
-    );
+    assert!(messages[1]["content"]
+        .as_str()
+        .expect("summary content")
+        .starts_with("[compaction summary]\n"));
     for (idx, msg) in messages.iter().enumerate() {
         assert!(msg.get("origin").is_none());
         if idx > 0 {

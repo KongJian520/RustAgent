@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use clap::Args;
 use harness_kernel::{Kernel, PluginCatalog, PluginConfigEntry, PluginId, ProfileDocument};
 use harness_protocol::HarnessPaths;
@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 use harness_runtime::{
-    InboxCapabilityPlugin, LocalCredentialConfig, SkillsConfig, boot_kernel_with_catalog_and_paths,
-    init_builtin_audit, prune_unknown_plugins, wait_for_shutdown_signal,
+    boot_kernel_with_catalog_and_paths, init_builtin_audit, prune_unknown_plugins,
+    wait_for_shutdown_signal, InboxCapabilityPlugin, LocalCredentialConfig, SkillsConfig,
 };
 
 use crate::ServerConfig;

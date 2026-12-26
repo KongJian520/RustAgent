@@ -1,6 +1,6 @@
 //! Cyber-specific HTTP routes registered by [`crate::SolveDriver`].
 
-use std::future::{Ready, ready};
+use std::future::{ready, Ready};
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;

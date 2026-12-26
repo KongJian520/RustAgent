@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 pub use guard::EffectGuard;
 pub use memory::InMemoryEffectJournal;
-pub use plugin::{CAP_EFFECTS_PLUGIN_ID, EffectsCapabilityPlugin};
+pub use plugin::{EffectsCapabilityPlugin, CAP_EFFECTS_PLUGIN_ID};
 
 /// Lifecycle state of a journaled side effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -291,8 +291,8 @@ pub trait EffectJournal: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     use harness_kernel::BoxFuture;
     use harness_protocol::{

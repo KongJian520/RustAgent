@@ -1,7 +1,7 @@
 //! Deterministic manual [`Clock`] for tests.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
 
 use harness_protocol::Clock;
 

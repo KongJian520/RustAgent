@@ -12,13 +12,13 @@ use std::sync::Arc;
 use axum::Router;
 use harness_kernel::{Kernel, Scope};
 use harness_protocol::{
-    ControlMessage, ControlPriority, ControlSource, SessionId, SessionInbox, Tool, ToolRegistry,
-    now_unix_ms,
+    now_unix_ms, ControlMessage, ControlPriority, ControlSource, SessionId, SessionInbox, Tool,
+    ToolRegistry,
 };
 use tokio_util::sync::CancellationToken;
 
 use super::event_bus::{push_audit, resolve_target_session};
-use super::runtime::{AppState, SessionRuntime, estimate_context_pct, finish_with_error};
+use super::runtime::{estimate_context_pct, finish_with_error, AppState, SessionRuntime};
 use super::types::{
     ChatMessageRecord, DispatcherTunables, ServerSseEvent, SteerIntent, UploadedFileItem,
     WorkbenchSession,

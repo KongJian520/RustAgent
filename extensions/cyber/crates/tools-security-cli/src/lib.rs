@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
-use harness_protocol::{EffectClass, ToolMutability, capability};
+use harness_protocol::{capability, EffectClass, ToolMutability};
 use harness_tools_local::{CliTool, CliToolDef, LocalToolRegistry, ToolSettings};
 
 /// Canonical plugin identifier for the security CLI tool set.

@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 #[cfg(feature = "cyber")]
 use harness_domain_cyber::CyberDomainPlugin;
 #[cfg(feature = "cyber")]
-use harness_domain_cyber_web::{SolveDriver, cyber_default_dispatcher_tunables};
+use harness_domain_cyber_web::{cyber_default_dispatcher_tunables, SolveDriver};
 use harness_kernel::{PluginCatalog, PluginId, ReloadMode};
 #[cfg(feature = "cyber")]
 use harness_orch_blackboard::BlackboardPlugin;

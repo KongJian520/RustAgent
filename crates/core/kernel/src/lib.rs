@@ -19,13 +19,13 @@ mod profile;
 mod scope;
 mod settings;
 
-pub use bus::{BusRecvError, DEFAULT_CHANNEL_CAPACITY, EventBus, EventSubscription, KernelEvent};
+pub use bus::{BusRecvError, EventBus, EventSubscription, KernelEvent, DEFAULT_CHANNEL_CAPACITY};
 pub use error::KernelError;
 pub use future::BoxFuture;
 pub use id::{CapabilityKey, InterceptorId, PluginId, Priority, ScopeId, SlotName};
 pub use interceptor::{
-    FnInterceptor, HookPoint, InterceptOutcome, InterceptResult, Interceptor, InterceptorRegistry,
-    fn_interceptor,
+    fn_interceptor, FnInterceptor, HookPoint, InterceptOutcome, InterceptResult, Interceptor,
+    InterceptorRegistry,
 };
 pub use kernel::{Kernel, KernelSnapshot, MountedPluginSnapshot, ReconcileReport};
 pub use plugin::{Plugin, PluginCatalog, PluginFactory, PluginManifest};

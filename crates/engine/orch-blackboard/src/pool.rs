@@ -5,12 +5,12 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use harness_protocol::{ProtocolError, now_unix_ms};
+use harness_protocol::{now_unix_ms, ProtocolError};
 use tokio::sync::watch;
 
 use crate::dispatcher::{call_executor, conclude_timeout, dispatch_timeout};
 use crate::prompts;
-use crate::status::{DispatchChoice, announce_dispatch};
+use crate::status::{announce_dispatch, DispatchChoice};
 use crate::{Board, DispatcherConfig, OrchestrationError, TaskExecutor, TaskKind, TaskRequest};
 
 pub(crate) type ExploreCompletion = (String, Result<String, ProtocolError>, u64);

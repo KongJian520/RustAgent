@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SlotName};
 use harness_protocol::{
-    ChatRequest, FinishReason, MessageRole, ModelDelta, ModelEventStream, ModelProvider,
-    ProtocolError, TokenUsage, capability,
+    capability, ChatRequest, FinishReason, MessageRole, ModelDelta, ModelEventStream,
+    ModelProvider, ProtocolError, TokenUsage,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;

@@ -9,9 +9,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use harness_kernel::{
-    BoxFuture, InterceptOutcome, Interceptor, KernelError, Plugin, PluginId, PluginManifest,
-    Priority, Scope, SettingValueKind, SettingValueType, SettingsScope, SettingsSection,
-    SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, InterceptOutcome, Interceptor, KernelError, Plugin, PluginId,
+    PluginManifest, Priority, Scope, SettingValueKind, SettingValueType, SettingsScope,
+    SettingsSection, SettingsSectionSchema,
 };
 use harness_protocol::{BeforeToolHook, ProtocolError, ToolInvocation, ToolMutability, ToolOutput};
 use regex::Regex;

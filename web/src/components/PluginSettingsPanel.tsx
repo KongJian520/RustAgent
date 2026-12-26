@@ -35,6 +35,13 @@ export function PluginSettingsPanel({
   onOpenProvidersTab,
 }: PluginSettingsPanelProps) {
   const patchPluginSection = useWorkbenchStore((s) => s.patchPluginSection);
+  const runtimePlugins = useWorkbenchStore((s) => s.runtimeConfig?.plugins);
+  const enabledMap: Record<string, boolean> = {};
+  if (runtimePlugins) {
+    for (const p of runtimePlugins) {
+      enabledMap[p.id] = p.enabled;
+    }
+  }
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [jsonTextDrafts, setJsonTextDrafts] = useState<Record<string, string>>({});
@@ -134,7 +141,12 @@ export function PluginSettingsPanel({
     const res = await patchPluginSection(schema.pluginId, payload);
     setSavingId(null);
     if (res.ok) {
-      toast.success(`已保存 ${schema.pluginId} 并热重载`);
+      const reloaded = res.reloaded?.includes(schema.pluginId) ?? false;
+      if (reloaded) {
+        toast.success(`已保存 ${schema.pluginId} 并热重载`);
+      } else {
+        toast.info(`已保存 ${schema.pluginId} 配置`, "当前插件未启用，开启后将自动生效");
+      }
     } else {
       toast.error(`保存 ${schema.pluginId} 失败: ${res.error ?? "未知错误"}`);
     }
@@ -166,6 +178,7 @@ export function PluginSettingsPanel({
           {items.map((schema) => {
             const isOpen = expandedId === schema.pluginId;
             const isProvider = schema.pluginId === "provider.openai";
+            const isDisabled = enabledMap[schema.pluginId] === false;
             const sectionDraft = drafts[schema.pluginId] ?? {};
             const isSaving = savingId === schema.pluginId;
 
@@ -195,6 +208,17 @@ export function PluginSettingsPanel({
                       >
                         {schema.fields.length} 项
                       </span>
+                      {isDisabled && (
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[10px]"
+                          style={{
+                            background: "rgba(217, 119, 6, 0.12)",
+                            color: "#b45309",
+                          }}
+                        >
+                          未启用
+                        </span>
+                      )}
                     </div>
                     {schema.doc && (
                       <div

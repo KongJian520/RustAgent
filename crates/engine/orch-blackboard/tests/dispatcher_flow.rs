@@ -11,8 +11,8 @@ use harness_goal::{
 };
 use harness_kernel::BoxFuture;
 use harness_orch_blackboard::{
-    Board, CompletionGuard, CompletionVerdict, DispatcherConfig, ExternalFact, IntentStatus,
-    StopReason, TaskExecutor, TaskKind, TaskRequest, load_board, run, save_board,
+    load_board, run, save_board, Board, CompletionGuard, CompletionVerdict, DispatcherConfig,
+    ExternalFact, IntentStatus, StopReason, TaskExecutor, TaskKind, TaskRequest,
 };
 use harness_protocol::{GoalId, ProtocolError, SessionInbox};
 
@@ -125,11 +125,9 @@ async fn full_loop_bootstraps_reasons_explores_and_completes() {
     assert!(prompts[2].prompt.contains("Task: EXPLORE"));
     assert!(prompts[2].prompt.contains("id: i1"));
     assert!(prompts[2].prompt.contains("from facts: f2"));
-    assert!(
-        prompts[3]
-            .prompt
-            .contains("[f3] /admin exposes a login form")
-    );
+    assert!(prompts[3]
+        .prompt
+        .contains("[f3] /admin exposes a login form"));
 }
 
 #[tokio::test]
@@ -212,12 +210,10 @@ async fn unparseable_reason_output_is_recorded_and_run_stops_without_progress() 
     assert_eq!(report.stop_reason, StopReason::NoProgress);
     assert_eq!(report.tasks.len(), 1);
     assert!(!report.tasks[0].ok);
-    assert!(
-        report.tasks[0]
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("parse error"))
-    );
+    assert!(report.tasks[0]
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("parse error")));
     assert_eq!(report.board.revision, 1, "no mutation on failed parse");
 }
 
@@ -595,13 +591,11 @@ async fn streaming_explore_still_refills_after_abandon_while_other_explore_is_in
         saw_i3,
         "abandon (no new fact) must allow refilling i3 while i2 is in flight"
     );
-    assert!(
-        executor
-            .started
-            .lock()
-            .expect("started")
-            .contains(&"i2".to_owned())
-    );
+    assert!(executor
+        .started
+        .lock()
+        .expect("started")
+        .contains(&"i2".to_owned()));
     release_i2.notify_one();
     let result = tokio::time::timeout(Duration::from_secs(3), handle)
         .await
@@ -680,12 +674,10 @@ async fn completion_guard_rejects_premature_complete_and_short_circuits_when_quo
     let report = run(&executor, &partial_cfg, &mut board).await.expect("run");
     assert_eq!(report.stop_reason, StopReason::MaxIterations);
     assert!(board.completion.is_none());
-    assert!(
-        board
-            .facts
-            .iter()
-            .any(|f| f.description == "Verified goal 1/2")
-    );
+    assert!(board
+        .facts
+        .iter()
+        .any(|f| f.description == "Verified goal 1/2"));
     assert!(board.hints.iter().any(|h| h.content.contains("1/2")));
 
     // Now external state reaches 2/2 -> next run short-circuits immediately without calling executor.

@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
 use harness_protocol::GoalMonitor;
 use harness_protocol::{
-    AgentRunner, ProtocolError, SessionInbox, WorkspaceAccess, WorkspaceView, capability,
+    capability, AgentRunner, ProtocolError, SessionInbox, WorkspaceAccess, WorkspaceView,
 };
 
 use crate::{Board, DispatcherConfig, OrchestrationError, Orchestrator, RunReport};

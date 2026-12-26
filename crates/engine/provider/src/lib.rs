@@ -15,19 +15,19 @@ use harness_kernel::{
     SettingValueKind, SettingsScope, SettingsSectionSchema,
 };
 use harness_protocol::{
-    ChatRequest, CredentialStore, FinishReason, InputModality, ModelDelta, ModelEventStream,
-    ModelProvider, ProtocolError, ProviderErrorKind, capability,
+    capability, ChatRequest, CredentialStore, FinishReason, InputModality, ModelDelta,
+    ModelEventStream, ModelProvider, ProtocolError, ProviderErrorKind,
 };
-use tokio::sync::{Semaphore, mpsc};
-use tokio_stream::StreamExt;
+use tokio::sync::{mpsc, Semaphore};
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 pub use config::{
-    ModelLimitsConfig, OpenAiModelConfig, ProviderConfigError, ProviderEntryConfig,
-    ProviderPluginConfig, preset_defaults,
+    preset_defaults, ModelLimitsConfig, OpenAiModelConfig, ProviderConfigError,
+    ProviderEntryConfig, ProviderPluginConfig,
 };
-pub use demo::{DEMO_PLUGIN_ID, DemoModelConfig, DemoModelPlugin, DemoModelProvider};
+pub use demo::{DemoModelConfig, DemoModelPlugin, DemoModelProvider, DEMO_PLUGIN_ID};
 use sse::SseDecoder;
 use wire::WireChatRequest;
 pub use wire::{project_wire_request_json, project_wire_request_json_with_vision};

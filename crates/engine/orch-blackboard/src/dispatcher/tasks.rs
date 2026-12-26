@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use harness_protocol::{ControlPriority, ControlSource, ProtocolError, ToolProgressKind};
 
-use super::Dispatcher;
 use super::budget::{conclude_timeout, dispatch_timeout};
+use super::Dispatcher;
 use crate::parse::{
-    BootstrapOutcome, CompletionDraft, ExploreOutcome, ReasonOutcome, RetractDraft,
-    parse_bootstrap, parse_explore, parse_reason,
+    parse_bootstrap, parse_explore, parse_reason, BootstrapOutcome, CompletionDraft,
+    ExploreOutcome, ReasonOutcome, RetractDraft,
 };
 use crate::prompts;
 use crate::{

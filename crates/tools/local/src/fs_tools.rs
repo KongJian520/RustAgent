@@ -10,9 +10,9 @@ use harness_protocol::{
     ToolMutability, ToolOutput, ToolSpec, ToolStatus, WorkspaceAccess,
 };
 use regex::RegexBuilder;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 use crate::settings::ToolSettings;
 

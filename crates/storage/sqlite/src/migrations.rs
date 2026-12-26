@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use harness_protocol::{ProtocolError, now_unix_ms};
-use rusqlite::{Connection, OptionalExtension, params};
+use harness_protocol::{now_unix_ms, ProtocolError};
+use rusqlite::{params, Connection, OptionalExtension};
 
 const MIGRATIONS: &[(i64, &str, &str)] = &[
     (

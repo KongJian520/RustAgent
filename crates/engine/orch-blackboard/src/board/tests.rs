@@ -21,18 +21,14 @@ fn retire_fact_marks_fact_retired_and_protects_origin() {
         .expect("f3");
     let rev_before = board.revision;
 
-    assert!(
-        board
-            .retire_fact("f1", "cannot retire origin", None)
-            .is_err()
-    );
+    assert!(board
+        .retire_fact("f1", "cannot retire origin", None)
+        .is_err());
     assert!(board.retire_fact("f99", "missing", None).is_err());
     assert!(board.retire_fact(&f2.id, "   ", None).is_err());
-    assert!(
-        board
-            .retire_fact(&f2.id, "bad sup", Some("f99".into()))
-            .is_err()
-    );
+    assert!(board
+        .retire_fact(&f2.id, "bad sup", Some("f99".into()))
+        .is_err());
 
     let changed = board
         .retire_fact(

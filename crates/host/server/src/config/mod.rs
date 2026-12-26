@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
+use axum::Json;
 use harness_kernel::{
     Kernel, PluginConfigEntry, PluginId, ProfileDocument, ReloadMode, Scope, SettingsRegistry,
     SettingsSection, SettingsSectionSchema,
@@ -21,7 +21,7 @@ use harness_protocol::{
 use harness_runtime::{LocalToolsConfig, ReactRunnerConfig, SkillsConfig};
 
 use super::driver::WorkbenchContext;
-use super::runtime::{AppState, save_dispatcher_tunables};
+use super::runtime::{save_dispatcher_tunables, AppState};
 use super::types::{
     DispatcherTunables, ExecutionBackendConfig, KernelSlotView, PluginRuntimeView,
     ProviderEntryView, RuntimeConfigPatch, RuntimeConfigUpdateResponse, RuntimeConfigView,
@@ -364,25 +364,10 @@ pub(crate) async fn get_config_sections(
     Json(RuntimeConfigService::extract_settings_sections(&profile))
 }
 
-pub(crate) async fn patch_config_section(
-    State(state): State<AppState>,
-    AxumPath(plugin_id_raw): AxumPath<String>,
-    Json(values): Json<serde_json::Map<String, serde_json::Value>>,
-) -> Result<Json<RuntimeConfigUpdateResponse>, (StatusCode, String)> {
-    let plugin_id = PluginId::try_new(plugin_id_raw.clone()).map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("invalid plugin id: {plugin_id_raw}"),
-        )
-    })?;
-    if state.kernel.settings_registry().get(&plugin_id).is_none() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            format!("no registered settings schema for plugin `{plugin_id}`"),
-        ));
-    }
-
-    // Strip JSON nulls (representing unset Option<T> fields) before converting to TOML table.
+fn json_section_to_toml_table(
+    plugin_id: &PluginId,
+    values: serde_json::Map<String, serde_json::Value>,
+) -> Result<toml::Table, (StatusCode, String)> {
     let mut filtered = serde_json::Map::new();
     for (k, v) in values {
         if !v.is_null() {
@@ -395,12 +380,40 @@ pub(crate) async fn patch_config_section(
             format!("invalid settings payload for `{plugin_id}`: {err}"),
         )
     })?;
-    let toml::Value::Table(next_table) = toml_val else {
-        return Err((
+    match toml_val {
+        toml::Value::Table(table) => Ok(table),
+        _ => Err((
             StatusCode::BAD_REQUEST,
             "settings section payload must be a JSON object".to_owned(),
+        )),
+    }
+}
+
+pub(crate) async fn patch_config_section(
+    State(state): State<AppState>,
+    AxumPath(plugin_id_raw): AxumPath<String>,
+    Json(values): Json<serde_json::Map<String, serde_json::Value>>,
+) -> Result<Json<RuntimeConfigUpdateResponse>, (StatusCode, String)> {
+    let plugin_id = PluginId::try_new(plugin_id_raw.clone()).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid plugin id: {plugin_id_raw}"),
+        )
+    })?;
+    if plugin_id.as_str() == "provider.openai" {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "provider.openai manages provider slots and credentials; use PATCH /api/runtime/config instead".to_owned(),
         ));
-    };
+    }
+    if state.kernel.settings_registry().get(&plugin_id).is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("no registered settings schema for plugin `{plugin_id}`"),
+        ));
+    }
+
+    let next_table = json_section_to_toml_table(&plugin_id, values)?;
 
     let mut next_profile = state.profile.read().await.clone();
     let entry = next_profile

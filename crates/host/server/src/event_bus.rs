@@ -4,12 +4,12 @@ use std::sync::Arc;
 
 use harness_kernel::{BusRecvError, Kernel};
 use harness_protocol::{
-    EventEnvelope, HarnessEvent, MessageRole, ModelDelta, SessionId, ToolRegistry, ToolStatus,
-    now_unix_ms,
+    now_unix_ms, EventEnvelope, HarnessEvent, MessageRole, ModelDelta, SessionId, ToolRegistry,
+    ToolStatus,
 };
 
 use super::driver::{ModeRegistry, SessionHandle};
-use super::runtime::{AppState, SessionRuntime, time_label};
+use super::runtime::{time_label, AppState, SessionRuntime};
 use super::types::{
     AuditItem, ChatMessageRecord, ChatRole, CoreSseEvent, MessagePartRecord, ToolCallItem,
     ToolCallStatus, WorkbenchSession,

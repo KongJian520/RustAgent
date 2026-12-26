@@ -34,7 +34,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::ExecutionBackend;
-use crate::settings::{ToolSettings, artifact_namespace};
+use crate::settings::{artifact_namespace, ToolSettings};
 
 /// Tool name for starting a persistent interactive session.
 pub const SESSION_START: &str = "session_start";
@@ -808,12 +808,10 @@ mod tests {
             .expect("start echo process");
 
         assert!(manager.read(owner_b, &id, 0, &cancel).await.is_err());
-        assert!(
-            manager
-                .send(owner_b, &id, "hi", true, 0, &cancel)
-                .await
-                .is_err()
-        );
+        assert!(manager
+            .send(owner_b, &id, "hi", true, 0, &cancel)
+            .await
+            .is_err());
         assert!(manager.close(owner_b, &id).await.is_err());
 
         let _ = manager.close(owner_a, &id).await.expect("owner_a close");

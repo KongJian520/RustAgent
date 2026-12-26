@@ -7,14 +7,14 @@ mod plugin;
 mod store;
 mod tools;
 
-pub use context::{PLAN_SUMMARY_LABEL, PlanContextInterceptor};
+pub use context::{PlanContextInterceptor, PLAN_SUMMARY_LABEL};
 pub use model::{
     CancelledPlanItem, FutureWorkGap, FutureWorkKind, FutureWorkNote, PlanConfig, PlanItem,
     PlanItemStatus, PlanState, WaitCondition,
 };
-pub use plugin::{CAP_PLAN_PLUGIN_ID, PlanCapabilityPlugin};
+pub use plugin::{PlanCapabilityPlugin, CAP_PLAN_PLUGIN_ID};
 pub use store::{InMemoryPlanStore, PlanStore, SessionPlanStore};
-pub use tools::{PLAN_READ, PLAN_UPDATE, PlanReadTool, PlanUpdateTool};
+pub use tools::{PlanReadTool, PlanUpdateTool, PLAN_READ, PLAN_UPDATE};
 
 #[cfg(test)]
 mod tests {
@@ -60,10 +60,9 @@ mod tests {
         // Duplicate key rejected.
         assert!(plan.add_item(item("a1", "lane_a", vec![])).is_err());
         // Dangling dependency rejected.
-        assert!(
-            plan.add_item(item("bad", "lane_a", vec![PlanItemId::new()]))
-                .is_err()
-        );
+        assert!(plan
+            .add_item(item("bad", "lane_a", vec![PlanItemId::new()]))
+            .is_err());
         // Cycle rejected.
         assert!(plan.update_dependencies(a1_id, vec![a1_id]).is_err());
 

@@ -405,11 +405,9 @@ mod tests {
         assert!(!entry_toml.contains("api_key ="));
 
         let entry_value = toml::Value::try_from(&flash).expect("serialize entry to toml::Value");
-        assert!(
-            entry_value
-                .as_table()
-                .is_some_and(|table| !table.contains_key("api_key"))
-        );
+        assert!(entry_value
+            .as_table()
+            .is_some_and(|table| !table.contains_key("api_key")));
 
         let mut deepseek = entry("deep");
         deepseek.preset = Some("deepseek".into());

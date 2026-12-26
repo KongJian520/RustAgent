@@ -9,8 +9,8 @@
 //! - Enforces `max_subcalls` and `max_subcall_output_bytes`.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use harness_kernel::{InterceptOutcome, InterceptorRegistry};
 use harness_protocol::{

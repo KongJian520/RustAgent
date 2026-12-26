@@ -5,19 +5,19 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use harness_protocol::{ControlMessage, ControlPriority, ControlSource, SessionId, now_unix_ms};
+use axum::Json;
+use harness_protocol::{now_unix_ms, ControlMessage, ControlPriority, ControlSource, SessionId};
+use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::Stream;
 use tokio_stream::StreamExt;
-use tokio_stream::wrappers::BroadcastStream;
 
 use super::driver::{SessionHandle, WorkbenchContext};
 use super::event_bus::push_audit;
 use super::files::format_attachments_notice;
-use super::runtime::{AppState, SessionRuntime, time_label};
+use super::runtime::{time_label, AppState, SessionRuntime};
 use super::types::{
     AuditItem, BoardSnapshot, ChatMessageRecord, ControlRequest, CoreSseEvent,
     CreateSessionRequest, FactItem, FactStatusView, InboxItem, InboxRequest, JobItemStatus,
@@ -88,9 +88,7 @@ pub(crate) async fn delete_session(
     }
 
     let dir = state.state_dir.join(&id);
-    if tokio::fs::try_exists(&dir).await.unwrap_or(false) {
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-    }
+    removed.tombstone_and_remove_dir(dir).await;
 
     tracing::info!(session_id = %id, "deleted workbench session and persisted artifacts");
     Ok(StatusCode::NO_CONTENT)

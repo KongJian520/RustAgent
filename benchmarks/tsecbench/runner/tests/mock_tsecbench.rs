@@ -9,8 +9,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use harness_bench_tsecbench::{
-    SUBMIT_FLAG_TOOL, SubmitFlagTool, TSecBenchClient, TsecBenchConfig, TsecBenchDriver,
-    save_summary,
+    save_summary, SubmitFlagTool, TSecBenchClient, TsecBenchConfig, TsecBenchDriver,
+    SUBMIT_FLAG_TOOL,
 };
 use harness_kernel::BoxFuture;
 use harness_orch_blackboard::{
@@ -22,7 +22,7 @@ use harness_protocol::{
     ToolInvocation, ToolMutability, ToolStatus, WorkspaceAccess,
 };
 use harness_tools_local::LocalWorkspace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const TOKEN: &str = "test-token";
 const CODE: &str = "demo-01";

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use harness_protocol::{AgentId, PlanItemId, ProtocolError, SessionId, event_kind, record_audit};
+use harness_protocol::{event_kind, record_audit, AgentId, PlanItemId, ProtocolError, SessionId};
 
 use crate::model::{CancelledPlanItem, PlanConfig, PlanItem, PlanState, WaitCondition};
 

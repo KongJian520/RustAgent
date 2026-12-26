@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
-use harness_protocol::{HarnessPaths, SystemClock, ToolRegistry, WorkspaceView, capability};
+use harness_protocol::{capability, HarnessPaths, SystemClock, ToolRegistry, WorkspaceView};
 use serde::Deserialize;
 
 use crate::{ScriptStore, WorkbenchConfig, WorkbenchRunTool};

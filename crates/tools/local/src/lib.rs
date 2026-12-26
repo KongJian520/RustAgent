@@ -19,23 +19,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
-use harness_protocol::{Tool, ToolRegistry, WorkspaceAccess, WorkspaceView, capability};
+use harness_protocol::{capability, Tool, ToolRegistry, WorkspaceAccess, WorkspaceView};
 
 pub use artifact::ArtifactReadTool;
 pub use backend::ExecutionBackend;
 pub use catalog::{
-    TOOL_LOAD, TOOL_SEARCH, TOOL_UNLOAD, ToolLoadTool, ToolSearchTool, ToolUnloadTool,
+    ToolLoadTool, ToolSearchTool, ToolUnloadTool, TOOL_LOAD, TOOL_SEARCH, TOOL_UNLOAD,
 };
 pub use cli_tools::{CliTool, CliToolDef};
 pub use exec::ExecCommandTool;
 pub use fs_tools::{FsEditTool, FsListTool, FsReadTool, FsSearchTool, FsWriteTool};
 pub use registry::{LocalToolRegistry, ToolCatalogError};
 pub use session::{
-    SESSION_CLOSE, SESSION_READ, SESSION_SEND, SESSION_START, SessionCloseTool, SessionManager,
-    SessionReadTool, SessionSendTool, SessionStartTool,
+    SessionCloseTool, SessionManager, SessionReadTool, SessionSendTool, SessionStartTool,
+    SESSION_CLOSE, SESSION_READ, SESSION_SEND, SESSION_START,
 };
 pub use settings::ToolSettings;
 pub use workspace::LocalWorkspace;

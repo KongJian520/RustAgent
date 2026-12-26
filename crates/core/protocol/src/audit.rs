@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use harness_kernel::ScopeId;
 use serde::{Deserialize, Serialize};
 
-use crate::event::{EventEnvelope, now_unix_ms};
+use crate::event::{now_unix_ms, EventEnvelope};
 use crate::id::{
     AgentId, ControlMessageId, EffectId, GoalId, JobId, PlanItemId, SessionId, ToolCallId, TurnId,
 };

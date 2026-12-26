@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use harness_orch_blackboard::{Board, load_board, save_board};
+use harness_orch_blackboard::{load_board, save_board, Board};
 use harness_server::{
     CoreSseEvent, DispatcherTunables, SessionDriver, SessionHandle, SessionStatus, SteerIntent,
     UploadedFileItem, WorkbenchContext, WorkbenchSession, WorkerRoleConfig,

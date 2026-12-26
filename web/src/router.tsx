@@ -9,13 +9,11 @@ import {
 } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
 import { App } from "./App";
+import { PluginErrorBoundary } from "./components/PluginErrorBoundary";
 import { PresetTopologyEditor } from "./components/PresetTopologyEditor";
-import { registerEnabledDomains } from "./domains";
 import type { DomainPlugin } from "./sdk/domainPlugin";
 import { getDomainPlugins } from "./sdk/registry";
 import { useWorkbenchStore } from "./store/workbenchStore";
-
-registerEnabledDomains();
 
 function SessionNotFound({ sessionId }: { sessionId: string }) {
   const navigate = useNavigate();
@@ -71,67 +69,78 @@ function createDomainSessionPage(plugin: DomainPlugin) {
 
     const SessionView = plugin.SessionView;
     return (
-      <SessionView
-        session={sess}
-        search={search}
-        onUpdateSearch={(updater, replace = true) => {
-          const nextSearch = updater(search);
-          void navigate({
-            to: `${plugin.routePrefix}/${sessionId}`,
-            search: nextSearch as never,
-            replace,
-          });
-        }}
-      />
+      <PluginErrorBoundary
+        pluginId={plugin.id}
+        pluginLabel={plugin.modeLabel}
+        variant="page"
+        onGoHome={() => void navigate({ to: "/" })}
+      >
+        <SessionView
+          session={sess}
+          search={search}
+          onUpdateSearch={(updater, replace = true) => {
+            const nextSearch = updater(search);
+            void navigate({
+              to: `${plugin.routePrefix}/${sessionId}`,
+              search: nextSearch as never,
+              replace,
+            });
+          }}
+        />
+      </PluginErrorBoundary>
     );
   };
 }
 
-const rootRoute = createRootRoute({
-  component: App,
-});
+export function createWorkbenchRouter() {
+  const rootRoute = createRootRoute({
+    component: App,
+  });
 
-const indexRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/",
-  component: SharedChatRouteStub,
-});
-
-const chatRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/chat/$sessionId",
-  component: SharedChatRouteStub,
-});
-
-const presetsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/presets",
-  component: PresetTopologyEditor,
-});
-
-const domainRoutes = getDomainPlugins().map((plugin) =>
-  createRoute({
+  const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: `${plugin.routePrefix}/$sessionId`,
-    validateSearch: (search: Record<string, unknown>) => search,
-    component: createDomainSessionPage(plugin),
-  }),
-);
+    path: "/",
+    component: SharedChatRouteStub,
+  });
 
-const routeTree = rootRoute.addChildren([
-  indexRoute,
-  chatRoute,
-  ...domainRoutes,
-  presetsRoute,
-]);
+  const chatRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/chat/$sessionId",
+    component: SharedChatRouteStub,
+  });
 
-export const router = createRouter({
-  routeTree,
-  defaultPreload: "intent",
-});
+  const presetsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/presets",
+    component: PresetTopologyEditor,
+  });
+
+  const domainRoutes = getDomainPlugins().map((plugin) =>
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: `${plugin.routePrefix}/$sessionId`,
+      validateSearch: (search: Record<string, unknown>) => search,
+      component: createDomainSessionPage(plugin),
+    }),
+  );
+
+  const routeTree = rootRoute.addChildren([
+    indexRoute,
+    chatRoute,
+    ...domainRoutes,
+    presetsRoute,
+  ]);
+
+  return createRouter({
+    routeTree,
+    defaultPreload: "intent",
+  });
+}
+
+export type WorkbenchRouter = ReturnType<typeof createWorkbenchRouter>;
 
 declare module "@tanstack/react-router" {
   interface Register {
-    router: typeof router;
+    router: WorkbenchRouter;
   }
 }

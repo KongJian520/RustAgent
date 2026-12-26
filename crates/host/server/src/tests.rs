@@ -3,8 +3,8 @@
 use super::driver::ModeRegistry;
 use super::*;
 use harness_kernel::{PluginConfigEntry, PluginId, ProfileDocument};
-use harness_protocol::{CredentialInfo, CredentialSource, CredentialStore, now_unix_ms};
-use harness_runtime::{CREDENTIAL_PLUGIN_ID, boot_kernel};
+use harness_protocol::{now_unix_ms, CredentialInfo, CredentialSource, CredentialStore};
+use harness_runtime::{boot_kernel, CREDENTIAL_PLUGIN_ID};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -303,16 +303,14 @@ async fn assert_runtime_config_and_credentials(
     assert_eq!(cfg.modes, vec!["chat".to_owned()]);
     assert!(cfg.dispatcher.max_iterations > 0);
     assert_eq!(cfg.kernel_slots.len(), 6);
-    assert!(
-        cfg.kernel_slots
-            .iter()
-            .any(|s| s.capability == "Orchestrator")
-    );
-    assert!(
-        cfg.kernel_slots
-            .iter()
-            .any(|s| s.capability == "CredentialStore" && s.mounted)
-    );
+    assert!(cfg
+        .kernel_slots
+        .iter()
+        .any(|s| s.capability == "Orchestrator"));
+    assert!(cfg
+        .kernel_slots
+        .iter()
+        .any(|s| s.capability == "CredentialStore" && s.mounted));
 
     put_and_assert_test_credential(client, base).await;
     patch_and_assert_runtime_config(client, base, tmp_state).await;
@@ -424,12 +422,10 @@ async fn put_and_assert_test_credential(client: &reqwest::Client, base: &str) {
         .expect("decode credential info");
     assert!(cred_info.configured);
     assert_eq!(cred_info.source, CredentialSource::Store);
-    assert!(
-        cred_info
-            .masked_preview
-            .as_deref()
-            .is_some_and(|p| p.contains("••••••") && !p.contains("1234567890abcdef"))
-    );
+    assert!(cred_info
+        .masked_preview
+        .as_deref()
+        .is_some_and(|p| p.contains("••••••") && !p.contains("1234567890abcdef")));
 }
 
 async fn assert_session_lifecycle(
@@ -598,11 +594,9 @@ fn session_directory_routes_by_session_id_and_active_background_fallback() {
             .map(|r| r.public_id.clone()),
         Some("sess-a".to_owned())
     );
-    assert!(
-        state
-            .resolve_target_session(Some(SessionId::new()))
-            .is_none()
-    );
+    assert!(state
+        .resolve_target_session(Some(SessionId::new()))
+        .is_none());
 
     state.set_active_background_session("sess-b".to_owned());
     assert_eq!(
@@ -614,16 +608,12 @@ fn session_directory_routes_by_session_id_and_active_background_fallback() {
 
     let removed = state.remove_session("sess-b").expect("remove sess-b");
     assert_eq!(removed.public_id, "sess-b");
-    assert!(
-        state
-            .resolve_target_session(Some(SessionId::new()))
-            .is_none()
-    );
-    assert!(
-        state
-            .resolve_target_session(Some(rt_b.session_id))
-            .is_none()
-    );
+    assert!(state
+        .resolve_target_session(Some(SessionId::new()))
+        .is_none());
+    assert!(state
+        .resolve_target_session(Some(rt_b.session_id))
+        .is_none());
     assert_eq!(state.list_snapshots().len(), 1);
 }
 

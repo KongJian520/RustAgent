@@ -6,10 +6,10 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use harness_kernel::{PluginConfigEntry, PluginId, ProfileDocument, Scope};
 use harness_protocol::{
-    CredentialInfo, CredentialSource, CredentialStore, InputModality, now_unix_ms,
+    now_unix_ms, CredentialInfo, CredentialSource, CredentialStore, InputModality,
 };
 use harness_provider::{
-    ModelLimitsConfig, ProviderEntryConfig, ProviderPluginConfig, preset_defaults,
+    preset_defaults, ModelLimitsConfig, ProviderEntryConfig, ProviderPluginConfig,
 };
 
 use super::super::types::{ModelLimitsView, ProviderEntryPatch, ProviderEntryView};

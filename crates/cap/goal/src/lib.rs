@@ -12,14 +12,14 @@ pub use model::{
     AcceptanceCriterion, AcceptanceStatus, GoalSpec, GoalVerifier, ProgressKind, ProgressSnapshot,
     ProgressUpdate, VerificationLevel, VerificationOutcome,
 };
-pub use plugin::{CAP_GOAL_PLUGIN_ID, GoalCapabilityPlugin};
+pub use plugin::{GoalCapabilityPlugin, CAP_GOAL_PLUGIN_ID};
 pub use policy::{BoundedContinuationPolicy, ContinuationDecision, ContinuationPolicy};
 pub use tracker::GoalTracker;
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use harness_kernel::BoxFuture;
     use harness_protocol::{

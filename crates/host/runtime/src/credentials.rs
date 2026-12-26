@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
 use harness_protocol::{
-    CredentialInfo, CredentialSource, CredentialStore, HarnessPaths, ProtocolError, capability,
-    mask_secret_preview,
+    capability, mask_secret_preview, CredentialInfo, CredentialSource, CredentialStore,
+    HarnessPaths, ProtocolError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -322,11 +322,10 @@ mod tests {
         let info = store.describe("TEST_API_KEY");
         assert!(info.configured);
         assert_eq!(info.source, CredentialSource::Store);
-        assert!(
-            info.masked_preview
-                .as_deref()
-                .is_some_and(|p| p.contains("••••••"))
-        );
+        assert!(info
+            .masked_preview
+            .as_deref()
+            .is_some_and(|p| p.contains("••••••")));
         assert_eq!(
             store.resolve("TEST_API_KEY").as_deref(),
             Some("sk-1234567890abcdefghijklmnop")

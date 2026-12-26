@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use harness_kernel::{InterceptOutcome, Priority, Scope, fn_interceptor};
+use harness_kernel::{fn_interceptor, InterceptOutcome, Priority, Scope};
 use harness_protocol::{AfterToolHook, ProtocolError, ToolResultContext, ToolStatus};
 
 const REPEAT_THRESHOLD: u32 = 3;
@@ -99,27 +99,21 @@ mod tests {
     fn triggers_on_identical_repeats_and_resets_on_change() {
         let mut state = LoopBreakerState::default();
         let args = json!({"program": "curl", "args": ["http://target"]});
-        assert!(
-            state
-                .observe("exec_command", &args, ToolStatus::Success)
-                .is_none()
-        );
-        assert!(
-            state
-                .observe("exec_command", &args, ToolStatus::Success)
-                .is_none()
-        );
+        assert!(state
+            .observe("exec_command", &args, ToolStatus::Success)
+            .is_none());
+        assert!(state
+            .observe("exec_command", &args, ToolStatus::Success)
+            .is_none());
         let nudge = state
             .observe("exec_command", &args, ToolStatus::Success)
             .expect("third identical call should trigger");
         assert!(nudge.contains("3 times in a row"));
 
         let other = json!({"program": "nmap", "args": ["target"]});
-        assert!(
-            state
-                .observe("exec_command", &other, ToolStatus::Success)
-                .is_none()
-        );
+        assert!(state
+            .observe("exec_command", &other, ToolStatus::Success)
+            .is_none());
     }
 
     #[test]
@@ -127,22 +121,18 @@ mod tests {
         let mut state = LoopBreakerState::default();
         for idx in 1..=3 {
             let args = json!({"step": idx});
-            assert!(
-                state
-                    .observe("exec_command", &args, ToolStatus::Error)
-                    .is_none()
-            );
+            assert!(state
+                .observe("exec_command", &args, ToolStatus::Error)
+                .is_none());
         }
         let nudge = state
             .observe("exec_command", &json!({"step": 4}), ToolStatus::Error)
             .expect("fourth consecutive error should trigger");
         assert!(nudge.contains("4 consecutive non-success"));
 
-        assert!(
-            state
-                .observe("exec_command", &json!({"step": 5}), ToolStatus::Success)
-                .is_none()
-        );
+        assert!(state
+            .observe("exec_command", &json!({"step": 5}), ToolStatus::Success)
+            .is_none());
         assert_eq!(state.consecutive_errors, 0);
     }
 }

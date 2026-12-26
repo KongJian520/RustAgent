@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Priority, Scope, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Priority, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
-use harness_protocol::{BeforeAssembleHook, SystemClock, Tool, ToolRegistry, capability};
+use harness_protocol::{capability, BeforeAssembleHook, SystemClock, Tool, ToolRegistry};
 use serde::Deserialize;
 
 use crate::{PlanConfig, PlanContextInterceptor, PlanReadTool, PlanUpdateTool, SessionPlanStore};

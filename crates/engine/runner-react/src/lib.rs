@@ -12,14 +12,14 @@ mod turn;
 
 use std::sync::Arc;
 
-use harness_kernel::{BoxFuture, SettingsScope, define_settings};
+use harness_kernel::{define_settings, BoxFuture, SettingsScope};
 use harness_protocol::{
     AgentContext, AgentRunner, ChatMessage, EventLogStore, HarnessEvent, ModelProvider,
     ProtocolError, StateStore, TokenUsage, ToolCapability, ToolRegistry, TurnInput, TurnOutcome,
     TurnSummary,
 };
 
-use events::{EventTracker, ensure_session_indexed, update_session_head};
+use events::{ensure_session_indexed, update_session_head, EventTracker};
 pub use plugin::ReactRunnerPlugin;
 use turn::TurnExecutor;
 
@@ -283,11 +283,9 @@ max_steps_per_turn = 8
 
             match out {
                 TurnOutcome::Completed(summary) => {
-                    assert!(
-                        summary
-                            .final_text
-                            .contains(&format!("第 {turn_idx} 轮对话"))
-                    );
+                    assert!(summary
+                        .final_text
+                        .contains(&format!("第 {turn_idx} 轮对话")));
                     assert_eq!(summary.steps_executed, 1);
                 }
                 other => panic!("unexpected turn outcome: {other:?}"),

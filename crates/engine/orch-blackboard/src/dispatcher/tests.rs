@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use harness_protocol::ProtocolError;
 
-use super::budget::{BudgetTracker, conclude_timeout, task_timeout_secs};
+use super::budget::{conclude_timeout, task_timeout_secs, BudgetTracker};
 use super::tasks::is_transient_provider_error;
 use super::{Dispatcher, LoopState};
 use crate::{Board, DispatcherConfig, IntentPlanSpec, TaskExecutor, TaskKind, TaskRequest};

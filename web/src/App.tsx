@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { ConnectionDialog } from "./components/ConnectionDialog";
 import { GlobalToastProvider } from "./components/GlobalToaster";
+import { PluginErrorBoundary } from "./components/PluginErrorBoundary";
 import { SharedChatStage } from "./components/SharedChatStage";
 import { Sidebar, type ViewportTier } from "./components/Sidebar";
 import { useWorkbenchRuntime } from "./runtime/useWorkbenchRuntime";
@@ -314,7 +315,15 @@ export function App() {
           </main>
         </div>
 
-        {pathPlugin && ActiveInspector && <ActiveInspector />}
+        {pathPlugin && ActiveInspector && (
+          <PluginErrorBoundary
+            pluginId={pathPlugin.id}
+            pluginLabel={pathPlugin.modeLabel}
+            variant="slot"
+          >
+            <ActiveInspector />
+          </PluginErrorBoundary>
+        )}
         <ConnectionDialog open={connOpen} onOpenChange={setConnOpen} />
       </AssistantRuntimeProvider>
     </GlobalToastProvider>

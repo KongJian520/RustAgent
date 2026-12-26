@@ -10,14 +10,14 @@ use std::thread;
 
 use harness_effect::EffectJournal;
 use harness_kernel::{
-    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
-    SettingsSection, SettingsSectionSchema, define_settings,
+    define_settings, BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema,
 };
 use harness_protocol::{
-    EventId, HarnessPaths, ProtocolError, SessionId, SessionMeta, StateStore, capability,
-    now_unix_ms,
+    capability, now_unix_ms, EventId, HarnessPaths, ProtocolError, SessionId, SessionMeta,
+    StateStore,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::{mpsc, oneshot};
 
 pub use effect_journal::SqliteEffectJournal;

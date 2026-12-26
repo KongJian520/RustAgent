@@ -8,9 +8,9 @@ use harness_kernel::{
     BoxFuture, Kernel, KernelError, Plugin, PluginId, PluginManifest, ProfileDocument, Scope,
 };
 use harness_protocol::{
-    AgentContext, AgentId, AgentRunner, ControlMessage, ControlPriority, ControlSource,
-    MessageOrigin, MessageRole, ModelProvider, SessionId, SessionInbox, ToolCallId, ToolRegistry,
-    TurnId, TurnInput, TurnOutcome, capability, now_unix_ms,
+    capability, now_unix_ms, AgentContext, AgentId, AgentRunner, ControlMessage, ControlPriority,
+    ControlSource, MessageOrigin, MessageRole, ModelProvider, SessionId, SessionInbox, ToolCallId,
+    ToolRegistry, TurnId, TurnInput, TurnOutcome,
 };
 use harness_testing::{ScriptedProvider, ScriptedTurn, TestTempDir};
 
@@ -161,15 +161,13 @@ async fn opt_in_profile_mounts_tools_and_runner_uses_goal_and_inbox() {
     let kernel = boot(provider, profile).await.expect("boot kernel");
     let root = kernel.root_scope();
 
-    assert!(
-        root.resolve::<dyn harness_protocol::GoalMonitor>()
-            .is_some()
-    );
+    assert!(root
+        .resolve::<dyn harness_protocol::GoalMonitor>()
+        .is_some());
     assert!(root.resolve::<SessionInbox>().is_some());
-    assert!(
-        root.resolve::<dyn harness_protocol::GuardedToolExecutor>()
-            .is_some()
-    );
+    assert!(root
+        .resolve::<dyn harness_protocol::GuardedToolExecutor>()
+        .is_some());
     let registry = root.require::<dyn ToolRegistry>().expect("tool registry");
     let names: Vec<String> = registry.specs().into_iter().map(|spec| spec.name).collect();
     for expected in [

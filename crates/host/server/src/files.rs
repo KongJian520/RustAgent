@@ -2,10 +2,10 @@
 
 use std::fmt::Write as _;
 
-use axum::Json;
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
-use harness_protocol::{ImageAttachment, now_unix_ms};
+use axum::Json;
+use harness_protocol::{now_unix_ms, ImageAttachment};
 use tokio::io::AsyncWriteExt;
 
 use super::event_bus::push_audit;

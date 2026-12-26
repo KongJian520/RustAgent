@@ -11,9 +11,9 @@ use harness_kernel::{
     Scope,
 };
 use harness_protocol::{
-    AgentContext, AgentId, AgentRunner, ChatMessage, ChatRequest, FinishReason, HarnessEvent,
-    MessageRole, ModelDelta, ModelEventStream, ModelProvider, ProtocolError, SessionId, TokenUsage,
-    ToolCallId, TurnId, TurnInput, TurnOutcome, capability,
+    capability, AgentContext, AgentId, AgentRunner, ChatMessage, ChatRequest, FinishReason,
+    HarnessEvent, MessageRole, ModelDelta, ModelEventStream, ModelProvider, ProtocolError,
+    SessionId, TokenUsage, ToolCallId, TurnId, TurnInput, TurnOutcome,
 };
 use harness_provider::DemoModelPlugin;
 use tokio_util::sync::CancellationToken;

@@ -3,19 +3,19 @@
 //! facts on the board -> completion.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use harness_kernel::{
     BoxFuture, Kernel, KernelError, Plugin, PluginCatalog, PluginId, PluginManifest, ReloadMode,
     Scope,
 };
 use harness_orch_blackboard::{
-    Board, DispatcherConfig, RunnerTaskExecutor, StopReason, TaskKind, run,
+    run, Board, DispatcherConfig, RunnerTaskExecutor, StopReason, TaskKind,
 };
 use harness_protocol::{
-    AgentRunner, BeforeToolHook, ChatRequest, FinishReason, MessageRole, ModelDelta,
-    ModelEventStream, ModelProvider, ProtocolError, TokenUsage, ToolCallId, capability,
+    capability, AgentRunner, BeforeToolHook, ChatRequest, FinishReason, MessageRole, ModelDelta,
+    ModelEventStream, ModelProvider, ProtocolError, TokenUsage, ToolCallId,
 };
 use tokio_util::sync::CancellationToken;
 

@@ -101,17 +101,15 @@ function domainPluginsMountPlugin(domains: DiscoveredDomainPackage[]): Plugin {
     },
     load(id) {
       if (id !== RESOLVED_VIRTUAL_DOMAINS_ID) return null;
-      const imports: string[] = [];
-      const names: string[] = [];
+      const loaders: string[] = [];
       for (const domain of domains) {
         if (enabled.has(domain.id)) {
-          imports.push(
-            `import { ${domain.pluginExport} } from ${JSON.stringify(domain.packageName)};`,
+          loaders.push(
+            `  { id: ${JSON.stringify(domain.id)}, load: () => import(${JSON.stringify(domain.packageName)}).then((m) => m.${domain.pluginExport}) },`,
           );
-          names.push(domain.pluginExport);
         }
       }
-      return `${imports.join("\n")}\nexport const enabledDomainPlugins = [${names.join(", ")}];\n`;
+      return `export const domainPluginLoaders = [\n${loaders.join("\n")}\n];\n`;
     },
   };
 }

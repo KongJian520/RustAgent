@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use harness_protocol::{
-    Clock, ControlMessage, ControlPriority, ControlSource, JobId, ProtocolError, SessionId,
-    SessionInbox, StateStore, SystemClock, event_kind, record_audit,
+    event_kind, record_audit, Clock, ControlMessage, ControlPriority, ControlSource, JobId,
+    ProtocolError, SessionId, SessionInbox, StateStore, SystemClock,
 };
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -33,8 +33,8 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use output::JobOutputCapture;
-pub use plugin::{CAP_JOBS_PLUGIN_ID, JobsCapabilityPlugin};
-pub use tools::{JobCancelTool, JobListTool, JobStartTool, JobStatusTool, JobWaitTool, job_tools};
+pub use plugin::{JobsCapabilityPlugin, CAP_JOBS_PLUGIN_ID};
+pub use tools::{job_tools, JobCancelTool, JobListTool, JobStartTool, JobStatusTool, JobWaitTool};
 
 /// Lifecycle state of an explicit background job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

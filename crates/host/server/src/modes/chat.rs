@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use harness_protocol::{
-    AgentContext, AgentId, AgentRunner, ImageAttachment, SessionInbox, TurnId, TurnInput,
-    TurnOutcome, WorkspaceAccess, WorkspaceView, now_unix_ms,
+    now_unix_ms, AgentContext, AgentId, AgentRunner, ImageAttachment, SessionInbox, TurnId,
+    TurnInput, TurnOutcome, WorkspaceAccess, WorkspaceView,
 };
 use harness_runtime::LocalWorkspace;
 use tracing::Instrument;

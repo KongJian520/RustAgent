@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use harness_kernel::{BoxFuture, InterceptOutcome, Priority, Scope, ScopeId, fn_interceptor};
+use harness_kernel::{fn_interceptor, BoxFuture, InterceptOutcome, Priority, Scope, ScopeId};
 use harness_protocol::{
     AgentContext, AgentId, AgentRunner, BeforeToolHook, ConcurrencyClass, EventEnvelope, EventId,
     FinishReason, HarnessEvent, ModelDelta, ProtocolError, SessionId, StepId, TaskId, TokenUsage,
@@ -228,8 +228,8 @@ fn domain_ids_and_events_round_trip_cleanly() {
 #[test]
 fn step1_ids_origin_correlation_and_clock_contracts() {
     use harness_protocol::{
-        ChatMessage, Clock, ControlMessageId, CorrelationIds, EffectId, GoalId, JobId,
-        MessageOrigin, MessageRole, PlanItemId, SystemClock, WaitSignalId, event_kind,
+        event_kind, ChatMessage, Clock, ControlMessageId, CorrelationIds, EffectId, GoalId, JobId,
+        MessageOrigin, MessageRole, PlanItemId, SystemClock, WaitSignalId,
     };
 
     let goal_id = GoalId::new();

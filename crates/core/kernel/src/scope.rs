@@ -1,6 +1,6 @@
 //! Hierarchical lifecycle scopes with scoped dependency injection and reversible effects.
 
-use std::any::{Any, TypeId, type_name};
+use std::any::{type_name, Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;

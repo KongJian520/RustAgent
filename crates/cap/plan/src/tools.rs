@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use harness_kernel::BoxFuture;
 use harness_protocol::{
-    Clock, ConcurrencyClass, EffectClass, PlanItemId, ProtocolError, SystemClock, Tool,
-    ToolExecContext, ToolInvocation, ToolMutability, ToolOutput, ToolSpec, event_kind,
-    record_audit,
+    event_kind, record_audit, Clock, ConcurrencyClass, EffectClass, PlanItemId, ProtocolError,
+    SystemClock, Tool, ToolExecContext, ToolInvocation, ToolMutability, ToolOutput, ToolSpec,
 };
 use serde::Deserialize;
 use serde_json::json;
