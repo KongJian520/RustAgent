@@ -112,9 +112,20 @@ struct StructuredBoardView {
 struct ProbeSessionEvent {
     timestamp_ms: u64,
     role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning: Option<String>,
     text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tool_calls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeWorkerSession {
+    session_id: String,
+    role_label: String,
+    updated_at_ms: u64,
+    events: Vec<ProbeSessionEvent>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,6 +138,7 @@ struct ProbeChallengeDetailResponse {
     structured_board: Option<StructuredBoardView>,
     latest_session_id: Option<String>,
     live_events: Vec<ProbeSessionEvent>,
+    sessions: Vec<ProbeWorkerSession>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -857,17 +869,114 @@ fn parse_intent_line(after_id: &str) -> (String, String, &str) {
     (status, meta, desc)
 }
 
-fn collect_live_session(
+fn infer_worker_role_label(prompt: &str) -> String {
+    if let Some(pos) = prompt.find("# Assigned intent") {
+        let tail = &prompt[pos..];
+        if let Some(line) = tail.lines().nth(1) {
+            if let Some(rest) = line.trim().strip_prefix('[')
+                && let Some((id, _)) = rest.split_once(']')
+            {
+                return format!("Explore · {id}");
+            }
+            if let Some(rest) = line.trim().strip_prefix("- [")
+                && let Some((id, _)) = rest.split_once(']')
+            {
+                return format!("Explore · {id}");
+            }
+        }
+        return "Explore".to_owned();
+    }
+    if prompt.contains("strategic reasoner")
+        || prompt.contains("propose the next")
+        || prompt.contains("\"intents\"")
+    {
+        return "Reasoner".to_owned();
+    }
+    if prompt.contains("bootstrap") || prompt.contains("direct-solve") {
+        return "Bootstrap".to_owned();
+    }
+    "Worker".to_owned()
+}
+
+fn parse_session_events<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<ProbeSessionEvent> {
+    let mut events = Vec::new();
+    for line in lines {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if val
+            .pointer("/payload/type")
+            .and_then(serde_json::Value::as_str)
+            != Some("message_recorded")
+        {
+            continue;
+        }
+        let Some(role) = val
+            .pointer("/payload/message/role")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        if role == "user" || role == "system" {
+            continue;
+        }
+        let ts = val
+            .get("timestamp_ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let reasoning = val
+            .pointer("/payload/message/reasoning")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 2400));
+        let content = val
+            .pointer("/payload/message/content")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let text_limit = if role == "assistant" { 1600 } else { 800 };
+        let tool_calls = val
+            .pointer("/payload/message/tool_calls")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|tc| {
+                        let name = tc.get("name").and_then(serde_json::Value::as_str)?;
+                        let args = tc
+                            .get("arguments")
+                            .map(|a| truncate_chars(&a.to_string(), 220))
+                            .unwrap_or_default();
+                        Some(format!("{name}({args})"))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if reasoning.is_none() && content.is_empty() && tool_calls.is_empty() {
+            continue;
+        }
+        events.push(ProbeSessionEvent {
+            timestamp_ms: ts,
+            role: role.to_owned(),
+            reasoning,
+            text: truncate_chars(content, text_limit),
+            tool_calls,
+        });
+    }
+    if events.len() > 40 {
+        let drain = events.len() - 40;
+        events.drain(..drain);
+    }
+    events
+}
+
+fn collect_live_sessions(
     root_dir: &Path,
     challenge: &str,
-) -> (
-    Option<String>,
-    Option<StructuredBoardView>,
-    Vec<ProbeSessionEvent>,
-) {
+) -> (Option<StructuredBoardView>, Vec<ProbeWorkerSession>) {
     let sessions_dir = root_dir.join("sessions");
     let Ok(entries) = fs::read_dir(&sessions_dir) else {
-        return (None, None, Vec::new());
+        return (None, Vec::new());
     };
     let mut files: Vec<(u64, PathBuf)> = entries
         .flatten()
@@ -879,7 +988,10 @@ fn collect_live_session(
 
     let needle = format!("- project_id: tsecbench:{challenge}");
     let alt_needle = format!("/workspace/{challenge}");
-    for (_, path) in files.into_iter().take(60) {
+    let mut latest_board = None;
+    let mut sessions = Vec::new();
+
+    for (mtime, path) in files.into_iter().take(120) {
         let Ok(raw) = fs::read_to_string(&path) else {
             continue;
         };
@@ -897,70 +1009,27 @@ fn collect_live_session(
         if !prompt.contains(&needle) && !prompt.contains(&alt_needle) {
             continue;
         }
+        if latest_board.is_none() {
+            latest_board = parse_live_graph_markdown(prompt);
+        }
         let session_id = first_val
             .get("session_id")
             .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned);
-        let parsed_board = parse_live_graph_markdown(prompt);
-        let mut events = Vec::new();
-        for line in lines {
-            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            if val
-                .pointer("/payload/type")
-                .and_then(serde_json::Value::as_str)
-                != Some("message_recorded")
-            {
-                continue;
-            }
-            let Some(role) = val
-                .pointer("/payload/message/role")
-                .and_then(serde_json::Value::as_str)
-            else {
-                continue;
-            };
-            if role == "user" || role == "system" {
-                continue;
-            }
-            let ts = val
-                .get("timestamp_ms")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let content = val
-                .pointer("/payload/message/content")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default();
-            let tool_calls = val
-                .pointer("/payload/message/tool_calls")
-                .and_then(serde_json::Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|tc| {
-                            let name = tc.get("name").and_then(serde_json::Value::as_str)?;
-                            let args = tc
-                                .get("arguments")
-                                .map(|a| truncate_chars(&a.to_string(), 180))
-                                .unwrap_or_default();
-                            Some(format!("{name}({args})"))
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            events.push(ProbeSessionEvent {
-                timestamp_ms: ts,
-                role: role.to_owned(),
-                text: truncate_chars(content.trim(), 500),
-                tool_calls,
-            });
+            .unwrap_or("unknown")
+            .to_owned();
+        let role_label = infer_worker_role_label(prompt);
+        let events = parse_session_events(lines);
+        sessions.push(ProbeWorkerSession {
+            session_id,
+            role_label,
+            updated_at_ms: mtime,
+            events,
+        });
+        if sessions.len() >= 8 {
+            break;
         }
-        if events.len() > 30 {
-            let drain = events.len() - 30;
-            events.drain(..drain);
-        }
-        return (session_id, parsed_board, events);
     }
-    (None, None, Vec::new())
+    (latest_board, sessions)
 }
 
 fn build_challenge_detail(state_dir: &Path, challenge: &str) -> Vec<u8> {
@@ -973,7 +1042,12 @@ fn build_challenge_detail(state_dir: &Path, challenge: &str) -> Vec<u8> {
     let status = read_json(tsec_dir.join(format!("status-{challenge}.json")));
     let board = find_board_file(&tsec_dir, challenge).and_then(read_json);
     let report = read_json(tsec_dir.join(format!("{challenge}.report.json")));
-    let (latest_session_id, live_board, live_events) = collect_live_session(&root_dir, challenge);
+    let (live_board, sessions) = collect_live_sessions(&root_dir, challenge);
+    let latest_session_id = sessions.first().map(|s| s.session_id.clone());
+    let live_events = sessions
+        .first()
+        .map(|s| s.events.clone())
+        .unwrap_or_default();
     let structured_board = board
         .as_ref()
         .map(structured_from_board_json)
@@ -987,6 +1061,7 @@ fn build_challenge_detail(state_dir: &Path, challenge: &str) -> Vec<u8> {
         structured_board,
         latest_session_id,
         live_events,
+        sessions,
     };
     serde_json::to_vec(&resp).unwrap_or_default()
 }

@@ -1,162 +1,591 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>TSecBench Autonomous Probe Observatory</title>
+<title>TSecBench Observatory · Autonomous Probe</title>
 <style>
-  :root {
-    --bg: #0b0f19;
-    --panel: #111827;
-    --panel-2: #161f33;
-    --border: rgba(148, 163, 184, 0.16);
-    --text: #e2e8f0;
-    --muted: #94a3b8;
-    --green: #22c55e;
-    --blue: #38bdf8;
-    --amber: #f59e0b;
-    --red: #ef4444;
-    --purple: #a78bfa;
+  :root,
+  [data-theme="light"] {
+    --bg-rail: #efede6;
+    --bg-canvas: #faf9f6;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f1efe8;
+    --bg-hover: rgba(24, 24, 27, 0.045);
+    --bg-active: rgba(24, 24, 27, 0.08);
+    --border-hairline: rgba(24, 24, 27, 0.08);
+    --border-strong: rgba(24, 24, 27, 0.14);
+    --text-primary: #18181b;
+    --text-secondary: #52525b;
+    --text-muted: #71717a;
+    --accent-solid: #18181b;
+    --accent-solid-text: #faf9f6;
+    --accent-warm: #c96442;
+    --accent-warm-soft: rgba(201, 100, 66, 0.08);
+    --accent-warm-border: rgba(201, 100, 66, 0.28);
+    --status-run: #059669;
+    --status-run-soft: rgba(16, 185, 129, 0.11);
+    --status-info: #2563eb;
+    --status-info-soft: rgba(37, 99, 235, 0.1);
+    --status-wait: #d97706;
+    --status-wait-soft: rgba(217, 119, 6, 0.11);
+    --status-err: #dc2626;
+    --status-err-soft: rgba(220, 38, 38, 0.1);
+    --code-bg: #f4f2ec;
+    --shadow-canvas: 0 1px 2px rgba(24, 24, 27, 0.04), 0 8px 28px rgba(24, 24, 27, 0.045);
+    --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.03);
   }
+
+  [data-theme="dark"] {
+    --bg-rail: #11110f;
+    --bg-canvas: #191917;
+    --bg-surface: #22221f;
+    --bg-subtle: #2a2a26;
+    --bg-hover: rgba(255, 255, 255, 0.055);
+    --bg-active: rgba(255, 255, 255, 0.1);
+    --border-hairline: rgba(255, 255, 255, 0.075);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text-primary: #f4f4f0;
+    --text-secondary: #a8a8a3;
+    --text-muted: #787873;
+    --accent-solid: #f4f4f0;
+    --accent-solid-text: #141413;
+    --accent-warm: #d97757;
+    --accent-warm-soft: rgba(217, 119, 87, 0.12);
+    --accent-warm-border: rgba(217, 119, 87, 0.34);
+    --status-run: #34d399;
+    --status-run-soft: rgba(52, 211, 153, 0.14);
+    --status-info: #60a5fa;
+    --status-info-soft: rgba(96, 165, 250, 0.14);
+    --status-wait: #fbbf24;
+    --status-wait-soft: rgba(251, 191, 36, 0.14);
+    --status-err: #f87171;
+    --status-err-soft: rgba(248, 113, 113, 0.14);
+    --code-bg: #141412;
+    --shadow-canvas: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 10px 32px rgba(0, 0, 0, 0.45);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+
   * { box-sizing: border-box; }
-  body {
+  html, body {
     margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: 0;
+    height: 100%;
+    background: var(--bg-rail);
+    color: var(--text-primary);
+    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
     font-size: 13px;
-    line-height: 1.5;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
   }
-  code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  code, pre, .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  .serif {
+    font-family: "Newsreader", "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+    letter-spacing: -0.02em;
+  }
+
+  /* Scrollbars */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+
+  .shell {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Top Rail Header */
   header {
-    position: sticky; top: 0; z-index: 20;
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 12px 20px;
-    background: rgba(11, 15, 25, 0.92); backdrop-filter: blur(8px);
-    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 18px 8px;
+    background: var(--bg-rail);
   }
-  .title-wrap { display: flex; align-items: center; gap: 10px; }
-  .dot { width: 9px; height: 9px; border-radius: 999px; background: var(--green); box-shadow: 0 0 0 0 rgba(34,197,94,0.6); animation: pulse 2s infinite; }
-  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(34,197,94,0.6);} 70% { box-shadow: 0 0 0 8px rgba(34,197,94,0);} 100% { box-shadow: 0 0 0 0 rgba(34,197,94,0);} }
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); font-size: 11px; color: var(--muted); text-decoration: none; }
-  .pill:hover { color: var(--text); border-color: rgba(148,163,184,0.4); }
-  .btn { cursor: pointer; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 12px; }
-  .btn:hover { background: var(--panel-2); }
-  .btn.active { border-color: var(--blue); color: var(--blue); }
-  main { display: grid; grid-template-columns: 420px 1fr; gap: 16px; padding: 16px 20px; min-height: calc(100vh - 58px); }
-  @media (max-width: 1024px) { main { grid-template-columns: 1fr; } }
-  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
-  .kpi { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); }
-  .kpi-label { font-size: 11px; color: var(--muted); }
-  .kpi-val { font-size: 20px; font-weight: 700; margin-top: 2px; }
-  .panel { border-radius: 12px; border: 1px solid var(--border); background: var(--panel); overflow: hidden; display: flex; flex-direction: column; }
-  .panel-head { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--panel-2); }
-  .challenge-list { max-height: calc(100vh - 240px); overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .pulse-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--status-run);
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+    animation: pulse 2.2s infinite;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
+    70% { box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+  }
+  .brand-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.2;
+  }
+  .brand-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .pill-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    text-decoration: none;
+    font-size: 11px;
+    transition: border-color 140ms ease, color 140ms ease;
+  }
+  .pill-link:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+  .btn {
+    cursor: pointer;
+    padding: 5px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    transition: all 130ms ease;
+  }
+  .btn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+    background: var(--bg-surface);
+  }
+  .btn.active {
+    background: var(--accent-solid);
+    color: var(--accent-solid-text);
+    border-color: var(--accent-solid);
+  }
+
+  /* Main Split Workspace (Rail Left + Floating Canvas Right) */
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 340px 1fr;
+    gap: 10px;
+    padding: 2px 12px 12px 12px;
+  }
+  @media (max-width: 1024px) {
+    .workspace { grid-template-columns: 1fr; overflow-y: auto; }
+  }
+
+  /* Left Sidebar Rail */
+  .left-rail {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    gap: 10px;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 7px;
+  }
+  .kpi {
+    padding: 9px 10px;
+    border-radius: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-card);
+  }
+  .kpi-label { font-size: 10.5px; color: var(--text-muted); }
+  .kpi-val { font-size: 18px; font-weight: 700; margin-top: 1px; color: var(--text-primary); }
+
+  .queue-panel {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-radius: 14px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+  .panel-bar {
+    flex-shrink: 0;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .seg-group {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 9px;
+    background: var(--bg-subtle);
+    gap: 2px;
+  }
+  .seg-btn {
+    cursor: pointer;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 4px 9px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    font-weight: 500;
+    transition: all 130ms ease;
+  }
+  .seg-btn:hover { color: var(--text-primary); }
+  .seg-btn.active {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(24, 24, 27, 0.08);
+  }
+
+  .challenge-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
   .ch-card {
-    width: 100%; text-align: left; cursor: pointer;
-    padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text);
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-primary);
+    transition: background-color 120ms ease, border-color 120ms ease;
   }
-  .ch-card:hover { background: rgba(255,255,255,0.03); }
-  .ch-card.selected { border-color: var(--blue); background: rgba(56,189,248,0.08); }
+  .ch-card:hover { background: var(--bg-hover); }
+  .ch-card.selected {
+    background: var(--bg-surface);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-card);
+  }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .badge { padding: 1px 6px; border-radius: 6px; font-size: 10.5px; font-weight: 600; background: rgba(148,163,184,0.14); color: var(--text); }
-  .badge.run { background: rgba(56,189,248,0.16); color: var(--blue); }
-  .badge.ok { background: rgba(34,197,94,0.16); color: var(--green); }
-  .badge.warn { background: rgba(245,158,11,0.16); color: var(--amber); }
-  .badge.err { background: rgba(239,68,68,0.16); color: var(--red); }
-  .tabs { display: flex; gap: 6px; }
-  .inspector-body { padding: 14px; overflow-y: auto; max-height: calc(100vh - 280px); display: flex; flex-direction: column; gap: 12px; }
-  .card { padding: 11px 13px; border-radius: 10px; border: 1px solid var(--border); background: rgba(255,255,255,0.02); }
-  .card h4 { margin: 0 0 6px; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-  details summary { cursor: pointer; color: var(--blue); font-size: 11.5px; margin-top: 6px; }
-  pre { margin: 6px 0 0; padding: 10px; border-radius: 8px; background: #090d16; border: 1px solid var(--border); overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; color: #cbd5e1; }
-  .audit-box { margin-top: 12px; }
-  .audit-log { max-height: 210px; overflow-y: auto; padding: 8px 12px; font-size: 11.5px; background: #090d16; }
-  .audit-line { padding: 2px 0; border-bottom: 1px dashed rgba(148,163,184,0.08); white-space: pre-wrap; word-break: break-all; }
-  input.search { padding: 4px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 11.5px; width: 180px; }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+  }
+  .badge.run { background: var(--status-info-soft); color: var(--status-info); }
+  .badge.ok { background: var(--status-run-soft); color: var(--status-run); }
+  .badge.warn { background: var(--status-wait-soft); color: var(--status-wait); }
+  .badge.err { background: var(--status-err-soft); color: var(--status-err); }
+  .badge.warm { background: var(--accent-warm-soft); color: var(--accent-warm); }
+
+  /* Right Floating Canvas */
+  .main-canvas {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-canvas);
+    border-radius: 18px;
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-canvas);
+    overflow: hidden;
+  }
+  .canvas-header {
+    flex-shrink: 0;
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--bg-canvas);
+  }
+  .inspector-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Cards */
+  .card {
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-card);
+  }
+  .section-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    margin-bottom: 7px;
+  }
+
+  /* AI Thought / Mind Card (Signature Warm Terracotta Style) */
+  .mind-banner {
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--accent-warm-soft);
+    border: 1px solid var(--accent-warm-border);
+    border-left: 3px solid var(--accent-warm);
+  }
+  .thought-block {
+    padding: 11px 13px;
+    border-radius: 10px;
+    background: var(--accent-warm-soft);
+    border-left: 3px solid var(--accent-warm);
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 12.5px;
+    line-height: 1.65;
+  }
+  .thought-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-warm);
+    margin-bottom: 5px;
+  }
+  .assistant-text {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: var(--bg-subtle);
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 12.5px;
+  }
+  .tool-call-chip {
+    margin-top: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--code-bg);
+    border: 1px solid var(--border-hairline);
+    color: var(--status-info);
+    font-size: 11.5px;
+    word-break: break-all;
+  }
+  .session-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .session-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .session-pill {
+    cursor: pointer;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    transition: all 120ms ease;
+  }
+  .session-pill:hover { border-color: var(--border-strong); color: var(--text-primary); }
+  .session-pill.active {
+    background: var(--accent-warm);
+    border-color: var(--accent-warm);
+    color: #ffffff;
+  }
+
+  details summary {
+    cursor: pointer;
+    color: var(--accent-warm);
+    font-size: 11.5px;
+    font-weight: 500;
+    margin-top: 7px;
+    user-select: none;
+  }
+  pre {
+    margin: 7px 0 0;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: var(--code-bg);
+    border: 1px solid var(--border-hairline);
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 11.5px;
+    color: var(--text-primary);
+  }
+
+  /* Bottom Collapsible Audit Strip */
+  .audit-drawer {
+    flex-shrink: 0;
+    border-top: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+  }
+  .audit-bar {
+    padding: 7px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .audit-log {
+    height: 145px;
+    overflow-y: auto;
+    padding: 6px 14px;
+    font-size: 11.5px;
+    background: var(--code-bg);
+  }
+  .audit-drawer.collapsed .audit-log { display: none; }
+  .audit-line {
+    padding: 2px 0;
+    border-bottom: 1px dashed var(--border-hairline);
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  input.search {
+    padding: 4px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    width: 170px;
+    outline: none;
+  }
+  input.search:focus { border-color: var(--border-strong); }
 </style>
 </head>
 <body>
-<header>
-  <div class="title-wrap">
-    <span class="dot"></span>
-    <div>
-      <div style="font-weight:700;font-size:14px;">TSecBench Autonomous Probe Observatory</div>
-      <div id="stateDirLabel" class="mono" style="font-size:11px;color:var(--muted);">connecting…</div>
-    </div>
-  </div>
-  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-    <a class="pill mono" href="/healthz" target="_blank">/healthz</a>
-    <a class="pill mono" href="/api/probe/overview" target="_blank">/api/probe/overview</a>
-    <button id="autoBtn" class="btn active" type="button">3s 自动刷新</button>
-    <button id="refreshBtn" class="btn" type="button">立即刷新</button>
-  </div>
-</header>
-
-<main>
-  <!-- Left column: KPIs + challenge queue -->
-  <section>
-    <div class="kpis">
-      <div class="kpi"><div class="kpi-label">进行中</div><div id="kpiRun" class="kpi-val mono" style="color:var(--blue)">0</div></div>
-      <div class="kpi"><div class="kpi-label">已观察</div><div id="kpiSeen" class="kpi-val mono">0</div></div>
-      <div class="kpi"><div class="kpi-label">已解出</div><div id="kpiSolved" class="kpi-val mono" style="color:var(--green)">0</div></div>
-      <div class="kpi"><div class="kpi-label">Flags</div><div id="kpiFlags" class="kpi-val mono" style="color:var(--purple)">0</div></div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <span style="font-weight:600;">题目队列快照</span>
-        <div style="display:flex;gap:4px;">
-          <button class="btn active" data-filter="all">全部</button>
-          <button class="btn" data-filter="running">解题中</button>
-          <button class="btn" data-filter="solved">已解出</button>
-        </div>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <span class="pulse-dot"></span>
+      <div>
+        <div class="brand-title serif">TSecBench Observatory</div>
+        <div id="stateDirLabel" class="brand-sub mono">connecting…</div>
       </div>
-      <div id="challengeList" class="challenge-list"></div>
     </div>
-  </section>
+    <div class="header-actions">
+      <a class="pill-link mono" href="/healthz" target="_blank">/healthz</a>
+      <a class="pill-link mono" href="/api/probe/overview" target="_blank">/api/probe/overview</a>
+      <button id="themeBtn" class="btn" type="button">深色</button>
+      <button id="autoBtn" class="btn active" type="button">3s 自动刷新</button>
+      <button id="refreshBtn" class="btn" type="button">立即刷新</button>
+    </div>
+  </header>
 
-  <!-- Right column: Structured Blackboard + Tool Steps + Audit -->
-  <section style="display:flex;flex-direction:column;min-width:0;">
-    <div class="panel" style="flex:1;">
-      <div class="panel-head">
+  <div class="workspace">
+    <!-- Left Rail: KPIs + Challenge Queue -->
+    <aside class="left-rail">
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-label">进行中</div><div id="kpiRun" class="kpi-val mono" style="color:var(--status-info)">0</div></div>
+        <div class="kpi"><div class="kpi-label">已观察</div><div id="kpiSeen" class="kpi-val mono">0</div></div>
+        <div class="kpi"><div class="kpi-label">已解出</div><div id="kpiSolved" class="kpi-val mono" style="color:var(--status-run)">0</div></div>
+        <div class="kpi"><div class="kpi-label">Flags</div><div id="kpiFlags" class="kpi-val mono" style="color:var(--accent-warm)">0</div></div>
+      </div>
+
+      <div class="queue-panel">
+        <div class="panel-bar">
+          <span style="font-weight:600;font-size:12.5px;">题目队列</span>
+          <div class="seg-group">
+            <button class="seg-btn active" data-filter="all">全部</button>
+            <button class="seg-btn" data-filter="running">解题中</button>
+            <button class="seg-btn" data-filter="solved">已解出</button>
+          </div>
+        </div>
+        <div id="challengeList" class="challenge-list"></div>
+      </div>
+    </aside>
+
+    <!-- Right Floating Canvas: Mind Stream + Blackboard + Audit -->
+    <main class="main-canvas">
+      <div class="canvas-header">
         <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-          <span id="inspectTitle" class="mono" style="font-weight:700;">请选择左侧题目查看内部黑板</span>
-          <span id="inspectMeta" class="badge" style="display:none;"></span>
+          <span id="inspectTitle" class="serif" style="font-size:16px;font-weight:600;">请选择左侧题目</span>
+          <span id="inspectMeta" class="badge mono" style="display:none;"></span>
         </div>
-        <div class="tabs">
-          <button class="btn active" data-tab="board">黑板图谱</button>
-          <button class="btn" data-tab="steps">工具轨迹</button>
-          <button class="btn" data-tab="raw">原始 JSON</button>
+        <div class="seg-group">
+          <button class="seg-btn active" data-tab="mind">AI 思维流</button>
+          <button class="seg-btn" data-tab="board">黑板图谱</button>
+          <button class="seg-btn" data-tab="raw">原始 JSON</button>
         </div>
       </div>
-      <div id="inspectorBody" class="inspector-body">
-        <div style="color:var(--muted);padding:24px;text-align:center;">等待加载题目黑板快照…</div>
-      </div>
-    </div>
 
-    <div class="panel audit-box">
-      <div class="panel-head">
-        <span class="mono" style="font-weight:600;">内置审计流 (audit.jsonl)</span>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer;">
-            <input id="stickyAudit" type="checkbox" checked /> 粘底
-          </label>
-          <input id="auditFilter" class="search mono" placeholder="过滤 kind / 关键字" />
-        </div>
+      <div id="inspectorBody" class="inspector-body">
+        <div style="color:var(--text-muted);padding:32px;text-align:center;">正在加载评测状态与 AI 思维流…</div>
       </div>
-      <div id="auditLog" class="audit-log mono"></div>
-    </div>
-  </section>
-</main>
+
+      <div id="auditDrawer" class="audit-drawer">
+        <div class="audit-bar">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button id="toggleAuditBtn" class="btn" style="padding:2px 8px;font-size:11px;" type="button">收起</button>
+            <span class="mono" style="font-weight:600;font-size:11.5px;color:var(--text-secondary);">audit.jsonl 实时事件流</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="font-size:11.5px;color:var(--text-muted);display:flex;align-items:center;gap:4px;cursor:pointer;">
+              <input id="stickyAudit" type="checkbox" checked /> 粘底
+            </label>
+            <input id="auditFilter" class="search mono" placeholder="过滤 kind / 关键字" />
+          </div>
+        </div>
+        <div id="auditLog" class="audit-log mono"></div>
+      </div>
+    </main>
+  </div>
+</div>
 
 <script>
 let autoRefresh = true;
 let filterMode = "all";
-let activeTab = "board";
+let activeTab = "mind";
 let selectedCode = null;
+let selectedSessionId = null;
+let thinkingOnly = false;
 let lastOverview = null;
 let lastDetail = null;
+let lastDetailKey = "";
 
 function esc(s) {
   return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
@@ -166,6 +595,9 @@ function fmtMs(ms) {
   const m = Math.floor(sec / 60), s = sec % 60;
   return m >= 60 ? `${Math.floor(m/60)}h ${m%60}m` : (m > 0 ? `${m}m ${s}s` : `${s}s`);
 }
+function fmtClock(ms) {
+  return ms ? new Date(ms).toLocaleTimeString() : "";
+}
 function intentBadgeClass(st) {
   const s = (st || "").toLowerCase();
   if (s.includes("conclud") || s.includes("done")) return "ok";
@@ -173,10 +605,31 @@ function intentBadgeClass(st) {
   if (s.includes("abandon")) return "warn";
   return "";
 }
+function maybePrettyJson(text) {
+  const t = (text || "").trim();
+  if ((t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]"))) {
+    try { return JSON.stringify(JSON.parse(t), null, 2); } catch {}
+  }
+  return t;
+}
+
+function getLatestThought(detail) {
+  const sessions = detail?.sessions || [];
+  for (const s of sessions) {
+    const evs = s.events || [];
+    for (let i = evs.length - 1; i >= 0; i--) {
+      if (evs[i].reasoning) {
+        return { roleLabel: s.roleLabel, ts: evs[i].timestampMs, text: evs[i].reasoning };
+      }
+    }
+  }
+  return null;
+}
 
 function renderOverview() {
   if (!lastOverview) return;
-  document.getElementById("stateDirLabel").textContent = `${lastOverview.stateDir} · probe uptime ${fmtMs(lastOverview.uptimeSecs * 1000)}`;
+  document.getElementById("stateDirLabel").textContent =
+    `${lastOverview.stateDir} · uptime ${fmtMs(lastOverview.uptimeSecs * 1000)}`;
   const list = lastOverview.challenges || [];
   const running = list.filter(c => c.state === "running_task" && !c.completed).length;
   const solved = list.filter(c => c.completed || c.correctFlagCount > 0).length;
@@ -196,7 +649,7 @@ function renderOverview() {
 
   if (!selectedCode && list.length > 0) {
     selectedCode = list[0].code;
-    void fetchDetail(selectedCode);
+    void fetchDetail(selectedCode, true);
   }
 
   const container = document.getElementById("challengeList");
@@ -209,23 +662,28 @@ function renderOverview() {
       <button class="ch-card ${selectedCode === c.code ? "selected" : ""}" data-code="${esc(c.code)}">
         <div class="row">
           <div style="display:flex;align-items:center;gap:7px;">
-            <span class="mono" style="font-weight:700;font-size:13.5px;">${esc(c.code)}</span>
+            <span class="mono" style="font-weight:700;font-size:13px;">${esc(c.code)}</span>
             <span class="badge ${cls} mono">${esc(phase)}</span>
           </div>
-          <span class="mono" style="color:var(--muted);font-size:11px;">${fmtMs(c.elapsedMs)}</span>
+          <span class="mono" style="color:var(--text-muted);font-size:11px;">${fmtMs(c.elapsedMs)}</span>
         </div>
-        <div class="row mono" style="margin-top:6px;font-size:11px;color:var(--muted);">
-          <span>tasks:${c.tasksDone} · facts:${c.facts} · intents:${c.intents} · hints:${c.hints}</span>
-          ${c.flagCount > 0 ? `<span style="color:var(--green)">flags ${c.correctFlagCount}/${c.flagCount}</span>` : ""}
+        <div class="row mono" style="margin-top:5px;font-size:11px;color:var(--text-muted);">
+          <span>tasks:${c.tasksDone} · facts:${c.facts} · intents:${c.intents}</span>
+          ${c.flagCount > 0 ? `<span style="color:var(--status-run);font-weight:600;">flag ${c.correctFlagCount}/${c.flagCount}</span>` : ""}
         </div>
       </button>`;
-  }).join("") || `<div style="color:var(--muted);padding:18px;text-align:center;">暂无匹配题目</div>`;
+  }).join("") || `<div style="color:var(--text-muted);padding:20px;text-align:center;">暂无匹配题目</div>`;
 
   container.querySelectorAll(".ch-card").forEach(btn => {
     btn.addEventListener("click", () => {
-      selectedCode = btn.getAttribute("data-code");
+      const next = btn.getAttribute("data-code");
+      if (next !== selectedCode) {
+        selectedCode = next;
+        selectedSessionId = null;
+        lastDetailKey = "";
+      }
       renderOverview();
-      void fetchDetail(selectedCode);
+      void fetchDetail(selectedCode, true);
     });
   });
 
@@ -239,24 +697,190 @@ function renderAudit() {
     !q || it.kind.toLowerCase().includes(q) || it.summary.toLowerCase().includes(q)
   );
   el.innerHTML = items.map(it => {
-    const t = it.timestampMs ? new Date(it.timestampMs).toLocaleTimeString() : "";
-    const color = it.kind.includes("flag") ? "var(--green)" : it.kind.includes("error") || it.kind.includes("denied") ? "var(--red)" : "var(--blue)";
-    return `<div class="audit-line"><span style="color:var(--muted)">[${esc(t)}]</span> <span style="color:${color};font-weight:600;">${esc(it.kind)}</span> ${esc(it.summary)}</div>`;
-  }).join("") || `<div style="color:var(--muted);">暂无审计记录</div>`;
+    const t = fmtClock(it.timestampMs);
+    const color = it.kind.includes("flag")
+      ? "var(--status-run)"
+      : (it.kind.includes("error") || it.kind.includes("denied"))
+        ? "var(--status-err)"
+        : "var(--accent-warm)";
+    return `<div class="audit-line"><span style="color:var(--text-muted)">[${esc(t)}]</span> <span style="color:${color};font-weight:600;">${esc(it.kind)}</span> ${esc(it.summary)}</div>`;
+  }).join("") || `<div style="color:var(--text-muted);">暂无审计记录</div>`;
   if (document.getElementById("stickyAudit").checked) {
     el.scrollTop = el.scrollHeight;
   }
 }
 
-function renderDetail() {
+function renderMindTab(body) {
+  const sessions = lastDetail.sessions || [];
+  if (sessions.length === 0) {
+    body.innerHTML = `<div style="color:var(--text-muted);padding:32px;text-align:center;">该题尚无 Worker 会话记录</div>`;
+    return;
+  }
+  if (!selectedSessionId || !sessions.some(s => s.sessionId === selectedSessionId)) {
+    selectedSessionId = sessions[0].sessionId;
+  }
+  const activeSession = sessions.find(s => s.sessionId === selectedSessionId) || sessions[0];
+  const allEvents = activeSession.events || [];
+  const visibleEvents = thinkingOnly
+    ? allEvents.filter(ev => Boolean(ev.reasoning))
+    : allEvents;
+
+  const sessionBarHtml = `
+    <div class="session-bar">
+      <div class="session-pills">
+        ${sessions.map((s, idx) => {
+          const thoughtCount = (s.events || []).filter(e => e.reasoning).length;
+          const isCur = s.sessionId === activeSession.sessionId;
+          return `<button class="session-pill ${isCur ? "active" : ""}" data-sid="${esc(s.sessionId)}">
+            ${idx === 0 ? "● " : ""}${esc(s.roleLabel)} <span class="mono" style="opacity:0.8;">(${thoughtCount} 思考 / ${(s.events || []).length} 步)</span>
+          </button>`;
+        }).join("")}
+      </div>
+      <label style="font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:5px;cursor:pointer;user-select:none;">
+        <input id="thinkingOnlyCb" type="checkbox" ${thinkingOnly ? "checked" : ""} /> 仅看 AI 思考过程
+      </label>
+    </div>`;
+
+  const eventsHtml = visibleEvents.map(ev => {
+    const isAssistant = ev.role === "assistant";
+    const timeStr = fmtClock(ev.timestampMs);
+    if (!isAssistant) {
+      const preview = (ev.text || "").split("\n")[0].slice(0, 120);
+      return `
+        <div class="card" style="padding:9px 12px;background:var(--bg-subtle);">
+          <div class="row mono" style="font-size:11px;color:var(--text-muted);">
+            <span class="badge">TOOL 返回</span>
+            <span>${esc(timeStr)}</span>
+          </div>
+          <details ${ev.text && ev.text.length < 220 ? "open" : ""}>
+            <summary class="mono" style="color:var(--text-secondary);">${esc(preview || "(空输出)")}${ev.text && ev.text.length > 120 ? "…" : ""}</summary>
+            <pre>${esc(ev.text)}</pre>
+          </details>
+        </div>`;
+    }
+    const thoughtHtml = ev.reasoning ? `
+      <div class="thought-block">
+        <div class="thought-label">
+          <span>💭 AI 脑内思考 (Reasoning)</span>
+          <span class="mono" style="font-weight:400;opacity:0.85;">${esc(timeStr)}</span>
+        </div>
+        <div>${esc(ev.reasoning)}</div>
+      </div>` : "";
+    const textHtml = ev.text ? `
+      <div class="assistant-text">
+        <div style="font-size:11px;font-weight:600;color:var(--text-muted);margin-bottom:4px;">💬 AI 回复 / 结论</div>
+        <div class="${ev.text.trim().startsWith("{") ? "mono" : ""}" style="font-size:12px;">${esc(maybePrettyJson(ev.text))}</div>
+      </div>` : "";
+    const toolsHtml = (ev.toolCalls || []).map(tc =>
+      `<div class="tool-call-chip mono">⚡ ${esc(tc)}</div>`
+    ).join("");
+    return `
+      <div class="card">
+        ${!ev.reasoning ? `<div class="row mono" style="font-size:11px;color:var(--text-muted);margin-bottom:6px;"><span class="badge warm">ASSISTANT</span><span>${esc(timeStr)}</span></div>` : ""}
+        ${thoughtHtml}
+        ${textHtml}
+        ${toolsHtml}
+      </div>`;
+  }).join("") || `<div style="color:var(--text-muted);padding:24px;text-align:center;">${thinkingOnly ? "该会话暂未记录 reasoning 字段（模型可能直接调用了工具），取消勾选「仅看 AI 思考过程」可查看全部步骤" : "该会话暂无步骤记录"}</div>`;
+
+  body.innerHTML = sessionBarHtml + `<div style="display:flex;flex-direction:column;gap:10px;">${eventsHtml}</div>`;
+
+  body.querySelectorAll("[data-sid]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      selectedSessionId = btn.getAttribute("data-sid");
+      renderDetail(true);
+    });
+  });
+  const cb = document.getElementById("thinkingOnlyCb");
+  if (cb) {
+    cb.addEventListener("change", () => {
+      thinkingOnly = cb.checked;
+      renderDetail(true);
+    });
+  }
+}
+
+function renderBoardTab(body) {
+  const sb = lastDetail.structuredBoard;
+  if (!sb) {
+    body.innerHTML = `<div style="color:var(--text-muted);padding:24px;text-align:center;">该题尚无黑板快照</div>`;
+    return;
+  }
+  const latestThought = getLatestThought(lastDetail);
+  const mindBannerHtml = latestThought ? `
+    <div class="mind-banner">
+      <div class="thought-label">
+        <span>💭 最新脑内独白 · ${esc(latestThought.roleLabel)}</span>
+        <button id="jumpMindBtn" class="btn" style="padding:2px 8px;font-size:11px;" type="button">查看完整思维流 →</button>
+      </div>
+      <div style="white-space:pre-wrap;font-size:12.5px;color:var(--text-primary);">${esc(latestThought.text.slice(0, 420))}${latestThought.text.length > 420 ? "…" : ""}</div>
+    </div>` : "";
+
+  const factsHtml = (sb.facts || []).map(f => `
+    <div class="card">
+      <div class="row">
+        <span class="badge ok mono">[${esc(f.id)}]</span>
+        <span class="mono" style="font-size:11px;color:var(--text-muted);">${esc(f.status)}</span>
+      </div>
+      <div style="margin-top:6px;">${esc(f.text)}</div>
+      ${f.evidence ? `<details><summary>查看原始证据 (Evidence)</summary><pre>${esc(f.evidence)}</pre></details>` : ""}
+    </div>`).join("") || `<div style="color:var(--text-muted);">暂无 Facts</div>`;
+
+  const intentsHtml = (sb.intents || []).map(it => `
+    <div class="card">
+      <div class="row">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="badge mono">[${esc(it.id)}]</span>
+          <span class="badge ${intentBadgeClass(it.status)} mono">${esc(it.status)}</span>
+        </div>
+        <span class="mono" style="font-size:11px;color:var(--text-muted);">${esc(it.meta)}</span>
+      </div>
+      <div style="margin-top:6px;">${esc(it.description)}</div>
+      ${it.note ? `<details><summary>查看结论 / 放弃说明</summary><pre>${esc(it.note)}</pre></details>` : ""}
+    </div>`).join("") || `<div style="color:var(--text-muted);">暂无 Intents</div>`;
+
+  const hintsHtml = (sb.hints || []).length > 0
+    ? `<div class="card"><div class="section-label">Hints (${sb.hints.length})</div>${sb.hints.map(h => `<div>• ${esc(h)}</div>`).join("")}</div>`
+    : "";
+
+  body.innerHTML = `
+    ${mindBannerHtml}
+    <div class="card">
+      <div class="section-label">Origin &amp; Goal</div>
+      <div style="white-space:pre-wrap;color:var(--text-secondary);font-size:12px;">${esc(sb.origin)}</div>
+      ${sb.goal ? `<div style="margin-top:8px;font-weight:600;">🎯 ${esc(sb.goal)}</div>` : ""}
+    </div>
+    <div><div class="section-label">Confirmed Facts (${(sb.facts || []).length})</div><div style="display:flex;flex-direction:column;gap:8px;">${factsHtml}</div></div>
+    <div><div class="section-label">Intents (${(sb.intents || []).length})</div><div style="display:flex;flex-direction:column;gap:8px;">${intentsHtml}</div></div>
+    ${hintsHtml}`;
+
+  const jumpBtn = document.getElementById("jumpMindBtn");
+  if (jumpBtn) {
+    jumpBtn.addEventListener("click", () => {
+      activeTab = "mind";
+      document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("active", b.getAttribute("data-tab") === "mind"));
+      renderDetail(true);
+    });
+  }
+}
+
+function renderDetail(force) {
   const body = document.getElementById("inspectorBody");
   const title = document.getElementById("inspectTitle");
   const meta = document.getElementById("inspectMeta");
   if (!selectedCode || !lastDetail) {
-    body.innerHTML = `<div style="color:var(--muted);padding:24px;text-align:center;">请选择左侧题目</div>`;
+    body.innerHTML = `<div style="color:var(--text-muted);padding:32px;text-align:center;">请选择左侧题目</div>`;
     return;
   }
-  title.textContent = `黑板实时检视 · ${lastDetail.code}`;
+
+  const key = `${activeTab}|${selectedCode}|${selectedSessionId}|${thinkingOnly}|${JSON.stringify(lastDetail.structuredBoard?.revision)}|${(lastDetail.sessions || []).map(s => (s.events || []).length).join(",")}`;
+  if (!force && key === lastDetailKey) {
+    return;
+  }
+  const prevScroll = body.scrollTop;
+  lastDetailKey = key;
+
+  title.textContent = `${lastDetail.code}`;
   const sb = lastDetail.structuredBoard;
   if (sb) {
     meta.style.display = "inline-flex";
@@ -265,66 +889,24 @@ function renderDetail() {
     meta.style.display = "none";
   }
 
-  if (activeTab === "board") {
-    if (!sb) {
-      body.innerHTML = `<div style="color:var(--muted);padding:24px;text-align:center;">该题尚无黑板快照</div>`;
-      return;
-    }
-    const factsHtml = (sb.facts || []).map(f => `
-      <div class="card">
-        <div class="row">
-          <span class="badge ok mono">[${esc(f.id)}]</span>
-          <span class="mono" style="font-size:11px;color:var(--muted);">${esc(f.status)}</span>
-        </div>
-        <div style="margin-top:6px;">${esc(f.text)}</div>
-        ${f.evidence ? `<details><summary>查看原始证据 (Evidence)</summary><pre>${esc(f.evidence)}</pre></details>` : ""}
-      </div>`).join("") || `<div style="color:var(--muted);">暂无 Facts</div>`;
-
-    const intentsHtml = (sb.intents || []).map(it => `
-      <div class="card">
-        <div class="row">
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span class="badge mono">[${esc(it.id)}]</span>
-            <span class="badge ${intentBadgeClass(it.status)} mono">${esc(it.status)}</span>
-          </div>
-          <span class="mono" style="font-size:11px;color:var(--muted);">${esc(it.meta)}</span>
-        </div>
-        <div style="margin-top:6px;">${esc(it.description)}</div>
-        ${it.note ? `<details><summary>查看结论 / 放弃说明</summary><pre>${esc(it.note)}</pre></details>` : ""}
-      </div>`).join("") || `<div style="color:var(--muted);">暂无 Intents</div>`;
-
-    const hintsHtml = (sb.hints || []).length > 0
-      ? `<div class="card"><h4>Hints (${sb.hints.length})</h4>${sb.hints.map(h => `<div>• ${esc(h)}</div>`).join("")}</div>`
-      : "";
-
-    body.innerHTML = `
-      <div class="card"><h4>Origin & Goal</h4><div style="white-space:pre-wrap;color:var(--muted);font-size:12px;">${esc(sb.origin)}</div>${sb.goal ? `<div style="margin-top:8px;font-weight:600;">🎯 ${esc(sb.goal)}</div>` : ""}</div>
-      <div><div style="font-weight:600;margin-bottom:6px;">Confirmed Facts (${(sb.facts || []).length})</div><div style="display:flex;flex-direction:column;gap:8px;">${factsHtml}</div></div>
-      <div><div style="font-weight:600;margin-bottom:6px;">Intents (${(sb.intents || []).length})</div><div style="display:flex;flex-direction:column;gap:8px;">${intentsHtml}</div></div>
-      ${hintsHtml}`;
-  } else if (activeTab === "steps") {
-    const evs = lastDetail.liveEvents || [];
-    body.innerHTML = evs.map(ev => `
-      <div class="card">
-        <div class="row mono" style="font-size:11px;">
-          <span class="badge ${ev.role === "assistant" ? "run" : ""}">${esc(ev.role)}</span>
-          <span style="color:var(--muted);">${ev.timestampMs ? new Date(ev.timestampMs).toLocaleTimeString() : ""}</span>
-        </div>
-        ${ev.text ? `<pre>${esc(ev.text)}</pre>` : ""}
-        ${(ev.toolCalls || []).map(tc => `<div class="mono" style="margin-top:5px;padding:5px 8px;border-radius:6px;background:#090d16;color:var(--blue);font-size:11.5px;word-break:break-all;">→ ${esc(tc)}</div>`).join("")}
-      </div>`).join("") || `<div style="color:var(--muted);padding:24px;text-align:center;">暂无工具调用轨迹</div>`;
+  if (activeTab === "mind") {
+    renderMindTab(body);
+  } else if (activeTab === "board") {
+    renderBoardTab(body);
   } else {
     body.innerHTML = `<pre>${esc(JSON.stringify({ status: lastDetail.status, board: lastDetail.board, report: lastDetail.report }, null, 2))}</pre>`;
   }
+
+  body.scrollTop = prevScroll;
 }
 
-async function fetchDetail(code) {
+async function fetchDetail(code, force) {
   if (!code) return;
   try {
     const res = await fetch(`/api/probe/challenges/${encodeURIComponent(code)}`);
     if (res.ok) {
       lastDetail = await res.json();
-      renderDetail();
+      renderDetail(Boolean(force));
     }
   } catch {}
 }
@@ -336,10 +918,16 @@ async function refreshAll() {
       lastOverview = await res.json();
       renderOverview();
     }
-    if (selectedCode) await fetchDetail(selectedCode);
+    if (selectedCode) await fetchDetail(selectedCode, false);
   } catch {}
 }
 
+document.getElementById("themeBtn").addEventListener("click", (e) => {
+  const html = document.documentElement;
+  const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+  html.setAttribute("data-theme", next);
+  e.target.textContent = next === "dark" ? "浅色" : "深色";
+});
 document.getElementById("autoBtn").addEventListener("click", (e) => {
   autoRefresh = !autoRefresh;
   e.target.classList.toggle("active", autoRefresh);
@@ -347,6 +935,11 @@ document.getElementById("autoBtn").addEventListener("click", (e) => {
 });
 document.getElementById("refreshBtn").addEventListener("click", () => void refreshAll());
 document.getElementById("auditFilter").addEventListener("input", () => renderAudit());
+document.getElementById("toggleAuditBtn").addEventListener("click", (e) => {
+  const drawer = document.getElementById("auditDrawer");
+  const collapsed = drawer.classList.toggle("collapsed");
+  e.target.textContent = collapsed ? "展开" : "收起";
+});
 document.querySelectorAll("[data-filter]").forEach(btn => {
   btn.addEventListener("click", () => {
     filterMode = btn.getAttribute("data-filter");
@@ -358,7 +951,7 @@ document.querySelectorAll("[data-tab]").forEach(btn => {
   btn.addEventListener("click", () => {
     activeTab = btn.getAttribute("data-tab");
     document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("active", b === btn));
-    renderDetail();
+    renderDetail(true);
   });
 });
 
