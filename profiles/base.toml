@@ -1,12 +1,11 @@
 # Base profile: core storage, context, skills, OpenAI-compatible model adapter, and default ReAct runner.
+# Storage paths default to the host control-plane state directory (via HarnessPaths) outside the workspace.
 
 [plugins."storage.jsonl"]
 enabled = true
-data_dir = ".harness/sessions"
 
 [plugins."storage.sqlite"]
 enabled = true
-db_path = ".harness/state.db"
 
 [plugins."context.default"]
 enabled = true

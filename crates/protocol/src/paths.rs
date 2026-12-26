@@ -73,6 +73,24 @@ impl HarnessPaths {
         non_empty_env_path("AI_HARNESS_AUDIT_LOG")
             .unwrap_or_else(|| self.state_dir.join("audit.jsonl"))
     }
+
+    /// Directory storing append-only JSONL session event logs inside `state_dir`.
+    #[must_use]
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.state_dir.join("sessions")
+    }
+
+    /// Path to the SQLite runtime state database inside `state_dir`.
+    #[must_use]
+    pub fn state_db_path(&self) -> PathBuf {
+        self.state_dir.join("state.db")
+    }
+
+    /// Path to the optional SQLite effect journal inside `state_dir`.
+    #[must_use]
+    pub fn effect_journal_path(&self) -> PathBuf {
+        self.state_dir.join("effect-journal.sqlite")
+    }
 }
 
 fn non_empty_env_path(key: &str) -> Option<PathBuf> {

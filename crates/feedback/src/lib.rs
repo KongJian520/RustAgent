@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use harness_kernel::{
     BoxFuture, InterceptOutcome, InterceptResult, Interceptor, KernelError, Plugin, PluginId,
-    PluginManifest, Priority, Scope,
+    PluginManifest, Priority, Scope, SettingValueKind, SettingValueType, SettingsScope,
+    SettingsSection, SettingsSectionSchema, define_settings,
 };
 use harness_protocol::{
     AfterToolHook, ToolMutability, ToolResultContext, ToolStatus, event_kind, read_stream_capped,
@@ -62,18 +63,24 @@ pub struct FeedbackRuleConfig {
     pub max_output_bytes: usize,
 }
 
-/// Configuration table for [`FeedbackPlugin`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FeedbackConfig {
-    /// Opt-in gate; disabled by default so profiles without feedback pay zero cost.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Ordered list of feedback rules evaluated after matching successful tool calls.
-    #[serde(default)]
-    pub rules: Vec<FeedbackRuleConfig>,
-    /// Optional directory where oversized feedback output is spilled as an artifact.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artifact_dir: Option<PathBuf>,
+impl SettingValueType for FeedbackRuleConfig {
+    const KIND: SettingValueKind = SettingValueKind::Object;
+}
+
+define_settings! {
+    /// Configuration table for [`FeedbackPlugin`].
+    pub struct FeedbackConfig {
+        plugin = PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        fields {
+            /// Opt-in gate; disabled by default so profiles without feedback pay zero cost.
+            pub enabled: bool = false,
+            /// Ordered list of feedback rules evaluated after matching successful tool calls.
+            pub rules: Vec<FeedbackRuleConfig> = Vec::new(),
+            /// Optional directory where oversized feedback output is spilled as an artifact.
+            pub artifact_dir: Option<PathBuf> = None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -353,6 +360,10 @@ impl Plugin for FeedbackPlugin {
                 .map_err(|err| KernelError::mount_failed(Self::plugin_id(), err))?;
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(FeedbackConfig::schema())
     }
 }
 

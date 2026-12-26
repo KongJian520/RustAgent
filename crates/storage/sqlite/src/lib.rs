@@ -4,12 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
+    SettingsSection, SettingsSectionSchema, define_settings,
+};
 use harness_protocol::{
-    EventId, ProtocolError, SessionId, SessionMeta, StateStore, capability, now_unix_ms,
+    EventId, HarnessPaths, ProtocolError, SessionId, SessionMeta, StateStore, capability,
+    now_unix_ms,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 
 /// Canonical plugin identifier for the SQLite state store.
@@ -17,22 +20,14 @@ pub const PLUGIN_ID: &str = "storage.sqlite";
 
 const DB_QUEUE_CAPACITY: usize = 256;
 
-fn default_db_path() -> PathBuf {
-    PathBuf::from(".harness/state.db")
-}
-
-/// Configuration table deserialized for `storage.sqlite`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SqliteStorageConfig {
-    /// Path to the SQLite database file.
-    #[serde(default = "default_db_path")]
-    pub db_path: PathBuf,
-}
-
-impl Default for SqliteStorageConfig {
-    fn default() -> Self {
-        Self {
-            db_path: default_db_path(),
+define_settings! {
+    /// Configuration table deserialized for `storage.sqlite`.
+    pub struct SqliteStorageConfig {
+        plugin = PLUGIN_ID,
+        scope = SettingsScope::HostControlPlane,
+        fields {
+            /// Path to the SQLite database file; defaults to `<state_dir>/state.db`.
+            pub db_path: Option<PathBuf> = None,
         }
     }
 }
@@ -243,12 +238,19 @@ impl Plugin for SqliteStoragePlugin {
                         source,
                     })?;
 
+            let db_path = cfg.db_path.unwrap_or_else(|| {
+                scope.resolve::<HarnessPaths>().map_or_else(
+                    || HarnessPaths::resolve_default_state_dir().join("state.db"),
+                    |paths| paths.state_db_path(),
+                )
+            });
+
             let store = Arc::new(
-                SqliteStateStore::open(&cfg.db_path)
+                SqliteStateStore::open(&db_path)
                     .map_err(|err| KernelError::mount_failed(id, err))?,
             );
 
-            tracing::info!(db_path = %cfg.db_path.display(), "mounted storage.sqlite");
+            tracing::info!(db_path = %db_path.display(), "mounted storage.sqlite");
             scope.provide::<dyn StateStore>(Arc::clone(&store) as Arc<dyn StateStore>)?;
             let shutdown_ref = Arc::clone(&store);
             scope.on_dispose_async(move || async move {
@@ -256,6 +258,10 @@ impl Plugin for SqliteStoragePlugin {
             })?;
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(SqliteStorageConfig::schema())
     }
 }
 

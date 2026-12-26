@@ -6,13 +6,13 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use harness_kernel::{
     BoxFuture, InterceptOutcome, InterceptResult, Interceptor, KernelError, Plugin, PluginId,
-    PluginManifest, Priority, Scope,
+    PluginManifest, Priority, Scope, SettingsScope, SettingsSection, SettingsSectionSchema,
+    define_settings,
 };
 use harness_protocol::{
     ChatMessage, ChatRequest, CompactionOutcome, CompactionRequest, MessageRole, ModelDelta,
     ModelProvider, OnCompactionHook, ProtocolError, capability,
 };
-use serde::Deserialize;
 
 /// Canonical plugin identifier for the model-backed compaction summarizer.
 pub const MODEL_COMPACTOR_PLUGIN_ID: &str = "context.model_compactor";
@@ -29,23 +29,19 @@ const fn default_timeout_ms() -> u64 {
     30_000
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelCompactorConfig {
-    #[serde(default = "default_max_input_chars")]
-    max_input_chars: usize,
-    #[serde(default = "default_max_output_tokens")]
-    max_output_tokens: u32,
-    #[serde(default = "default_timeout_ms")]
-    timeout_ms: u64,
-}
-
-impl Default for ModelCompactorConfig {
-    fn default() -> Self {
-        Self {
-            max_input_chars: default_max_input_chars(),
-            max_output_tokens: default_max_output_tokens(),
-            timeout_ms: default_timeout_ms(),
+define_settings! {
+    /// Configuration for the model-backed compaction summarizer (`context.model_compactor`).
+    pub struct ModelCompactorConfig {
+        plugin = MODEL_COMPACTOR_PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        deny_unknown_fields,
+        fields {
+            /// Maximum transcript characters sent to the summarization model.
+            pub max_input_chars: usize = default_max_input_chars(),
+            /// Maximum output tokens requested for the compaction summary.
+            pub max_output_tokens: u32 = default_max_output_tokens(),
+            /// Timeout in milliseconds for the compaction model request.
+            pub timeout_ms: u64 = default_timeout_ms(),
         }
     }
 }
@@ -215,6 +211,10 @@ impl Plugin for ModelCompactorPlugin {
                 .map(|_| ())
                 .map_err(|err| KernelError::mount_failed(Self::plugin_id(), err))
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(ModelCompactorConfig::schema())
     }
 }
 

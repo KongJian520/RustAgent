@@ -40,6 +40,11 @@ impl Cli {
         match self.command {
             Command::Serve(args) => {
                 let state_dir = args.resolve_state_dir();
+                WorkbenchLaunchArgs::init_tracing_and_audit(
+                    "info,harness_cyber_app=info,harness_runtime=info,harness_server=info,\
+                     harness_kernel=info,harness_orch_blackboard=info,harness_domain_cyber_web=info",
+                    &state_dir,
+                )?;
                 let catalog = Self::cyber_catalog()?;
                 let extra_plugins = [
                     BlackboardPlugin::plugin_id(),
@@ -80,10 +85,6 @@ impl Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    WorkbenchLaunchArgs::init_tracing_and_audit(
-        "info,harness_cyber_app=info,harness_runtime=info,harness_server=info,\
-         harness_kernel=info,harness_orch_blackboard=info,harness_domain_cyber_web=info",
-    )?;
     let result = cli.run().await;
     harness_runtime::flush_builtin_audit();
     result

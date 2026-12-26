@@ -2,9 +2,12 @@
 
 use std::sync::Arc;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingValueKind,
+    SettingValueType, SettingsScope, SettingsSection, SettingsSectionSchema, define_settings,
+};
 use harness_protocol::{GoalId, GoalMonitor, capability};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     AcceptanceCriterion, BoundedContinuationPolicy, ContinuationPolicy, GoalSpec, GoalTracker,
@@ -14,13 +17,21 @@ use crate::{
 /// Plugin ID for the goal monitor / bounded continuation capability.
 pub const CAP_GOAL_PLUGIN_ID: &str = "cap.goal";
 
-#[derive(Debug, Clone, Deserialize)]
+/// Declarative acceptance criterion entry for `cap.goal`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GoalCriterionConfig {
-    id: String,
-    description: String,
+pub struct GoalCriterionConfig {
+    /// Unique criterion identifier.
+    pub id: String,
+    /// Human-readable verification description.
+    pub description: String,
+    /// Required vs optional verification level.
     #[serde(default)]
-    verification: VerificationLevel,
+    pub verification: VerificationLevel,
+}
+
+impl SettingValueType for GoalCriterionConfig {
+    const KIND: SettingValueKind = SettingValueKind::Object;
 }
 
 fn default_goal_statement() -> String {
@@ -35,19 +46,25 @@ const fn default_stall_threshold() -> u32 {
     3
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GoalConfig {
-    #[serde(default = "default_goal_statement")]
-    statement: String,
-    #[serde(default)]
-    criteria: Vec<GoalCriterionConfig>,
-    #[serde(default)]
-    continuation: bool,
-    #[serde(default = "default_max_no_tool_continuations")]
-    max_no_tool_continuations: u32,
-    #[serde(default = "default_stall_threshold")]
-    stall_threshold: u32,
+define_settings! {
+    /// Configuration table for the `cap.goal` monitor and bounded continuation plugin.
+    pub struct GoalConfig {
+        plugin = CAP_GOAL_PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        deny_unknown_fields,
+        fields {
+            /// Top-level goal statement tracked for the session.
+            pub statement: String = default_goal_statement(),
+            /// Acceptance criteria evaluated before completion.
+            pub criteria: Vec<GoalCriterionConfig> = Vec::new(),
+            /// Enable bounded continuation when criteria remain unverified.
+            pub continuation: bool = false,
+            /// Maximum consecutive turns without tool calls before stopping continuation.
+            pub max_no_tool_continuations: u32 = default_max_no_tool_continuations(),
+            /// Consecutive non-progress turns before declaring a stall.
+            pub stall_threshold: u32 = default_stall_threshold(),
+        }
+    }
 }
 
 fn parse_table<T: for<'de> Deserialize<'de>>(
@@ -125,5 +142,9 @@ impl Plugin for GoalCapabilityPlugin {
                 .provide::<dyn GoalMonitor>(tracker)
                 .map_err(|err| KernelError::mount_failed(plugin_id, err))
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(GoalConfig::schema())
     }
 }

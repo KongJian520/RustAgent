@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Priority, Scope};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Priority, Scope, SettingsScope,
+    SettingsSection, SettingsSectionSchema, define_settings,
+};
 use harness_protocol::{BeforeAssembleHook, SystemClock, Tool, ToolRegistry, capability};
 use serde::Deserialize;
 
@@ -11,9 +14,15 @@ use crate::{PlanConfig, PlanContextInterceptor, PlanReadTool, PlanUpdateTool, Se
 /// Plugin ID for the session plan tools and prompt-injection hook.
 pub const CAP_PLAN_PLUGIN_ID: &str = "cap.plan";
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmptyConfig {}
+define_settings! {
+    /// Configuration for the `cap.plan` session plan tools plugin.
+    pub struct PlanCapConfig {
+        plugin = CAP_PLAN_PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        deny_unknown_fields,
+        fields {}
+    }
+}
 
 fn parse_table<T: for<'de> Deserialize<'de>>(
     plugin_id: &PluginId,
@@ -56,7 +65,7 @@ impl PlanCapabilityPlugin {
 impl Plugin for PlanCapabilityPlugin {
     fn manifest(&self, config: &toml::Table) -> Result<PluginManifest, KernelError> {
         let id = Self::plugin_id();
-        let _: EmptyConfig = parse_table(&id, config)?;
+        let _: PlanCapConfig = parse_table(&id, config)?;
         Ok(PluginManifest::new(id)
             .provides(capability::key(capability::PLAN_TOOLS))
             .requires(capability::key(capability::TOOL_REGISTRY)))
@@ -69,7 +78,7 @@ impl Plugin for PlanCapabilityPlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let plugin_id = Self::plugin_id();
-            let _: EmptyConfig = parse_table(&plugin_id, config)?;
+            let _: PlanCapConfig = parse_table(&plugin_id, config)?;
             let registry = scope
                 .resolve::<dyn ToolRegistry>()
                 .ok_or_else(|| mount_error(&plugin_id, "tools.local must be mounted"))?;
@@ -90,5 +99,9 @@ impl Plugin for PlanCapabilityPlugin {
                 .map_err(|err| KernelError::mount_failed(plugin_id, err))?;
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(PlanCapConfig::schema())
     }
 }

@@ -10,17 +10,18 @@ use std::sync::Arc;
 
 use harness_kernel::{
     BoxFuture, InterceptOutcome, Interceptor, KernelError, Plugin, PluginId, PluginManifest,
-    Priority, Scope,
+    Priority, Scope, SettingValueKind, SettingValueType, SettingsScope, SettingsSection,
+    SettingsSectionSchema, define_settings,
 };
 use harness_protocol::{BeforeToolHook, ProtocolError, ToolInvocation, ToolMutability, ToolOutput};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Canonical plugin identifier for the default policy plugin.
 pub const PLUGIN_ID: &str = "policy.default";
 
 /// Verdict of a policy rule or the document default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     /// Permit the tool call.
@@ -29,6 +30,10 @@ pub enum Action {
     Deny,
     /// Require human approval; in unattended runs this maps to the configured fallback.
     Ask,
+}
+
+impl SettingValueType for Action {
+    const KIND: SettingValueKind = SettingValueKind::String;
 }
 
 impl fmt::Display for Action {
@@ -302,18 +307,16 @@ impl PolicyEngine {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-struct PolicyConfig {
-    rules_file: String,
-    unattended_ask_action: Action,
-}
-
-impl Default for PolicyConfig {
-    fn default() -> Self {
-        Self {
-            rules_file: "policy.toml".into(),
-            unattended_ask_action: Action::Deny,
+define_settings! {
+    /// Configuration table deserialized for `policy.default`.
+    pub struct PolicyConfig {
+        plugin = PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        fields {
+            /// Path to the declarative policy TOML rules file.
+            pub rules_file: String = "policy.toml".into(),
+            /// Fallback verdict (`allow` or `deny`) applied to `ask` rules in unattended runs.
+            pub unattended_ask_action: Action = Action::Deny,
         }
     }
 }
@@ -431,6 +434,10 @@ impl Plugin for PolicyPlugin {
             );
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(PolicyConfig::schema())
     }
 }
 

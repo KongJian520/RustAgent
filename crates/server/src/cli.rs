@@ -39,12 +39,13 @@ pub struct WorkbenchLaunchArgs {
 }
 
 impl WorkbenchLaunchArgs {
-    /// Initializes tracing with `RUST_LOG` fallback and opens the built-in JSONL audit trail.
+    /// Initializes tracing with `RUST_LOG` fallback and opens the built-in JSONL audit trail
+    /// inside `state_dir` (unless overridden by `AI_HARNESS_AUDIT_LOG`).
     ///
     /// # Errors
     ///
     /// Returns an error if the built-in audit sink cannot be initialized.
-    pub fn init_tracing_and_audit(default_filter: &str) -> Result<()> {
+    pub fn init_tracing_and_audit(default_filter: &str, state_dir: &Path) -> Result<()> {
         let filter =
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
         let format = std::env::var("AI_HARNESS_LOG_FORMAT").unwrap_or_default();
@@ -68,10 +69,7 @@ impl WorkbenchLaunchArgs {
 
         let audit_path = std::env::var_os("AI_HARNESS_AUDIT_LOG")
             .filter(|val| !val.is_empty())
-            .map_or_else(
-                || HarnessPaths::resolve_default_state_dir().join("audit.jsonl"),
-                PathBuf::from,
-            );
+            .map_or_else(|| state_dir.join("audit.jsonl"), PathBuf::from);
         init_builtin_audit(audit_path).context("failed to initialize built-in audit trail")?;
         Ok(())
     }

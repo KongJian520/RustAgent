@@ -30,6 +30,10 @@ impl Cli {
         match self.command {
             Command::Serve(args) => {
                 let state_dir = args.resolve_state_dir();
+                WorkbenchLaunchArgs::init_tracing_and_audit(
+                    "info,harness_app=info,harness_runtime=info,harness_server=info,harness_kernel=info",
+                    &state_dir,
+                )?;
                 let catalog = harness_runtime::default_catalog()
                     .context("failed to build harness catalog")?;
                 let (kernel, profile) = args
@@ -54,9 +58,6 @@ impl Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    WorkbenchLaunchArgs::init_tracing_and_audit(
-        "info,harness_app=info,harness_runtime=info,harness_server=info,harness_kernel=info",
-    )?;
     let result = cli.run().await;
     harness_runtime::flush_builtin_audit();
     result

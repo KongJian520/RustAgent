@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
+    SettingsSection, SettingsSectionSchema, define_settings,
+};
 use harness_protocol::GoalMonitor;
 use harness_protocol::{
     AgentRunner, ProtocolError, SessionInbox, WorkspaceAccess, WorkspaceView, capability,
@@ -16,6 +19,15 @@ use crate::executor::RunnerTaskExecutor;
 
 /// Canonical plugin identifier for the blackboard orchestrator plugin.
 pub const PLUGIN_ID: &str = "orch.blackboard";
+
+define_settings! {
+    /// Configuration for the `orch.blackboard` multi-agent orchestrator plugin.
+    pub struct BlackboardConfig {
+        plugin = PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        fields {}
+    }
+}
 
 /// Kernel plugin that wires the dispatcher to the scope-resolved [`AgentRunner`].
 #[derive(Debug, Default)]
@@ -161,6 +173,10 @@ impl Plugin for BlackboardPlugin {
             tracing::info!("mounted orch.blackboard");
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(BlackboardConfig::schema())
     }
 }
 

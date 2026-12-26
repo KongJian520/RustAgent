@@ -3,7 +3,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
+    SettingsSection, SettingsSectionSchema, define_settings,
+};
 use harness_protocol::{
     SessionInbox, StateStore, SystemClock, ToolRegistry, WorkspaceView, capability, now_unix_ms,
 };
@@ -14,9 +17,15 @@ use crate::{JobConfig, JobManager, job_tools};
 /// Plugin ID for the background job tools.
 pub const CAP_JOBS_PLUGIN_ID: &str = "cap.jobs";
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmptyConfig {}
+define_settings! {
+    /// Configuration for the `cap.jobs` background job management plugin.
+    pub struct JobsCapConfig {
+        plugin = CAP_JOBS_PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        deny_unknown_fields,
+        fields {}
+    }
+}
 
 fn parse_table<T: for<'de> Deserialize<'de>>(
     plugin_id: &PluginId,
@@ -56,7 +65,7 @@ impl JobsCapabilityPlugin {
 impl Plugin for JobsCapabilityPlugin {
     fn manifest(&self, config: &toml::Table) -> Result<PluginManifest, KernelError> {
         let id = Self::plugin_id();
-        let _: EmptyConfig = parse_table(&id, config)?;
+        let _: JobsCapConfig = parse_table(&id, config)?;
         Ok(PluginManifest::new(id)
             .provides(capability::key(capability::JOB_TOOLS))
             .requires(capability::key(capability::TOOL_REGISTRY))
@@ -71,7 +80,7 @@ impl Plugin for JobsCapabilityPlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let plugin_id = Self::plugin_id();
-            let _: EmptyConfig = parse_table(&plugin_id, config)?;
+            let _: JobsCapConfig = parse_table(&plugin_id, config)?;
             let registry = scope
                 .resolve::<dyn ToolRegistry>()
                 .ok_or_else(|| mount_error(&plugin_id, "tools.local must be mounted"))?;
@@ -98,5 +107,9 @@ impl Plugin for JobsCapabilityPlugin {
             }
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(JobsCapConfig::schema())
     }
 }

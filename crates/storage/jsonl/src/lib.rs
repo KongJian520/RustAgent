@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use harness_kernel::{BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope};
-use harness_protocol::{
-    EventEnvelope, EventId, EventLogStore, ProtocolError, SessionId, capability,
+use harness_kernel::{
+    BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
+    SettingsSection, SettingsSectionSchema, define_settings,
 };
-use serde::Deserialize;
+use harness_protocol::{
+    EventEnvelope, EventId, EventLogStore, HarnessPaths, ProtocolError, SessionId, capability,
+};
 use tokio::fs::{self, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
@@ -23,22 +25,14 @@ pub const PLUGIN_ID: &str = "storage.jsonl";
 
 const MAX_CACHED_SESSION_LOCKS: usize = 64;
 
-fn default_data_dir() -> PathBuf {
-    PathBuf::from(".harness/sessions")
-}
-
-/// Configuration table deserialized for `storage.jsonl`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct JsonlStorageConfig {
-    /// Directory where per-session `.jsonl` files are written.
-    #[serde(default = "default_data_dir")]
-    pub data_dir: PathBuf,
-}
-
-impl Default for JsonlStorageConfig {
-    fn default() -> Self {
-        Self {
-            data_dir: default_data_dir(),
+define_settings! {
+    /// Configuration table deserialized for `storage.jsonl`.
+    pub struct JsonlStorageConfig {
+        plugin = PLUGIN_ID,
+        scope = SettingsScope::HostControlPlane,
+        fields {
+            /// Directory where per-session `.jsonl` files are written; defaults to `<state_dir>/sessions`.
+            pub data_dir: Option<PathBuf> = None,
         }
     }
 }
@@ -259,19 +253,30 @@ impl Plugin for JsonlStoragePlugin {
                         source,
                     })?;
 
-            fs::create_dir_all(&cfg.data_dir).await.map_err(|err| {
-                KernelError::PluginMountFailed {
-                    plugin_id: Self::plugin_id(),
-                    message: format!("failed to prepare {}: {err}", cfg.data_dir.display()),
-                    source: Some(Box::new(err)),
-                }
-            })?;
+            let data_dir = cfg.data_dir.unwrap_or_else(|| {
+                scope.resolve::<HarnessPaths>().map_or_else(
+                    || HarnessPaths::resolve_default_state_dir().join("sessions"),
+                    |paths| paths.sessions_dir(),
+                )
+            });
 
-            tracing::info!(data_dir = %cfg.data_dir.display(), "mounted storage.jsonl");
-            let store = Arc::new(JsonlEventLogStore::new(cfg.data_dir));
+            fs::create_dir_all(&data_dir)
+                .await
+                .map_err(|err| KernelError::PluginMountFailed {
+                    plugin_id: Self::plugin_id(),
+                    message: format!("failed to prepare {}: {err}", data_dir.display()),
+                    source: Some(Box::new(err)),
+                })?;
+
+            tracing::info!(data_dir = %data_dir.display(), "mounted storage.jsonl");
+            let store = Arc::new(JsonlEventLogStore::new(data_dir));
             scope.provide::<dyn EventLogStore>(store)?;
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(JsonlStorageConfig::schema())
     }
 }
 

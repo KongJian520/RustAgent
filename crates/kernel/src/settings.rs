@@ -130,8 +130,11 @@ impl SettingValueType for PathBuf {
     const KIND: SettingValueKind = SettingValueKind::Path;
 }
 
-impl SettingValueType for Vec<String> {
-    const KIND: SettingValueKind = SettingValueKind::StringList;
+impl<T: SettingValueType> SettingValueType for Vec<T> {
+    const KIND: SettingValueKind = match T::KIND {
+        SettingValueKind::String => SettingValueKind::StringList,
+        _ => SettingValueKind::Object,
+    };
 }
 
 impl<T: SettingValueType> SettingValueType for Option<T> {
@@ -262,6 +265,7 @@ macro_rules! define_settings {
 
             fn schema() -> $crate::SettingsSectionSchema {
                 let defaults = Self::default();
+                let _ = &defaults;
                 $crate::SettingsSectionSchema {
                     plugin_id: Self::plugin_id(),
                     doc: $crate::__join_doc_lines(&[$($sdoc),*]),

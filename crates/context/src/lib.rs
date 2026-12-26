@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use harness_kernel::{
     BoxFuture, InterceptOutcome, KernelError, Plugin, PluginId, PluginManifest, Scope,
+    SettingsScope, SettingsSection, SettingsSectionSchema, define_settings,
 };
 use harness_protocol::{
     BeforeAssembleHook, ChatMessage, ChatRequest, CompactionRequest, ContextAssembleRequest,
@@ -16,7 +17,6 @@ use harness_protocol::{
     MessageOrigin, MessageRole, OnCompactionHook, ProtocolError, SessionId, TokenCountSource,
     TokenUsage, ToolSpec, capability, now_unix_ms,
 };
-use serde::Deserialize;
 
 pub use compaction::emergency_compact;
 use compaction::{CompactionAuditMetrics, CompactionMetrics, HistoryCompactor, TokenBudget};
@@ -51,42 +51,26 @@ fn default_system_prompt() -> String {
         .into()
 }
 
-/// Configuration table deserialized for `context.default`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ContextConfig {
-    /// Configured maximum context token budget.
-    #[serde(default = "default_max_context_tokens")]
-    pub max_context_tokens: u64,
-    /// Optional model-reported context window; effective max is `min(max_context_tokens, model_context_window)`.
-    #[serde(default)]
-    pub model_context_window: Option<u64>,
-    /// Soft compaction threshold ratio (`effective_max * ratio`).
-    #[serde(default = "default_compaction_threshold_ratio")]
-    pub compaction_threshold_ratio: f64,
-    /// Hard compaction threshold ratio triggering aggressive truncation (`effective_max * ratio`).
-    #[serde(default = "default_hard_compaction_threshold_ratio")]
-    pub hard_compaction_threshold_ratio: f64,
-    /// Number of most recent history messages kept verbatim during fallback compaction.
-    #[serde(default = "default_keep_recent_messages")]
-    pub keep_recent_messages: usize,
-    /// Maximum byte length retained for older tool outputs that lack an artifact path.
-    #[serde(default = "default_max_unspilled_tool_bytes")]
-    pub max_unspilled_tool_bytes: usize,
-    /// Default system prompt used when callers do not supply a `StaticSystem` section.
-    #[serde(default = "default_system_prompt")]
-    pub default_system_prompt: String,
-}
-
-impl Default for ContextConfig {
-    fn default() -> Self {
-        Self {
-            max_context_tokens: default_max_context_tokens(),
-            model_context_window: None,
-            compaction_threshold_ratio: default_compaction_threshold_ratio(),
-            hard_compaction_threshold_ratio: default_hard_compaction_threshold_ratio(),
-            keep_recent_messages: default_keep_recent_messages(),
-            max_unspilled_tool_bytes: default_max_unspilled_tool_bytes(),
-            default_system_prompt: default_system_prompt(),
+define_settings! {
+    /// Configuration table deserialized for `context.default`.
+    pub struct ContextConfig {
+        plugin = PLUGIN_ID,
+        scope = SettingsScope::Workspace,
+        fields {
+            /// Configured maximum context token budget.
+            pub max_context_tokens: u64 = default_max_context_tokens(),
+            /// Optional model-reported context window; effective max is `min(max_context_tokens, model_context_window)`.
+            pub model_context_window: Option<u64> = None,
+            /// Soft compaction threshold ratio (`effective_max * ratio`).
+            pub compaction_threshold_ratio: f64 = default_compaction_threshold_ratio(),
+            /// Hard compaction threshold ratio triggering aggressive truncation (`effective_max * ratio`).
+            pub hard_compaction_threshold_ratio: f64 = default_hard_compaction_threshold_ratio(),
+            /// Number of most recent history messages kept verbatim during fallback compaction.
+            pub keep_recent_messages: usize = default_keep_recent_messages(),
+            /// Maximum byte length retained for older tool outputs that lack an artifact path.
+            pub max_unspilled_tool_bytes: usize = default_max_unspilled_tool_bytes(),
+            /// Default system prompt used when callers do not supply a `StaticSystem` section.
+            pub default_system_prompt: String = default_system_prompt(),
         }
     }
 }
@@ -476,6 +460,10 @@ impl Plugin for ContextPlugin {
             scope.provide::<dyn ContextAssembler>(assembler)?;
             Ok(())
         })
+    }
+
+    fn settings_schema(&self) -> Option<SettingsSectionSchema> {
+        Some(ContextConfig::schema())
     }
 }
 
