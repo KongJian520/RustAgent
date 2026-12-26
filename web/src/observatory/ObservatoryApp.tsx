@@ -138,191 +138,128 @@ function normalizeIntentStatus(raw: string): IntentNodeItem["status"] {
 }
 
 function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardSnapshot | null {
-  if (!detail) return null;
-  const rawBoard = detail.board as
-    | {
-        origin?: string;
-        goal?: string;
-        revision?: number;
-        facts?: Array<{
-          id?: string;
-          description?: string;
-          text?: string;
-          evidence?: string[];
-          from_intent?: string;
-          from_facts?: string[];
-          status?: string;
-          tags?: string[];
-          created_at_ms?: number;
-        }>;
-        intents?: Array<{
-          id?: string;
-          description?: string;
-          goal?: string;
-          from?: string[];
-          after?: string[];
-          creator?: string;
-          status?: string;
-          worker?: string;
-          owner?: string;
-          lane?: string;
-          waiting_on?: string;
-          conclusion_fact?: string;
-          conclusion_note?: string;
-          note?: string;
-          created_at_ms?: number;
-        }>;
-        hints?: Array<{ id?: string; content?: string; text?: string; creator?: string; created_at_ms?: number }>;
-        completion?: { from?: string[]; description?: string; by?: string; completed_at_ms?: number; created_at_ms?: number };
-      }
-    | null;
-
-  const sb = detail.structuredBoard;
-  const rawNodesCount = (rawBoard?.facts?.length ?? 0) + (rawBoard?.intents?.length ?? 0);
-  const rawRev = rawBoard?.revision ?? 0;
-  const sbNodesCount = (sb?.facts?.length ?? 0) + (sb?.intents?.length ?? 0);
-  const sbRev = sb?.revision ?? 0;
-
-  // Prefer whichever snapshot is fresher (higher revision or more nodes).
-  // During Round 2+, board.json on disk may still be a stale Round-1 snapshot (only f1, 0 intents)
-  // while structuredBoard (live_session) already has the active multi-branch DAG!
-  const useRawBoard =
-    Boolean(rawBoard) &&
-    rawNodesCount > 0 &&
-    (rawRev > sbRev || (rawRev === sbRev && rawNodesCount >= sbNodesCount));
-
-  if (useRawBoard && rawBoard) {
-    const intentNodes: IntentNodeItem[] = (rawBoard.intents ?? []).map((it, idx) => ({
-      id: it.id || `i${idx + 1}`,
-      description: it.description || it.goal || "",
-      from: it.from ?? [],
-      after: it.after ?? [],
-      creator: it.creator || "reasoner",
-      status: normalizeIntentStatus(it.status || "open"),
-      worker: it.worker ?? it.owner,
-      lane: it.lane,
-      waitingOn: it.waiting_on,
-      conclusionFact: it.conclusion_fact,
-      conclusionNote: it.conclusion_note ?? it.note,
-      createdAtMs: it.created_at_ms ?? 0,
-    }));
-    const factProducerByFactId = new Map<string, string>();
-    for (const it of intentNodes) {
-      if (it.conclusionFact) {
-        factProducerByFactId.set(it.conclusionFact, it.id);
-      }
-    }
-    const facts: FactItem[] = (rawBoard.facts ?? []).map((f, idx) => {
-      const key = f.id || `f${idx + 1}`;
-      return {
-        key,
-        val: f.description || f.text || "",
-        source: f.from_intent || factProducerByFactId.get(key) || "blackboard",
-        evidence: f.evidence,
-        fromIntent: f.from_intent || factProducerByFactId.get(key),
-        fromFacts: f.from_facts,
-        status: f.status === "retired" ? "retired" : "active",
-        tags: f.tags,
-        createdAtMs: f.created_at_ms,
-      };
-    });
-    const hints: HintNodeItem[] = (rawBoard.hints ?? []).map((h, idx) => ({
-      id: h.id || `h${idx + 1}`,
-      content: h.content || h.text || "",
-      creator: h.creator || "tsecbench",
-      createdAtMs: h.created_at_ms ?? 0,
-    }));
-    const completion = rawBoard.completion
-      ? {
-          from: rawBoard.completion.from ?? [],
-          description: rawBoard.completion.description || "",
-          by: rawBoard.completion.by || "system",
-          createdAtMs: rawBoard.completion.completed_at_ms ?? rawBoard.completion.created_at_ms ?? 0,
-        }
-      : undefined;
-    return {
-      origin: rawBoard.origin || detail.code,
-      goal: rawBoard.goal || "",
-      revision: rawBoard.revision,
-      facts,
-      intents: intentNodes.map((i) => i.description),
-      intentNodes,
-      hints,
-      completion,
-      lanes: [],
+  if (!detail?.board) return null;
+  const rawBoard = detail.board as {
+    origin?: string;
+    goal?: string;
+    revision?: number;
+    facts?: Array<{
+      id?: string;
+      description?: string;
+      evidence?: string[];
+      from_intent?: string;
+      from_facts?: string[];
+      status?: string;
+      tags?: string[];
+      created_at_ms?: number;
+    }>;
+    intents?: Array<{
+      id?: string;
+      description?: string;
+      from?: string[];
+      after?: string[];
+      creator?: string;
+      status?: string;
+      worker?: string;
+      lane?: string;
+      waiting_on?: string;
+      conclusion_fact?: string;
+      conclusion_note?: string;
+      created_at_ms?: number;
+    }>;
+    hints?: Array<{ id?: string; content?: string; creator?: string; created_at_ms?: number }>;
+    completion?: {
+      from?: string[];
+      description?: string;
+      by?: string;
+      completed_at_ms?: number;
+      created_at_ms?: number;
     };
-  }
+  };
 
-  if (!sb) return null;
-
-  const intentNodes: IntentNodeItem[] = sb.intents.map((it) => {
-    const fromMatch = it.meta.match(/from \[([^\]]+)\]/);
-    const from = fromMatch
-      ? fromMatch[1]
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : [];
-    const afterMatch = it.meta.match(/after \[([^\]]+)\]/);
-    const after = afterMatch
-      ? afterMatch[1]
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : [];
-    const conclMatch = it.meta.match(/->\s*(f\d+)/);
-    return {
-      id: it.id,
-      description: it.description,
-      from,
-      after,
-      creator: "reasoner",
-      status: normalizeIntentStatus(it.status),
-      conclusionFact: conclMatch?.[1],
-      conclusionNote: it.note ?? undefined,
-      createdAtMs: 0,
-    };
-  });
-
+  const intentNodes: IntentNodeItem[] = (rawBoard.intents ?? []).map((it, idx) => ({
+    id: it.id || `i${idx + 1}`,
+    description: it.description || "",
+    from: it.from ?? [],
+    after: it.after ?? [],
+    creator: it.creator || "reasoner",
+    status: normalizeIntentStatus(it.status || "open"),
+    worker: it.worker,
+    lane: it.lane,
+    waitingOn: it.waiting_on,
+    conclusionFact: it.conclusion_fact,
+    conclusionNote: it.conclusion_note,
+    createdAtMs: it.created_at_ms ?? 0,
+  }));
   const factProducerByFactId = new Map<string, string>();
   for (const it of intentNodes) {
     if (it.conclusionFact) {
       factProducerByFactId.set(it.conclusionFact, it.id);
     }
   }
-
-  const hasF1 = sb.facts.some((f) => f.id === "f1");
-  const facts: FactItem[] = sb.facts.map((f) => {
-    const producer = factProducerByFactId.get(f.id);
+  const facts: FactItem[] = (rawBoard.facts ?? []).map((f, idx) => {
+    const key = f.id || `f${idx + 1}`;
     return {
-      key: f.id,
-      val: f.text,
-      source: producer ?? "live_session",
-      evidence: f.evidence ? [f.evidence] : undefined,
-      fromIntent: producer,
-      fromFacts: !producer && f.id !== "f1" && hasF1 ? ["f1"] : undefined,
+      key,
+      val: f.description || "",
+      source: f.from_intent || factProducerByFactId.get(key) || "blackboard",
+      evidence: f.evidence,
+      fromIntent: f.from_intent || factProducerByFactId.get(key),
+      fromFacts: f.from_facts,
       status: f.status === "retired" ? "retired" : "active",
       tags: f.tags,
+      createdAtMs: f.created_at_ms,
     };
   });
-
-  const hints: HintNodeItem[] = sb.hints.map((h, idx) => ({
-    id: `h${idx + 1}`,
-    content: h,
-    creator: "tsecbench",
-    createdAtMs: 0,
+  const hints: HintNodeItem[] = (rawBoard.hints ?? []).map((h, idx) => ({
+    id: h.id || `h${idx + 1}`,
+    content: h.content || "",
+    creator: h.creator || "tsecbench",
+    createdAtMs: h.created_at_ms ?? 0,
   }));
-
+  const completion = rawBoard.completion
+    ? {
+        from: rawBoard.completion.from ?? [],
+        description: rawBoard.completion.description || "",
+        by: rawBoard.completion.by || "system",
+        createdAtMs: rawBoard.completion.completed_at_ms ?? rawBoard.completion.created_at_ms ?? 0,
+      }
+    : undefined;
   return {
-    origin: sb.origin || detail.code,
-    goal: sb.goal || "",
-    revision: sb.revision ?? undefined,
+    origin: rawBoard.origin || detail.code,
+    goal: rawBoard.goal || "",
+    revision: rawBoard.revision,
     facts,
     intents: intentNodes.map((i) => i.description),
     intentNodes,
     hints,
+    completion,
     lanes: [],
   };
+}
+
+function formatToolSummary(name: string, argsJson: string | undefined, fallback: string): string {
+  if (!argsJson) return fallback;
+  try {
+    const obj = JSON.parse(argsJson) as Record<string, unknown>;
+    if (name === "exec_command" && typeof obj.program === "string") {
+      const args = Array.isArray(obj.args) ? obj.args.map(String).join(" ") : "";
+      return `${obj.program}${args ? ` ${args}` : ""}`.trim();
+    }
+    if (typeof obj.url === "string") {
+      const method = typeof obj.method === "string" ? `${obj.method} ` : "";
+      return `${method}${obj.url}`;
+    }
+    if (typeof obj.path === "string") {
+      return obj.path;
+    }
+    if (typeof obj.flag === "string") {
+      return obj.flag;
+    }
+  } catch {
+    // fallback to raw summary if truncated JSON
+  }
+  return fallback;
 }
 
 function adaptFallbackMessages(detail: ProbeChallengeDetailResponse | null): ChatMessageRecord[] {
@@ -338,7 +275,7 @@ function adaptFallbackMessages(detail: ProbeChallengeDetailResponse | null): Cha
         id: `probe-tc-${idx}-${tIdx}`,
         name,
         effect: "exec",
-        summary: tc,
+        summary: formatToolSummary(name, argsJson, tc),
         argsJson,
         status: "done",
         startedAtMs: ev.timestampMs,

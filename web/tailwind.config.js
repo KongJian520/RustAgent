@@ -2,8 +2,9 @@
 export default {
   content: [
     "./index.html",
+    "./observatory.html",
     "./src/**/*.{ts,tsx}",
-    "../domains/*/web/src/**/*.{ts,tsx}",
+    "../extensions/*/web/src/**/*.{ts,tsx}",
   ],
   theme: {
     extend: {
