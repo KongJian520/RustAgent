@@ -9,7 +9,8 @@ WORKDIR /src
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-COPY domains/cyber/crates ./domains/cyber/crates
+COPY extensions/cyber/crates ./extensions/cyber/crates
+COPY benchmarks/tsecbench ./benchmarks/tsecbench
 
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse \
     CARGO_SOURCE_CRATES_IO_REPLACE_WITH=cernet \
@@ -32,7 +33,6 @@ COPY --from=build /harness-tsecbench /usr/local/bin/harness-tsecbench
 
 WORKDIR /app
 COPY profiles /app/profiles
-COPY policy.toml policy.tsecbench.toml /app/
 COPY deploy/tsecbench/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

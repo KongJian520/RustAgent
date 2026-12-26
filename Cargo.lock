@@ -478,9 +478,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "harness-domain-cyber",
+ "harness-domain-cyber-web",
  "harness-kernel",
+ "harness-orch-blackboard",
  "harness-runtime",
  "harness-server",
+ "harness-tools-security-cli",
  "tokio",
 ]
 
@@ -517,22 +521,6 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
-]
-
-[[package]]
-name = "harness-cyber-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "harness-domain-cyber",
- "harness-domain-cyber-web",
- "harness-kernel",
- "harness-orch-blackboard",
- "harness-runtime",
- "harness-server",
- "harness-tools-security-cli",
- "tokio",
 ]
 
 [[package]]

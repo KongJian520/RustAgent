@@ -314,7 +314,7 @@ define_settings! {
         scope = SettingsScope::Workspace,
         fields {
             /// Path to the declarative policy TOML rules file.
-            pub rules_file: String = "policy.toml".into(),
+            pub rules_file: String = "profiles/policy.toml".into(),
             /// Fallback verdict (`allow` or `deny`) applied to `ask` rules in unattended runs.
             pub unattended_ask_action: Action = Action::Deny,
         }

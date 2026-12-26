@@ -5,7 +5,7 @@ import react from "@vitejs/plugin-react";
 
 const repoRoot = path.resolve(__dirname, "..");
 const webRoot = __dirname;
-const domainsDir = path.resolve(repoRoot, "domains");
+const extensionsDir = path.resolve(repoRoot, "extensions");
 
 const VIRTUAL_DOMAINS_ID = "virtual:domain-plugins";
 const RESOLVED_VIRTUAL_DOMAINS_ID = `\0${VIRTUAL_DOMAINS_ID}`;
@@ -18,20 +18,20 @@ interface DiscoveredDomainPackage {
 }
 
 /**
- * Automatically discovers domain frontend packages under `domains/<dir>/web/package.json`.
+ * Automatically discovers extension frontend packages under `extensions/<dir>/web/package.json`.
  * Keeps existing package names (`@ai-harness/*`) unchanged for offline lockfile compatibility.
  */
 function discoverDomainPackages(): DiscoveredDomainPackage[] {
-  if (!existsSync(domainsDir)) return [];
+  if (!existsSync(extensionsDir)) return [];
 
   const discovered: DiscoveredDomainPackage[] = [];
-  const entries = readdirSync(domainsDir, { withFileTypes: true }).sort((a, b) =>
+  const entries = readdirSync(extensionsDir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
   );
 
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    const domainWebDir = path.join(domainsDir, entry.name, "web");
+    const domainWebDir = path.join(extensionsDir, entry.name, "web");
     const pkgJsonPath = path.join(domainWebDir, "package.json");
     if (!existsSync(pkgJsonPath)) continue;
 
@@ -117,7 +117,7 @@ function domainPluginsMountPlugin(domains: DiscoveredDomainPackage[]): Plugin {
 }
 
 /**
- * Allows domain frontend packages under `domains/<name>/web/src/` to resolve
+ * Allows extension frontend packages under `extensions/<name>/web/src/` to resolve
  * shared peer dependencies from `web/node_modules` seamlessly during both
  * `vite dev` (HMR) and `vite build`, even before workspace hoisting.
  */
@@ -127,7 +127,7 @@ function resolveDomainPeerDeps(): Plugin {
     async resolveId(source, importer, options) {
       if (
         !importer ||
-        !importer.startsWith(domainsDir) ||
+        !importer.startsWith(extensionsDir) ||
         source.startsWith(".") ||
         source.startsWith("/") ||
         source.startsWith("\0") ||

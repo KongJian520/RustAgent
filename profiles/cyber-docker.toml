@@ -1,9 +1,9 @@
-# Local host `harness-cyber serve` with Docker-sandboxed security tool execution.
+# Local host `harness serve` with Docker-sandboxed security tool execution.
 #
 # 1. Build the Kali security tools base image once:
 #      docker build -f deploy/tsecbench/Dockerfile.base -t tsecbench-base:v1 .
-# 2. Launch the Cyber workbench server on your workstation:
-#      cargo run -p harness-cyber-app -- serve \
+# 2. Launch the harness workbench server on your workstation:
+#      cargo run -p harness-app -- serve \
 #        -p profiles/base.toml \
 #        -p profiles/local-coding.toml \
 #        -p profiles/cyber-docker.toml
@@ -29,7 +29,7 @@ enabled = true
 
 [plugins."policy.default"]
 enabled = true
-rules_file = "policy.tsecbench.toml"
+rules_file = "profiles/policy.tsecbench.toml"
 unattended_ask_action = "allow"
 
 [plugins."runner.react"]

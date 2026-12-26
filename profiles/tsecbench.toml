@@ -19,7 +19,7 @@ enabled = true
 
 [plugins."policy.default"]
 enabled = true
-rules_file = "policy.tsecbench.toml"
+rules_file = "profiles/policy.tsecbench.toml"
 unattended_ask_action = "allow"
 
 [plugins."runner.react"]

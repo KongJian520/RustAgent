@@ -51,7 +51,7 @@ overlay="/tmp/ai-harness-overlay.toml"
   echo 'artifacts_dir = "/var/lib/ai-harness/artifacts"'
   echo
   echo '[plugins."policy.default"]'
-  echo 'rules_file = "/app/policy.tsecbench.toml"'
+  echo 'rules_file = "/app/profiles/policy.tsecbench.toml"'
   echo
   echo '[plugins."storage.jsonl"]'
   echo 'data_dir = "/var/lib/ai-harness/sessions"'

@@ -18,9 +18,9 @@
     "baseUrl": ".",
     "paths": {
       "@ai-harness/workbench-core": ["./src/sdk/index.ts"],
-      "@ai-harness/domain-cyber-web": ["../domains/cyber/web/src/index.tsx"],
+      "@ai-harness/domain-cyber-web": ["../extensions/cyber/web/src/index.tsx"],
       "*": ["./node_modules/@types/*", "./node_modules/*"]
     }
   },
-  "include": ["src", "../domains/*/web/src"]
+  "include": ["src", "../extensions/*/web/src"]
 }

@@ -24,17 +24,17 @@ members = [
     "crates/tools/local",
     "crates/tools/jobs",
     "crates/tools/workbench",
-    # L4: Host assembly, HTTP/SSE server, and generic CLI
+    # L4: Host assembly, HTTP/SSE server, and unified CLI (`harness`)
     "crates/host/runtime",
     "crates/host/server",
     "crates/host/app",
-    # Domain distributions
-    "domains/cyber/crates/domain-cyber",
-    "domains/cyber/crates/domain-cyber-web",
-    "domains/cyber/crates/tools-security-cli",
-    "domains/cyber/crates/bench-tsecbench",
-    "domains/cyber/crates/tsecbench-cli",
-    "domains/cyber/crates/app-cyber",
+    # Full-stack feature extensions (tools + server drivers + web UI slots)
+    "extensions/cyber/crates/domain-cyber",
+    "extensions/cyber/crates/domain-cyber-web",
+    "extensions/cyber/crates/tools-security-cli",
+    # Standalone evaluation benchmarks
+    "benchmarks/tsecbench/runner",
+    "benchmarks/tsecbench/cli",
 ]
 
 [workspace.package]
@@ -64,10 +64,10 @@ harness-tools-jobs = { path = "crates/tools/jobs" }
 harness-tools-workbench = { path = "crates/tools/workbench" }
 harness-runtime = { path = "crates/host/runtime" }
 harness-server = { path = "crates/host/server" }
-harness-domain-cyber = { path = "domains/cyber/crates/domain-cyber" }
-harness-domain-cyber-web = { path = "domains/cyber/crates/domain-cyber-web" }
-harness-tools-security-cli = { path = "domains/cyber/crates/tools-security-cli" }
-harness-bench-tsecbench = { path = "domains/cyber/crates/bench-tsecbench" }
+harness-domain-cyber = { path = "extensions/cyber/crates/domain-cyber" }
+harness-domain-cyber-web = { path = "extensions/cyber/crates/domain-cyber-web" }
+harness-tools-security-cli = { path = "extensions/cyber/crates/tools-security-cli" }
+harness-bench-tsecbench = { path = "benchmarks/tsecbench/runner" }
 
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart"] }

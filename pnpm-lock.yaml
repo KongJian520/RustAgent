@@ -6,7 +6,7 @@ settings:
 
 importers:
 
-  domains/cyber/web:
+  extensions/cyber/web:
     dependencies:
       '@assistant-ui/react':
         specifier: ^0.15.45
@@ -40,7 +40,7 @@ importers:
     dependencies:
       '@ai-harness/domain-cyber-web':
         specifier: workspace:*
-        version: link:../domains/cyber/web
+        version: link:../extensions/cyber/web
       '@assistant-ui/react':
         specifier: ^0.15.45
         version: 0.15.46(@types/react-dom@18.3.7(@types/react@18.3.33))(@types/react@18.3.33)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(use-sync-external-store@1.7.0(react@18.3.1))

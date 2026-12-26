@@ -8,7 +8,7 @@ max_inline_output_bytes = 16384
 
 [plugins."policy.default"]
 enabled = true
-rules_file = "policy.toml"
+rules_file = "profiles/policy.toml"
 # No interactive approver in this build: `ask` verdicts are denied by default.
 unattended_ask_action = "allow"
 

@@ -1,6 +1,6 @@
 [package]
 name = "harness-app"
-description = "Thin generic CLI binary for harness (boots harness-runtime and serves harness-server)"
+description = "Unified CLI binary (`harness`) composing harness-runtime, harness-server, and optional feature extensions"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,10 +13,23 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+default = ["cyber"]
+cyber = [
+    "dep:harness-domain-cyber",
+    "dep:harness-domain-cyber-web",
+    "dep:harness-orch-blackboard",
+    "dep:harness-tools-security-cli",
+]
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+harness-domain-cyber = { workspace = true, optional = true }
+harness-domain-cyber-web = { workspace = true, optional = true }
 harness-kernel = { workspace = true }
+harness-orch-blackboard = { workspace = true, optional = true }
 harness-runtime = { workspace = true }
 harness-server = { workspace = true }
+harness-tools-security-cli = { workspace = true, optional = true }
 tokio = { workspace = true }

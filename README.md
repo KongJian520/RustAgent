@@ -11,7 +11,7 @@
 - 在工具执行前加入可配置的策略检查，并内置始终开启的 JSONL 审计日志（自动对敏感字段与 Bearer/`sk-` 凭据脱敏）。
 - 记录可追溯的追加式会话事件日志，同时用 SQLite 保存会话索引、计划、副作用幂等日志与运行状态。
 - 基于 Blackboard（Fact / Intent / Hint）的自主探索编排，支持事实撤回、停滞质疑复核（Skeptic Review）、领域无关的 `CompletionGuard`、循环打断（Loop Breaker）和影子模式证据溯源审计（Provenance Audit）。
-- 提供通用 Workbench 宿主（`harness` / `harness-app`）与独立 Cyber 垂直领域发行版（`harness-cyber` / `harness-cyber-app`、`harness-tsecbench` / `harness-tsecbench-cli`）。
+- 提供统一主程序 `harness`（`crates/host/app`，默认内置 Cyber 功能扩展，支持 `--no-default-features` 裁剪），以及独立无头评测 CLI `harness-tsecbench`（`benchmarks/tsecbench/cli`）。
 
 ## 主要组成
 
@@ -34,26 +34,21 @@
 | `harness-storage-sqlite` | 专用单写线程 SQLite 会话索引与结构化状态 |
 | `harness-runner-react` | 默认 ReAct 执行循环（含流解码错误重试与 Token 预算收尾） |
 | `harness-orch-blackboard` | 基于 Fact / Intent / Hint 的黑板编排、质疑复核、护栏与溯源审计 |
-| `harness-runtime` (`crates/runtime`) | 无头微内核运行时宿主：`default_catalog`、`boot_kernel`、凭据存储、`cap.inbox` 与内置审计初始化 |
-| `harness-server` (`crates/server`) | 可扩展的 Axum HTTP/SSE Workbench 服务、CORS 策略、流式文件上传与共享 CLI 启动参数 |
-| `harness-app` (`crates/app`, bin `harness`) | 通用组合根与瘦 CLI 二进制（启动 `harness-runtime` 并托管 `harness-server`） |
-| `domains/cyber/*` | Cyber 垂直领域包：`harness-domain-cyber`、`harness-domain-cyber-web`、`harness-tools-security-cli`、`harness-bench-tsecbench`、`harness-cyber-app`（bin `harness-cyber`）、`harness-tsecbench-cli`（bin `harness-tsecbench`） |
-| `web/` & `domains/cyber/web/` | 通用 Workbench Web 前端与 Cyber 领域前端插件（`src/{slots,warroom,views}/`，pnpm workspace） |
+| `harness-runtime` (`crates/host/runtime`) | 无头微内核运行时宿主：`default_catalog`、`boot_kernel_with_catalog_and_paths`、凭据存储、`cap.inbox` 与 Cargo Feature 裁剪 |
+| `harness-server` (`crates/host/server`) | 可扩展 Axum HTTP/SSE Workbench 服务、CORS 策略、流式上传、强类型配置接口与 `/api/config/schemas` |
+| `harness-app` (`crates/host/app`, bin `harness`) | 统一组合根与主 CLI 二进制（默认开启 `cyber` feature，挂载 `extensions/cyber`） |
+| `extensions/cyber/*` | Cyber 全栈功能扩展包：`harness-domain-cyber`、`harness-domain-cyber-web`、`harness-tools-security-cli` 与战情室前端 `extensions/cyber/web/` |
+| `benchmarks/tsecbench/*` | 独立 TSecBench 评测套件：`harness-bench-tsecbench` 与无头评测二进制 `harness-tsecbench`（`harness-tsecbench-cli`） |
+| `web/` | 通用 Workbench Web 前端宿主（Vite 自动发现 `extensions/*/web`） |
 
 ## 快速开始
 
 需要 Rust 1.85 或更新版本以及 Cargo（开发前端需要 pnpm）。
 
-启动通用 Workbench 服务：
+启动统一 Workbench 服务（默认包含 `chat` 与 Cyber `solve` 模式及安全工具）：
 
 ```bash
-cargo run -p harness-app --bin harness -- --help
-```
-
-启动集成 Cyber 领域驱动的 Workbench 发行版：
-
-```bash
-cargo run -p harness-cyber-app --bin harness-cyber -- --help
+cargo run -p harness-app --bin harness -- serve
 ```
 
 运行无头 `harness-tsecbench` 评测驱动（先设置模型凭据）：

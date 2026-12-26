@@ -1,6 +1,6 @@
 packages:
   - "web"
-  - "domains/*/web"
+  - "extensions/*/web"
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
