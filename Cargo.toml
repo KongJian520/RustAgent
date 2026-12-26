@@ -1,27 +1,34 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/kernel",
-    "crates/protocol",
+    # L0: Core foundation (zero business logic)
+    "crates/core/kernel",
+    "crates/core/protocol",
+    "crates/core/testing",
+    # L1: Persistence adapters (single DB driver boundary)
     "crates/storage/jsonl",
     "crates/storage/sqlite",
-    "crates/provider",
-    "crates/context",
-    "crates/goal",
-    "crates/plan",
-    "crates/effect",
-    "crates/feedback",
-    "crates/skills",
+    # L2: Execution, model, policy, and orchestration engines
+    "crates/engine/provider",
+    "crates/engine/context",
+    "crates/engine/policy",
+    "crates/engine/runner-react",
+    "crates/engine/orch-blackboard",
+    # L3: Pluggable agent capabilities
+    "crates/cap/goal",
+    "crates/cap/plan",
+    "crates/cap/effect",
+    "crates/cap/feedback",
+    "crates/cap/skills",
+    # L3: Tool ecosystem
     "crates/tools/local",
     "crates/tools/jobs",
     "crates/tools/workbench",
-    "crates/policy",
-    "crates/orch/blackboard",
-    "crates/runner/react",
-    "crates/testing",
-    "crates/runtime",
-    "crates/server",
-    "crates/app",
+    # L4: Host assembly, HTTP/SSE server, and generic CLI
+    "crates/host/runtime",
+    "crates/host/server",
+    "crates/host/app",
+    # Domain distributions
     "domains/cyber/crates/domain-cyber",
     "domains/cyber/crates/domain-cyber-web",
     "domains/cyber/crates/tools-security-cli",
@@ -37,26 +44,26 @@ rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-harness-runtime = { path = "crates/runtime" }
-harness-server = { path = "crates/server" }
-harness-kernel = { path = "crates/kernel" }
-harness-protocol = { path = "crates/protocol" }
+harness-kernel = { path = "crates/core/kernel" }
+harness-protocol = { path = "crates/core/protocol" }
+harness-testing = { path = "crates/core/testing" }
 harness-storage-jsonl = { path = "crates/storage/jsonl" }
 harness-storage-sqlite = { path = "crates/storage/sqlite" }
-harness-provider = { path = "crates/provider" }
-harness-context = { path = "crates/context" }
-harness-goal = { path = "crates/goal" }
-harness-plan = { path = "crates/plan" }
-harness-effect = { path = "crates/effect" }
-harness-feedback = { path = "crates/feedback" }
-harness-skills = { path = "crates/skills" }
+harness-provider = { path = "crates/engine/provider" }
+harness-context = { path = "crates/engine/context" }
+harness-policy = { path = "crates/engine/policy" }
+harness-runner-react = { path = "crates/engine/runner-react" }
+harness-orch-blackboard = { path = "crates/engine/orch-blackboard" }
+harness-goal = { path = "crates/cap/goal" }
+harness-plan = { path = "crates/cap/plan" }
+harness-effect = { path = "crates/cap/effect" }
+harness-feedback = { path = "crates/cap/feedback" }
+harness-skills = { path = "crates/cap/skills" }
 harness-tools-local = { path = "crates/tools/local" }
 harness-tools-jobs = { path = "crates/tools/jobs" }
 harness-tools-workbench = { path = "crates/tools/workbench" }
-harness-policy = { path = "crates/policy" }
-harness-orch-blackboard = { path = "crates/orch/blackboard" }
-harness-runner-react = { path = "crates/runner/react" }
-harness-testing = { path = "crates/testing" }
+harness-runtime = { path = "crates/host/runtime" }
+harness-server = { path = "crates/host/server" }
 harness-domain-cyber = { path = "domains/cyber/crates/domain-cyber" }
 harness-domain-cyber-web = { path = "domains/cyber/crates/domain-cyber-web" }
 harness-tools-security-cli = { path = "domains/cyber/crates/tools-security-cli" }

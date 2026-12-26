@@ -11,7 +11,6 @@
 mod guard;
 mod memory;
 mod plugin;
-mod sqlite;
 
 use std::path::PathBuf;
 
@@ -21,7 +20,6 @@ use serde::{Deserialize, Serialize};
 pub use guard::EffectGuard;
 pub use memory::InMemoryEffectJournal;
 pub use plugin::{CAP_EFFECTS_PLUGIN_ID, EffectsCapabilityPlugin};
-pub use sqlite::SqliteEffectJournal;
 
 /// Lifecycle state of a journaled side effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,7 +38,9 @@ pub enum EffectState {
 }
 
 impl EffectState {
-    pub(crate) const fn as_str(self) -> &'static str {
+    /// Returns the canonical `snake_case` string representation used by storage backends.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Prepared => "prepared",
             Self::Dispatched => "dispatched",
@@ -101,7 +101,9 @@ pub struct EffectRecord {
 }
 
 impl EffectRecord {
-    pub(crate) fn new_prepared(req: &PrepareParams<'_>) -> Self {
+    /// Constructs a new `Prepared` effect record from `req`.
+    #[must_use]
+    pub fn new_prepared(req: &PrepareParams<'_>) -> Self {
         Self {
             id: EffectId::new(),
             idempotency_key: req.idempotency_key.to_owned(),
@@ -118,7 +120,9 @@ impl EffectRecord {
         }
     }
 
-    pub(crate) fn evaluate_existing(
+    /// Evaluates an existing effect record against a new prepare attempt, updating lease/owner
+    /// in place when execution may proceed.
+    pub fn evaluate_existing(
         &mut self,
         owner: AgentId,
         lease_ms: i64,
@@ -367,7 +371,7 @@ mod tests {
 
     #[tokio::test]
     async fn completed_effect_replays_cached_result_across_new_call_ids_and_arg_key_orders() {
-        let journal = Arc::new(SqliteEffectJournal::open_in_memory().expect("sqlite"));
+        let journal = Arc::new(InMemoryEffectJournal::new());
         let guard = EffectGuard::with_defaults(journal);
         let runs = Arc::new(AtomicUsize::new(0));
         let tool = SideEffectTool {
@@ -450,55 +454,5 @@ mod tests {
         assert_eq!(retry.status, ToolStatus::Error);
         assert!(retry.content.contains("automatic replay is forbidden"));
         assert_eq!(runs.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn sqlite_restart_recovery_marks_dispatched_as_unknown_and_enforces_single_owner() {
-        let journal = SqliteEffectJournal::open_in_memory().expect("sqlite");
-        let sid = SessionId::new();
-        let owner_a = AgentId::new();
-        let owner_b = AgentId::new();
-
-        let p1 = journal
-            .prepare_or_lookup(&PrepareParams {
-                idempotency_key: "k1",
-                session_id: sid,
-                tool: "deploy",
-                args_hash: "hash",
-                owner: owner_a,
-                lease_ms: 30_000,
-                retryable_on_failure: false,
-                now_ms: 1_000,
-            })
-            .expect("p1");
-        let PrepareDecision::Proceed(rec) = p1 else {
-            panic!("expected proceed");
-        };
-
-        let p2 = journal
-            .prepare_or_lookup(&PrepareParams {
-                idempotency_key: "k1",
-                session_id: sid,
-                tool: "deploy",
-                args_hash: "hash",
-                owner: owner_b,
-                lease_ms: 30_000,
-                retryable_on_failure: false,
-                now_ms: 2_000,
-            })
-            .expect("p2");
-        assert!(matches!(
-            p2,
-            PrepareDecision::RejectOwnershipConflict { .. }
-        ));
-
-        journal.mark_dispatched(&rec.id, 2_500).expect("dispatch");
-        let recovered = journal
-            .recover_dispatched_as_unknown(3_000)
-            .expect("recover");
-        assert_eq!(recovered, 1);
-
-        let after = journal.get_by_key("k1").expect("get").expect("exists");
-        assert_eq!(after.state, EffectState::Unknown);
     }
 }

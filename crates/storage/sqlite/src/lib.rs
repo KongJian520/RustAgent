@@ -1,9 +1,14 @@
-//! SQLite (`rusqlite` WAL) state store plugin for sessions, agents, tasks, mailbox, and approvals.
+//! SQLite (`rusqlite` WAL) state store plugin for sessions, runtime state, effect journal, and plans.
+
+mod effect_journal;
+mod migrations;
+mod plan_store;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
+use harness_effect::EffectJournal;
 use harness_kernel::{
     BoxFuture, KernelError, Plugin, PluginId, PluginManifest, Scope, SettingsScope,
     SettingsSection, SettingsSectionSchema, define_settings,
@@ -14,6 +19,9 @@ use harness_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{mpsc, oneshot};
+
+pub use effect_journal::SqliteEffectJournal;
+pub use plan_store::SqlitePlanStore;
 
 /// Canonical plugin identifier for the SQLite state store.
 pub const PLUGIN_ID: &str = "storage.sqlite";
@@ -247,11 +255,20 @@ impl Plugin for SqliteStoragePlugin {
 
             let store = Arc::new(
                 SqliteStateStore::open(&db_path)
-                    .map_err(|err| KernelError::mount_failed(id, err))?,
+                    .map_err(|err| KernelError::mount_failed(id.clone(), err))?,
             );
+
+            let journal = Arc::new(
+                SqliteEffectJournal::open(&db_path)
+                    .map_err(|err| KernelError::mount_failed(id.clone(), err))?,
+            );
+            if let Err(err) = journal.recover_dispatched_as_unknown(now_unix_ms()) {
+                tracing::warn!(error = %err, "failed to recover dispatched effects as unknown");
+            }
 
             tracing::info!(db_path = %db_path.display(), "mounted storage.sqlite");
             scope.provide::<dyn StateStore>(Arc::clone(&store) as Arc<dyn StateStore>)?;
+            scope.provide::<dyn EffectJournal>(journal)?;
             let shutdown_ref = Arc::clone(&store);
             scope.on_dispose_async(move || async move {
                 shutdown_ref.shutdown().await;
@@ -266,67 +283,7 @@ impl Plugin for SqliteStoragePlugin {
 }
 
 fn open_and_migrate(path: &Path) -> Result<Connection, ProtocolError> {
-    let conn = Connection::open(path).map_err(storage_err)?;
-    conn.execute_batch(
-        "
-        PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = NORMAL;
-        PRAGMA foreign_keys = ON;
-
-        CREATE TABLE IF NOT EXISTS sessions (
-            session_id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            head_event_id TEXT,
-            created_at_ms INTEGER NOT NULL,
-            updated_at_ms INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS agents (
-            agent_id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            created_at_ms INTEGER NOT NULL,
-            record_json TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_agents_session ON agents(session_id, created_at_ms);
-
-        CREATE TABLE IF NOT EXISTS approval_memories (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            scope TEXT NOT NULL,
-            session_id TEXT,
-            tool TEXT NOT NULL,
-            pattern TEXT NOT NULL,
-            entry_json TEXT NOT NULL,
-            created_at_ms INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_approvals_scope ON approval_memories(scope, session_id);
-
-        CREATE TABLE IF NOT EXISTS tasks (
-            task_id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            version INTEGER NOT NULL,
-            task_json TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id);
-
-        CREATE TABLE IF NOT EXISTS mailbox_messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT NOT NULL,
-            timestamp_ms INTEGER NOT NULL,
-            message_json TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_mailbox_session ON mailbox_messages(session_id, id);
-
-        CREATE TABLE IF NOT EXISTS runtime_state (
-            namespace TEXT NOT NULL,
-            key TEXT NOT NULL,
-            value TEXT NOT NULL,
-            updated_at_ms INTEGER NOT NULL,
-            PRIMARY KEY (namespace, key)
-        );
-        ",
-    )
-    .map_err(storage_err)?;
-    Ok(conn)
+    migrations::open_disk_connection(path)
 }
 
 fn handle_command(conn: &Connection, cmd: DbCommand) {

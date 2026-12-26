@@ -10,8 +10,7 @@ enabled = true
 
 [plugins."cap.effects"]
 enabled = true
-# Relative paths resolve against the active tools.local workspace root.
-journal_path = ".harness/effect-journal.sqlite"
+# Durable journaling automatically uses the unified storage.sqlite database when mounted.
 
 [plugins."cap.goal"]
 enabled = true

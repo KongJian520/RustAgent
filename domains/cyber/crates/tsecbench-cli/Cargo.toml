@@ -22,10 +22,8 @@ harness-kernel = { workspace = true }
 harness-orch-blackboard = { workspace = true }
 harness-protocol = { workspace = true }
 harness-runtime = { workspace = true }
-harness-skills = { workspace = true }
 harness-tools-security-cli = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
-toml = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

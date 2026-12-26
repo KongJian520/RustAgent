@@ -566,7 +566,6 @@ version = "0.1.0"
 dependencies = [
  "harness-kernel",
  "harness-protocol",
- "rusqlite",
  "serde",
  "serde_json",
  "tokio",
@@ -637,7 +636,6 @@ version = "0.1.0"
 dependencies = [
  "harness-kernel",
  "harness-protocol",
- "rusqlite",
  "serde",
  "serde_json",
  "tokio",
@@ -753,7 +751,6 @@ dependencies = [
  "harness-protocol",
  "harness-provider",
  "harness-runtime",
- "harness-skills",
  "reqwest",
  "serde",
  "serde_json",
@@ -801,7 +798,9 @@ dependencies = [
 name = "harness-storage-sqlite"
 version = "0.1.0"
 dependencies = [
+ "harness-effect",
  "harness-kernel",
+ "harness-plan",
  "harness-protocol",
  "rusqlite",
  "serde",
@@ -897,11 +896,9 @@ dependencies = [
  "harness-orch-blackboard",
  "harness-protocol",
  "harness-runtime",
- "harness-skills",
  "harness-tools-security-cli",
  "tokio",
  "tokio-util",
- "toml",
  "tracing",
  "tracing-subscriber",
 ]

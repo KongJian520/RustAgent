@@ -3,10 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use harness_effect::{EffectJournal, EffectRecord, EffectState, PrepareDecision, PrepareParams};
 use harness_protocol::{AgentId, EffectId, ProtocolError, SessionId};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{EffectJournal, EffectRecord, EffectState, PrepareDecision, PrepareParams};
+use crate::migrations::{open_disk_connection, open_memory_connection};
 
 type RawRow = (
     String,
@@ -40,22 +41,9 @@ impl SqliteEffectJournal {
     ///
     /// # Errors
     ///
-    /// Returns [`ProtocolError::Storage`] if opening the database or creating the schema fails.
+    /// Returns [`ProtocolError::Storage`] if opening the database or running migrations fails.
     pub fn open(path: &Path) -> Result<Self, ProtocolError> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| ProtocolError::Storage {
-                message: format!("failed to create effect journal directory: {err}"),
-            })?;
-        }
-        let conn = Connection::open(path).map_err(|err| Self::sqlite_err(&err))?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;
-             PRAGMA foreign_keys = ON;",
-        )
-        .map_err(|err| Self::sqlite_err(&err))?;
-        Self::init_schema(&conn)?;
+        let conn = open_disk_connection(path)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -67,36 +55,10 @@ impl SqliteEffectJournal {
     ///
     /// Returns [`ProtocolError::Storage`] if initializing SQLite fails.
     pub fn open_in_memory() -> Result<Self, ProtocolError> {
-        let conn = Connection::open_in_memory().map_err(|err| Self::sqlite_err(&err))?;
-        conn.execute_batch(
-            "PRAGMA busy_timeout = 5000;
-             PRAGMA foreign_keys = ON;",
-        )
-        .map_err(|err| Self::sqlite_err(&err))?;
-        Self::init_schema(&conn)?;
+        let conn = open_memory_connection()?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
-    }
-
-    fn init_schema(conn: &Connection) -> Result<(), ProtocolError> {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS effect_journal (
-                id TEXT NOT NULL UNIQUE,
-                idempotency_key TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                tool TEXT NOT NULL,
-                args_hash TEXT NOT NULL,
-                owner TEXT NOT NULL,
-                lease_expires_at_ms INTEGER NOT NULL,
-                state TEXT NOT NULL,
-                bounded_result TEXT,
-                artifact_path TEXT,
-                retryable_on_failure INTEGER NOT NULL DEFAULT 0,
-                updated_at_ms INTEGER NOT NULL
-            );",
-        )
-        .map_err(|err| Self::sqlite_err(&err))
     }
 
     fn query_by_key(
@@ -334,5 +296,55 @@ mod tests {
         );
         drop(journal);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_restart_recovery_marks_dispatched_as_unknown_and_enforces_single_owner() {
+        let journal = SqliteEffectJournal::open_in_memory().expect("sqlite");
+        let sid = SessionId::new();
+        let owner_a = AgentId::new();
+        let owner_b = AgentId::new();
+
+        let p1 = journal
+            .prepare_or_lookup(&PrepareParams {
+                idempotency_key: "k1",
+                session_id: sid,
+                tool: "deploy",
+                args_hash: "hash",
+                owner: owner_a,
+                lease_ms: 30_000,
+                retryable_on_failure: false,
+                now_ms: 1_000,
+            })
+            .expect("p1");
+        let PrepareDecision::Proceed(rec) = p1 else {
+            panic!("expected proceed");
+        };
+
+        let p2 = journal
+            .prepare_or_lookup(&PrepareParams {
+                idempotency_key: "k1",
+                session_id: sid,
+                tool: "deploy",
+                args_hash: "hash",
+                owner: owner_b,
+                lease_ms: 30_000,
+                retryable_on_failure: false,
+                now_ms: 2_000,
+            })
+            .expect("p2");
+        assert!(matches!(
+            p2,
+            PrepareDecision::RejectOwnershipConflict { .. }
+        ));
+
+        journal.mark_dispatched(&rec.id, 2_500).expect("dispatch");
+        let recovered = journal
+            .recover_dispatched_as_unknown(3_000)
+            .expect("recover");
+        assert_eq!(recovered, 1);
+
+        let after = journal.get_by_key("k1").expect("get").expect("exists");
+        assert_eq!(after.state, EffectState::Unknown);
     }
 }

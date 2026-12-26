@@ -13,7 +13,7 @@ pub use model::{
     PlanItemStatus, PlanState, WaitCondition,
 };
 pub use plugin::{CAP_PLAN_PLUGIN_ID, PlanCapabilityPlugin};
-pub use store::{InMemoryPlanStore, PlanStore, SessionPlanStore, SqlitePlanStore};
+pub use store::{InMemoryPlanStore, PlanStore, SessionPlanStore};
 pub use tools::{PLAN_READ, PLAN_UPDATE, PlanReadTool, PlanUpdateTool};
 
 #[cfg(test)]
@@ -98,8 +98,8 @@ mod tests {
     }
 
     #[test]
-    fn wait_condition_blocks_item_until_resolved_and_sqlite_persists_atomically() {
-        let store = SqlitePlanStore::open_in_memory("s1", PlanConfig::default()).expect("sqlite");
+    fn wait_condition_blocks_item_until_resolved_and_persists_atomically() {
+        let store = InMemoryPlanStore::new(PlanConfig::default());
         let sid = SessionId::new();
         let job_id = JobId::new();
         let i1 = item("build", "ci", vec![]);

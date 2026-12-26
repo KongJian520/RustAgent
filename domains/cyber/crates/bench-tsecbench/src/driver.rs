@@ -102,7 +102,8 @@ pub struct TsecBenchConfig {
 impl Default for TsecBenchConfig {
     fn default() -> Self {
         Self {
-            state_dir: PathBuf::from(".harness/tsecbench"),
+            state_dir: harness_protocol::HarnessPaths::resolve_default_state_dir()
+                .join("tsecbench"),
             worker_name: "tsecbench-worker".into(),
             bootstrap_enabled: true,
             max_iterations: 40,

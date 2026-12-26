@@ -18,7 +18,6 @@ harness-orch-blackboard = { workspace = true }
 harness-protocol = { workspace = true }
 harness-provider = { workspace = true }
 harness-runtime = { workspace = true }
-harness-skills = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -14,7 +14,7 @@ use harness_protocol::{
 };
 use harness_testing::{ScriptedProvider, ScriptedTurn, TestTempDir};
 
-const OPT_IN_PROFILE: &str = include_str!("../../../profiles/capabilities-optin.toml");
+const OPT_IN_PROFILE: &str = include_str!("../../../../profiles/capabilities-optin.toml");
 
 struct ScriptedModelPlugin {
     provider: ScriptedProvider,
@@ -350,7 +350,7 @@ enabled = true
 
 #[test]
 fn default_profile_keeps_optional_plugins_disabled() {
-    let profile = ProfileDocument::from_toml_str(include_str!("../../../profiles/base.toml"))
+    let profile = ProfileDocument::from_toml_str(include_str!("../../../../profiles/base.toml"))
         .expect("base profile parse");
     for (id, plugin_id) in [
         (

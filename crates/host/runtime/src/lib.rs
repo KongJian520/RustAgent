@@ -5,8 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_context::ContextPlugin;
+#[cfg(feature = "feedback")]
 use harness_feedback::FeedbackPlugin;
 use harness_kernel::{Kernel, KernelError, PluginCatalog, ProfileDocument, ReloadMode};
+#[cfg(feature = "orch-blackboard")]
 use harness_orch_blackboard::BlackboardPlugin;
 use harness_policy::PolicyPlugin;
 use harness_protocol::HarnessPaths;
@@ -14,6 +16,7 @@ use harness_provider::{DemoModelPlugin, OpenAiModelPlugin};
 use harness_runner_react::ReactRunnerPlugin;
 use harness_skills::SkillsPlugin;
 use harness_storage_jsonl::{JsonlAuditSink, JsonlStoragePlugin};
+#[cfg(feature = "storage-sqlite")]
 use harness_storage_sqlite::SqliteStoragePlugin;
 use harness_tools_local::LocalToolsPlugin;
 
@@ -24,19 +27,24 @@ pub use credentials::{
     CREDENTIAL_PLUGIN_ID, LocalCredentialConfig, LocalCredentialPlugin, LocalCredentialStore,
 };
 pub use harness_context::{MODEL_COMPACTOR_PLUGIN_ID, ModelCompactorPlugin};
+#[cfg(feature = "cap-effects")]
 pub use harness_effect::{CAP_EFFECTS_PLUGIN_ID, EffectsCapabilityPlugin};
+#[cfg(feature = "cap-goal")]
 pub use harness_goal::{CAP_GOAL_PLUGIN_ID, GoalCapabilityPlugin};
+#[cfg(feature = "cap-plan")]
 pub use harness_plan::{CAP_PLAN_PLUGIN_ID, PlanCapabilityPlugin};
 pub use harness_runner_react::ReactRunnerConfig;
 pub use harness_skills::SkillsConfig;
+#[cfg(feature = "cap-jobs")]
 pub use harness_tools_jobs::{CAP_JOBS_PLUGIN_ID, JobsCapabilityPlugin};
 pub use harness_tools_local::{LocalToolsConfig, LocalWorkspace};
+#[cfg(feature = "cap-workbench")]
 pub use harness_tools_workbench::{
     CAP_WORKBENCH_PLUGIN_ID, WorkbenchCapConfig, WorkbenchCapabilityPlugin,
 };
 pub use inbox::{CAP_INBOX_PLUGIN_ID, InboxCapabilityPlugin};
 
-/// Registers all 6 fine-grained capability plugins (`cap.*`) into `catalog`.
+/// Registers all enabled fine-grained capability plugins (`cap.*`) into `catalog`.
 ///
 /// # Errors
 ///
@@ -45,18 +53,23 @@ pub fn register_capability_plugins(catalog: &mut PluginCatalog) -> Result<(), Ke
     catalog.register_fn(InboxCapabilityPlugin::plugin_id(), || {
         Box::new(InboxCapabilityPlugin)
     })?;
+    #[cfg(feature = "cap-effects")]
     catalog.register_fn(EffectsCapabilityPlugin::plugin_id(), || {
         Box::new(EffectsCapabilityPlugin)
     })?;
+    #[cfg(feature = "cap-goal")]
     catalog.register_fn(GoalCapabilityPlugin::plugin_id(), || {
         Box::new(GoalCapabilityPlugin)
     })?;
+    #[cfg(feature = "cap-plan")]
     catalog.register_fn(PlanCapabilityPlugin::plugin_id(), || {
         Box::new(PlanCapabilityPlugin)
     })?;
+    #[cfg(feature = "cap-jobs")]
     catalog.register_fn(JobsCapabilityPlugin::plugin_id(), || {
         Box::new(JobsCapabilityPlugin)
     })?;
+    #[cfg(feature = "cap-workbench")]
     catalog.register_fn(WorkbenchCapabilityPlugin::plugin_id(), || {
         Box::new(WorkbenchCapabilityPlugin)
     })?;
@@ -99,6 +112,7 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
     catalog.register_fn(JsonlStoragePlugin::plugin_id(), || {
         Box::new(JsonlStoragePlugin)
     })?;
+    #[cfg(feature = "storage-sqlite")]
     catalog.register_fn(SqliteStoragePlugin::plugin_id(), || {
         Box::new(SqliteStoragePlugin)
     })?;
@@ -106,6 +120,7 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
     catalog.register_fn(SkillsPlugin::plugin_id(), || Box::new(SkillsPlugin))?;
     catalog.register_fn(LocalToolsPlugin::plugin_id(), || Box::new(LocalToolsPlugin))?;
     catalog.register_fn(PolicyPlugin::plugin_id(), || Box::new(PolicyPlugin))?;
+    #[cfg(feature = "orch-blackboard")]
     catalog.register_fn(BlackboardPlugin::plugin_id(), || Box::new(BlackboardPlugin))?;
     catalog.register_fn(OpenAiModelPlugin::plugin_id(), || {
         Box::new(OpenAiModelPlugin)
@@ -114,6 +129,7 @@ pub fn default_catalog() -> Result<PluginCatalog, KernelError> {
     catalog.register_fn(ReactRunnerPlugin::plugin_id(), || {
         Box::new(ReactRunnerPlugin)
     })?;
+    #[cfg(feature = "feedback")]
     catalog.register_fn(FeedbackPlugin::plugin_id(), || Box::new(FeedbackPlugin))?;
     register_capability_plugins(&mut catalog)?;
     catalog.register_fn(ModelCompactorPlugin::plugin_id(), || {

@@ -10,7 +10,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+harness-effect = { workspace = true }
 harness-kernel = { workspace = true }
+harness-plan = { workspace = true }
 harness-protocol = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
