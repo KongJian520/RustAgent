@@ -8,6 +8,7 @@ mod cli;
 mod config;
 mod driver;
 mod event_bus;
+mod event_stream;
 mod files;
 mod handlers;
 mod modes;
@@ -50,10 +51,11 @@ use self::config::{
 };
 use self::driver::ModeRegistry;
 use self::event_bus::spawn_event_bus_bridge;
+use self::event_stream::EventStreamHub;
 use self::files::{list_session_files, upload_session_files};
 use self::handlers::{
     control_session, create_session, delete_session, list_sessions, post_session_inbox,
-    stream_session_events,
+    stream_global_events, stream_session_events,
 };
 use self::runtime::{load_dispatcher_tunables, load_persisted_sessions, AppState};
 
@@ -99,7 +101,8 @@ impl WorkbenchBuilder {
             modes.register_arc(driver);
         }
 
-        let restored = load_persisted_sessions(&self.config.state_dir, &modes);
+        let events = Arc::new(EventStreamHub::new());
+        let restored = load_persisted_sessions(&self.config.state_dir, &modes, &events);
         let dispatcher_defaults =
             load_dispatcher_tunables(&self.config.state_dir, self.default_dispatcher);
         let state = AppState {
@@ -111,6 +114,7 @@ impl WorkbenchBuilder {
                 restored,
             ))),
             modes,
+            events,
         };
 
         let ctx = WorkbenchContext::new(state.clone());
@@ -143,6 +147,7 @@ impl WorkbenchBuilder {
                 put(put_credential).delete(delete_credential),
             )
             .route("/providers/discover-models", post(discover_provider_models))
+            .route("/events", get(stream_global_events))
             .route("/sessions", get(list_sessions).post(create_session))
             .route("/sessions/{id}", delete(delete_session))
             .route("/sessions/{id}/events", get(stream_session_events))

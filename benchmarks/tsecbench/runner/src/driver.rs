@@ -3,13 +3,14 @@
 //! reconcile state, and persist board/report snapshots for later iteration analysis.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use harness_orch_blackboard::{
-    load_board, save_board, Board, CompletionGuard, DispatcherConfig, HintProvider,
+    load_board, save_board, Board, BoardObserver, CompletionGuard, DispatcherConfig, HintProvider,
     OrchestrationError, Orchestrator, RunReport,
 };
 use harness_protocol::{now_unix_ms, ToolRegistry};
@@ -185,6 +186,57 @@ fn safe_file_stem(code: &str) -> String {
             }
         })
         .collect()
+}
+
+fn append_ndjson_event(path: &Path, event: &serde_json::Value) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(line) = serde_json::to_string(event) else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+#[derive(Debug)]
+struct LiveBoardPersister {
+    code: String,
+    board_path: PathBuf,
+    events_path: PathBuf,
+}
+
+impl BoardObserver for LiveBoardPersister {
+    fn on_board(&self, board: &Board) {
+        if let Err(err) = save_board(&self.board_path, board) {
+            tracing::warn!(
+                unique_code = %self.code,
+                path = %self.board_path.display(),
+                error = %err,
+                "failed to persist live board snapshot"
+            );
+        }
+        append_ndjson_event(
+            &self.events_path,
+            &serde_json::json!({
+                "ts_ms": now_unix_ms(),
+                "type": "board.updated",
+                "code": self.code,
+                "revision": board.revision,
+                "facts": board.facts.len(),
+                "intents": board.intents.len(),
+                "hints": board.hints.len(),
+                "completed": board.completion.is_some(),
+            }),
+        );
+    }
 }
 
 fn board_has_official_hint(board: &Board) -> bool {
@@ -708,11 +760,18 @@ impl TsecBenchDriver {
 
     fn build_dispatcher_config(
         &self,
+        code: &str,
         stem: &str,
+        board_path: PathBuf,
         challenge_workspace: PathBuf,
         completion_guard: Option<Arc<dyn CompletionGuard>>,
         hint_provider: Option<Arc<dyn HintProvider>>,
     ) -> DispatcherConfig {
+        let board_observer: Arc<dyn BoardObserver> = Arc::new(LiveBoardPersister {
+            code: code.to_owned(),
+            board_path,
+            events_path: self.config.state_dir.join("events.ndjson"),
+        });
         DispatcherConfig {
             bootstrap_enabled: self.config.bootstrap_enabled,
             max_iterations: self.config.max_iterations,
@@ -736,6 +795,7 @@ impl TsecBenchDriver {
             status_file: Some(self.config.state_dir.join(format!("status-{stem}.json"))),
             workspace_root: Some(challenge_workspace),
             completion_guard,
+            board_observer: Some(board_observer),
             ..DispatcherConfig::default()
         }
     }
@@ -770,7 +830,9 @@ impl TsecBenchDriver {
                 None
             };
         let dispatcher_config = self.build_dispatcher_config(
+            code,
             &stem,
+            board_path.clone(),
             challenge_workspace,
             completion_guard,
             hint_provider,
@@ -846,6 +908,16 @@ impl TsecBenchDriver {
         save_board(board_path, &report.board)?;
         let report_path = self.config.state_dir.join(format!("{stem}.report.json"));
         std::fs::write(&report_path, serde_json::to_vec_pretty(report)?)?;
+        append_ndjson_event(
+            &self.config.state_dir.join("events.ndjson"),
+            &serde_json::json!({
+                "ts_ms": now_unix_ms(),
+                "type": "challenge.finished",
+                "code": code,
+                "stop_reason": format!("{:?}", report.stop_reason),
+                "tasks": report.tasks.len(),
+            }),
+        );
         tracing::info!(
             unique_code = code,
             board = %board_path.display(),

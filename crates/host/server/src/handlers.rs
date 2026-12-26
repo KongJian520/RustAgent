@@ -5,17 +5,19 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
 use harness_protocol::{now_unix_ms, ControlMessage, ControlPriority, ControlSource, SessionId};
-use tokio_stream::wrappers::BroadcastStream;
+use serde::Deserialize;
+use tokio::sync::{broadcast, mpsc};
+use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::Stream;
-use tokio_stream::StreamExt;
 
 use super::driver::{SessionHandle, WorkbenchContext};
 use super::event_bus::push_audit;
+use super::event_stream::{EventStreamHub, SequencedEvent, SubscribeOutcome};
 use super::files::format_attachments_notice;
 use super::runtime::{time_label, AppState, SessionRuntime};
 use super::types::{
@@ -61,6 +63,7 @@ pub(crate) async fn create_session(
         session_path,
         workspace_dir,
         initial.clone(),
+        Arc::clone(&state.events),
     ));
 
     state.insert_session(Arc::clone(&rt));
@@ -94,25 +97,185 @@ pub(crate) async fn delete_session(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) async fn stream_session_events(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    let rt = state.get_session(&id).ok_or(StatusCode::NOT_FOUND)?;
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct EventStreamQuery {
+    #[serde(default)]
+    pub(crate) after_seq: Option<u64>,
+}
 
-    let rx = rt.tx.subscribe();
-    let live_stream = BroadcastStream::new(rx).filter_map(|item| match item {
-        Ok(evt) => {
-            let payload = serde_json::to_string(&evt).unwrap_or_default();
-            Some(Ok::<Event, Infallible>(Event::default().data(payload)))
+fn parse_after_seq(headers: &HeaderMap, query: &EventStreamQuery) -> Option<u64> {
+    headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .or(query.after_seq)
+}
+
+fn encode_sequenced_event(item: &SequencedEvent) -> Event {
+    let payload = serde_json::to_string(&item.event).unwrap_or_default();
+    Event::default().id(item.seq.to_string()).data(payload)
+}
+
+fn encode_ready_event(latest_seq: u64) -> Event {
+    let payload = serde_json::json!({ "latest_seq": latest_seq }).to_string();
+    Event::default()
+        .event("ready")
+        .id(latest_seq.to_string())
+        .data(payload)
+}
+
+fn encode_resync_event(latest_seq: u64, reason: &str, skipped: Option<u64>) -> Event {
+    let payload = match skipped {
+        Some(count) => serde_json::json!({
+            "reason": reason,
+            "skipped": count,
+            "latest_seq": latest_seq,
+        }),
+        None => serde_json::json!({
+            "reason": reason,
+            "latest_seq": latest_seq,
+        }),
+    }
+    .to_string();
+    Event::default()
+        .event("resync")
+        .id(latest_seq.to_string())
+        .data(payload)
+}
+
+fn matches_session_filter(item: &SequencedEvent, session_filter: Option<&str>) -> bool {
+    session_filter.is_none_or(|target| item.event.session_id() == Some(target))
+}
+
+fn build_sse_stream(
+    hub: Arc<EventStreamHub>,
+    after_seq: Option<u64>,
+    session_filter: Option<String>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let outcome = hub.subscribe(after_seq);
+    let (out_tx, out_rx) = mpsc::channel::<Result<Event, Infallible>>(256);
+
+    tokio::spawn(async move {
+        let (mut last_sent_seq, mut rx) = match outcome {
+            SubscribeOutcome::Ready { current_seq, rx } => {
+                if out_tx
+                    .send(Ok(encode_ready_event(current_seq)))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                (current_seq, rx)
+            }
+            SubscribeOutcome::Replay {
+                current_seq,
+                replay,
+                rx,
+            } => {
+                let mut cursor = after_seq.unwrap_or(0);
+                for item in replay {
+                    cursor = cursor.max(item.seq);
+                    if !matches_session_filter(&item, session_filter.as_deref()) {
+                        continue;
+                    }
+                    if out_tx
+                        .send(Ok(encode_sequenced_event(&item)))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                let synced_seq = cursor.max(current_seq);
+                if out_tx
+                    .send(Ok(encode_ready_event(synced_seq)))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                (synced_seq, rx)
+            }
+            SubscribeOutcome::Resync {
+                current_seq,
+                reason,
+                rx,
+            } => {
+                if out_tx
+                    .send(Ok(encode_resync_event(current_seq, reason, None)))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                (current_seq, rx)
+            }
+        };
+
+        loop {
+            tokio::select! {
+                biased;
+                () = out_tx.closed() => break,
+                recv = rx.recv() => match recv {
+                    Ok(item) => {
+                        if item.seq <= last_sent_seq {
+                            continue;
+                        }
+                        last_sent_seq = item.seq;
+                        if !matches_session_filter(&item, session_filter.as_deref()) {
+                            continue;
+                        }
+                        if out_tx.send(Ok(encode_sequenced_event(&item))).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        let latest = hub.latest_seq();
+                        last_sent_seq = last_sent_seq.max(latest);
+                        if out_tx
+                            .send(Ok(encode_resync_event(latest, "lagged", Some(skipped))))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
         }
-        Err(_) => None,
     });
 
-    Ok(Sse::new(live_stream).keep_alive(
+    Sse::new(ReceiverStream::new(out_rx)).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("heartbeat"),
+    )
+}
+
+#[allow(clippy::needless_pass_by_value)] // Axum extracts HeaderMap by value
+pub(crate) async fn stream_global_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<EventStreamQuery>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let after_seq = parse_after_seq(&headers, &query);
+    build_sse_stream(Arc::clone(&state.events), after_seq, None)
+}
+
+#[allow(clippy::needless_pass_by_value)] // Axum extracts HeaderMap by value
+pub(crate) async fn stream_session_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<EventStreamQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
+    let _ = state.get_session(&id).ok_or(StatusCode::NOT_FOUND)?;
+    let after_seq = parse_after_seq(&headers, &query);
+    Ok(build_sse_stream(
+        Arc::clone(&state.events),
+        after_seq,
+        Some(id),
     ))
 }
 

@@ -35,6 +35,38 @@ function saveInterjectMode(mode: InterjectMode) {
   }
 }
 
+const SSE_RECONNECT_DELAYS_MS = [500, 1000, 2000, 5000] as const;
+const MAX_PENDING_EVENTS_PER_SESSION = 128;
+
+let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let sseReconnectAttempt = 0;
+const pendingEventsBySession = new Map<string, ServerSseEvent[]>();
+
+function clearSseReconnectTimer() {
+  if (sseReconnectTimer !== null) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+}
+
+function parseSeqFromMessageEvent(evt: MessageEvent): number | null {
+  const idNum = Number(evt.lastEventId);
+  if (Number.isFinite(idNum) && idNum >= 0 && evt.lastEventId !== "") {
+    return idNum;
+  }
+  try {
+    const data = JSON.parse(evt.data) as { latest_seq?: unknown };
+    if (typeof data.latest_seq === "number" && Number.isFinite(data.latest_seq)) {
+      return data.latest_seq;
+    }
+  } catch {
+    // Ignore non-JSON control payloads
+  }
+  return null;
+}
+
+export type SseStatus = "idle" | "connecting" | "open" | "reconnecting";
+
 export interface ReconcileSummary {
   added: string[];
   reloaded: string[];
@@ -45,6 +77,8 @@ export interface WorkbenchState {
   apiBase: string;
   connected: boolean;
   connectionError: string | null;
+  sseStatus: SseStatus;
+  lastEventSeq: number;
   theme: "light" | "dark";
   sidebarOpen: boolean;
   inspectorOpen: boolean;
@@ -70,6 +104,7 @@ export interface WorkbenchState {
   setSteerIntent: (i: SteerIntent) => void;
   setInterjectMode: (mode: InterjectMode) => void;
   selectSession: (id: string) => void;
+  refreshSessionsSnapshot: () => Promise<boolean>;
   syncFromServer: () => Promise<void>;
   fetchRuntimeConfig: () => Promise<void>;
   patchRuntimeConfig: (patch: RuntimeConfigPatch) => Promise<{ ok: boolean; error?: string }>;
@@ -90,6 +125,7 @@ export interface WorkbenchState {
     details: DiscoveredModelInfo[];
     error?: string;
   }>;
+  connectGlobalSse: () => void;
   connectSse: (sessionId: string) => void;
   createSession: (
     mode: SessionMode,
@@ -116,6 +152,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   apiBase: "",
   connected: false,
   connectionError: null,
+  sseStatus: "idle",
+  lastEventSeq: 0,
   theme: "light",
   sidebarOpen: true,
   inspectorOpen: false,
@@ -154,10 +192,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   selectSession: (id) => {
-    const prev = get().activeSessionId;
     set({ activeSessionId: id });
-    if (id && (prev !== id || !get().eventSource) && get().connected) {
-      get().connectSse(id);
+    if (get().connected && !get().eventSource) {
+      get().connectGlobalSse();
     }
   },
 
@@ -317,7 +354,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  syncFromServer: async () => {
+  refreshSessionsSnapshot: async () => {
     const base = get().apiBase.replace(/\/$/, "");
     try {
       const res = await fetch(`${base}/api/sessions`);
@@ -325,6 +362,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const list = (await res.json()) as WorkbenchSession[];
       const prevActive = get().activeSessionId;
       const nextActive = list.find((s) => s.id === prevActive)?.id ?? prevActive;
+      pendingEventsBySession.clear();
 
       set({
         connected: true,
@@ -332,30 +370,86 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         sessions: list,
         activeSessionId: nextActive,
       });
-
-      await get().fetchRuntimeConfig();
-      if (nextActive && list.some((s) => s.id === nextActive)) {
-        get().connectSse(nextActive);
-      }
+      return true;
     } catch (e) {
-      const prevEs = get().eventSource;
-      if (prevEs) prevEs.close();
       set({
         connected: false,
-        eventSource: null,
         connectionError:
           e instanceof Error ? `无法连接后端服务 (${e.message})` : "无法连接 RustAgent 后端服务",
       });
+      return false;
     }
   },
 
-  connectSse: (sessionId) => {
-    const prev = get().eventSource;
-    if (prev) prev.close();
+  syncFromServer: async () => {
+    const ok = await get().refreshSessionsSnapshot();
+    if (!ok) {
+      clearSseReconnectTimer();
+      const prevEs = get().eventSource;
+      if (prevEs) prevEs.close();
+      set({ eventSource: null, sseStatus: "idle" });
+      return;
+    }
+    await get().fetchRuntimeConfig();
+    get().connectGlobalSse();
+  },
+
+  connectGlobalSse: () => {
+    clearSseReconnectTimer();
+    const existing = get().eventSource;
+    if (existing && existing.readyState !== EventSource.CLOSED) {
+      return;
+    }
+    if (existing) {
+      existing.close();
+    }
+
     const base = get().apiBase.replace(/\/$/, "");
+    const cursor = get().lastEventSeq;
+    const url = cursor > 0 ? `${base}/api/events?after_seq=${cursor}` : `${base}/api/events`;
     try {
-      const es = new EventSource(`${base}/api/sessions/${encodeURIComponent(sessionId)}/events`);
+      const es = new EventSource(url);
+      set({
+        eventSource: es,
+        sseStatus: sseReconnectAttempt > 0 ? "reconnecting" : "connecting",
+      });
+
+      es.onopen = () => {
+        sseReconnectAttempt = 0;
+        set({ connected: true, connectionError: null, sseStatus: "open" });
+      };
+
+      es.addEventListener("ready", (raw) => {
+        const seq = parseSeqFromMessageEvent(raw as MessageEvent);
+        sseReconnectAttempt = 0;
+        set((s) => ({
+          connected: true,
+          connectionError: null,
+          sseStatus: "open",
+          lastEventSeq: seq !== null ? Math.max(s.lastEventSeq, seq) : s.lastEventSeq,
+        }));
+      });
+
+      es.addEventListener("resync", (raw) => {
+        const seq = parseSeqFromMessageEvent(raw as MessageEvent);
+        sseReconnectAttempt = 0;
+        set({
+          connected: true,
+          connectionError: null,
+          sseStatus: "open",
+          lastEventSeq: seq ?? 0,
+        });
+        void get().refreshSessionsSnapshot();
+      });
+
       es.onmessage = (msg) => {
+        const seq = parseSeqFromMessageEvent(msg);
+        if (seq !== null && seq > 0) {
+          if (seq <= get().lastEventSeq) {
+            return;
+          }
+          set({ lastEventSeq: seq });
+        }
         try {
           const ev = JSON.parse(msg.data) as ServerSseEvent;
           get().applySseEvent(ev);
@@ -363,14 +457,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           // Ignore malformed keepalive frames
         }
       };
+
       es.onerror = () => {
+        if (get().eventSource !== es) {
+          es.close();
+          return;
+        }
         es.close();
-        set({ eventSource: null });
+        const delay =
+          SSE_RECONNECT_DELAYS_MS[Math.min(sseReconnectAttempt, SSE_RECONNECT_DELAYS_MS.length - 1)];
+        sseReconnectAttempt += 1;
+        set({ eventSource: null, sseStatus: "reconnecting" });
+        clearSseReconnectTimer();
+        sseReconnectTimer = setTimeout(() => {
+          sseReconnectTimer = null;
+          get().connectGlobalSse();
+        }, delay);
       };
-      set({ eventSource: es });
     } catch {
-      set({ eventSource: null });
+      set({ eventSource: null, sseStatus: "idle" });
     }
+  },
+
+  connectSse: (_sessionId) => {
+    get().connectGlobalSse();
   },
 
   uploadSessionFiles: async (sessionId, files) => {
@@ -458,7 +568,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         sessions: [created, ...s.sessions.filter((x) => x.id !== created.id)],
         activeSessionId: created.id,
       }));
-      get().connectSse(created.id);
+      const buffered = pendingEventsBySession.get(created.id);
+      if (buffered && buffered.length > 0) {
+        pendingEventsBySession.delete(created.id);
+        for (const ev of buffered) {
+          get().applySseEvent(ev);
+        }
+      }
+      get().connectGlobalSse();
       return { ok: true, session: created };
     } catch (e) {
       const msg = e instanceof Error ? e.message : "网络请求失败";
@@ -468,7 +585,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   deleteSession: async (id) => {
-    const { apiBase, activeSessionId, eventSource, sessions } = get();
+    const { apiBase, activeSessionId, sessions } = get();
     const base = apiBase.replace(/\/$/, "");
     try {
       const res = await fetch(`${base}/api/sessions/${encodeURIComponent(id)}`, {
@@ -479,21 +596,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         set({ connectionError: msg });
         return { ok: false, error: msg };
       }
+      pendingEventsBySession.delete(id);
       const remaining = sessions.filter((x) => x.id !== id);
       const deletingActive = activeSessionId === id;
-      if (deletingActive && eventSource) {
-        eventSource.close();
-      }
       const nextSession = deletingActive ? remaining[0] : sessions.find((x) => x.id === activeSessionId);
       const nextActive = deletingActive ? (remaining[0]?.id ?? "") : activeSessionId;
       set({
         sessions: remaining,
         activeSessionId: nextActive,
-        eventSource: deletingActive ? null : eventSource,
       });
-      if (deletingActive && nextActive) {
-        get().connectSse(nextActive);
-      }
       return { ok: true, nextSession };
     } catch (e) {
       const msg = e instanceof Error ? `删除会话失败: ${e.message}` : "删除会话失败";
@@ -597,6 +708,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   applySseEvent: (ev) => {
+    const hasSession = get().sessions.some((sess) => sess.id === ev.session_id);
+    if (!hasSession && ev.session_id) {
+      const queue = pendingEventsBySession.get(ev.session_id) ?? [];
+      if (queue.length < MAX_PENDING_EVENTS_PER_SESSION) {
+        queue.push(ev);
+        pendingEventsBySession.set(ev.session_id, queue);
+      }
+      return;
+    }
     set((s) => ({
       sessions: s.sessions.map((sess) => {
         if (sess.id !== ev.session_id) return sess;

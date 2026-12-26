@@ -16,7 +16,7 @@ use harness_bench_tsecbench::{save_summary, TSecBenchClient, TsecBenchConfig, Ts
 use harness_domain_cyber::CyberDomainPlugin;
 use harness_kernel::{PluginCatalog, PluginConfigEntry, PluginId, ProfileDocument, ReloadMode};
 use harness_orch_blackboard::Orchestrator;
-use harness_protocol::{HarnessPaths, ToolRegistry};
+use harness_protocol::{EventEnvelope, HarnessPaths, ToolRegistry};
 use harness_runtime::{
     boot_kernel_with_catalog_and_paths, default_catalog, flush_builtin_audit, init_builtin_audit,
     prune_unknown_plugins, wait_for_shutdown_signal, SkillsConfig,
@@ -213,7 +213,7 @@ fn load_tsec_profile(opts: &TsecArgs) -> Result<ProfileDocument> {
 
 async fn run_probe_only(bind: SocketAddr, state_dir: PathBuf) -> Result<()> {
     let cancel = CancellationToken::new();
-    let probe_handle = probe::start_probe_server(bind, state_dir, cancel.clone()).await?;
+    let probe_handle = probe::start_probe_server(bind, state_dir, None, cancel.clone()).await?;
     wait_for_shutdown_signal().await;
     tracing::info!("shutdown signal received; stopping TSecBench probe server");
     cancel.cancel();
@@ -285,7 +285,11 @@ async fn main() -> Result<()> {
 
     let cancel = CancellationToken::new();
     let probe_handle = if let Some(bind) = probe_bind {
-        Some(probe::start_probe_server(bind, state_dir.clone(), cancel.clone()).await?)
+        let live_rx = root.bus().subscribe::<EventEnvelope>();
+        Some(
+            probe::start_probe_server(bind, state_dir.clone(), Some(live_rx), cancel.clone())
+                .await?,
+        )
     } else {
         None
     };
@@ -305,7 +309,19 @@ async fn main() -> Result<()> {
         let _ = handle.await;
     }
     let summary_path = save_summary(&state_dir, &summary).context("failed to save summary")?;
+    log_run_summary(&summary, &summary_path);
 
+    kernel
+        .shutdown(ReloadMode::Drain(Duration::from_secs(5)))
+        .await;
+    flush_builtin_audit();
+    Ok(())
+}
+
+fn log_run_summary(
+    summary: &harness_bench_tsecbench::TsecBenchSummary,
+    summary_path: &std::path::Path,
+) {
     tracing::info!(
         elapsed_secs = format!(
             "{}.{:03}",
@@ -327,10 +343,4 @@ async fn main() -> Result<()> {
             "challenge outcome"
         );
     }
-
-    kernel
-        .shutdown(ReloadMode::Drain(Duration::from_secs(5)))
-        .await;
-    flush_builtin_audit();
-    Ok(())
 }

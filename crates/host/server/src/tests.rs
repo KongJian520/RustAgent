@@ -530,6 +530,7 @@ fn session_directory_routes_by_session_id_and_active_background_fallback() {
     use harness_protocol::SessionId;
 
     let dir = std::env::temp_dir().join(format!("harness-dir-{}", SessionId::new()));
+    let events = Arc::new(super::event_stream::EventStreamHub::new());
     let make_rt = |public_id: &str| {
         let sid = SessionId::new();
         let snap = WorkbenchSession {
@@ -568,6 +569,7 @@ fn session_directory_routes_by_session_id_and_active_background_fallback() {
             dir.join(public_id).join("session.json"),
             dir.join(public_id).join("workspace"),
             snap,
+            Arc::clone(&events),
         ))
     };
 
@@ -584,6 +586,7 @@ fn session_directory_routes_by_session_id_and_active_background_fallback() {
         state_dir: dir.clone(),
         directory: Arc::new(RwLock::new(super::runtime::SessionDirectory::default())),
         modes: ModeRegistry::new(),
+        events,
     };
 
     state.insert_session(Arc::clone(&rt_a));
@@ -755,4 +758,106 @@ fn cors_allowlist_permits_loopback_and_configured_origins_only() {
             "expected origin to be denied: {denied}"
         );
     }
+}
+
+#[tokio::test]
+async fn global_sse_replays_after_seq_and_signals_resync_on_stale_cursor() {
+    let tmp_state = std::env::temp_dir().join(format!("rustagent-wb-sse-{}", now_unix_ms()));
+    let profile = ProfileDocument::new();
+    let kernel = boot_kernel(profile.clone())
+        .await
+        .expect("boot kernel for sse test");
+    let app = build_router(kernel, profile, tmp_state.clone(), None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local addr");
+    let cancel = CancellationToken::new();
+    let shutdown = cancel.clone();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move { shutdown.cancelled().await })
+            .await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    let created: WorkbenchSession = client
+        .post(format!("{base}/api/sessions"))
+        .json(&serde_json::json!({
+            "mode": "chat",
+            "prompt": "sse replay check",
+            "deferStart": true
+        }))
+        .send()
+        .await
+        .expect("create session")
+        .json()
+        .await
+        .expect("decode created session");
+
+    let inbox_status = client
+        .post(format!("{base}/api/sessions/{}/inbox", created.id))
+        .json(&serde_json::json!({
+            "intent": "hint",
+            "content": "verify replay"
+        }))
+        .send()
+        .await
+        .expect("post inbox")
+        .status();
+    assert_eq!(inbox_status, reqwest::StatusCode::ACCEPTED);
+
+    // 1) Replay from cursor 0: must deliver sequenced inbox.ack + audit.event followed by ready.
+    let mut replay_resp = client
+        .get(format!("{base}/api/events?after_seq=0"))
+        .send()
+        .await
+        .expect("connect /api/events?after_seq=0");
+    assert_eq!(replay_resp.status(), reqwest::StatusCode::OK);
+    let mut replay_buf = String::new();
+    while !replay_buf.contains("event: ready") {
+        let chunk = tokio::time::timeout(std::time::Duration::from_secs(3), replay_resp.chunk())
+            .await
+            .expect("timed out reading replay sse")
+            .expect("read replay sse chunk")
+            .expect("replay sse closed early");
+        replay_buf.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(
+        replay_buf.contains("id: 1"),
+        "expected sequenced event id: 1, got:\n{replay_buf}"
+    );
+    assert!(
+        replay_buf.contains("inbox.ack"),
+        "expected replayed inbox.ack event, got:\n{replay_buf}"
+    );
+    drop(replay_resp);
+
+    // 2) Cursor ahead of server seq (simulated server restart): must emit event: resync.
+    let mut resync_resp = client
+        .get(format!("{base}/api/events?after_seq=999999"))
+        .send()
+        .await
+        .expect("connect /api/events?after_seq=999999");
+    assert_eq!(resync_resp.status(), reqwest::StatusCode::OK);
+    let mut resync_buf = String::new();
+    while !resync_buf.contains("event: resync") {
+        let chunk = tokio::time::timeout(std::time::Duration::from_secs(3), resync_resp.chunk())
+            .await
+            .expect("timed out reading resync sse")
+            .expect("read resync sse chunk")
+            .expect("resync sse closed early");
+        resync_buf.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(
+        resync_buf.contains("server_restarted"),
+        "expected server_restarted resync reason, got:\n{resync_buf}"
+    );
+    drop(resync_resp);
+
+    cancel.cancel();
+    let _ = server_task.await;
+    let _ = std::fs::remove_dir_all(tmp_state);
 }

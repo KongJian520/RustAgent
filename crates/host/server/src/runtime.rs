@@ -2,22 +2,26 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use harness_kernel::{Kernel, ProfileDocument};
 use harness_protocol::{now_unix_ms, SessionId, SessionInbox};
-use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use super::driver::ModeRegistry;
 use super::event_bus::push_audit;
+use super::event_stream::EventStreamHub;
 use super::types::{
     ChatMessageRecord, CoreSseEvent, DispatcherTunables, ServerSseEvent, SessionStatus,
     WorkbenchSession,
 };
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Debounce window for high-frequency streaming deltas before checkpointing `session.json`.
+const DELTA_PERSIST_DEBOUNCE: Duration = Duration::from_millis(1500);
 
 /// Consolidated session lookup directory guarded by a single lock so session insertion,
 /// removal, `SessionId` reverse lookup, and active background routing stay consistent.
@@ -51,6 +55,7 @@ pub(crate) struct AppState {
     pub(crate) state_dir: PathBuf,
     pub(crate) directory: Arc<RwLock<SessionDirectory>>,
     pub(crate) modes: ModeRegistry,
+    pub(crate) events: Arc<EventStreamHub>,
 }
 
 impl AppState {
@@ -156,11 +161,13 @@ pub(crate) struct SessionRuntime {
     pub(crate) public_id: String,
     pub(crate) session_path: PathBuf,
     pub(crate) workspace_dir: PathBuf,
-    snapshot: RwLock<WorkbenchSession>,
+    snapshot: Arc<RwLock<WorkbenchSession>>,
     pub(crate) inbox: Arc<SessionInbox>,
-    pub(crate) tx: broadcast::Sender<ServerSseEvent>,
+    events: Arc<EventStreamHub>,
     task_state: RwLock<ActiveTaskState>,
     persist_revision: Arc<AtomicU64>,
+    persisted_revision: Arc<AtomicU64>,
+    persist_flush_scheduled: Arc<AtomicBool>,
     persist_io_lock: Arc<Mutex<()>>,
 }
 
@@ -171,24 +178,26 @@ impl SessionRuntime {
         session_path: PathBuf,
         workspace_dir: PathBuf,
         snapshot: WorkbenchSession,
+        events: Arc<EventStreamHub>,
     ) -> Self {
-        let (tx, _rx) = broadcast::channel(256);
         Self {
             session_id,
             public_id,
             session_path,
             workspace_dir,
-            snapshot: RwLock::new(snapshot),
+            snapshot: Arc::new(RwLock::new(snapshot)),
             inbox: Arc::new(SessionInbox::default()),
-            tx,
+            events,
             task_state: RwLock::new(ActiveTaskState::default()),
             persist_revision: Arc::new(AtomicU64::new(0)),
+            persisted_revision: Arc::new(AtomicU64::new(0)),
+            persist_flush_scheduled: Arc::new(AtomicBool::new(false)),
             persist_io_lock: Arc::new(Mutex::new(())),
         }
     }
 
     pub(crate) fn emit(&self, event: impl Into<ServerSseEvent>) {
-        let _ = self.tx.send(event.into());
+        let _ = self.events.publish(event.into());
     }
 
     pub(crate) fn with_snapshot<R>(&self, f: impl FnOnce(&WorkbenchSession) -> R) -> R {
@@ -211,16 +220,40 @@ impl SessionRuntime {
         }
     }
 
-    fn schedule_persist(&self, snap: WorkbenchSession, rev: u64) {
-        let path = self.session_path.clone();
-        let rev_counter = Arc::clone(&self.persist_revision);
-        let io_lock = Arc::clone(&self.persist_io_lock);
+    fn bump_persist_revision(&self) -> Option<u64> {
+        let mut prev = self.persist_revision.load(Ordering::Acquire);
+        loop {
+            if prev == u64::MAX {
+                return None;
+            }
+            let next = prev.saturating_add(1);
+            match self.persist_revision.compare_exchange_weak(
+                prev,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(next),
+                Err(observed) => prev = observed,
+            }
+        }
+    }
+
+    fn schedule_persist_parts(
+        path: PathBuf,
+        rev_counter: Arc<AtomicU64>,
+        persisted_counter: Arc<AtomicU64>,
+        io_lock: Arc<Mutex<()>>,
+        snap: WorkbenchSession,
+        rev: u64,
+    ) {
         let write_latest = move || {
             let _io = io_lock.lock().unwrap_or_else(PoisonError::into_inner);
             if rev_counter.load(Ordering::Acquire) != rev {
                 return;
             }
             Self::persist_snapshot(&path, &snap);
+            persisted_counter.store(rev, Ordering::Release);
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             drop(handle.spawn_blocking(write_latest));
@@ -229,6 +262,19 @@ impl SessionRuntime {
         }
     }
 
+    fn schedule_persist(&self, snap: WorkbenchSession, rev: u64) {
+        Self::schedule_persist_parts(
+            self.session_path.clone(),
+            Arc::clone(&self.persist_revision),
+            Arc::clone(&self.persisted_revision),
+            Arc::clone(&self.persist_io_lock),
+            snap,
+            rev,
+        );
+    }
+
+    /// Mutates the in-memory session snapshot and immediately schedules an atomic `session.json`
+    /// write. Use for structural/lifecycle transitions (turns, tools, status, inbox).
     pub(crate) fn update_snapshot(&self, f: impl FnOnce(&mut WorkbenchSession)) {
         let (snap, rev) = {
             let mut guard = self
@@ -238,25 +284,73 @@ impl SessionRuntime {
             f(&mut guard);
             guard.context_pct = estimate_context_pct(&guard);
             guard.updated_at = time_label();
-            let mut prev = self.persist_revision.load(Ordering::Acquire);
-            let next_rev = loop {
-                if prev == u64::MAX {
-                    return;
-                }
-                let next = prev.saturating_add(1);
-                match self.persist_revision.compare_exchange_weak(
-                    prev,
-                    next,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => break next,
-                    Err(observed) => prev = observed,
-                }
+            let Some(next_rev) = self.bump_persist_revision() else {
+                return;
             };
             (guard.clone(), next_rev)
         };
         self.schedule_persist(snap, rev);
+    }
+
+    /// Mutates the in-memory session snapshot without cloning on every delta, coalescing disk
+    /// checkpoints to at most once per [`DELTA_PERSIST_DEBOUNCE`]. Use for streaming token/output
+    /// deltas where immediate lifecycle boundaries still call [`Self::update_snapshot`].
+    pub(crate) fn update_snapshot_throttled(&self, f: impl FnOnce(&mut WorkbenchSession)) {
+        let rev = {
+            let mut guard = self
+                .snapshot
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            f(&mut guard);
+            guard.context_pct = estimate_context_pct(&guard);
+            guard.updated_at = time_label();
+            let Some(next_rev) = self.bump_persist_revision() else {
+                return;
+            };
+            next_rev
+        };
+
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            let snap = self.read_snapshot();
+            self.schedule_persist(snap, rev);
+            return;
+        };
+
+        if self
+            .persist_flush_scheduled
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+
+        let snapshot = Arc::clone(&self.snapshot);
+        let path = self.session_path.clone();
+        let rev_counter = Arc::clone(&self.persist_revision);
+        let persisted_counter = Arc::clone(&self.persisted_revision);
+        let flush_flag = Arc::clone(&self.persist_flush_scheduled);
+        let io_lock = Arc::clone(&self.persist_io_lock);
+
+        handle.spawn(async move {
+            tokio::time::sleep(DELTA_PERSIST_DEBOUNCE).await;
+            flush_flag.store(false, Ordering::Release);
+            let latest_rev = rev_counter.load(Ordering::Acquire);
+            if latest_rev == u64::MAX || latest_rev == persisted_counter.load(Ordering::Acquire) {
+                return;
+            }
+            let snap = snapshot
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            Self::schedule_persist_parts(
+                path,
+                rev_counter,
+                persisted_counter,
+                io_lock,
+                snap,
+                latest_rev,
+            );
+        });
     }
 
     /// Marks this session as tombstoned so no queued background persistence can recreate its
@@ -455,6 +549,7 @@ pub(crate) fn finish_with_error(rt: &SessionRuntime, message: &str) {
 pub(crate) fn load_persisted_sessions(
     state_dir: &Path,
     modes: &ModeRegistry,
+    events: &Arc<EventStreamHub>,
 ) -> HashMap<String, Arc<SessionRuntime>> {
     let mut out = HashMap::new();
     let Ok(entries) = std::fs::read_dir(state_dir) else {
@@ -490,6 +585,7 @@ pub(crate) fn load_persisted_sessions(
                 session_path,
                 workspace_dir,
                 snap,
+                Arc::clone(events),
             )),
         );
     }

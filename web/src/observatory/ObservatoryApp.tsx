@@ -163,14 +163,16 @@ function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardS
           after?: string[];
           creator?: string;
           status?: string;
+          worker?: string;
           owner?: string;
           lane?: string;
           waiting_on?: string;
           conclusion_fact?: string;
+          conclusion_note?: string;
           note?: string;
           created_at_ms?: number;
         }>;
-        hints?: Array<{ id?: string; text?: string; creator?: string; created_at_ms?: number }>;
+        hints?: Array<{ id?: string; content?: string; text?: string; creator?: string; created_at_ms?: number }>;
         completion?: { from?: string[]; description?: string; by?: string; completed_at_ms?: number; created_at_ms?: number };
       }
     | null;
@@ -197,11 +199,11 @@ function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardS
       after: it.after ?? [],
       creator: it.creator || "reasoner",
       status: normalizeIntentStatus(it.status || "open"),
-      worker: it.owner,
+      worker: it.worker ?? it.owner,
       lane: it.lane,
       waitingOn: it.waiting_on,
       conclusionFact: it.conclusion_fact,
-      conclusionNote: it.note,
+      conclusionNote: it.conclusion_note ?? it.note,
       createdAtMs: it.created_at_ms ?? 0,
     }));
     const factProducerByFactId = new Map<string, string>();
@@ -226,7 +228,7 @@ function adaptBoardSnapshot(detail: ProbeChallengeDetailResponse | null): BoardS
     });
     const hints: HintNodeItem[] = (rawBoard.hints ?? []).map((h, idx) => ({
       id: h.id || `h${idx + 1}`,
-      content: h.text || "",
+      content: h.content || h.text || "",
       creator: h.creator || "tsecbench",
       createdAtMs: h.created_at_ms ?? 0,
     }));
@@ -369,12 +371,19 @@ export function ObservatoryApp() {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ViewTab>("dag");
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [liveEnabled, setLiveEnabled] = useState(true);
+  const [sseState, setSseState] = useState<"idle" | "connecting" | "open" | "reconnecting">("idle");
   const [thinkingOnly, setThinkingOnly] = useState(false);
   const [auditOpen, setAuditOpen] = useState(true);
   const [stickyAudit, setStickyAudit] = useState(true);
   const [auditQuery, setAuditQuery] = useState("");
   const auditRef = useRef<HTMLDivElement | null>(null);
+  const selectedCodeRef = useRef<string | null>(null);
+  const lastSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    selectedCodeRef.current = selectedCode;
+  }, [selectedCode]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -388,7 +397,7 @@ export function ObservatoryApp() {
         setDetail(data);
       }
     } catch {
-      // ignore transient network errors while polling
+      // ignore transient network errors
     }
   }, []);
 
@@ -404,7 +413,7 @@ export function ObservatoryApp() {
         });
       }
     } catch {
-      // ignore
+      // ignore transient network errors
     }
   }, []);
 
@@ -419,15 +428,156 @@ export function ObservatoryApp() {
   }, [selectedCode, fetchDetail]);
 
   useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = window.setInterval(() => {
-      void refreshAll();
-      if (selectedCode) {
-        void fetchDetail(selectedCode);
+    if (!liveEnabled) {
+      setSseState("idle");
+      return;
+    }
+
+    let disposed = false;
+    let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let refreshTimer: number | null = null;
+    let pendingOverview = false;
+    let pendingDetail = false;
+    let retryAttempt = 0;
+    const backoffMs = [500, 1000, 2000, 5000];
+
+    const scheduleRefresh = (needOverview: boolean, needDetail: boolean) => {
+      if (needOverview) pendingOverview = true;
+      if (needDetail) pendingDetail = true;
+      if (refreshTimer !== null) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        const doOverview = pendingOverview;
+        const doDetail = pendingDetail;
+        pendingOverview = false;
+        pendingDetail = false;
+        if (doOverview) void refreshAll();
+        const curCode = selectedCodeRef.current;
+        if (doDetail && curCode) void fetchDetail(curCode);
+      }, 180);
+    };
+
+    const acceptDataSeq = (ev: MessageEvent): boolean => {
+      const parsed = Number(ev.lastEventId);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        if (parsed <= lastSeqRef.current) return false;
+        lastSeqRef.current = parsed;
       }
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [autoRefresh, selectedCode, refreshAll, fetchDetail]);
+      return true;
+    };
+
+    const syncControlSeq = (ev: MessageEvent, payloadSeq?: unknown) => {
+      const fromId = Number(ev.lastEventId);
+      const fromBody = typeof payloadSeq === "number" ? payloadSeq : NaN;
+      const next = Math.max(
+        Number.isFinite(fromId) ? fromId : 0,
+        Number.isFinite(fromBody) ? fromBody : 0,
+      );
+      if (next > 0) {
+        lastSeqRef.current = next;
+      }
+    };
+
+    const connect = () => {
+      if (disposed) return;
+      setSseState(retryAttempt === 0 ? "connecting" : "reconnecting");
+      const url =
+        lastSeqRef.current > 0
+          ? `/api/probe/events?after_seq=${lastSeqRef.current}`
+          : "/api/probe/events";
+      const source = new EventSource(url);
+      es = source;
+
+      source.addEventListener("ready", (raw) => {
+        const ev = raw as MessageEvent;
+        retryAttempt = 0;
+        setSseState("open");
+        try {
+          const data = JSON.parse(ev.data) as { latest_seq?: number };
+          syncControlSeq(ev, data.latest_seq);
+        } catch {
+          syncControlSeq(ev);
+        }
+      });
+
+      source.addEventListener("resync", (raw) => {
+        const ev = raw as MessageEvent;
+        retryAttempt = 0;
+        setSseState("open");
+        try {
+          const data = JSON.parse(ev.data) as { latest_seq?: number };
+          syncControlSeq(ev, data.latest_seq);
+        } catch {
+          syncControlSeq(ev);
+        }
+        scheduleRefresh(true, true);
+      });
+
+      source.addEventListener("audit.appended", (raw) => {
+        const ev = raw as MessageEvent;
+        if (!acceptDataSeq(ev)) return;
+        try {
+          const item = JSON.parse(ev.data) as ProbeAuditItem;
+          setOverview((prev) => {
+            if (!prev) return prev;
+            const nextAudit = [...prev.recentAudit, item].slice(-120);
+            return { ...prev, recentAudit: nextAudit };
+          });
+        } catch {
+          scheduleRefresh(true, false);
+        }
+      });
+
+      source.addEventListener("challenge.updated", (raw) => {
+        const ev = raw as MessageEvent;
+        if (!acceptDataSeq(ev)) return;
+        let code: string | null = null;
+        try {
+          const data = JSON.parse(ev.data) as { code?: string | null };
+          code = data.code ?? null;
+        } catch {
+          // fall back to refreshing both
+        }
+        const curCode = selectedCodeRef.current;
+        scheduleRefresh(true, !code || code === curCode);
+      });
+
+      source.addEventListener("overview.updated", (raw) => {
+        const ev = raw as MessageEvent;
+        if (!acceptDataSeq(ev)) return;
+        scheduleRefresh(true, false);
+      });
+
+      source.addEventListener("session.activity", (raw) => {
+        const ev = raw as MessageEvent;
+        if (!acceptDataSeq(ev)) return;
+        if (selectedCodeRef.current) {
+          scheduleRefresh(false, true);
+        }
+      });
+
+      source.onerror = () => {
+        source.close();
+        if (es === source) es = null;
+        if (disposed) return;
+        setSseState("reconnecting");
+        const delay = backoffMs[Math.min(retryAttempt, backoffMs.length - 1)];
+        retryAttempt += 1;
+        reconnectTimer = window.setTimeout(connect, delay);
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      if (es) es.close();
+      setSseState("idle");
+    };
+  }, [liveEnabled, refreshAll, fetchDetail]);
 
   useEffect(() => {
     if (stickyAudit && auditOpen && auditRef.current) {
@@ -728,16 +878,22 @@ export function ObservatoryApp() {
 
               <button
                 type="button"
-                onClick={() => setAutoRefresh((v) => !v)}
+                onClick={() => setLiveEnabled((v) => !v)}
                 className="h-7 px-2.5 rounded-lg border text-[11.5px] font-medium flex items-center gap-1"
                 style={{
-                  borderColor: autoRefresh ? "var(--accent-solid)" : "var(--border-strong)",
-                  background: autoRefresh ? "var(--accent-solid)" : "var(--bg-surface)",
-                  color: autoRefresh ? "var(--accent-solid-text)" : "var(--text-secondary)",
+                  borderColor: liveEnabled ? "var(--accent-solid)" : "var(--border-strong)",
+                  background: liveEnabled ? "var(--accent-solid)" : "var(--bg-surface)",
+                  color: liveEnabled ? "var(--accent-solid-text)" : "var(--text-secondary)",
                 }}
               >
-                {autoRefresh ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                {autoRefresh ? "3s 自动" : "已暂停"}
+                {liveEnabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                {!liveEnabled
+                  ? "已暂停"
+                  : sseState === "open"
+                    ? "SSE 实时"
+                    : sseState === "reconnecting"
+                      ? "重连中…"
+                      : "连接中…"}
               </button>
 
               <button

@@ -77,6 +77,21 @@ pub enum CoreSseEvent {
     },
 }
 
+impl CoreSseEvent {
+    /// Returns the owning session identifier for this built-in SSE event.
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        match self {
+            Self::TokenDelta { session_id, .. }
+            | Self::ToolLifecycle { session_id, .. }
+            | Self::BoardSnapshot { session_id, .. }
+            | Self::InboxAck { session_id, .. }
+            | Self::AuditEvent { session_id, .. }
+            | Self::SessionStatus { session_id, .. } => session_id.as_str(),
+        }
+    }
+}
+
 /// Wire-format SSE event: either a built-in [`CoreSseEvent`] or a driver-defined JSON object.
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
@@ -94,6 +109,15 @@ impl From<CoreSseEvent> for ServerSseEvent {
 }
 
 impl ServerSseEvent {
+    /// Returns the owning session identifier when present on this SSE event.
+    #[must_use]
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::Core(ev) => Some(ev.session_id()),
+            Self::Custom(val) => val.get("session_id").and_then(serde_json::Value::as_str),
+        }
+    }
+
     /// Constructs a custom domain SSE event with `"type"` and `"session_id"` fields merged with `fields`.
     #[must_use]
     pub fn custom(

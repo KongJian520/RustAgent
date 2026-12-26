@@ -55,7 +55,7 @@ fn forward_envelope_to_session(
             let msg_id = format!("msg-{turn_id}");
             match delta {
                 ModelDelta::ContentText { text } => {
-                    rt.update_snapshot(|s| append_delta(s, &msg_id, text, false));
+                    rt.update_snapshot_throttled(|s| append_delta(s, &msg_id, text, false));
                     rt.emit(CoreSseEvent::TokenDelta {
                         session_id: public_id,
                         message_id: msg_id,
@@ -64,7 +64,7 @@ fn forward_envelope_to_session(
                     });
                 }
                 ModelDelta::ReasoningText { text } => {
-                    rt.update_snapshot(|s| append_delta(s, &msg_id, text, true));
+                    rt.update_snapshot_throttled(|s| append_delta(s, &msg_id, text, true));
                     rt.emit(CoreSseEvent::TokenDelta {
                         session_id: public_id,
                         message_id: msg_id,
@@ -85,7 +85,7 @@ fn forward_envelope_to_session(
             let msg_id = find_msg_id_for_call(rt, &call_id_str)
                 .unwrap_or_else(|| latest_assistant_msg_id(rt));
             let mut updated_tool: Option<ToolCallItem> = None;
-            rt.update_snapshot(|s| {
+            rt.update_snapshot_throttled(|s| {
                 if let Some(msg) = s.messages.iter_mut().find(|m| m.id == msg_id)
                     && let Some(tool) = msg.tools.iter_mut().find(|t| t.id == call_id_str)
                 {

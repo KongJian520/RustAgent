@@ -1,26 +1,166 @@
-//! Lightweight, zero-framework read-only HTTP probe API and embedded Observatory UI
+//! Lightweight, zero-framework read-only HTTP + sequenced SSE probe API and Observatory UI
 //! for `harness-tsecbench`.
 //!
 //! Uses only `tokio::net::TcpListener` (no `axum` / `tower-http`) so the headless evaluation
-//! binary preserves its minimal dependency footprint while exposing live telemetry:
-//! - `GET /` — standalone dark-mode Observatory web page
+//! binary preserves its minimal dependency footprint while exposing push-based live telemetry:
+//! - `GET /` — standalone Observatory web page
 //! - `GET /healthz` — liveness/readiness JSON probe
 //! - `GET /api/probe/overview` — challenge matrix, flags, and recent audit events
-//! - `GET /api/probe/challenges/{code}` — structured Blackboard (Facts/Intents/Hints) + tool steps
+//! - `GET /api/probe/challenges/{code}` — structured Blackboard (Facts/Intents/Hints) + worker trace
+//! - `GET /api/probe/events` — sequenced SSE stream (`id: <seq>`, `Last-Event-ID`/`?after_seq=`,
+//!   `ready`/`resync` control frames, and 15s keepalive)
 
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use harness_kernel::{BusRecvError, EventSubscription};
+use harness_protocol::{EventEnvelope, HarnessEvent};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 const PROBE_HTML: &str = include_str!("probe.html");
+const PROBE_RING_CAPACITY: usize = 2048;
+const PROBE_BROADCAST_CAPACITY: usize = 512;
+const AUDIT_TAIL_BYTES: u64 = 128 * 1024;
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone)]
+struct ProbeSequencedEvent {
+    seq: u64,
+    event_type: &'static str,
+    data: String,
+}
+
+enum ProbeSubscribeOutcome {
+    Ready {
+        current_seq: u64,
+        rx: broadcast::Receiver<ProbeSequencedEvent>,
+    },
+    Replay {
+        current_seq: u64,
+        replay: Vec<ProbeSequencedEvent>,
+        rx: broadcast::Receiver<ProbeSequencedEvent>,
+    },
+    Resync {
+        current_seq: u64,
+        reason: &'static str,
+        rx: broadcast::Receiver<ProbeSequencedEvent>,
+    },
+}
+
+struct ProbeRingState {
+    next_seq: u64,
+    ring: VecDeque<ProbeSequencedEvent>,
+}
+
+struct ProbeEventHub {
+    ring_capacity: usize,
+    state: Mutex<ProbeRingState>,
+    tx: broadcast::Sender<ProbeSequencedEvent>,
+}
+
+impl ProbeEventHub {
+    fn new() -> Self {
+        Self::with_capacity(PROBE_RING_CAPACITY)
+    }
+
+    fn with_capacity(ring_capacity: usize) -> Self {
+        let cap = ring_capacity.max(1);
+        let (tx, _rx) = broadcast::channel(PROBE_BROADCAST_CAPACITY);
+        Self {
+            ring_capacity: cap,
+            state: Mutex::new(ProbeRingState {
+                next_seq: 1,
+                ring: VecDeque::with_capacity(cap.min(512)),
+            }),
+            tx,
+        }
+    }
+
+    fn publish(
+        &self,
+        event_type: &'static str,
+        payload: &serde_json::Value,
+    ) -> ProbeSequencedEvent {
+        let data = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_owned());
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let seq = guard.next_seq;
+        guard.next_seq = guard.next_seq.saturating_add(1);
+        let item = ProbeSequencedEvent {
+            seq,
+            event_type,
+            data,
+        };
+        if guard.ring.len() >= self.ring_capacity {
+            let _ = guard.ring.pop_front();
+        }
+        guard.ring.push_back(item.clone());
+        let _ = self.tx.send(item.clone());
+        item
+    }
+
+    fn subscribe(&self, after_seq: Option<u64>) -> ProbeSubscribeOutcome {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let rx = self.tx.subscribe();
+        let current_seq = guard.next_seq.saturating_sub(1);
+
+        let Some(cursor) = after_seq else {
+            return ProbeSubscribeOutcome::Ready { current_seq, rx };
+        };
+        if cursor > current_seq {
+            return ProbeSubscribeOutcome::Resync {
+                current_seq,
+                reason: "server_restarted",
+                rx,
+            };
+        }
+        if cursor == current_seq {
+            return ProbeSubscribeOutcome::Replay {
+                current_seq,
+                replay: Vec::new(),
+                rx,
+            };
+        }
+        let oldest_seq = guard.ring.front().map(|e| e.seq);
+        if oldest_seq.is_none_or(|oldest| cursor.saturating_add(1) < oldest) {
+            return ProbeSubscribeOutcome::Resync {
+                current_seq,
+                reason: "buffer_evicted",
+                rx,
+            };
+        }
+        let replay = guard
+            .ring
+            .iter()
+            .filter(|e| e.seq > cursor)
+            .cloned()
+            .collect();
+        ProbeSubscribeOutcome::Replay {
+            current_seq,
+            replay,
+            rx,
+        }
+    }
+
+    fn latest_seq(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next_seq
+            .saturating_sub(1)
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,8 +303,17 @@ struct RawStatusFile {
     updated_at_ms: u64,
 }
 
-/// Starts the read-only HTTP probe server on `bind`, serving snapshots from `state_dir`
-/// until `cancel` is triggered.
+#[derive(Clone)]
+struct ProbeContext {
+    state_dir: PathBuf,
+    started_at: Instant,
+    hub: Arc<ProbeEventHub>,
+    extra_origins: Arc<Vec<String>>,
+    cancel: CancellationToken,
+}
+
+/// Starts the read-only HTTP + SSE probe server on `bind`, serving snapshots and push events
+/// from `state_dir` (plus an optional in-process kernel `EventSubscription`) until `cancel` fires.
 ///
 /// # Errors
 ///
@@ -172,17 +321,32 @@ struct RawStatusFile {
 pub async fn start_probe_server(
     bind: SocketAddr,
     state_dir: PathBuf,
+    live_bus: Option<EventSubscription<EventEnvelope>>,
     cancel: CancellationToken,
 ) -> Result<tokio::task::JoinHandle<()>> {
     let listener = TcpListener::bind(bind)
         .await
         .with_context(|| format!("failed to bind TSecBench probe listener on {bind}"))?;
-    let started_at = Instant::now();
+    let hub = Arc::new(ProbeEventHub::new());
+    let extra_origins = Arc::new(parse_extra_cors_origins());
+
+    if let Some(bus_rx) = live_bus {
+        spawn_live_bus_forwarder(bus_rx, Arc::clone(&hub), cancel.clone());
+    }
+    spawn_state_watcher(state_dir.clone(), Arc::clone(&hub), cancel.clone());
+
+    let ctx = ProbeContext {
+        state_dir: state_dir.clone(),
+        started_at: Instant::now(),
+        hub,
+        extra_origins,
+        cancel: cancel.clone(),
+    };
+
     tracing::info!(
         bind = %bind,
-        url = %format!("http://{bind}"),
         state_dir = %state_dir.display(),
-        "TSecBench read-only probe server listening"
+        "TSecBench read-only HTTP+SSE probe server listening"
     );
 
     let handle = tokio::spawn(async move {
@@ -192,9 +356,9 @@ pub async fn start_probe_server(
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((stream, _peer)) => {
-                            let dir = state_dir.clone();
+                            let conn_ctx = ctx.clone();
                             tokio::spawn(async move {
-                                let _ = handle_connection(stream, &dir, started_at).await;
+                                let _ = handle_connection(stream, &conn_ctx).await;
                             });
                         }
                         Err(err) => {
@@ -208,106 +372,564 @@ pub async fn start_probe_server(
     Ok(handle)
 }
 
-async fn handle_connection(
-    mut stream: TcpStream,
-    state_dir: &Path,
-    started_at: Instant,
-) -> Result<()> {
+fn spawn_live_bus_forwarder(
+    mut rx: EventSubscription<EventEnvelope>,
+    hub: Arc<ProbeEventHub>,
+    cancel: CancellationToken,
+) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                res = rx.recv() => match res {
+                    Ok(envelope) => {
+                        let kind = match &envelope.payload {
+                            HarnessEvent::MessageRecorded { .. } => Some("message_recorded"),
+                            HarnessEvent::ToolCallStarted { .. } => Some("tool_call_started"),
+                            HarnessEvent::ToolCallFinished { .. } => Some("tool_call_finished"),
+                            HarnessEvent::TurnFinished { .. } => Some("turn_finished"),
+                            _ => None,
+                        };
+                        if let Some(kind) = kind {
+                            let _ = hub.publish(
+                                "session.activity",
+                                &serde_json::json!({
+                                    "kind": kind,
+                                    "sessionId": envelope.session_id.map(|id| id.to_string()),
+                                }),
+                            );
+                        }
+                    }
+                    Err(BusRecvError::Lagged { .. }) => {
+                        let _ = hub.publish("overview.updated", &serde_json::json!({}));
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    });
+}
+
+fn spawn_state_watcher(state_dir: PathBuf, hub: Arc<ProbeEventHub>, cancel: CancellationToken) {
+    tokio::spawn(async move {
+        let (tsec_dir, root_dir) = resolve_tsec_and_root(&state_dir);
+        let events_path = tsec_dir.join("events.ndjson");
+        let audit_path = root_dir.join("audit.jsonl");
+
+        let mut events_offset = file_len_or_zero(&events_path);
+        let mut audit_offset = file_len_or_zero(&audit_path);
+        let mut tracked_files: HashMap<String, (u64, u64)> = snapshot_status_mtimes(&tsec_dir);
+        let mut ticker = tokio::time::interval(WATCHER_POLL_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    let ev_path = events_path.clone();
+                    let au_path = audit_path.clone();
+                    let ts_dir = tsec_dir.clone();
+                    let prev_tracked = tracked_files.clone();
+                    let prev_ev_off = events_offset;
+                    let prev_au_off = audit_offset;
+
+                    let scan = tokio::task::spawn_blocking(move || {
+                        let (new_ev_off, ev_lines) = read_new_lines(&ev_path, prev_ev_off);
+                        let (new_au_off, au_lines) = read_new_lines(&au_path, prev_au_off);
+                        let (next_tracked, changed_codes, overview_changed) =
+                            diff_status_mtimes(&ts_dir, &prev_tracked);
+                        (new_ev_off, ev_lines, new_au_off, au_lines, next_tracked, changed_codes, overview_changed)
+                    })
+                    .await;
+
+                    let Ok((
+                        new_ev_off,
+                        ev_lines,
+                        new_au_off,
+                        au_lines,
+                        next_tracked,
+                        changed_codes,
+                        overview_changed,
+                    )) = scan else {
+                        continue;
+                    };
+
+                    events_offset = new_ev_off;
+                    audit_offset = new_au_off;
+                    tracked_files = next_tracked;
+
+                    for line in ev_lines {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
+                            let code = val.get("code").and_then(serde_json::Value::as_str);
+                            let _ = hub.publish(
+                                "challenge.updated",
+                                &serde_json::json!({ "code": code, "event": val }),
+                            );
+                        }
+                    }
+
+                    for line in au_lines {
+                        if let Some(item) = parse_audit_line(&line)
+                            && let Ok(val) = serde_json::to_value(&item)
+                        {
+                            let _ = hub.publish("audit.appended", &val);
+                        }
+                    }
+
+                    for code in changed_codes {
+                        let _ = hub.publish(
+                            "challenge.updated",
+                            &serde_json::json!({ "code": code }),
+                        );
+                    }
+                    if overview_changed {
+                        let _ = hub.publish("overview.updated", &serde_json::json!({}));
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn file_len_or_zero(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |m| m.len())
+}
+
+fn read_new_lines(path: &Path, mut offset: u64) -> (u64, Vec<String>) {
+    let Ok(mut file) = File::open(path) else {
+        return (0, Vec::new());
+    };
+    let len = file.metadata().map_or(0, |m| m.len());
+    if len < offset {
+        offset = 0;
+    }
+    if len == offset {
+        return (offset, Vec::new());
+    }
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return (offset, Vec::new());
+    }
+    let mut buf = String::new();
+    let Ok(read_bytes) = file.read_to_string(&mut buf) else {
+        return (offset, Vec::new());
+    };
+    let new_offset = offset.saturating_add(u64::try_from(read_bytes).unwrap_or(0));
+    let lines = buf
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    (new_offset, lines)
+}
+
+fn snapshot_status_mtimes(tsec_dir: &Path) -> HashMap<String, (u64, u64)> {
+    let mut out = HashMap::new();
+    let Ok(entries) = fs::read_dir(tsec_dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_status_json = name.starts_with("status-")
+            && Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+        if is_status_json || name == "summary.json" {
+            let meta = fs::metadata(&path).ok();
+            let mtime = dir_mtime_ms(&path);
+            let len = meta.map_or(0, |m| m.len());
+            out.insert(name.to_owned(), (mtime, len));
+        }
+    }
+    out
+}
+
+fn diff_status_mtimes(
+    tsec_dir: &Path,
+    prev: &HashMap<String, (u64, u64)>,
+) -> (HashMap<String, (u64, u64)>, Vec<String>, bool) {
+    let current = snapshot_status_mtimes(tsec_dir);
+    let mut changed_codes = Vec::new();
+    let mut overview_changed = false;
+    for (name, sig) in &current {
+        if prev.get(name) != Some(sig) {
+            if let Some(code) = name
+                .strip_prefix("status-")
+                .and_then(|s| s.strip_suffix(".json"))
+            {
+                changed_codes.push(code.to_owned());
+            } else {
+                overview_changed = true;
+            }
+        }
+    }
+    (current, changed_codes, overview_changed)
+}
+
+struct ParsedHttpRequest {
+    method: String,
+    path: String,
+    query: String,
+    origin: Option<String>,
+    last_event_id: Option<u64>,
+}
+
+fn parse_http_request(raw: &str) -> Option<ParsedHttpRequest> {
+    let mut lines = raw.lines();
+    let first_line = lines.next()?;
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let raw_target = parts.next().unwrap_or("/");
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p.to_owned(), q.to_owned()),
+        None => (raw_target.to_owned(), String::new()),
+    };
+
+    let mut origin = None;
+    let mut last_event_id = None;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            let key = name.trim().to_ascii_lowercase();
+            let val = value.trim();
+            if key == "origin" && !val.is_empty() {
+                origin = Some(val.to_owned());
+            } else if key == "last-event-id" {
+                last_event_id = val.parse::<u64>().ok();
+            }
+        }
+    }
+
+    Some(ParsedHttpRequest {
+        method,
+        path,
+        query,
+        origin,
+        last_event_id,
+    })
+}
+
+fn parse_after_seq_query(query: &str) -> Option<u64> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == "after_seq"
+        {
+            return v.trim().parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+async fn handle_connection(mut stream: TcpStream, ctx: &ProbeContext) -> Result<()> {
     let mut buf = [0_u8; 4096];
-    let n = stream.read(&mut buf).await?;
+    let n = match tokio::time::timeout(HTTP_READ_TIMEOUT, stream.read(&mut buf)).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return Err(err.into()),
+        Err(_) => return Ok(()),
+    };
     if n == 0 {
         return Ok(());
     }
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let Some(first_line) = req.lines().next() else {
+    let req_text = String::from_utf8_lossy(&buf[..n]);
+    let Some(req) = parse_http_request(&req_text) else {
         return Ok(());
     };
-    let mut parts = first_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let raw_target = parts.next().unwrap_or("/");
-    let path = raw_target.split('?').next().unwrap_or("/");
+    let cors_origin = req
+        .origin
+        .as_deref()
+        .filter(|o| is_allowed_origin(o, &ctx.extra_origins));
 
-    if method == "OPTIONS" {
-        write_response(&mut stream, "204 No Content", "text/plain", b"").await?;
+    if req.method == "OPTIONS" {
+        write_response(
+            &mut stream,
+            "204 No Content",
+            "text/plain",
+            b"",
+            cors_origin,
+        )
+        .await?;
         return Ok(());
     }
-    if method != "GET" {
+    if req.method != "GET" {
         write_response(
             &mut stream,
             "405 Method Not Allowed",
             "application/json",
             br#"{"error":"method not allowed"}"#,
+            cors_origin,
         )
         .await?;
         return Ok(());
     }
 
-    let uptime_secs = started_at.elapsed().as_secs();
-    let dir_owned = state_dir.to_path_buf();
+    let uptime_secs = ctx.started_at.elapsed().as_secs();
+    let dir_owned = ctx.state_dir.clone();
 
-    match path {
+    match req.path.as_str() {
         "/" | "/index.html" | "/observatory.html" => {
-            if let Some(html) = read_observatory_asset("observatory.html") {
-                write_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await?;
-            } else {
-                write_response(
-                    &mut stream,
-                    "200 OK",
-                    "text/html; charset=utf-8",
-                    PROBE_HTML.as_bytes(),
-                )
-                .await?;
-            }
+            serve_observatory_index(&mut stream, cors_origin).await?;
         }
         "/healthz" => {
             let payload =
                 tokio::task::spawn_blocking(move || build_health(&dir_owned, uptime_secs))
                     .await
                     .unwrap_or_else(|_| br#"{"status":"error"}"#.to_vec());
-            write_response(&mut stream, "200 OK", "application/json", &payload).await?;
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &payload,
+                cors_origin,
+            )
+            .await?;
         }
         "/api/probe/overview" => {
             let payload =
                 tokio::task::spawn_blocking(move || build_overview(&dir_owned, uptime_secs))
                     .await
                     .unwrap_or_else(|_| br#"{"error":"internal"}"#.to_vec());
-            write_response(&mut stream, "200 OK", "application/json", &payload).await?;
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &payload,
+                cors_origin,
+            )
+            .await?;
+        }
+        "/api/probe/events" => {
+            let after_seq = req
+                .last_event_id
+                .or_else(|| parse_after_seq_query(&req.query));
+            handle_sse_stream(&mut stream, ctx, after_seq, cors_origin).await?;
         }
         other => {
-            if let Some(code_raw) = other.strip_prefix("/api/probe/challenges/") {
-                let code = code_raw.trim_end_matches('/').to_owned();
-                if !is_safe_segment(&code) {
-                    write_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "application/json",
-                        br#"{"error":"invalid challenge code"}"#,
-                    )
-                    .await?;
-                    return Ok(());
+            route_dynamic_path(&mut stream, other, dir_owned, cors_origin).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn serve_observatory_index(stream: &mut TcpStream, cors_origin: Option<&str>) -> Result<()> {
+    let body = read_observatory_asset("observatory.html");
+    let bytes = body.as_deref().unwrap_or(PROBE_HTML.as_bytes());
+    write_response(
+        stream,
+        "200 OK",
+        "text/html; charset=utf-8",
+        bytes,
+        cors_origin,
+    )
+    .await
+}
+
+async fn route_dynamic_path(
+    stream: &mut TcpStream,
+    other: &str,
+    dir_owned: PathBuf,
+    cors_origin: Option<&str>,
+) -> Result<()> {
+    if let Some(code_raw) = other.strip_prefix("/api/probe/challenges/") {
+        let code = code_raw.trim_end_matches('/').to_owned();
+        if !is_safe_segment(&code) {
+            write_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"error":"invalid challenge code"}"#,
+                cors_origin,
+            )
+            .await?;
+            return Ok(());
+        }
+        let payload =
+            tokio::task::spawn_blocking(move || build_challenge_detail(&dir_owned, &code))
+                .await
+                .unwrap_or_else(|_| br#"{"error":"internal"}"#.to_vec());
+        write_response(stream, "200 OK", "application/json", &payload, cors_origin).await?;
+    } else if let Some(rel) = other.strip_prefix('/')
+        && let Some(bytes) = read_observatory_asset(rel)
+    {
+        let mime = content_type_for_path(rel);
+        write_response(stream, "200 OK", mime, &bytes, cors_origin).await?;
+    } else {
+        write_response(
+            stream,
+            "404 Not Found",
+            "application/json",
+            br#"{"error":"not found"}"#,
+            cors_origin,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn write_sse_frame(
+    stream: &mut TcpStream,
+    event_type: &str,
+    seq: u64,
+    data: &str,
+) -> Result<()> {
+    let frame = format!("event: {event_type}\nid: {seq}\ndata: {data}\n\n");
+    stream.write_all(frame.as_bytes()).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+async fn handle_sse_stream(
+    stream: &mut TcpStream,
+    ctx: &ProbeContext,
+    after_seq: Option<u64>,
+    cors_origin: Option<&str>,
+) -> Result<()> {
+    let cors_headers = format_cors_headers(cors_origin);
+    let header = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/event-stream; charset=utf-8\r\n\
+         Cache-Control: no-cache, no-store\r\n\
+         Connection: keep-alive\r\n\
+         X-Accel-Buffering: no\r\n\
+         {cors_headers}\r\n"
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.flush().await?;
+
+    let outcome = ctx.hub.subscribe(after_seq);
+    let (mut last_sent_seq, mut rx) = match outcome {
+        ProbeSubscribeOutcome::Ready { current_seq, rx } => {
+            let data = serde_json::json!({ "latest_seq": current_seq }).to_string();
+            write_sse_frame(stream, "ready", current_seq, &data).await?;
+            (current_seq, rx)
+        }
+        ProbeSubscribeOutcome::Replay {
+            current_seq,
+            replay,
+            rx,
+        } => {
+            let mut cursor = after_seq.unwrap_or(0);
+            for item in replay {
+                cursor = cursor.max(item.seq);
+                write_sse_frame(stream, item.event_type, item.seq, &item.data).await?;
+            }
+            let synced = cursor.max(current_seq);
+            let data = serde_json::json!({ "latest_seq": synced }).to_string();
+            write_sse_frame(stream, "ready", synced, &data).await?;
+            (synced, rx)
+        }
+        ProbeSubscribeOutcome::Resync {
+            current_seq,
+            reason,
+            rx,
+        } => {
+            let data = serde_json::json!({
+                "reason": reason,
+                "latest_seq": current_seq,
+            })
+            .to_string();
+            write_sse_frame(stream, "resync", current_seq, &data).await?;
+            (current_seq, rx)
+        }
+    };
+
+    let mut heartbeat = tokio::time::interval(SSE_HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let _ = heartbeat.tick().await;
+
+    loop {
+        tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => break,
+            _ = heartbeat.tick() => {
+                if stream.write_all(b": heartbeat\n\n").await.is_err()
+                    || stream.flush().await.is_err()
+                {
+                    break;
                 }
-                let payload =
-                    tokio::task::spawn_blocking(move || build_challenge_detail(&dir_owned, &code))
-                        .await
-                        .unwrap_or_else(|_| br#"{"error":"internal"}"#.to_vec());
-                write_response(&mut stream, "200 OK", "application/json", &payload).await?;
-            } else if let Some(rel) = other.strip_prefix('/')
-                && let Some(bytes) = read_observatory_asset(rel)
-            {
-                let mime = content_type_for_path(rel);
-                write_response(&mut stream, "200 OK", mime, &bytes).await?;
-            } else {
-                write_response(
-                    &mut stream,
-                    "404 Not Found",
-                    "application/json",
-                    br#"{"error":"not found"}"#,
-                )
-                .await?;
+            }
+            recv = rx.recv() => match recv {
+                Ok(item) => {
+                    if item.seq <= last_sent_seq {
+                        continue;
+                    }
+                    last_sent_seq = item.seq;
+                    if write_sse_frame(stream, item.event_type, item.seq, &item.data).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let latest = ctx.hub.latest_seq();
+                    last_sent_seq = last_sent_seq.max(latest);
+                    let data = serde_json::json!({
+                        "reason": "lagged",
+                        "skipped": skipped,
+                        "latest_seq": latest,
+                    })
+                    .to_string();
+                    if write_sse_frame(stream, "resync", latest, &data).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     }
     Ok(())
+}
+
+fn parse_extra_cors_origins() -> Vec<String> {
+    std::env::var("HARNESS_CORS_ALLOW_ORIGINS")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_allowed_origin(origin: &str, extra_origins: &[String]) -> bool {
+    let trimmed = origin.trim_end_matches('/');
+    if extra_origins
+        .iter()
+        .any(|allowed| allowed.trim_end_matches('/') == trimmed)
+    {
+        return true;
+    }
+    let Some(host_port) = trimmed
+        .strip_prefix("http")
+        .and_then(|s| s.strip_prefix("://"))
+    else {
+        return false;
+    };
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|host| {
+        host_port == *host
+            || host_port
+                .strip_prefix(host)
+                .and_then(|rest| rest.strip_prefix(':'))
+                .is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn format_cors_headers(cors_origin: Option<&str>) -> String {
+    match cors_origin {
+        Some(origin) => format!(
+            "Access-Control-Allow-Origin: {origin}\r\n\
+             Access-Control-Allow-Methods: GET, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Last-Event-ID, Content-Type\r\n\
+             Vary: Origin\r\n"
+        ),
+        None => String::new(),
+    }
 }
 
 fn resolve_observatory_ui_dir() -> Option<PathBuf> {
@@ -366,13 +988,14 @@ async fn write_response(
     status: &str,
     content_type: &str,
     body: &[u8],
+    cors_origin: Option<&str>,
 ) -> Result<()> {
+    let cors_headers = format_cors_headers(cors_origin);
     let header = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, OPTIONS\r\n\
+         {cors_headers}\
          Cache-Control: no-store\r\n\
          Connection: close\r\n\r\n",
         body.len()
@@ -492,17 +1115,25 @@ fn merge_summary_file(
                     error: error.clone(),
                     has_board: find_board_file(tsec_dir, code).is_some(),
                 });
+            let summary_mtime = dir_mtime_ms(&summary_path);
+            let is_resumed_live =
+                entry.state == "running_task" && !solved && entry.updated_at_ms > summary_mtime;
             entry.correct_flag_count = correct;
             entry.flag_count = total;
-            entry.tasks_done = entry.tasks_done.max(tasks_run);
-            entry.elapsed_ms = entry.elapsed_ms.max(elapsed);
-            entry.stop_reason = stop_reason;
-            entry.error = error;
-            if solved {
-                entry.completed = true;
-                "solved".clone_into(&mut entry.state);
-            } else if entry.state == "running_task" && entry.stop_reason.is_some() {
-                "finished".clone_into(&mut entry.state);
+            if is_resumed_live {
+                entry.stop_reason = None;
+                entry.error = None;
+            } else {
+                entry.tasks_done = entry.tasks_done.max(tasks_run);
+                entry.elapsed_ms = entry.elapsed_ms.max(elapsed);
+                entry.stop_reason = stop_reason;
+                entry.error = error;
+                if solved {
+                    entry.completed = true;
+                    "solved".clone_into(&mut entry.state);
+                } else if entry.state == "running_task" && entry.stop_reason.is_some() {
+                    "finished".clone_into(&mut entry.state);
+                }
             }
         }
     }
@@ -614,36 +1245,50 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     out
 }
 
+fn parse_audit_line(line: &str) -> Option<ProbeAuditItem> {
+    let val = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    let kind = val
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("event")
+        .to_owned();
+    let timestamp_ms = val
+        .get("timestamp_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let summary = val
+        .get("data")
+        .map(|d| truncate_chars(&d.to_string(), 220))
+        .unwrap_or_default();
+    Some(ProbeAuditItem {
+        timestamp_ms,
+        kind,
+        summary,
+    })
+}
+
+/// Reads only the trailing [`AUDIT_TAIL_BYTES`] window of `audit.jsonl` rather than the full file.
 fn read_recent_audit(root_dir: &Path, limit: usize) -> Vec<ProbeAuditItem> {
     let path = root_dir.join("audit.jsonl");
-    let Ok(raw) = fs::read_to_string(&path) else {
+    let Ok(mut file) = File::open(&path) else {
         return Vec::new();
     };
+    let len = file.metadata().map_or(0, |m| m.len());
+    let start = len.saturating_sub(AUDIT_TAIL_BYTES);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut raw = String::new();
+    if file.read_to_string(&mut raw).is_err() {
+        return Vec::new();
+    }
     let mut items = Vec::new();
     for line in raw.lines().rev().take(limit * 2) {
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let kind = val
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("event")
-            .to_owned();
-        let timestamp_ms = val
-            .get("timestamp_ms")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let summary = val
-            .get("data")
-            .map(|d| truncate_chars(&d.to_string(), 220))
-            .unwrap_or_default();
-        items.push(ProbeAuditItem {
-            timestamp_ms,
-            kind,
-            summary,
-        });
-        if items.len() >= limit {
-            break;
+        if let Some(item) = parse_audit_line(line) {
+            items.push(item);
+            if items.len() >= limit {
+                break;
+            }
         }
     }
     items.reverse();
@@ -741,7 +1386,8 @@ fn parse_board_intent(it: &serde_json::Value) -> ParsedIntentItem {
             .unwrap_or("open")
             .to_owned(),
         meta: it
-            .get("owner")
+            .get("worker")
+            .or_else(|| it.get("owner"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_owned(),
@@ -752,7 +1398,8 @@ fn parse_board_intent(it: &serde_json::Value) -> ParsedIntentItem {
             .unwrap_or_default()
             .to_owned(),
         note: it
-            .get("note")
+            .get("conclusion_note")
+            .or_else(|| it.get("note"))
             .and_then(serde_json::Value::as_str)
             .map(ToOwned::to_owned),
     }
@@ -786,7 +1433,8 @@ fn structured_from_board_json(board: &serde_json::Value) -> StructuredBoardView 
         .map(|arr| {
             arr.iter()
                 .filter_map(|h| {
-                    h.get("text")
+                    h.get("content")
+                        .or_else(|| h.get("text"))
                         .and_then(serde_json::Value::as_str)
                         .map(ToOwned::to_owned)
                 })
@@ -802,131 +1450,6 @@ fn structured_from_board_json(board: &serde_json::Value) -> StructuredBoardView 
         intents,
         hints,
     }
-}
-
-fn parse_live_graph_markdown(prompt: &str) -> Option<StructuredBoardView> {
-    let start = prompt.find("# Graph")?;
-    let tail = &prompt[start..];
-    let end = tail
-        .find("\n# Assigned intent")
-        .or_else(|| tail.find("\n# Output contract"))
-        .unwrap_or(tail.len());
-    let section = &tail[..end];
-
-    let mut revision = None;
-    let mut origin_lines = Vec::new();
-    let mut goal_lines = Vec::new();
-    let mut facts: Vec<ParsedFactItem> = Vec::new();
-    let mut intents: Vec<ParsedIntentItem> = Vec::new();
-    let mut hints: Vec<String> = Vec::new();
-    let mut current = "header";
-
-    for line in section.lines() {
-        if let Some(rev) = line.strip_prefix("- revision:") {
-            revision = rev.trim().parse::<u64>().ok();
-            continue;
-        }
-        if line.starts_with("## Origin") {
-            current = "origin";
-            continue;
-        }
-        if line.starts_with("## Goal") {
-            current = "goal";
-            continue;
-        }
-        if line.starts_with("## Pinned ") {
-            current = "pinned";
-            continue;
-        }
-        if line.starts_with("## Confirmed facts") {
-            current = "facts";
-            continue;
-        }
-        if line.starts_with("## Intents") {
-            current = "intents";
-            continue;
-        }
-        if line.starts_with("## Hints") {
-            current = "hints";
-            continue;
-        }
-
-        match current {
-            "origin" => origin_lines.push(line),
-            "goal" => goal_lines.push(line),
-            "facts" => {
-                if let Some(rest) = line.strip_prefix("- [")
-                    && let Some((id, body)) = rest.split_once("] ")
-                {
-                    facts.push(ParsedFactItem {
-                        id: id.to_owned(),
-                        text: body.trim().to_owned(),
-                        tags: Vec::new(),
-                        evidence: None,
-                        status: "active".to_owned(),
-                    });
-                } else if let Some(ev) = line.trim().strip_prefix("evidence:")
-                    && let Some(last) = facts.last_mut()
-                {
-                    last.evidence = Some(ev.trim().to_owned());
-                }
-            }
-            "intents" => {
-                if let Some(rest) = line.strip_prefix("- [")
-                    && let Some((id, after_id)) = rest.split_once("] ")
-                {
-                    let (status, meta, desc_and_note) = parse_intent_line(after_id);
-                    let (description, note) = match desc_and_note.split_once(" — note: ") {
-                        Some((d, n)) => (d.trim().to_owned(), Some(n.trim().to_owned())),
-                        None => (desc_and_note.trim().to_owned(), None),
-                    };
-                    intents.push(ParsedIntentItem {
-                        id: id.to_owned(),
-                        status,
-                        meta,
-                        description,
-                        note,
-                    });
-                }
-            }
-            "hints" => {
-                let trimmed = line.trim();
-                if !trimmed.is_empty() && trimmed != "(none yet)" {
-                    hints.push(trimmed.trim_start_matches("- ").to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-
-    Some(StructuredBoardView {
-        source: "live_session",
-        revision,
-        origin: origin_lines.join("\n").trim().to_owned(),
-        goal: goal_lines.join("\n").trim().to_owned(),
-        facts,
-        intents,
-        hints,
-    })
-}
-
-fn parse_intent_line(after_id: &str) -> (String, String, &str) {
-    let Some(stripped) = after_id.strip_prefix('(') else {
-        return ("open".to_owned(), String::new(), after_id);
-    };
-    let Some((inside_paren, rest)) = stripped.split_once(')') else {
-        return ("open".to_owned(), String::new(), after_id);
-    };
-    let status = inside_paren
-        .split_whitespace()
-        .next()
-        .unwrap_or("open")
-        .to_owned();
-    let (meta, desc) = match rest.split_once(": ") {
-        Some((m, d)) => (format!("({inside_paren}) {}", m.trim()), d),
-        None => (format!("({inside_paren})"), rest.trim()),
-    };
-    (status, meta, desc)
 }
 
 fn infer_worker_role_label(prompt: &str) -> String {
@@ -958,10 +1481,10 @@ fn infer_worker_role_label(prompt: &str) -> String {
     "Worker".to_owned()
 }
 
-fn parse_session_events<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<ProbeSessionEvent> {
+fn parse_session_events(reader: BufReader<File>) -> Vec<ProbeSessionEvent> {
     let mut events = Vec::new();
-    for line in lines {
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+    for line in reader.lines().map_while(Result::ok) {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
         if val
@@ -1030,13 +1553,12 @@ fn parse_session_events<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<ProbeSe
     events
 }
 
-fn collect_live_sessions(
-    root_dir: &Path,
-    challenge: &str,
-) -> (Option<StructuredBoardView>, Vec<ProbeWorkerSession>) {
+/// Inspects only the first JSONL line of each session file to match `challenge`, avoiding
+/// full-file reads for unrelated sessions.
+fn collect_live_sessions(root_dir: &Path, challenge: &str) -> Vec<ProbeWorkerSession> {
     let sessions_dir = root_dir.join("sessions");
     let Ok(entries) = fs::read_dir(&sessions_dir) else {
-        return (None, Vec::new());
+        return Vec::new();
     };
     let mut files: Vec<(u64, PathBuf)> = entries
         .flatten()
@@ -1048,18 +1570,18 @@ fn collect_live_sessions(
 
     let needle = format!("- project_id: tsecbench:{challenge}");
     let alt_needle = format!("/workspace/{challenge}");
-    let mut latest_board = None;
     let mut sessions = Vec::new();
 
     for (mtime, path) in files.into_iter().take(120) {
-        let Ok(raw) = fs::read_to_string(&path) else {
+        let Ok(file) = File::open(&path) else {
             continue;
         };
-        let mut lines = raw.lines();
-        let Some(first_line) = lines.next() else {
+        let mut reader = BufReader::new(file);
+        let mut first_line = String::new();
+        if reader.read_line(&mut first_line).ok().unwrap_or(0) == 0 {
             continue;
-        };
-        let Ok(first_val) = serde_json::from_str::<serde_json::Value>(first_line) else {
+        }
+        let Ok(first_val) = serde_json::from_str::<serde_json::Value>(&first_line) else {
             continue;
         };
         let prompt = first_val
@@ -1069,16 +1591,13 @@ fn collect_live_sessions(
         if !prompt.contains(&needle) && !prompt.contains(&alt_needle) {
             continue;
         }
-        if latest_board.is_none() {
-            latest_board = parse_live_graph_markdown(prompt);
-        }
         let session_id = first_val
             .get("session_id")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("unknown")
             .to_owned();
         let role_label = infer_worker_role_label(prompt);
-        let events = parse_session_events(lines);
+        let events = parse_session_events(reader);
         sessions.push(ProbeWorkerSession {
             session_id,
             role_label,
@@ -1089,32 +1608,7 @@ fn collect_live_sessions(
             break;
         }
     }
-    (latest_board, sessions)
-}
-
-fn pick_fresher_board(
-    from_file: Option<StructuredBoardView>,
-    from_live: Option<StructuredBoardView>,
-) -> Option<StructuredBoardView> {
-    match (from_file, from_live) {
-        (Some(file_b), Some(live_b)) => {
-            let file_score = (
-                file_b.revision.unwrap_or(0),
-                file_b.facts.len() + file_b.intents.len(),
-            );
-            let live_score = (
-                live_b.revision.unwrap_or(0),
-                live_b.facts.len() + live_b.intents.len(),
-            );
-            if live_score > file_score {
-                Some(live_b)
-            } else {
-                Some(file_b)
-            }
-        }
-        (Some(b), None) | (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
+    sessions
 }
 
 fn build_challenge_detail(state_dir: &Path, challenge: &str) -> Vec<u8> {
@@ -1127,14 +1621,13 @@ fn build_challenge_detail(state_dir: &Path, challenge: &str) -> Vec<u8> {
     let status = read_json(tsec_dir.join(format!("status-{challenge}.json")));
     let board = find_board_file(&tsec_dir, challenge).and_then(read_json);
     let report = read_json(tsec_dir.join(format!("{challenge}.report.json")));
-    let (live_board, sessions) = collect_live_sessions(&root_dir, challenge);
+    let sessions = collect_live_sessions(&root_dir, challenge);
     let latest_session_id = sessions.first().map(|s| s.session_id.clone());
     let live_events = sessions
         .first()
         .map(|s| s.events.clone())
         .unwrap_or_default();
-    let structured_board =
-        pick_fresher_board(board.as_ref().map(structured_from_board_json), live_board);
+    let structured_board = board.as_ref().map(structured_from_board_json);
 
     let resp = ProbeChallengeDetailResponse {
         code: challenge.to_owned(),
@@ -1147,4 +1640,93 @@ fn build_challenge_detail(state_dir: &Path, challenge: &str) -> Vec<u8> {
         sessions,
     };
     serde_json::to_vec(&resp).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_board_reads_canonical_worker_conclusion_note_and_hint_content() {
+        let raw = serde_json::json!({
+            "origin": "target-host:8080",
+            "goal": "find flag",
+            "revision": 7,
+            "facts": [
+                { "id": "f1", "description": "nginx 1.24", "tags": ["recon"], "status": "active" }
+            ],
+            "intents": [
+                {
+                    "id": "i1",
+                    "status": "concluded",
+                    "worker": "explore-1",
+                    "description": "check /admin",
+                    "conclusion_note": "403 forbidden"
+                }
+            ],
+            "hints": [
+                { "id": "h1", "content": "look at backup.tar.gz" }
+            ]
+        });
+
+        let view = structured_from_board_json(&raw);
+        assert_eq!(view.revision, Some(7));
+        assert_eq!(view.intents.len(), 1);
+        assert_eq!(view.intents[0].meta, "explore-1");
+        assert_eq!(view.intents[0].note.as_deref(), Some("403 forbidden"));
+        assert_eq!(view.hints, vec!["look at backup.tar.gz".to_owned()]);
+    }
+
+    #[test]
+    fn probe_event_hub_replays_and_signals_resync() {
+        let hub = ProbeEventHub::with_capacity(3);
+        for i in 1..=5 {
+            let _ = hub.publish(
+                "challenge.updated",
+                &serde_json::json!({ "code": format!("c-{i}") }),
+            );
+        }
+        match hub.subscribe(Some(2)) {
+            ProbeSubscribeOutcome::Replay { replay, .. } => {
+                let seqs: Vec<u64> = replay.iter().map(|e| e.seq).collect();
+                assert_eq!(seqs, vec![3, 4, 5]);
+            }
+            _ => panic!("expected Replay for cursor 2"),
+        }
+        match hub.subscribe(Some(1)) {
+            ProbeSubscribeOutcome::Resync { reason, .. } => assert_eq!(reason, "buffer_evicted"),
+            _ => panic!("expected Resync for evicted cursor 1"),
+        }
+        match hub.subscribe(Some(42)) {
+            ProbeSubscribeOutcome::Resync { reason, .. } => assert_eq!(reason, "server_restarted"),
+            _ => panic!("expected Resync for server restart cursor 42"),
+        }
+    }
+
+    #[test]
+    fn probe_cors_allowlist_restricts_to_loopback_and_extra() {
+        let scheme = "http";
+        let extra = vec![format!("{scheme}://127.0.0.1:9099")];
+        assert!(is_allowed_origin(
+            &format!("{scheme}://127.0.0.1:9090"),
+            &extra
+        ));
+        assert!(is_allowed_origin(
+            &format!("{scheme}://localhost:5173"),
+            &extra
+        ));
+        assert!(is_allowed_origin(&format!("{scheme}://[::1]:3000"), &extra));
+        assert!(is_allowed_origin(
+            &format!("{scheme}://127.0.0.1:9099"),
+            &extra
+        ));
+        assert!(!is_allowed_origin(
+            &format!("{scheme}s://127.0.0.1:9090"),
+            &extra
+        ));
+        assert!(!is_allowed_origin(
+            &format!("{scheme}://localhost:abc"),
+            &extra
+        ));
+    }
 }
