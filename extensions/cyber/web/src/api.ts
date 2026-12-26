@@ -1,4 +1,4 @@
-import { useWorkbenchStore } from "@ai-harness/workbench-core";
+import { apiFetch, useWorkbenchStore } from "@ai-harness/workbench-core";
 import { withCandidateFlags, type CandidateFlagItem } from "./types";
 
 export async function clearLaneWait(laneId: string): Promise<void> {
@@ -6,7 +6,7 @@ export async function clearLaneWait(laneId: string): Promise<void> {
   if (!activeSessionId) return;
   const base = apiBase.replace(/\/$/, "");
   try {
-    const res = await fetch(
+    const res = await apiFetch(
       `${base}/api/sessions/${encodeURIComponent(activeSessionId)}/lanes/${encodeURIComponent(laneId)}/clear-wait`,
       { method: "POST" },
     );
@@ -28,7 +28,7 @@ export async function reviewFlag(
   if (!activeSessionId) return { ok: false, error: "无活动会话" };
   const base = apiBase.replace(/\/$/, "");
   try {
-    const res = await fetch(
+    const res = await apiFetch(
       `${base}/api/sessions/${encodeURIComponent(activeSessionId)}/flags/${encodeURIComponent(flagId)}/review`,
       {
         method: "POST",

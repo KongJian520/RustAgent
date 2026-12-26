@@ -43,11 +43,7 @@ impl SessionDriver for ChatDriver {
 
     fn on_start(&self, ctx: WorkbenchContext, session: SessionHandle, attachments_notice: String) {
         let snap = session.read_snapshot();
-        let base_prompt = snap
-            .messages
-            .first()
-            .map(|m| m.text.clone())
-            .unwrap_or_default();
+        let base_prompt = snap.messages.first().map_or_default(|m| m.text.clone());
         let full_prompt = if attachments_notice.is_empty() {
             base_prompt
         } else if base_prompt.trim().is_empty() {

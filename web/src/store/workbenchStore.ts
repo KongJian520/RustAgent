@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { apiFetch, appendAuthTokenToUrl, loadApiToken, saveApiToken } from "../lib/auth";
 import { getDomainPlugins } from "../sdk/registry";
 import type {
   ChatMessageRecord,
@@ -75,6 +76,7 @@ export interface ReconcileSummary {
 
 export interface WorkbenchState {
   apiBase: string;
+  apiToken: string;
   connected: boolean;
   connectionError: string | null;
   sseStatus: SseStatus;
@@ -92,6 +94,7 @@ export interface WorkbenchState {
   lastReconcile: ReconcileSummary | null;
 
   setApiBase: (base: string) => void;
+  setApiToken: (token: string) => void;
   setConnectionError: (error: string | null) => void;
   updateSession: (
     sessionId: string,
@@ -150,6 +153,7 @@ export interface WorkbenchState {
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   apiBase: "",
+  apiToken: loadApiToken(),
   connected: false,
   connectionError: null,
   sseStatus: "idle",
@@ -167,6 +171,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   lastReconcile: null,
 
   setApiBase: (apiBase) => set({ apiBase }),
+
+  setApiToken: (token) => {
+    const trimmed = token.trim();
+    saveApiToken(trimmed);
+    const existing = get().eventSource;
+    if (existing) {
+      existing.close();
+      set({ apiToken: trimmed, eventSource: null });
+      get().connectGlobalSse();
+    } else {
+      set({ apiToken: trimmed });
+    }
+  },
 
   setConnectionError: (connectionError) => set({ connectionError }),
 
@@ -201,7 +218,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   fetchRuntimeConfig: async () => {
     const base = get().apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/runtime/config`);
+      const res = await apiFetch(`${base}/api/runtime/config`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const cfg = (await res.json()) as RuntimeConfigView;
       set({ runtimeConfig: cfg });
@@ -216,7 +233,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { apiBase } = get();
     const base = apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/runtime/config`, {
+      const res = await apiFetch(`${base}/api/runtime/config`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
@@ -247,7 +264,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   patchPluginSection: async (pluginId, values) => {
     const base = get().apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/config/sections/${encodeURIComponent(pluginId)}`, {
+      const res = await apiFetch(`${base}/api/config/sections/${encodeURIComponent(pluginId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(values),
@@ -284,7 +301,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setCredential: async (keyRef, secret) => {
     const base = get().apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/credentials/${encodeURIComponent(keyRef)}`, {
+      const res = await apiFetch(`${base}/api/credentials/${encodeURIComponent(keyRef)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ secret }),
@@ -304,7 +321,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   unsetCredential: async (keyRef) => {
     const base = get().apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/credentials/${encodeURIComponent(keyRef)}`, {
+      const res = await apiFetch(`${base}/api/credentials/${encodeURIComponent(keyRef)}`, {
         method: "DELETE",
       });
       if (!res.ok) {
@@ -322,7 +339,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   discoverProviderModels: async ({ baseUrl, apiKeyEnv, apiKeyOverride }) => {
     const base = get().apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/providers/discover-models`, {
+      const res = await apiFetch(`${base}/api/providers/discover-models`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -357,7 +374,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   refreshSessionsSnapshot: async () => {
     const base = get().apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/sessions`);
+      const res = await apiFetch(`${base}/api/sessions`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const list = (await res.json()) as WorkbenchSession[];
       const prevActive = get().activeSessionId;
@@ -406,7 +423,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     const base = get().apiBase.replace(/\/$/, "");
     const cursor = get().lastEventSeq;
-    const url = cursor > 0 ? `${base}/api/events?after_seq=${cursor}` : `${base}/api/events`;
+    const rawUrl = cursor > 0 ? `${base}/api/events?after_seq=${cursor}` : `${base}/api/events`;
+    const url = appendAuthTokenToUrl(rawUrl);
     try {
       const es = new EventSource(url);
       set({
@@ -491,7 +509,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       form.append("file", file, file.name);
     }
     try {
-      const res = await fetch(`${base}/api/sessions/${encodeURIComponent(sessionId)}/files`, {
+      const res = await apiFetch(`${base}/api/sessions/${encodeURIComponent(sessionId)}/files`, {
         method: "POST",
         body: form,
       });
@@ -527,7 +545,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
 
     try {
-      const res = await fetch(`${base}/api/sessions`, {
+      const res = await apiFetch(`${base}/api/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -556,7 +574,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             idx === 0 ? { ...m, attachments: up.files } : m,
           ),
         };
-        await fetch(`${base}/api/sessions/${encodeURIComponent(created.id)}/control`, {
+        await apiFetch(`${base}/api/sessions/${encodeURIComponent(created.id)}/control`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "start" }),
@@ -588,7 +606,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { apiBase, activeSessionId, sessions } = get();
     const base = apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/sessions/${encodeURIComponent(id)}`, {
+      const res = await apiFetch(`${base}/api/sessions/${encodeURIComponent(id)}`, {
         method: "DELETE",
       });
       if (!res.ok && res.status !== 404) {
@@ -649,7 +667,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     const base = apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/sessions/${encodeURIComponent(activeSessionId)}/inbox`, {
+      const res = await apiFetch(`${base}/api/sessions/${encodeURIComponent(activeSessionId)}/inbox`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ intent, content: finalText, attachments }),
@@ -672,7 +690,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const action = current.status === "running" ? "pause" : "resume";
     const base = apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/sessions/${encodeURIComponent(activeSessionId)}/control`, {
+      const res = await apiFetch(`${base}/api/sessions/${encodeURIComponent(activeSessionId)}/control`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
@@ -692,7 +710,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!activeSessionId) return;
     const base = apiBase.replace(/\/$/, "");
     try {
-      const res = await fetch(`${base}/api/sessions/${encodeURIComponent(activeSessionId)}/control`, {
+      const res = await apiFetch(`${base}/api/sessions/${encodeURIComponent(activeSessionId)}/control`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "stop" }),

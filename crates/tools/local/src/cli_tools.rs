@@ -101,13 +101,12 @@ impl Tool for CliTool {
             .arguments
             .get("args")
             .and_then(serde_json::Value::as_array)
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(serde_json::Value::as_str)
                     .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+            });
         let mut parts: Vec<&[u8]> = vec![session.as_bytes(), self.def.name.as_bytes()];
         for arg in &args {
             parts.push(arg.as_bytes());

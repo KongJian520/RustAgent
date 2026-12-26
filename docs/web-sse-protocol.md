@@ -42,7 +42,7 @@ All live updates flow through the single global SSE endpoint `/api/events`.
 - **Sequence replay**: clients pass `Last-Event-ID` (automatically sent by `EventSource`) or `?after_seq=<seq>`.
 - **Control events**:
   - `event: ready` — `{ "latest_seq": <u64> }` once replay finishes and live streaming starts.
-  - `event: resync` — `{ "reason": "server_restarted" | "evicted" | "lagged", "latest_seq": <u64>, "skipped"?: <u64> }` when the cursor cannot be replayed contiguously.
+  - `event: resync` — `{ "reason": "server_restarted" | "buffer_evicted" | "lagged", "latest_seq": <u64>, "skipped"?: <u64> }` when the cursor cannot be replayed contiguously.
 - **Graceful shutdown**: open SSE streams listen to the server shutdown `CancellationToken` and close promptly on `Ctrl+C` / `SIGTERM`.
 - **Data frames**: each `data:` frame has an incrementing SSE `id:` and a JSON-encoded `ServerSseEvent`:
 

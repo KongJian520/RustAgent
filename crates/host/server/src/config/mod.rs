@@ -71,8 +71,7 @@ impl<'a> RuntimeConfigService<'a> {
 
         let mut loaded_tools: Vec<String> = scope
             .resolve::<dyn ToolRegistry>()
-            .map(|reg| reg.specs().into_iter().map(|spec| spec.name).collect())
-            .unwrap_or_default();
+            .map_or_default(|reg| reg.specs().into_iter().map(|spec| spec.name).collect());
         loaded_tools.sort();
 
         let kernel_slots = Self::build_kernel_slots(
@@ -87,20 +86,18 @@ impl<'a> RuntimeConfigService<'a> {
             .iter()
             .find(|p| p.is_default)
             .or_else(|| providers.first())
-            .map(|p| {
+            .map_or_default(|p| {
                 if p.default_model.is_empty() {
                     p.models.first().cloned().unwrap_or_default()
                 } else {
                     p.default_model.clone()
                 }
-            })
-            .unwrap_or_default();
+            });
 
         let execution_backend = Self::extract_execution_backend(profile);
         let settings_schemas = scope
             .resolve::<SettingsRegistry>()
-            .map(|registry| registry.list())
-            .unwrap_or_default();
+            .map_or_default(|registry| registry.list());
         let settings_sections = Self::extract_settings_sections(profile);
 
         RuntimeConfigView {

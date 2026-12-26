@@ -100,12 +100,11 @@ impl Tool for JobStartTool {
                 .arguments
                 .get("args")
                 .and_then(serde_json::Value::as_array)
-                .map(|arr| {
+                .map_or_default(|arr| {
                     arr.iter()
                         .filter_map(|v| v.as_str().map(ToOwned::to_owned))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             let cwd = match call
                 .arguments
                 .get("cwd")

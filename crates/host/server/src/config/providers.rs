@@ -278,12 +278,8 @@ impl<'a> ProviderConfigCodec<'a> {
             .collect();
         let model_modalities = prov
             .model_modalities
-            .map(Self::encode_model_modalities)
-            .unwrap_or_default();
-        let model_limits = prov
-            .model_limits
-            .map(Self::encode_model_limits)
-            .unwrap_or_default();
+            .map_or_default(Self::encode_model_modalities);
+        let model_limits = prov.model_limits.map_or_default(Self::encode_model_limits);
         let effective_default_model = prov
             .default_model
             .as_deref()

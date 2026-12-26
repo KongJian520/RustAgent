@@ -43,7 +43,7 @@
 
 ## 快速开始
 
-需要 Rust 1.85 或更新版本以及 Cargo（开发前端需要 pnpm）。
+需要 Rust 1.101 或更新版本以及 Cargo（开发前端需要 pnpm）。
 
 启动统一 Workbench 服务（默认包含 `chat` 与 Cyber `solve` 模式及安全工具）：
 

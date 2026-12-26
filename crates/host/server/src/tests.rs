@@ -1055,3 +1055,224 @@ async fn api_token_middleware_protects_routes_and_non_loopback_bind_requires_tok
     let _ = server_task.await;
     let _ = std::fs::remove_dir_all(tmp_state);
 }
+
+fn blank_session_snapshot(
+    id: &str,
+    kernel_session_id: harness_protocol::SessionId,
+    mode: SessionMode,
+) -> WorkbenchSession {
+    WorkbenchSession {
+        id: id.to_owned(),
+        kernel_session_id: Some(kernel_session_id),
+        title: id.to_owned(),
+        mode,
+        status: SessionStatus::Running,
+        url: String::new(),
+        step: 0,
+        progress: 0,
+        context_pct: 0,
+        updated_at: "00:00:00".to_owned(),
+        messages: Vec::new(),
+        board: BoardSnapshot::default(),
+        plan: Vec::new(),
+        jobs: Vec::new(),
+        inbox: Vec::new(),
+        audit: Vec::new(),
+        uploads: Vec::new(),
+        mode_state: serde_json::Value::Null,
+        extra: std::collections::BTreeMap::new(),
+    }
+}
+
+fn user_message_envelope(
+    session_id: harness_protocol::SessionId,
+    parent_id: Option<harness_protocol::EventId>,
+    seq: u64,
+    text: &str,
+) -> harness_protocol::EventEnvelope {
+    harness_protocol::EventEnvelope {
+        event_id: harness_protocol::EventId::new(),
+        parent_id,
+        seq,
+        timestamp_ms: now_unix_ms(),
+        session_id: Some(session_id),
+        parent_session_id: None,
+        agent_id: None,
+        scope_id: harness_kernel::ScopeId::new(1),
+        payload: harness_protocol::HarnessEvent::MessageRecorded {
+            turn_id: harness_protocol::TurnId::new(),
+            step_id: None,
+            message: harness_protocol::ChatMessage::user(text),
+        },
+    }
+}
+
+#[tokio::test]
+async fn restarted_chat_session_reads_and_appends_original_event_log() {
+    use harness_protocol::{EventLogStore, HarnessEvent, SessionId};
+
+    let tmp_state =
+        std::env::temp_dir().join(format!("rustagent-wb-restart-log-{}", now_unix_ms()));
+    let sessions_dir = tmp_state.join("sessions");
+    let mut profile = ProfileDocument::new();
+    let mut jsonl_settings = toml::Table::new();
+    jsonl_settings.insert(
+        "data_dir".into(),
+        toml::Value::String(sessions_dir.to_string_lossy().into_owned()),
+    );
+    profile.insert(
+        PluginId::from_static("storage.jsonl"),
+        PluginConfigEntry::with_settings(jsonl_settings),
+    );
+    let kernel = boot_kernel(profile)
+        .await
+        .expect("boot kernel with storage.jsonl");
+    let store = kernel
+        .root_scope()
+        .require::<dyn EventLogStore>()
+        .expect("resolve EventLogStore");
+    let original_sid = SessionId::new();
+    let public_id = original_sid.to_string();
+
+    store
+        .append(&user_message_envelope(
+            original_sid,
+            None,
+            1,
+            "remember this token: ALPHA-42",
+        ))
+        .await
+        .expect("append prior message");
+
+    let sess_dir = tmp_state.join(&public_id);
+    std::fs::create_dir_all(&sess_dir).expect("mkdir session dir");
+    let snap = blank_session_snapshot(&public_id, original_sid, SessionMode::chat());
+    super::runtime::SessionRuntime::persist_snapshot(&sess_dir.join("session.json"), &snap);
+
+    let events = Arc::new(super::event_stream::EventStreamHub::new());
+    let modes = ModeRegistry::new();
+    let restored = super::runtime::load_persisted_sessions(&tmp_state, &modes, &events);
+    let rt = restored.get(&public_id).expect("restored runtime");
+    assert_eq!(rt.session_id, original_sid);
+
+    let history = store
+        .read_session(rt.session_id)
+        .await
+        .expect("read restored session log");
+    assert_eq!(history.len(), 1);
+    assert!(matches!(
+        &history[0].payload,
+        HarnessEvent::MessageRecorded { message, .. }
+            if message.content.contains("ALPHA-42")
+    ));
+
+    store
+        .append(&user_message_envelope(
+            rt.session_id,
+            Some(history[0].event_id),
+            2,
+            "follow-up after restart",
+        ))
+        .await
+        .expect("append follow-up message");
+    assert_eq!(
+        store
+            .read_session(original_sid)
+            .await
+            .expect("read updated session log")
+            .len(),
+        2
+    );
+
+    let _ = std::fs::remove_dir_all(tmp_state);
+}
+
+#[tokio::test]
+async fn concurrent_solve_sessions_do_not_cross_deliver_worker_events() {
+    use std::sync::{Arc, RwLock};
+
+    use harness_protocol::{
+        EventEnvelope, EventId, HarnessEvent, ModelDelta, SessionId, StepId, TurnId,
+    };
+
+    let dir = std::env::temp_dir().join(format!("harness-concurrent-solve-{}", SessionId::new()));
+    let events = Arc::new(super::event_stream::EventStreamHub::new());
+    let kernel = Arc::new(harness_kernel::Kernel::new(
+        harness_kernel::PluginCatalog::new(),
+    ));
+    let make_rt = |public_id: &str| {
+        let sid = SessionId::new();
+        let snap = blank_session_snapshot(public_id, sid, SessionMode::custom("solve"));
+        Arc::new(super::runtime::SessionRuntime::new(
+            sid,
+            public_id.to_owned(),
+            dir.join(public_id).join("session.json"),
+            dir.join(public_id).join("workspace"),
+            snap,
+            Arc::clone(&events),
+        ))
+    };
+
+    let rt_a = make_rt("solve-a");
+    let rt_b = make_rt("solve-b");
+    let state = super::runtime::AppState {
+        kernel: Arc::clone(&kernel),
+        profile: Arc::new(tokio::sync::RwLock::new(
+            harness_kernel::ProfileDocument::new(),
+        )),
+        dispatcher_defaults: Arc::new(RwLock::new(DispatcherTunables::default())),
+        state_dir: dir.clone(),
+        directory: Arc::new(RwLock::new(super::runtime::SessionDirectory::default())),
+        modes: ModeRegistry::new(),
+        events: Arc::clone(&events),
+        shutdown: CancellationToken::new(),
+    };
+    state.insert_session(Arc::clone(&rt_a));
+    state.insert_session(Arc::clone(&rt_b));
+    super::event_bus::spawn_event_bus_bridge(state);
+
+    let bus = kernel.root_scope().bus();
+    for (parent, text) in [
+        (rt_a.session_id, "ONLY_FOR_A"),
+        (rt_b.session_id, "ONLY_FOR_B"),
+    ] {
+        bus.publish(EventEnvelope {
+            event_id: EventId::new(),
+            parent_id: None,
+            seq: 1,
+            timestamp_ms: now_unix_ms(),
+            session_id: Some(SessionId::new()),
+            parent_session_id: Some(parent),
+            agent_id: None,
+            scope_id: kernel.root_scope().id(),
+            payload: HarnessEvent::ModelDelta {
+                turn_id: TurnId::new(),
+                step_id: StepId::new(),
+                delta: ModelDelta::ContentText {
+                    text: text.to_owned(),
+                },
+            },
+        });
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    let first_text: String = rt_a
+        .read_snapshot()
+        .messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    let second_text: String = rt_b
+        .read_snapshot()
+        .messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(first_text.contains("ONLY_FOR_A"), "got: {first_text}");
+    assert!(!first_text.contains("ONLY_FOR_B"), "got: {first_text}");
+    assert!(second_text.contains("ONLY_FOR_B"), "got: {second_text}");
+    assert!(!second_text.contains("ONLY_FOR_A"), "got: {second_text}");
+
+    let _ = std::fs::remove_dir_all(dir);
+}

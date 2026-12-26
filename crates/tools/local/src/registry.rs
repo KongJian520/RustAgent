@@ -327,22 +327,18 @@ impl LocalToolRegistry {
 
 impl ToolRegistry for LocalToolRegistry {
     fn specs(&self) -> Vec<ToolSpec> {
-        let mut specs = self
-            .parent
-            .as_ref()
-            .map(|parent| {
-                parent
-                    .specs()
-                    .into_iter()
-                    .filter(|spec| {
-                        !matches!(
-                            spec.name.as_str(),
-                            "tool_search" | "tool_load" | "tool_unload"
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let mut specs = self.parent.as_ref().map_or_default(|parent| {
+            parent
+                .specs()
+                .into_iter()
+                .filter(|spec| {
+                    !matches!(
+                        spec.name.as_str(),
+                        "tool_search" | "tool_load" | "tool_unload"
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
         specs.extend(self.visible_read().values().map(|tool| tool.spec()));
         specs
             .into_iter()

@@ -311,6 +311,16 @@ pub fn resolve_canonical_in_root(root: &Path, candidate: &Path) -> Result<PathBu
             }
             return Ok(resolved);
         }
+        // Reject dangling symlinks (whose target does not exist yet): `canonicalize` fails
+        // for them, so falling through to the parent would allow `fs_write` to follow the
+        // symlink and create files outside `root`.
+        if let Ok(meta) = std::fs::symlink_metadata(probe)
+            && meta.file_type().is_symlink()
+        {
+            return Err(ProtocolError::WorkspaceBoundary {
+                path: candidate.display().to_string(),
+            });
+        }
         let Some(name) = probe.file_name() else {
             return Ok(normalized);
         };

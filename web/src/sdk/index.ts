@@ -7,6 +7,7 @@ export {
   registerDomainPlugin,
 } from "./registry";
 export { useWorkbenchStore } from "../store/workbenchStore";
+export { apiFetch, appendAuthTokenToUrl, loadApiToken, saveApiToken } from "../lib/auth";
 export type { InterjectMode, ReconcileSummary, WorkbenchState } from "../store/workbenchStore";
 export { ComposerAttachmentsStrip, MessageAttachmentList } from "../components/AttachmentChips";
 export { ContextMeter } from "../components/ContextMeter";

@@ -72,7 +72,7 @@ fn verified_progress_extends_the_deadline_by_the_configured_amount() {
     budget.apply_extensions(&cfg);
     assert_eq!(
         budget.deadline().expect("deadline").duration_since(before),
-        Duration::from_secs(1800)
+        Duration::from_mins(30)
     );
     let extended = budget.deadline();
     budget.apply_extensions(&cfg);

@@ -347,12 +347,11 @@ impl WorkbenchRunTool {
         let extra_args: Vec<String> = arguments
             .get("args")
             .and_then(serde_json::Value::as_array)
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(|value| value.as_str().map(ToOwned::to_owned))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let timeout_ms = arguments
             .get("timeout_ms")
             .and_then(serde_json::Value::as_u64)

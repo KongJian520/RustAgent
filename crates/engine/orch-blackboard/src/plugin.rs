@@ -323,6 +323,25 @@ mod tests {
             .expect_err("non-existent path under symlinked dir must be rejected");
         assert!(matches!(err, ProtocolError::WorkspaceBoundary { .. }));
 
+        // Dangling symlink pointing to a non-existent file outside the root must also be rejected.
+        let dangling_target = outside_dir.join("will_be_created.txt");
+        let dangling_link = ws.root().join("dangling_escape");
+        std::os::unix::fs::symlink(&dangling_target, &dangling_link).expect("dangling symlink");
+        let err = ws
+            .resolve_path(Path::new("dangling_escape"))
+            .expect_err("dangling symlink must be rejected");
+        assert!(matches!(err, ProtocolError::WorkspaceBoundary { .. }));
+
+        // Non-existent child under a dangling symlinked directory must also be rejected.
+        let dangling_dir_target = outside_dir.join("missing_dir");
+        let dangling_dir_link = ws.root().join("dangling_dir");
+        std::os::unix::fs::symlink(&dangling_dir_target, &dangling_dir_link)
+            .expect("dangling dir symlink");
+        let err = ws
+            .resolve_path(Path::new("dangling_dir/child.txt"))
+            .expect_err("child under dangling dir symlink must be rejected");
+        assert!(matches!(err, ProtocolError::WorkspaceBoundary { .. }));
+
         let safe = ws
             .resolve_path(Path::new("subdir/ok.txt"))
             .expect("safe relative path inside root");

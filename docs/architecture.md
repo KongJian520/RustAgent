@@ -1,6 +1,6 @@
 # ai-harness-rs 架构（当前实现）
 
-本仓库是一个以 `harness-kernel` 为微内核的模块化 Rust Agent Harness（26 个 `harness-*` 工作区 crate，Edition 2024，MSRV 1.85）。
+本仓库是一个以 `harness-kernel` 为微内核的模块化 Rust Agent Harness（26 个 `harness-*` 工作区 crate，Edition 2024，MSRV 1.101）。
 插件通过 TOML Profile 声明式组合，`Scope` 树提供 capability 解析、拦截器、取消与生命周期管理；强类型 `SettingsSection` / `SettingsRegistry` 负责零字符串键配置读写与 Schema 自描述；`HarnessPaths` 将宿主控制面数据（凭证、会话、SQLite、审计）与 Agent 工作区物理隔离；全栈功能包（如 `extensions/cyber/`）直接挂载到统一的 `harness` 主程序中。
 
 ## 目录与 Crate 分层

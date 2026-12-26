@@ -517,10 +517,12 @@ function uniqueProviderName(base: string, existing: ProviderDraft[]): string {
 export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) {
   const {
     apiBase,
+    apiToken,
     connected,
     runtimeConfig,
     lastReconcile,
     setApiBase,
+    setApiToken,
     syncFromServer,
     fetchRuntimeConfig,
     patchRuntimeConfig,
@@ -530,6 +532,7 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("providers");
   const [baseDraft, setBaseDraft] = useState(apiBase);
+  const [tokenDraft, setTokenDraft] = useState(apiToken);
 
   const [defaultProvider, setDefaultProvider] = useState("");
   const [providers, setProviders] = useState<ProviderDraft[]>([]);
@@ -566,6 +569,7 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
 
   useEffect(() => {
     setBaseDraft(apiBase);
+    setTokenDraft(apiToken);
     if (!runtimeConfig) return;
     const nextProviders = toProviderDrafts(runtimeConfig.providers);
     setProviders(nextProviders);
@@ -579,11 +583,12 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
       toggles[p.id] = p.enabled;
     }
     setPluginToggles(toggles);
-  }, [apiBase, runtimeConfig, open]);
+  }, [apiBase, apiToken, runtimeConfig, open]);
 
   const handleReconnect = async () => {
     setSaving(true);
     setApiBase(baseDraft.trim());
+    setApiToken(tokenDraft.trim());
     await syncFromServer();
     setSaving(false);
     if (useWorkbenchStore.getState().connected) {
@@ -2055,6 +2060,23 @@ export function ConnectionDialog({ open, onOpenChange }: ConnectionDialogProps) 
                           同步
                         </motion.button>
                       </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        className="text-[11.5px] font-medium"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        API Bearer Token（可选；非回环监听需与 HARNESS_API_TOKEN 一致）
+                      </label>
+                      <input
+                        type="password"
+                        value={tokenDraft}
+                        onChange={(e) => setTokenDraft(e.target.value)}
+                        placeholder="留空表示免鉴权本机回环模式"
+                        className="w-full h-9 px-3 rounded-xl border bg-transparent outline-none text-[12.5px] font-mono"
+                        style={{ borderColor: "var(--border-strong)" }}
+                      />
                     </div>
 
                     {runtimeConfig && (

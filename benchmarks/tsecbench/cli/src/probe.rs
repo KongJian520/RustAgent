@@ -895,14 +895,13 @@ async fn handle_sse_stream(
 fn parse_extra_cors_origins() -> Vec<String> {
     std::env::var("HARNESS_CORS_ALLOW_ORIGINS")
         .ok()
-        .map(|raw| {
+        .map_or_default(|raw| {
             raw.split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn is_allowed_origin(origin: &str, extra_origins: &[String]) -> bool {
@@ -1262,8 +1261,7 @@ fn parse_audit_line(line: &str) -> Option<ProbeAuditItem> {
         .unwrap_or(0);
     let summary = val
         .get("data")
-        .map(|d| truncate_chars(&d.to_string(), 220))
-        .unwrap_or_default();
+        .map_or_default(|d| truncate_chars(&d.to_string(), 220));
     Some(ProbeAuditItem {
         timestamp_ms,
         kind,
@@ -1351,13 +1349,12 @@ fn parse_board_fact(f: &serde_json::Value) -> ParsedFactItem {
         tags: f
             .get("tags")
             .and_then(serde_json::Value::as_array)
-            .map(|t| {
+            .map_or_default(|t| {
                 t.iter()
                     .filter_map(serde_json::Value::as_str)
                     .map(ToOwned::to_owned)
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
         evidence: f
             .get("evidence")
             .and_then(serde_json::Value::as_array)
@@ -1420,17 +1417,15 @@ fn structured_from_board_json(board: &serde_json::Value) -> StructuredBoardView 
     let facts = board
         .get("facts")
         .and_then(serde_json::Value::as_array)
-        .map(|arr| arr.iter().map(parse_board_fact).collect())
-        .unwrap_or_default();
+        .map_or_default(|arr| arr.iter().map(parse_board_fact).collect());
     let intents = board
         .get("intents")
         .and_then(serde_json::Value::as_array)
-        .map(|arr| arr.iter().map(parse_board_intent).collect())
-        .unwrap_or_default();
+        .map_or_default(|arr| arr.iter().map(parse_board_intent).collect());
     let hints = board
         .get("hints")
         .and_then(serde_json::Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(|h| {
                     h.get("content")
@@ -1438,8 +1433,7 @@ fn structured_from_board_json(board: &serde_json::Value) -> StructuredBoardView 
                         .map(ToOwned::to_owned)
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     StructuredBoardView {
         source: "board.json",
         revision,
@@ -1521,19 +1515,17 @@ fn parse_session_events(reader: BufReader<File>) -> Vec<ProbeSessionEvent> {
         let tool_calls = val
             .pointer("/payload/message/tool_calls")
             .and_then(serde_json::Value::as_array)
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(|tc| {
                         let name = tc.get("name").and_then(serde_json::Value::as_str)?;
                         let args = tc
                             .get("arguments")
-                            .map(|a| truncate_chars(&a.to_string(), 2_000))
-                            .unwrap_or_default();
+                            .map_or_default(|a| truncate_chars(&a.to_string(), 2_000));
                         Some(format!("{name}({args})"))
                     })
                     .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+            });
         if reasoning.is_none() && content.is_empty() && tool_calls.is_empty() {
             continue;
         }
@@ -1622,10 +1614,7 @@ fn build_challenge_detail(state_dir: &Path, challenge: &str) -> Vec<u8> {
     let report = read_json(tsec_dir.join(format!("{challenge}.report.json")));
     let sessions = collect_live_sessions(&root_dir, challenge);
     let latest_session_id = sessions.first().map(|s| s.session_id.clone());
-    let live_events = sessions
-        .first()
-        .map(|s| s.events.clone())
-        .unwrap_or_default();
+    let live_events = sessions.first().map_or_default(|s| s.events.clone());
     let structured_board = board.as_ref().map(structured_from_board_json);
 
     let resp = ProbeChallengeDetailResponse {

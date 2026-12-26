@@ -48,7 +48,7 @@ Preinstalled offline tooling inside the container (reuse, do not reinstall):
 - nmap, sqlmap, ffuf, feroxbuster, gobuster, hydra, smbclient, binwalk, 7z, gdb, strace, pwntools, checksec, objdump/readelf
 - java/javac/javap/jdb, ssh/scp/sftp/sshpass, socat/ncat/nc/telnet, xxd/hexdump, iproute2/net-tools/iptables
 - redis-cli, Python 3 (requests, pwntools, pycryptodome, pymysql, redis, scapy, ldap3, impacket), Node.js + pnpm
-- Host access (`host.docker.internal`) is disabled by default; set `docker_allow_host_gateway = true` only when intentionally targeting host services
+- `host.docker.internal` alias is omitted by default (container still uses bridge network; set `docker_network = "none"` for full network isolation or `docker_allow_host_gateway = true` to add the host alias)
 - For interactive debugging (gdb), reverse listeners (nc), or SSH/pivot tunnels, use session_start / session_send / session_read / session_close
 """
 

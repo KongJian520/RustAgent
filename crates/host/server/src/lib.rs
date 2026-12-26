@@ -290,14 +290,13 @@ async fn require_api_token(
 fn parse_extra_cors_origins() -> Vec<String> {
     std::env::var("HARNESS_CORS_ALLOW_ORIGINS")
         .ok()
-        .map(|raw| {
+        .map_or_default(|raw| {
             raw.split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// Returns `true` when `origin` matches an explicit entry in `extra_origins` or is a
