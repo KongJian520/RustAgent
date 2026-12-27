@@ -15,14 +15,28 @@ use crate::credentials::FileCredentialStore;
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) agent: Agent,
+    #[expect(
+        dead_code,
+        reason = "shared with ProviderRegistry and read by provider management HTTP handlers in the next phase"
+    )]
+    pub(crate) providers: Arc<ProviderConfigStore>,
     pub(crate) credentials: Arc<dyn CredentialStore>,
 }
 
 impl AppState {
-    /// Creates application state from a configured agent and credential store.
+    /// Creates application state from a configured agent, provider store, and
+    /// credential store.
     #[must_use]
-    pub fn new(agent: Agent, credentials: Arc<dyn CredentialStore>) -> Self {
-        Self { agent, credentials }
+    pub fn new(
+        agent: Agent,
+        providers: Arc<ProviderConfigStore>,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Self {
+        Self {
+            agent,
+            providers,
+            credentials,
+        }
     }
 
     /// Builds application state from validated configuration.
@@ -40,8 +54,9 @@ impl AppState {
                 .context("failed to open credential store")?,
         );
         let providers = Arc::new(ProviderConfigStore::new(providers_dir));
-        let registry = ProviderRegistry::with_openai_chat(providers, Arc::clone(&credentials))
-            .context("failed to build provider registry")?;
+        let registry =
+            ProviderRegistry::with_openai_chat(Arc::clone(&providers), Arc::clone(&credentials))
+                .context("failed to build provider registry")?;
         let mut tools = ToolRegistry::new();
         tools.register(Arc::new(CurrentTimeTool));
 
@@ -53,6 +68,6 @@ impl AppState {
         });
         let executor = ReActExecutor::new(agent_config.max_steps);
         let agent = Agent::new(context, Arc::new(executor));
-        Ok(Self::new(agent, credentials))
+        Ok(Self::new(agent, providers, credentials))
     }
 }

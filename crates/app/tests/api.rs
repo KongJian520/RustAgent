@@ -13,12 +13,18 @@ use harness_provider::{ProviderConfigStore, ProviderRegistry};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
-fn test_app() -> Router {
+struct TestApp {
+    router: Router,
+    _providers_dir: tempfile::TempDir,
+}
+
+fn test_app() -> TestApp {
     let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
     let directory = tempfile::tempdir().expect("provider directory");
     let providers = Arc::new(ProviderConfigStore::new(directory.path()));
-    let registry = ProviderRegistry::with_openai_chat(providers, Arc::clone(&credentials))
-        .expect("provider registry");
+    let registry =
+        ProviderRegistry::with_openai_chat(Arc::clone(&providers), Arc::clone(&credentials))
+            .expect("provider registry");
     let chat_model: Arc<dyn ChatModel> = Arc::new(registry);
     let context = Arc::new(AgentContext {
         model: chat_model,
@@ -27,7 +33,10 @@ fn test_app() -> Router {
         model_options: ModelOptions::default(),
     });
     let agent = Agent::new(context, Arc::new(ReActExecutor::default()));
-    router(AppState::new(agent, credentials))
+    TestApp {
+        router: router(AppState::new(agent, providers, credentials)),
+        _providers_dir: directory,
+    }
 }
 
 #[tokio::test]
@@ -41,7 +50,7 @@ async fn chat_rejects_invalid_model_reference() {
             r#"{"provider_id":"Invalid Provider","model":"test-model","message":"hi"}"#,
         ))
         .expect("request");
-    let response = app.oneshot(request).await.expect("response");
+    let response = app.router.clone().oneshot(request).await.expect("response");
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(response.into_body(), 1024).await.expect("body");
@@ -56,7 +65,7 @@ async fn health_route_returns_ok() {
         .uri("/health")
         .body(Body::empty())
         .expect("request");
-    let response = app.oneshot(request).await.expect("response");
+    let response = app.router.clone().oneshot(request).await.expect("response");
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024).await.expect("body");
@@ -75,7 +84,7 @@ async fn chat_rejects_empty_message() {
             r#"{"provider_id":"test-provider","model":"test-model","message":"   "}"#,
         ))
         .expect("request");
-    let response = app.oneshot(request).await.expect("response");
+    let response = app.router.clone().oneshot(request).await.expect("response");
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(response.into_body(), 1024).await.expect("body");
@@ -93,7 +102,7 @@ async fn credentials_can_be_updated_at_runtime() {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"value":"sk-test-secret-1234567890"}"#))
         .expect("request");
-    let response = app.clone().oneshot(request).await.expect("response");
+    let response = app.router.clone().oneshot(request).await.expect("response");
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024).await.expect("body");
     let body_text = String::from_utf8_lossy(&body);
@@ -111,7 +120,7 @@ async fn credentials_can_be_updated_at_runtime() {
         .uri("/api/credentials/test-credential")
         .body(Body::empty())
         .expect("request");
-    let response = app.clone().oneshot(request).await.expect("response");
+    let response = app.router.clone().oneshot(request).await.expect("response");
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 1024).await.expect("body");
     let body: Value = serde_json::from_slice(&body).expect("json body");
@@ -122,6 +131,6 @@ async fn credentials_can_be_updated_at_runtime() {
         .uri("/api/credentials/test-credential")
         .body(Body::empty())
         .expect("request");
-    let response = app.oneshot(request).await.expect("response");
+    let response = app.router.clone().oneshot(request).await.expect("response");
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
