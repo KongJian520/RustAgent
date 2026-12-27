@@ -15,10 +15,6 @@ use crate::credentials::FileCredentialStore;
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) agent: Agent,
-    #[expect(
-        dead_code,
-        reason = "shared with ProviderRegistry and read by provider management HTTP handlers in the next phase"
-    )]
     pub(crate) providers: Arc<ProviderConfigStore>,
     pub(crate) credentials: Arc<dyn CredentialStore>,
 }
