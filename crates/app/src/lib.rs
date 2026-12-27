@@ -1,0 +1,6 @@
+//! Axum HTTP shell for `ai-harness-rs`.
+
+pub mod api;
+pub mod config;
+pub mod credentials;
+pub mod state;

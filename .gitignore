@@ -1,0 +1,13 @@
+# Build artifacts
+/target/
+
+# Local runtime state & caches
+.harness/
+.credentials.toml
+
+# IDE / OS noise
+/.idea/
+.DS_Store
+
+# Frontend dependencies
+node_modules/

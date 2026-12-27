@@ -1,0 +1,554 @@
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use futures::StreamExt as _;
+use harness_core::{
+    ChatModel, CredentialId, CredentialStore, ExposeSecret, FinishReason, MemoryCredentialStore,
+    Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream,
+    ModelStreamEvent, ProviderId, Role, SecretString, TokenUsage, ToolSpec,
+};
+use harness_provider::{ProviderConfigStore, ProviderProtocol, ProviderRegistry, ResolvedModel};
+use serde_json::{Map, Value};
+use tempfile::tempdir;
+
+const TEXT_SSE: &str = r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","content":"hel"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":4}}
+
+data: [DONE]
+
+"#;
+
+const TOOL_SSE: &str = r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"current_time","arguments":"{}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+"#;
+
+fn model_ref() -> ModelRef {
+    ModelRef::new(
+        ProviderId::new("test-provider").expect("provider id"),
+        ModelId::new("test-model").expect("model id"),
+    )
+}
+
+fn credential_id() -> CredentialId {
+    CredentialId::new("test-credential").expect("credential id")
+}
+
+fn fragment(
+    name: &str,
+    protocol: &str,
+    base_url: &str,
+    credential: Option<&str>,
+    enabled: bool,
+) -> String {
+    let credential_line = credential.map_or_default(|value| format!("credential = \"{value}\"\n"));
+    let default_model_line = if enabled {
+        "default_model = \"test-model\"\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"version = 1
+name = "{name}"
+protocol = "{protocol}"
+base_url = "{base_url}"
+{credential_line}{default_model_line}
+
+[[models]]
+id = "test-model"
+name = "Test Model"
+enabled = {enabled}
+"#
+    )
+}
+
+fn write_provider(dir: &Path, provider: &str, contents: &str) {
+    fs::write(dir.join(format!("{provider}.toml")), contents).expect("write provider fragment");
+}
+
+async fn credentials_with_key(key: &str) -> Arc<dyn CredentialStore> {
+    let credentials = Arc::new(MemoryCredentialStore::new());
+    credentials
+        .set(&credential_id(), SecretString::from(key.to_owned()))
+        .await
+        .expect("set credential");
+    credentials
+}
+
+fn registry(
+    store: Arc<ProviderConfigStore>,
+    credentials: Arc<dyn CredentialStore>,
+) -> ProviderRegistry {
+    ProviderRegistry::with_openai_chat(store, credentials).expect("provider registry")
+}
+
+fn text_request() -> ModelRequest {
+    ModelRequest {
+        model: model_ref(),
+        system: Some("be brief".to_owned()),
+        messages: vec![Message::user("hi")],
+        tools: vec![ToolSpec {
+            name: "demo".to_owned(),
+            description: "demo tool".to_owned(),
+            schema: Value::Object(Map::new()),
+        }],
+        options: ModelOptions {
+            max_tokens: Some(64),
+            ..ModelOptions::default()
+        },
+    }
+}
+
+fn tool_request() -> ModelRequest {
+    ModelRequest {
+        model: model_ref(),
+        system: None,
+        messages: vec![Message::user("what time is it?")],
+        tools: Vec::new(),
+        options: ModelOptions::default(),
+    }
+}
+
+async fn collect_stream(mut stream: ModelStream) -> (String, Option<ModelResponse>) {
+    let mut text = String::new();
+    let mut response = None;
+    while let Some(event) = stream.next().await {
+        match event.expect("stream event") {
+            ModelStreamEvent::TextDelta(delta) => text.push_str(&delta),
+            ModelStreamEvent::End(end) => response = Some(end),
+            _ => {}
+        }
+    }
+    (text, response)
+}
+
+fn spawn_sse_server(body: &'static str) -> (u16, Arc<Mutex<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock provider");
+    let port = listener.local_addr().expect("mock provider address").port();
+    let captured = Arc::new(Mutex::new(String::new()));
+    let captured_for_thread = Arc::clone(&captured);
+
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept mock provider");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        let request = read_http_request(&mut stream);
+        *captured_for_thread.lock().expect("capture lock") = request;
+
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("write mock response");
+        let _ = stream.shutdown(Shutdown::Both);
+    });
+
+    (port, captured)
+}
+
+fn spawn_status_server(status: &'static str, body: &'static str) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock provider");
+    let port = listener.local_addr().expect("mock provider address").port();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept mock provider");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        let _ = read_http_request(&mut stream);
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("write mock response");
+        let _ = stream.shutdown(Shutdown::Both);
+    });
+    port
+}
+
+fn read_http_request(stream: &mut TcpStream) -> String {
+    let mut data = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        let read = stream.read(&mut buffer).expect("read request");
+        if read == 0 {
+            break;
+        }
+        data.extend_from_slice(&buffer[..read]);
+        if let Some(header_end) = header_end(&data) {
+            let headers = String::from_utf8_lossy(&data[..header_end]);
+            let body_length = content_length(&headers).unwrap_or(0);
+            if data.len() >= header_end + 4 + body_length {
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&data).into_owned()
+}
+
+fn header_end(data: &[u8]) -> Option<usize> {
+    data.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+fn content_length(headers: &str) -> Option<usize> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse().ok())
+            .flatten()
+    })
+}
+
+async fn error_for_status(status: &'static str) -> ModelError {
+    let port = spawn_status_server(status, r#"{"error":{"message":"upstream failure"}}"#);
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_chat",
+            &format!("http://127.0.0.1:{port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials = credentials_with_key("test-key").await;
+    let registry = registry(store, credentials);
+    match registry.stream(text_request()).await {
+        Err(error) => error,
+        Ok(mut stream) => {
+            while let Some(event) = stream.next().await {
+                if let Err(error) = event {
+                    return error;
+                }
+            }
+            panic!("stream ended without an error");
+        }
+    }
+}
+
+#[tokio::test]
+async fn resolve_returns_owned_model_and_typed_lookup_errors() {
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_chat",
+            "http://127.0.0.1:9000/v1/",
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials = credentials_with_key("test-key").await;
+    let registry = registry(store, credentials);
+
+    let resolved = registry.resolve(&model_ref()).await.expect("resolve model");
+    assert_eq!(resolved.provider_id.as_str(), "test-provider");
+    assert_eq!(resolved.model_id.as_str(), "test-model");
+    assert_eq!(resolved.protocol, ProviderProtocol::OpenAiChat);
+    assert_eq!(resolved.endpoint, "http://127.0.0.1:9000/v1/");
+    assert_eq!(resolved.api_key.expose_secret(), "test-key");
+
+    let missing_provider = ModelRef::new(
+        ProviderId::new("missing-provider").expect("provider id"),
+        ModelId::new("test-model").expect("model id"),
+    );
+    assert!(matches!(
+        registry.resolve(&missing_provider).await,
+        Err(ModelError::ProviderNotFound { provider_id })
+            if provider_id.as_str() == "missing-provider"
+    ));
+
+    let missing_model = ModelRef::new(
+        ProviderId::new("test-provider").expect("provider id"),
+        ModelId::new("missing-model").expect("model id"),
+    );
+    assert!(matches!(
+        registry.resolve(&missing_model).await,
+        Err(ModelError::ModelNotFound { provider_id, model_id })
+            if provider_id.as_str() == "test-provider" && model_id.as_str() == "missing-model"
+    ));
+}
+
+#[tokio::test]
+async fn disabled_model_is_rejected() {
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_chat",
+            "http://127.0.0.1:9000/v1/",
+            Some("test-credential"),
+            false,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials = credentials_with_key("test-key").await;
+    let registry = registry(store, credentials);
+
+    assert!(matches!(
+        registry.resolve(&model_ref()).await,
+        Err(ModelError::ModelDisabled { provider_id, model_id })
+            if provider_id.as_str() == "test-provider" && model_id.as_str() == "test-model"
+    ));
+}
+
+#[tokio::test]
+async fn missing_credential_is_unavailable() {
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_chat",
+            "http://127.0.0.1:9000/v1/",
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+    let registry = registry(store, credentials);
+
+    assert!(matches!(
+        registry.resolve(&model_ref()).await,
+        Err(ModelError::CredentialUnavailable)
+    ));
+}
+
+#[tokio::test]
+async fn unsupported_protocol_is_rejected_by_stream() {
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "anthropic_messages",
+            "http://127.0.0.1:9000/v1/",
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials = credentials_with_key("test-key").await;
+    let registry = registry(store, credentials);
+
+    let Err(error) = registry.stream(text_request()).await else {
+        panic!("unsupported protocol must fail");
+    };
+    assert!(matches!(
+        error,
+        ModelError::UnsupportedProtocol { protocol } if protocol == "anthropic_messages"
+    ));
+}
+
+#[tokio::test]
+async fn configuration_update_affects_new_resolves_only() {
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Original Provider",
+            "openai_chat",
+            "http://127.0.0.1:9000/v1/",
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials = credentials_with_key("test-key").await;
+    let registry = registry(store, credentials);
+
+    let before: ResolvedModel = registry
+        .resolve(&model_ref())
+        .await
+        .expect("resolve before update");
+    assert_eq!(before.endpoint, "http://127.0.0.1:9000/v1/");
+
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Updated Provider With Longer Name",
+            "openai_chat",
+            "http://127.0.0.1:54321/v1/",
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let after = registry
+        .resolve(&model_ref())
+        .await
+        .expect("resolve after update");
+    assert_eq!(after.endpoint, "http://127.0.0.1:54321/v1/");
+    assert_eq!(before.endpoint, "http://127.0.0.1:9000/v1/");
+}
+
+#[tokio::test]
+async fn existing_stream_keeps_resolved_configuration() {
+    let (first_port, first_request) = spawn_sse_server(TEXT_SSE);
+    let (second_port, second_request) = spawn_sse_server(TEXT_SSE);
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "First Provider",
+            "openai_chat",
+            &format!("http://127.0.0.1:{first_port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials = credentials_with_key("test-key").await;
+    let registry = registry(store, credentials);
+
+    let first_stream = registry.stream(text_request()).await.expect("first stream");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Second Provider With Longer Name",
+            "openai_chat",
+            &format!("http://127.0.0.1:{second_port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+
+    let (first_text, _) = collect_stream(first_stream).await;
+    assert_eq!(first_text, "hello");
+    assert!(!first_request.lock().expect("capture lock").is_empty());
+    assert!(second_request.lock().expect("capture lock").is_empty());
+
+    let second_stream = registry
+        .stream(text_request())
+        .await
+        .expect("second stream");
+    let (second_text, _) = collect_stream(second_stream).await;
+    assert_eq!(second_text, "hello");
+    assert!(!second_request.lock().expect("capture lock").is_empty());
+}
+
+#[tokio::test]
+async fn registry_streams_text_and_maps_request() {
+    let (port, captured) = spawn_sse_server(TEXT_SSE);
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_chat",
+            &format!("http://127.0.0.1:{port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials = credentials_with_key("test-key").await;
+    let registry = registry(store, credentials);
+
+    let stream = registry.stream(text_request()).await.expect("stream");
+    let (text, response) = collect_stream(stream).await;
+    assert_eq!(text, "hello");
+    let response = response.expect("end event");
+    assert_eq!(response.message.role, Role::Assistant);
+    assert_eq!(response.message.text(), "hello");
+    assert_eq!(
+        response.usage,
+        TokenUsage {
+            prompt_tokens: 10,
+            completion_tokens: 4,
+            total_tokens: 14,
+        }
+    );
+    assert_eq!(response.finish_reason, Some(FinishReason::Completed));
+    assert!(response.message.provider_meta.is_some());
+
+    let captured = captured.lock().expect("capture lock");
+    assert!(
+        captured
+            .to_ascii_lowercase()
+            .contains("authorization: bearer test-key")
+    );
+    let (_, body) = captured.split_once("\r\n\r\n").expect("http request body");
+    let body: Value = serde_json::from_str(body).expect("json request body");
+    assert_eq!(body["model"], "test-model");
+    assert!(body["messages"].is_array());
+    assert!(body["tools"].is_array());
+    assert_eq!(body["stream"].as_bool(), Some(true));
+}
+
+#[tokio::test]
+async fn registry_maps_streamed_tool_call() {
+    let (port, _) = spawn_sse_server(TOOL_SSE);
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_chat",
+            &format!("http://127.0.0.1:{port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials = credentials_with_key("test-key").await;
+    let registry = registry(store, credentials);
+
+    let stream = registry.stream(tool_request()).await.expect("stream");
+    let (_, response) = collect_stream(stream).await;
+    let response = response.expect("end event");
+    let calls = response.message.tool_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].call_id, "call_1");
+    assert_eq!(calls[0].name, "current_time");
+    assert_eq!(calls[0].arguments, Value::Object(Map::new()));
+    assert_eq!(response.finish_reason, Some(FinishReason::ToolCall));
+}
+
+#[tokio::test]
+async fn upstream_http_errors_map_to_domain_variants() {
+    assert!(matches!(
+        error_for_status("401 Unauthorized").await,
+        ModelError::AuthenticationFailed
+    ));
+    assert!(matches!(
+        error_for_status("429 Too Many Requests").await,
+        ModelError::RateLimited
+    ));
+    assert!(matches!(
+        error_for_status("503 Service Unavailable").await,
+        ModelError::Upstream
+    ));
+}

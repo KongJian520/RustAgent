@@ -1,0 +1,21 @@
+ip = "127.0.0.1"
+port = 8080
+
+[log]
+filter = "info"
+
+[credentials]
+path = ".credentials.toml"
+
+[providers]
+dir = "providers.d"
+
+[agent]
+system_prompt = "You are a helpful assistant. Use tools when needed."
+max_steps = 32
+
+[agent.model_options]
+# max_tokens = 2048
+# temperature = 0.7
+# top_p = 1.0
+# stop_sequences = ["END"]

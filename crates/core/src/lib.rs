@@ -1,0 +1,21 @@
+//! Provider-neutral agent execution abstractions, model contracts, and tools.
+
+pub mod agent;
+pub mod credential;
+pub mod model;
+pub mod tool;
+
+pub use agent::{
+    Agent, AgentContext, AgentError, AgentExecutor, AgentInput, DEFAULT_MAX_STEPS, ReActExecutor,
+    TurnOutcome, TurnScope, TurnSummary,
+};
+pub use credential::{
+    CredentialError, CredentialId, CredentialInfo, CredentialStore, ExposeSecret,
+    MemoryCredentialStore, SecretString, mask_secret,
+};
+pub use model::{
+    ChatModel, ContentPart, FinishReason, IdError, Message, ModelError, ModelId, ModelOptions,
+    ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, ProviderId, ProviderMeta,
+    Role, TokenUsage, ToolCall,
+};
+pub use tool::{CurrentTimeTool, Tool, ToolOutput, ToolRegistry, ToolSpec, ToolStatus};

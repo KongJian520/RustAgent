@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/provider", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+harness-core = { path = "crates/core" }
+harness-provider = { path = "crates/provider" }
+
+anyhow = "1.0.105"
+async-trait = "0.1.95"
+axum = "0.8.9"
+futures = "0.3.34"
+genai = "0.8.0-alpha.2"
+jiff = "1.1.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+secrecy = "0.10.3"
+tempfile = "3.27.0"
+thiserror = "2.0.24"
+toml = "1.2.3"
+tokio = { version = "1.55.0", features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "signal",
+    "time",
+] }
+tokio-util = "0.7.20"
+tower = { version = "0.5.3", features = ["util"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+url = "2.5.9"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+mod_module_files = "deny"
+unwrap_used = "deny"
