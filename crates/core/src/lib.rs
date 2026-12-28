@@ -4,6 +4,7 @@ pub mod agent;
 pub mod compaction;
 pub mod credential;
 pub mod model;
+pub mod provider;
 pub mod session;
 pub mod tools;
 

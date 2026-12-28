@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use harness_core::{CredentialStore, ModelError, ModelRef};
+use crate::{CredentialStore, ModelError, ModelRef};
 
-use crate::config::ProviderConfigStore;
-use crate::resolved_model::ResolvedModel;
+use crate::provider::config::ProviderConfigStore;
+use crate::provider::resolved_model::ResolvedModel;
 
 /// Resolves provider configuration snapshots and credentials for model calls.
 pub struct ProviderRegistry {

@@ -12,11 +12,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
+use harness_core::provider::{ProviderError, ProviderStoreError};
 use harness_core::{
     AgentError, AgentInput, CredentialError, CredentialId, CredentialInfo, ModelError, ModelId,
     ModelRef, ProviderId, SecretString, TokenUsage, TurnOutcome, TurnScope, TurnSummary,
 };
-use harness_provider::{ProviderError, ProviderStoreError};
 use serde::{Deserialize, Serialize};
 
 use crate::frontend;

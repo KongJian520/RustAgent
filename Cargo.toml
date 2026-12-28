@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/provider", "crates/app"]
+members = ["crates/core", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,7 +10,6 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 harness-core = { path = "crates/core" }
-harness-provider = { path = "crates/provider" }
 
 anyhow = "1.0.105"
 async-trait = "0.1.95"

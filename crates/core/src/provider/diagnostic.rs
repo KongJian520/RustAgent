@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use harness_core::{CredentialId, ProviderId};
+use crate::{CredentialId, ProviderId};
 
 /// A problem found while loading one provider fragment.
 #[derive(Debug, Clone, PartialEq, Eq)]

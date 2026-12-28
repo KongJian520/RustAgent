@@ -1,5 +1,10 @@
 //! Anti-corruption bridge between `harness_core` model types and `genai`.
 
+use crate::{
+    ContentPart, ExposeSecret, FinishReason, Message, ModelError, ModelId, ModelOptions,
+    ModelRequest, ModelResponse, ModelStreamEvent, ProviderId, ProviderMeta, Role, TokenUsage,
+    ToolCall, ToolSpec,
+};
 use genai::adapter::AdapterKind;
 use genai::chat::{
     ChatMessage as SdkChatMessage, ChatOptions, ChatRequest, ChatStreamEvent,
@@ -9,14 +14,9 @@ use genai::chat::{
 };
 use genai::resolver::{AuthData, Endpoint};
 use genai::{ModelIden, ServiceTarget};
-use harness_core::{
-    ContentPart, ExposeSecret, FinishReason, Message, ModelError, ModelId, ModelOptions,
-    ModelRequest, ModelResponse, ModelStreamEvent, ProviderId, ProviderMeta, Role, TokenUsage,
-    ToolCall, ToolSpec,
-};
 
 use crate::provider::ProviderProtocol;
-use crate::resolved_model::ResolvedModel;
+use crate::provider::resolved_model::ResolvedModel;
 
 /// Anti-corruption bridge namespace converting between `harness_core` and `genai`.
 pub(crate) struct GenaiBridge;
@@ -460,8 +460,8 @@ impl StreamPartAccumulator {
 
 #[cfg(test)]
 mod tests {
+    use crate::{ContentPart, ToolCall};
     use genai::chat::{ChatStreamEvent, StreamChunk};
-    use harness_core::{ContentPart, ToolCall};
     use serde_json::json;
 
     use super::{GenaiBridge, StreamPartAccumulator};

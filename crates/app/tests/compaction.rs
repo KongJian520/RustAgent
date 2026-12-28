@@ -27,6 +27,7 @@ use harness_core::agent::compute_usable_input_budget;
 use harness_core::compaction::{
     COMPACTION_SYSTEM_PROMPT, SUMMARY_PREFIX, build_effective_messages, estimate_messages_tokens,
 };
+use harness_core::provider::{ModelDescriptor, Provider, ProviderConfigStore, ProviderProtocol};
 use harness_core::{
     ChatModel, CompactionRecord, ContentPart, ContextBudget, CredentialStore, FinishReason,
     MemoryCredentialStore, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
@@ -34,7 +35,6 @@ use harness_core::{
     SessionId, SessionRecord, SessionStatus, SessionStore, SessionSummary, TokenUsage, TurnStatus,
     validate_sequence,
 };
-use harness_provider::{ModelDescriptor, Provider, ProviderConfigStore, ProviderProtocol};
 use jiff::Timestamp;
 use serde_json::Value;
 use tempfile::TempDir;

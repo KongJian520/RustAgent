@@ -1,6 +1,6 @@
 //! Fully resolved model call target.
 
-use harness_core::{ModelId, ProviderId, SecretString};
+use crate::{ModelId, ProviderId, SecretString};
 
 use crate::provider::ProviderProtocol;
 

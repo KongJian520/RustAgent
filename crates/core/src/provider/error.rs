@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use harness_core::{CredentialId, ProviderId};
+use crate::{CredentialId, ProviderId};
 use thiserror::Error;
 
 /// Errors returned by provider management operations.

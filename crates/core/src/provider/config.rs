@@ -1,4 +1,4 @@
-//! Provider configuration fragments and snapshots.
+//! Provider configuration fragments, snapshots, and runtime store.
 
 mod fragment;
 mod snapshot;

@@ -7,12 +7,12 @@ use harness_core::agent::compute_usable_input_budget;
 use harness_core::compaction::{
     build_effective_messages, choose_compaction_cutoff, estimate_messages_tokens,
 };
+use harness_core::provider::ProviderConfigStore;
 use harness_core::{
     AgentError, AgentEvent, ContentPart, Message, ModelOptions, ModelRef, PresetId, Role,
     SessionEvent, SessionId, SessionRecord, SessionStore, StreamDelta, StreamDeltaKind, ToolCall,
     TurnId,
 };
-use harness_provider::ProviderConfigStore;
 use tokio::sync::{mpsc, oneshot};
 
 use super::active_run::ActiveRun;

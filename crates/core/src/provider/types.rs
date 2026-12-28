@@ -3,10 +3,10 @@
 use std::fmt;
 use std::str::FromStr;
 
-use harness_core::{CredentialId, ModelId, ProviderId};
+use crate::{CredentialId, ModelId, ProviderId};
 use serde::{Deserialize, Serialize};
 
-use crate::error::ProviderError;
+use crate::provider::error::ProviderError;
 
 /// Protocol spoken by a provider endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

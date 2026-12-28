@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 harness-core = { workspace = true }
-harness-provider = { workspace = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }

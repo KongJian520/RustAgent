@@ -7,14 +7,14 @@ use std::thread;
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use harness_core::provider::{
+    GenaiProvider, ProviderConfigStore, ProviderProtocol, ProviderRegistry, ResolvedModel,
+};
 use harness_core::{
     ChatModel, ContentPart, CredentialId, CredentialStore, ExposeSecret, FinishReason,
     MemoryCredentialStore, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
     ModelResponse, ModelStream, ModelStreamEvent, ProviderId, Role, SecretString, TokenUsage,
     ToolSpec,
-};
-use harness_provider::{
-    GenaiProvider, ProviderConfigStore, ProviderProtocol, ProviderRegistry, ResolvedModel,
 };
 use serde_json::{Map, Value};
 use tempfile::tempdir;

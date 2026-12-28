@@ -12,13 +12,13 @@ use harness_app::api::router;
 use harness_app::presets::PresetRegistry;
 use harness_app::sessions::{EventHub, MemorySessionStore, SessionRuntime};
 use harness_app::state::AppState;
+use harness_core::provider::ProviderConfigStore;
 use harness_core::{
     AgentInput, ChatModel, ContentPart, CredentialStore, FinishReason, MemoryCredentialStore,
     Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream,
     ModelStreamEvent, PresetId, ProviderId, Role, SessionEvent, SessionId, SessionStatus,
     SessionStore, SessionSummary, TokenUsage, TurnScope, TurnStatus,
 };
-use harness_provider::ProviderConfigStore;
 use jiff::Timestamp;
 use serde_json::Value;
 use tempfile::TempDir;

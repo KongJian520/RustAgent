@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use harness_core::ProviderId;
+use crate::ProviderId;
 
-use crate::diagnostic::ProviderDiagnostic;
 use crate::provider::Provider;
+use crate::provider::diagnostic::ProviderDiagnostic;
 
 /// A point-in-time view of all active providers.
 #[derive(Debug, Clone, Default)]

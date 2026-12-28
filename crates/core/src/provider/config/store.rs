@@ -8,14 +8,14 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use harness_core::{CredentialId, ProviderId};
+use crate::{CredentialId, ProviderId};
 use tempfile::Builder as TempFileBuilder;
 
 use super::fragment::ProviderFragment;
 use super::snapshot::ProviderSnapshot;
-use crate::diagnostic::{ProviderDiagnostic, ProviderDiagnosticKind};
-use crate::error::{ProviderError, ProviderStoreError};
 use crate::provider::Provider;
+use crate::provider::diagnostic::{ProviderDiagnostic, ProviderDiagnosticKind};
+use crate::provider::error::{ProviderError, ProviderStoreError};
 
 /// Runtime store backed by a directory of `*.toml` provider fragments.
 pub struct ProviderConfigStore {

@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use harness_core::{
     Agent, ChatModel, ContextBudget, CredentialStore, ModelRef, PresetId, SessionStore,
 };
-use harness_provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 
 use crate::config::Config;
 use crate::credentials::FileCredentialStore;

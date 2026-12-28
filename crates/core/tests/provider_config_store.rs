@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::Path;
 
-use harness_core::{CredentialId, ModelId, ProviderId};
-use harness_provider::{
+use harness_core::provider::{
     Modality, ModelDescriptor, Provider, ProviderConfigStore, ProviderDiagnosticKind,
     ProviderError, ProviderProtocol, ProviderStoreError,
 };
+use harness_core::{CredentialId, ModelId, ProviderId};
 use tempfile::tempdir;
 
 fn provider_id(value: &str) -> ProviderId {

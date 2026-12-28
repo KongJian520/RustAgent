@@ -1,9 +1,9 @@
 //! On-disk provider fragment DTOs.
 
-use harness_core::{CredentialId, ModelId, ProviderId};
+use crate::{CredentialId, ModelId, ProviderId};
 use serde::{Deserialize, Serialize};
 
-use crate::error::ProviderError;
+use crate::provider::error::ProviderError;
 use crate::provider::{Modality, ModelDescriptor, Provider, ProviderProtocol};
 
 pub(super) const FRAGMENT_VERSION: u32 = 1;

@@ -5,11 +5,11 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header::CONTENT_TYPE};
 use harness_app::api::router;
 use harness_app::state::AppState;
+use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use harness_core::{
     Agent, AgentContext, ChatModel, CredentialStore, MemoryCredentialStore, ModelOptions,
     ReActExecutor, ToolRegistry,
 };
-use harness_provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use serde_json::Value;
 use tower::ServiceExt as _;
 

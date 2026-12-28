@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use harness_core::{ExposeSecret, ModelError, SecretString};
+use crate::{ExposeSecret, ModelError, SecretString};
 use serde_json::Value;
 
-use crate::genai_bridge::GenaiBridge;
+use crate::provider::genai_bridge::GenaiBridge;
 use crate::provider::{Modality, ProviderProtocol};
 
 /// Metadata extracted for one model advertised by an upstream `/models` endpoint.

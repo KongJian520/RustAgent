@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
+use crate::{ChatModel, ModelError, ModelRequest, ModelStream};
 use async_trait::async_trait;
 use futures::StreamExt as _;
 use genai::Client;
-use harness_core::{ChatModel, ModelError, ModelRequest, ModelStream};
 
-use crate::error::ProviderInitError;
-use crate::genai_bridge::{GenaiBridge, StreamPartAccumulator};
-use crate::registry::ProviderRegistry;
+use crate::provider::error::ProviderInitError;
+use crate::provider::genai_bridge::{GenaiBridge, StreamPartAccumulator};
+use crate::provider::registry::ProviderRegistry;
 
 /// Executes model calls through a single shared [`genai::Client`].
 pub struct GenaiProvider {

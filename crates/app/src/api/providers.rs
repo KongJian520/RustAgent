@@ -4,11 +4,11 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use harness_core::{CredentialId, ModelId, ProviderId};
-use harness_provider::{
+use harness_core::provider::{
     Modality, ModelDescriptor, Provider, ProviderDiagnostic, ProviderDiagnosticKind, ProviderError,
     ProviderProtocol, discover_models as provider_discover_models,
 };
+use harness_core::{CredentialId, ModelId, ProviderId};
 use serde::{Deserialize, Serialize};
 
 use super::ApiError;

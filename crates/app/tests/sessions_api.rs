@@ -10,6 +10,7 @@ use futures::{StreamExt as _, stream};
 use harness_app::api::router;
 use harness_app::sessions::{EventHub, MemorySessionStore, SessionRuntime};
 use harness_app::state::AppState;
+use harness_core::provider::ProviderConfigStore;
 use harness_core::{
     Agent, AgentContext, ChatModel, ContentPart, CredentialStore, FinishReason,
     MemoryCredentialStore, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
@@ -17,7 +18,6 @@ use harness_core::{
     SessionId, SessionStatus, SessionStore, SessionSummary, StreamDelta, StreamDeltaKind,
     TokenUsage, ToolRegistry, TurnStatus,
 };
-use harness_provider::ProviderConfigStore;
 use jiff::Timestamp;
 use serde_json::Value;
 use tempfile::TempDir;

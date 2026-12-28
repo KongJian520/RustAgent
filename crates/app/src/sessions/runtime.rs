@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use harness_core::provider::ProviderConfigStore;
 use harness_core::{
     Agent, AgentError, Message, ModelRef, SessionId, SessionRecord, SessionStatus, SessionStore,
     SessionStoreError, SessionSummary, TurnId,
 };
-use harness_provider::ProviderConfigStore;
 use thiserror::Error;
 
 use super::actor::SessionHandle;

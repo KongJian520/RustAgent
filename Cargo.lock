@@ -630,7 +630,6 @@ dependencies = [
  "axum",
  "futures",
  "harness-core",
- "harness-provider",
  "hyper",
  "hyper-util",
  "jiff",
@@ -657,31 +656,18 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures",
- "jiff",
- "secrecy",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "harness-provider"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "futures",
  "genai",
- "harness-core",
+ "jiff",
  "reqwest",
+ "secrecy",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
  "toml",
+ "tracing",
  "url",
 ]
 
