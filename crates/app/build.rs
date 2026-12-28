@@ -27,8 +27,12 @@ fn main() {
         println!("cargo:rerun-if-changed={}", web_dir.join(entry).display());
     }
 
+    println!("cargo::rustc-check-cfg=cfg(frontend_dev)");
+    println!("cargo::rustc-check-cfg=cfg(frontend_embed)");
+
     let profile = env::var("PROFILE").unwrap_or_default();
     if profile != "release" {
+        println!("cargo::rustc-cfg=frontend_dev");
         return;
     }
 
@@ -45,6 +49,7 @@ fn main() {
 
     run_pnpm(&web_dir, &["install", "--frozen-lockfile"]);
     run_pnpm(&web_dir, &["build"]);
+    println!("cargo::rustc-cfg=frontend_embed");
 }
 
 fn run_pnpm(web_dir: &Path, args: &[&str]) {
