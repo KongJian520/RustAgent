@@ -12,7 +12,8 @@ pub use harness_core::compaction::CompactionConfig;
 use serde::{Deserialize, Serialize};
 
 const CONFIG_PATH_ENV: &str = "HARNESS_CONFIG";
-const DEFAULT_CONFIG_PATH: &str = "harness.toml";
+const APP_DIR_NAME: &str = "ai-harness";
+const CONFIG_FILE_NAME: &str = "harness.toml";
 const DEFAULT_MAX_STEPS: usize = 32;
 
 /// Validated application configuration loaded from TOML.
@@ -171,16 +172,18 @@ struct FileModelOptions {
 
 impl Default for Config {
     fn default() -> Self {
+        let config_dir = default_config_dir();
+        let data_dir = default_data_dir();
         Self {
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: 8080,
             log_filter: "info".to_owned(),
             credentials: CredentialsConfig {
-                path: PathBuf::from(".credentials.toml"),
+                path: config_dir.join("credentials.toml"),
             },
-            providers_dir: PathBuf::from("providers.d"),
+            providers_dir: config_dir.join("providers.d"),
             session: SessionConfig {
-                database_path: PathBuf::from("data/sessions.sqlite3"),
+                database_path: data_dir.join("sessions.sqlite3"),
             },
             agent: AgentConfig {
                 system_prompt: Some(
@@ -196,15 +199,18 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Loads configuration from `HARNESS_CONFIG` or `harness.toml`.
+    /// Loads configuration from `HARNESS_CONFIG` or the user config directory.
+    ///
+    /// The default path is the platform-specific config directory for
+    /// `ai-harness`. When the file does not exist, a default configuration is
+    /// written there and returned.
     ///
     /// # Errors
     ///
-    /// Returns an error when the configuration file cannot be read or fails
-    /// validation.
+    /// Returns an error when the default config cannot be written, the
+    /// configuration file cannot be read, or validation fails.
     pub fn load() -> Result<Self> {
-        let path = env::var_os(CONFIG_PATH_ENV)
-            .map_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH), PathBuf::from);
+        let path = env::var_os(CONFIG_PATH_ENV).map_or_else(default_config_path, PathBuf::from);
         Self::load_or_create_from_path(&path)
     }
 
@@ -232,8 +238,15 @@ impl Config {
     pub fn load_from_path(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read config `{}`", path.display()))?;
-        Self::from_toml(&raw)
-            .with_context(|| format!("failed to parse config `{}`", path.display()))
+        let mut config = Self::from_toml(&raw)
+            .with_context(|| format!("failed to parse config `{}`", path.display()))?;
+        let base = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        if let Some(base) = base {
+            config.resolve_relative_paths(base);
+        }
+        Ok(config)
     }
 
     /// Parses and validates configuration from a TOML string.
@@ -362,11 +375,44 @@ impl Config {
             .with_context(|| format!("failed to write default config `{}`", path.display()))
     }
 
+    fn resolve_relative_paths(&mut self, base: &Path) {
+        self.credentials.path = resolve_from(base, std::mem::take(&mut self.credentials.path));
+        self.providers_dir = resolve_from(base, std::mem::take(&mut self.providers_dir));
+        self.session.database_path =
+            resolve_from(base, std::mem::take(&mut self.session.database_path));
+    }
+
     fn required_string(value: &str, field: &str) -> Result<String> {
         let value = value.trim().to_owned();
         if value.is_empty() {
             bail!("{field} must not be empty");
         }
         Ok(value)
+    }
+}
+
+fn default_config_dir() -> PathBuf {
+    dirs::config_dir().map_or_else(
+        || PathBuf::from(".ai-harness").join("config"),
+        |dir| dir.join(APP_DIR_NAME),
+    )
+}
+
+fn default_data_dir() -> PathBuf {
+    dirs::data_local_dir().or_else(dirs::data_dir).map_or_else(
+        || PathBuf::from(".ai-harness").join("data"),
+        |dir| dir.join(APP_DIR_NAME),
+    )
+}
+
+fn default_config_path() -> PathBuf {
+    default_config_dir().join(CONFIG_FILE_NAME)
+}
+
+fn resolve_from(base: &Path, path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
     }
 }

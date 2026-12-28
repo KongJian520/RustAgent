@@ -192,3 +192,31 @@ fn load_creates_default_config_when_missing() {
     let reloaded = Config::load_or_create_from_path(&path).expect("reload config");
     assert_eq!(reloaded.port, config.port);
 }
+
+#[test]
+fn default_paths_are_outside_the_workspace_and_relative_paths_resolve_from_config() {
+    let default = Config::default();
+    assert_ne!(
+        default.session.database_path,
+        std::path::PathBuf::from("data/sessions.sqlite3")
+    );
+    assert_ne!(
+        default.credentials.path,
+        std::path::PathBuf::from(".credentials.toml")
+    );
+
+    let directory = tempfile::tempdir().expect("temp directory");
+    let path = directory.path().join("harness.toml");
+    fs::write(&path, VALID_CONFIG).expect("write config");
+    let loaded = Config::load_from_path(&path).expect("load config");
+    assert_eq!(
+        loaded.credentials.path,
+        directory.path().join(".credentials.toml")
+    );
+    assert_eq!(loaded.providers_dir, directory.path().join("providers.d"));
+    assert_eq!(
+        loaded.session.database_path,
+        directory.path().join("data/sessions.sqlite3")
+    );
+    assert_eq!(loaded.agent.workspace_root, std::path::PathBuf::from("."));
+}
