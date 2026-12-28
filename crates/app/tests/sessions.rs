@@ -319,6 +319,7 @@ fn simple_response_stream(text: &str) -> ModelStream {
             prompt_tokens: 2,
             completion_tokens: 1,
             total_tokens: 3,
+            ..TokenUsage::default()
         }),
         finish_reason: Some(FinishReason::Completed),
     };
@@ -566,6 +567,7 @@ fn tool_call_response(call_id: &str, prompt: u64, completion: u64) -> ModelRespo
             prompt_tokens: prompt,
             completion_tokens: completion,
             total_tokens: prompt + completion,
+            ..TokenUsage::default()
         }),
         finish_reason: Some(FinishReason::ToolCall),
     }
@@ -582,6 +584,7 @@ async fn runtime_separates_last_context_from_cumulative_usage_and_preserves_on_f
                     prompt_tokens: 8_000,
                     completion_tokens: 400,
                     total_tokens: 8_400,
+                    ..TokenUsage::default()
                 }),
                 finish_reason: Some(FinishReason::Completed),
             }),
@@ -665,6 +668,197 @@ async fn runtime_separates_last_context_from_cumulative_usage_and_preserves_on_f
     assert_eq!(
         r3.usage.last_context.as_ref().map(|c| c.usage.total_tokens),
         Some(10_500)
+    );
+}
+
+#[tokio::test]
+async fn runtime_accumulates_usage_detail_counters() {
+    let model = Arc::new(ScriptedUsageModel {
+        responses: std::sync::Mutex::new(std::collections::VecDeque::from([
+            Ok(ModelResponse {
+                message: Message::assistant(vec![ContentPart::ToolCall(harness_core::ToolCall {
+                    call_id: "c1".to_owned(),
+                    name: "current_time".to_owned(),
+                    arguments: serde_json::Value::Object(serde_json::Map::new()),
+                })]),
+                usage: Some(TokenUsage {
+                    prompt_tokens: 1_000,
+                    completion_tokens: 200,
+                    total_tokens: 1_200,
+                    cached_tokens: 640,
+                    cache_creation_tokens: 160,
+                    reasoning_tokens: 80,
+                }),
+                finish_reason: Some(FinishReason::ToolCall),
+            }),
+            Ok(ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("done".to_owned())]),
+                usage: Some(TokenUsage {
+                    prompt_tokens: 2_000,
+                    completion_tokens: 300,
+                    total_tokens: 2_300,
+                    cached_tokens: 1_500,
+                    cache_creation_tokens: 0,
+                    reasoning_tokens: 120,
+                }),
+                finish_reason: Some(FinishReason::Completed),
+            }),
+        ])),
+    });
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(harness_core::CurrentTimeTool));
+    let context = Arc::new(AgentContext {
+        model,
+        tools: Arc::new(tools),
+        system_prompt: None,
+        model_options: ModelOptions::default(),
+    });
+    let agent = Agent::new(context, Arc::new(ReActExecutor::default()));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let hub = EventHub::default();
+    let mut rx = hub.subscribe();
+    let runtime = SessionRuntime::new(agent, store, hub);
+
+    let session_id = SessionId::new("usage-details").expect("id");
+    runtime
+        .create_session(summary("usage-details"))
+        .await
+        .expect("create");
+    runtime
+        .submit(&session_id, Message::user("go"), None)
+        .await
+        .expect("submit");
+    wait_for_turn_event(&mut rx, |event| {
+        matches!(event, SessionEvent::TurnCompleted { .. })
+    })
+    .await;
+
+    let record = runtime
+        .load_session(&session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(
+        record.usage.total,
+        TokenUsage {
+            prompt_tokens: 3_000,
+            completion_tokens: 500,
+            total_tokens: 3_500,
+            cached_tokens: 2_140,
+            cache_creation_tokens: 160,
+            reasoning_tokens: 200,
+        }
+    );
+    let last_context = record.usage.last_context.expect("last context");
+    assert_eq!(
+        last_context.usage,
+        TokenUsage {
+            prompt_tokens: 2_000,
+            completion_tokens: 300,
+            total_tokens: 2_300,
+            cached_tokens: 1_500,
+            cache_creation_tokens: 0,
+            reasoning_tokens: 120,
+        }
+    );
+}
+
+/// Emits one live tool-call snapshot before the durable tool-call events, then
+/// finishes with a plain text reply on the next step.
+struct LiveToolDeltaModel {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl ChatModel for LiveToolDeltaModel {
+    async fn stream(&self, _request: ModelRequest) -> Result<ModelStream, ModelError> {
+        let step = self.calls.fetch_add(1, Ordering::SeqCst);
+        let events = if step == 0 {
+            let call = harness_core::ToolCall {
+                call_id: "call-live".to_owned(),
+                name: "current_time".to_owned(),
+                arguments: serde_json::Value::Object(serde_json::Map::new()),
+            };
+            vec![
+                Ok(ModelStreamEvent::ToolCallDelta(call)),
+                Ok(ModelStreamEvent::End(tool_call_response(
+                    "call-live",
+                    10,
+                    5,
+                ))),
+            ]
+        } else {
+            vec![Ok(ModelStreamEvent::End(ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("done".to_owned())]),
+                usage: Some(TokenUsage::default()),
+                finish_reason: Some(FinishReason::Completed),
+            }))]
+        };
+        Ok(Box::pin(stream::iter(events)))
+    }
+}
+
+#[tokio::test]
+async fn runtime_publishes_live_tool_call_delta_before_durable_tool_events() {
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(harness_core::CurrentTimeTool));
+    let context = Arc::new(AgentContext {
+        model: Arc::new(LiveToolDeltaModel {
+            calls: AtomicUsize::new(0),
+        }),
+        tools: Arc::new(tools),
+        system_prompt: None,
+        model_options: ModelOptions::default(),
+    });
+    let agent = Agent::new(context, Arc::new(ReActExecutor::default()));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let hub = EventHub::default();
+    let mut rx = hub.subscribe();
+    let runtime = SessionRuntime::new(agent, store, hub);
+
+    let session_id = SessionId::new("live-tool").expect("id");
+    runtime
+        .create_session(summary("live-tool"))
+        .await
+        .expect("create");
+    runtime
+        .submit(&session_id, Message::user("time"), None)
+        .await
+        .expect("submit");
+
+    let mut saw_live_delta = false;
+    let mut saw_durable_started = false;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match rx.recv().await.expect("hub event") {
+                HubEvent::Delta(delta) => {
+                    if let StreamDeltaKind::ToolCall(call) = &delta.kind {
+                        assert_eq!(delta.session_id, session_id);
+                        assert_eq!(delta.step, 1);
+                        assert_eq!(delta.stream_index, 0);
+                        assert_eq!(call.call_id, "call-live");
+                        assert_eq!(call.name, "current_time");
+                        saw_live_delta = true;
+                    }
+                }
+                HubEvent::Durable(envelope) => match envelope.event {
+                    SessionEvent::ToolCallStarted { call, .. } if call.call_id == "call-live" => {
+                        saw_durable_started = true;
+                    }
+                    SessionEvent::TurnCompleted { .. } => break,
+                    _ => {}
+                },
+            }
+        }
+    })
+    .await
+    .expect("turn should complete");
+
+    assert!(saw_live_delta, "live tool-call delta must be published");
+    assert!(
+        saw_durable_started,
+        "durable ToolCallStarted behavior must stay unchanged"
     );
 }
 

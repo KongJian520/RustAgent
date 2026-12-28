@@ -437,19 +437,21 @@ pub enum SessionEvent {
 }
 
 /// Kind of ephemeral live streaming delta.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StreamDeltaKind {
     /// Assistant text delta.
     Text(String),
     /// Reasoning text delta.
     Reasoning(String),
+    /// Incremental tool-call snapshot; may still carry partial arguments.
+    ToolCall(ToolCall),
 }
 
 /// Ephemeral live streaming delta broadcast without a durable `seq`.
 ///
 /// Identified by `(turn_id, stream_index)` so clients never confuse live token
 /// deltas with the durable recovery cursor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StreamDelta {
     /// Session identifier.
     pub session_id: SessionId,

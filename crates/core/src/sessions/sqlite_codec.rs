@@ -95,6 +95,12 @@ enum SessionEventDto {
         prompt_tokens: u64,
         completion_tokens: u64,
         total_tokens: u64,
+        #[serde(default)]
+        cached_tokens: u64,
+        #[serde(default)]
+        cache_creation_tokens: u64,
+        #[serde(default)]
+        reasoning_tokens: u64,
     },
     TurnCompleted {
         turn_id: String,
@@ -140,6 +146,12 @@ enum TurnOutcomeDto {
         prompt_tokens: u64,
         completion_tokens: u64,
         total_tokens: u64,
+        #[serde(default)]
+        cached_tokens: u64,
+        #[serde(default)]
+        cache_creation_tokens: u64,
+        #[serde(default)]
+        reasoning_tokens: u64,
     },
     MaxStepsReached {
         final_text: String,
@@ -147,6 +159,12 @@ enum TurnOutcomeDto {
         prompt_tokens: u64,
         completion_tokens: u64,
         total_tokens: u64,
+        #[serde(default)]
+        cached_tokens: u64,
+        #[serde(default)]
+        cache_creation_tokens: u64,
+        #[serde(default)]
+        reasoning_tokens: u64,
     },
 }
 
@@ -160,11 +178,7 @@ impl From<&Message> for MessageDto {
                 model: meta.model.clone(),
                 replay_state: meta.replay_state.clone(),
             }),
-            usage: message.usage.map(|u| TokenUsageDto {
-                prompt: u.prompt_tokens,
-                completion: u.completion_tokens,
-                total: u.total_tokens,
-            }),
+            usage: message.usage.map(TokenUsageDto::from),
         }
     }
 }
@@ -194,14 +208,7 @@ impl TryFrom<MessageDto> for Message {
             model: meta.model,
             replay_state: meta.replay_state,
         });
-        let usage = dto.usage.map(|u| TokenUsage {
-            prompt_tokens: u.prompt,
-            completion_tokens: u.completion,
-            total_tokens: u.total,
-            cached_tokens: 0,
-            cache_creation_tokens: 0,
-            reasoning_tokens: 0,
-        });
+        let usage = dto.usage.map(TokenUsage::from);
         Ok(Self {
             role,
             parts,
@@ -287,6 +294,39 @@ struct TokenUsageDto {
     completion: u64,
     #[serde(rename = "total_tokens")]
     total: u64,
+    // Defaults keep JSON rows written before detailed usage counters existed readable.
+    #[serde(rename = "cached_tokens", default)]
+    cached: u64,
+    #[serde(rename = "cache_creation_tokens", default)]
+    cache_creation: u64,
+    #[serde(rename = "reasoning_tokens", default)]
+    reasoning: u64,
+}
+
+impl From<TokenUsage> for TokenUsageDto {
+    fn from(usage: TokenUsage) -> Self {
+        Self {
+            prompt: usage.prompt_tokens,
+            completion: usage.completion_tokens,
+            total: usage.total_tokens,
+            cached: usage.cached_tokens,
+            cache_creation: usage.cache_creation_tokens,
+            reasoning: usage.reasoning_tokens,
+        }
+    }
+}
+
+impl From<TokenUsageDto> for TokenUsage {
+    fn from(dto: TokenUsageDto) -> Self {
+        Self {
+            prompt_tokens: dto.prompt,
+            completion_tokens: dto.completion,
+            total_tokens: dto.total,
+            cached_tokens: dto.cached,
+            cache_creation_tokens: dto.cache_creation,
+            reasoning_tokens: dto.reasoning,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -307,20 +347,12 @@ struct SessionUsageDto {
 impl SqliteCodec {
     pub(super) fn encode_usage(usage: &SessionUsage) -> Result<String, SessionStoreError> {
         let dto = SessionUsageDto {
-            total: TokenUsageDto {
-                prompt: usage.total.prompt_tokens,
-                completion: usage.total.completion_tokens,
-                total: usage.total.total_tokens,
-            },
+            total: TokenUsageDto::from(usage.total),
             last_context: usage.last_context.as_ref().map(|ctx| ContextUsageDto {
                 turn_id: ctx.turn_id.as_str().to_owned(),
                 provider_id: ctx.model.provider_id.as_str().to_owned(),
                 model_id: ctx.model.model_id.as_str().to_owned(),
-                usage: TokenUsageDto {
-                    prompt: ctx.usage.prompt_tokens,
-                    completion: ctx.usage.completion_tokens,
-                    total: ctx.usage.total_tokens,
-                },
+                usage: TokenUsageDto::from(ctx.usage),
             }),
         };
         serde_json::to_string(&dto).map_err(backend_err)
@@ -340,26 +372,12 @@ impl SqliteCodec {
                         ProviderId::new(ctx.provider_id).map_err(backend_err)?,
                         ModelId::new(ctx.model_id).map_err(backend_err)?,
                     ),
-                    usage: TokenUsage {
-                        prompt_tokens: ctx.usage.prompt,
-                        completion_tokens: ctx.usage.completion,
-                        total_tokens: ctx.usage.total,
-                        cached_tokens: 0,
-                        cache_creation_tokens: 0,
-                        reasoning_tokens: 0,
-                    },
+                    usage: TokenUsage::from(ctx.usage),
                 })
             })
             .transpose()?;
         Ok(SessionUsage {
-            total: TokenUsage {
-                prompt_tokens: dto.total.prompt,
-                completion_tokens: dto.total.completion,
-                total_tokens: dto.total.total,
-                cached_tokens: 0,
-                cache_creation_tokens: 0,
-                reasoning_tokens: 0,
-            },
+            total: TokenUsage::from(dto.total),
             last_context,
         })
     }
@@ -400,6 +418,10 @@ impl SqliteCodec {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive domain-to-DTO mapping for every session event"
+    )]
     pub(super) fn encode_event(event: &SessionEvent) -> Result<String, SessionStoreError> {
         let dto = match event {
             SessionEvent::SessionCreated {
@@ -459,6 +481,9 @@ impl SqliteCodec {
                 prompt_tokens: usage.prompt_tokens,
                 completion_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,
+                cached_tokens: usage.cached_tokens,
+                cache_creation_tokens: usage.cache_creation_tokens,
+                reasoning_tokens: usage.reasoning_tokens,
             },
             SessionEvent::TurnCompleted { turn_id, outcome } => SessionEventDto::TurnCompleted {
                 turn_id: turn_id.as_str().to_owned(),
@@ -569,6 +594,9 @@ impl SqliteCodec {
                 prompt_tokens,
                 completion_tokens,
                 total_tokens,
+                cached_tokens,
+                cache_creation_tokens,
+                reasoning_tokens,
             } => Ok(SessionEvent::ModelUsageRecorded {
                 turn_id: TurnId::new(turn_id).map_err(backend_err)?,
                 model: ModelRef::new(
@@ -579,9 +607,9 @@ impl SqliteCodec {
                     prompt_tokens,
                     completion_tokens,
                     total_tokens,
-                    cached_tokens: 0,
-                    cache_creation_tokens: 0,
-                    reasoning_tokens: 0,
+                    cached_tokens,
+                    cache_creation_tokens,
+                    reasoning_tokens,
                 },
             }),
             SessionEventDto::TurnCompleted { turn_id, outcome } => {
@@ -684,6 +712,9 @@ impl TurnOutcomeDto {
                 prompt_tokens: summary.usage.prompt_tokens,
                 completion_tokens: summary.usage.completion_tokens,
                 total_tokens: summary.usage.total_tokens,
+                cached_tokens: summary.usage.cached_tokens,
+                cache_creation_tokens: summary.usage.cache_creation_tokens,
+                reasoning_tokens: summary.usage.reasoning_tokens,
             },
             TurnOutcome::MaxStepsReached { partial } => Self::MaxStepsReached {
                 final_text: partial.final_text.clone(),
@@ -691,6 +722,9 @@ impl TurnOutcomeDto {
                 prompt_tokens: partial.usage.prompt_tokens,
                 completion_tokens: partial.usage.completion_tokens,
                 total_tokens: partial.usage.total_tokens,
+                cached_tokens: partial.usage.cached_tokens,
+                cache_creation_tokens: partial.usage.cache_creation_tokens,
+                reasoning_tokens: partial.usage.reasoning_tokens,
             },
         }
     }
@@ -703,6 +737,9 @@ impl TurnOutcomeDto {
                 prompt_tokens,
                 completion_tokens,
                 total_tokens,
+                cached_tokens,
+                cache_creation_tokens,
+                reasoning_tokens,
             } => TurnOutcome::Completed(TurnSummary {
                 final_text,
                 steps_executed,
@@ -710,9 +747,9 @@ impl TurnOutcomeDto {
                     prompt_tokens,
                     completion_tokens,
                     total_tokens,
-                    cached_tokens: 0,
-                    cache_creation_tokens: 0,
-                    reasoning_tokens: 0,
+                    cached_tokens,
+                    cache_creation_tokens,
+                    reasoning_tokens,
                 },
             }),
             Self::MaxStepsReached {
@@ -721,6 +758,9 @@ impl TurnOutcomeDto {
                 prompt_tokens,
                 completion_tokens,
                 total_tokens,
+                cached_tokens,
+                cache_creation_tokens,
+                reasoning_tokens,
             } => TurnOutcome::MaxStepsReached {
                 partial: TurnSummary {
                     final_text,
@@ -729,9 +769,9 @@ impl TurnOutcomeDto {
                         prompt_tokens,
                         completion_tokens,
                         total_tokens,
-                        cached_tokens: 0,
-                        cache_creation_tokens: 0,
-                        reasoning_tokens: 0,
+                        cached_tokens,
+                        cache_creation_tokens,
+                        reasoning_tokens,
                     },
                 },
             },
@@ -741,9 +781,23 @@ impl TurnOutcomeDto {
 
 #[cfg(test)]
 mod tests {
-    use crate::{CompactionRecord, SessionEvent};
+    use crate::{
+        CompactionRecord, ContextUsage, ModelId, ModelRef, ProviderId, SessionEvent, SessionUsage,
+        TokenUsage, TurnId, TurnOutcome, TurnSummary,
+    };
 
     use super::SqliteCodec;
+
+    fn detailed_usage() -> TokenUsage {
+        TokenUsage {
+            prompt_tokens: 1_000,
+            completion_tokens: 200,
+            total_tokens: 1_200,
+            cached_tokens: 640,
+            cache_creation_tokens: 160,
+            reasoning_tokens: 120,
+        }
+    }
 
     #[test]
     fn context_compacted_event_roundtrips_without_turn_id() {
@@ -782,6 +836,155 @@ mod tests {
         assert_eq!(
             SqliteCodec::decode_compaction(Some("   ")).expect("blank"),
             None
+        );
+    }
+
+    #[test]
+    fn usage_codec_roundtrips_detail_counters_and_reads_legacy_rows() {
+        let usage = SessionUsage {
+            total: detailed_usage(),
+            last_context: Some(ContextUsage {
+                turn_id: TurnId::new("turn-1").expect("turn id"),
+                model: ModelRef::new(
+                    ProviderId::new("openai").expect("provider"),
+                    ModelId::new("gpt-test").expect("model"),
+                ),
+                usage: detailed_usage(),
+            }),
+        };
+        let encoded = SqliteCodec::encode_usage(&usage).expect("encode usage");
+        let decoded = SqliteCodec::decode_usage(Some(&encoded)).expect("decode usage");
+        assert_eq!(decoded, usage);
+
+        // Rows written before detail counters existed must still decode.
+        let legacy = r#"{
+            "total": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            "last_context": {
+                "turn_id": "turn-1",
+                "provider_id": "openai",
+                "model_id": "gpt-test",
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
+            }
+        }"#;
+        let decoded = SqliteCodec::decode_usage(Some(legacy)).expect("decode legacy usage");
+        assert_eq!(
+            decoded.total,
+            TokenUsage {
+                prompt_tokens: 100,
+                completion_tokens: 20,
+                total_tokens: 120,
+                ..TokenUsage::default()
+            }
+        );
+        assert_eq!(
+            decoded.last_context.map(|ctx| ctx.usage),
+            Some(TokenUsage {
+                prompt_tokens: 100,
+                completion_tokens: 20,
+                total_tokens: 120,
+                ..TokenUsage::default()
+            })
+        );
+    }
+
+    #[test]
+    fn model_usage_and_turn_completed_events_roundtrip_detail_counters() {
+        let usage_event = SessionEvent::ModelUsageRecorded {
+            turn_id: TurnId::new("turn-1").expect("turn id"),
+            model: ModelRef::new(
+                ProviderId::new("openai").expect("provider"),
+                ModelId::new("gpt-test").expect("model"),
+            ),
+            usage: detailed_usage(),
+        };
+        let encoded = SqliteCodec::encode_event(&usage_event).expect("encode usage event");
+        assert_eq!(
+            SqliteCodec::decode_event(&encoded).expect("decode usage event"),
+            usage_event
+        );
+
+        let completed = SessionEvent::TurnCompleted {
+            turn_id: TurnId::new("turn-1").expect("turn id"),
+            outcome: TurnOutcome::Completed(TurnSummary {
+                final_text: "done".to_owned(),
+                steps_executed: 2,
+                usage: detailed_usage(),
+            }),
+        };
+        let encoded = SqliteCodec::encode_event(&completed).expect("encode completed event");
+        assert_eq!(
+            SqliteCodec::decode_event(&encoded).expect("decode completed event"),
+            completed
+        );
+
+        // Events written before detail counters existed must still decode as zero details.
+        let legacy_usage = r#"{
+            "type": "model_usage_recorded",
+            "turn_id": "turn-1",
+            "provider_id": "openai",
+            "model_id": "gpt-test",
+            "prompt_tokens": 100,
+            "completion_tokens": 20,
+            "total_tokens": 120
+        }"#;
+        let decoded = SqliteCodec::decode_event(legacy_usage).expect("decode legacy usage event");
+        let SessionEvent::ModelUsageRecorded { usage, .. } = decoded else {
+            panic!("expected model usage event");
+        };
+        assert_eq!(usage.cached_tokens, 0);
+        assert_eq!(usage.cache_creation_tokens, 0);
+        assert_eq!(usage.reasoning_tokens, 0);
+
+        let legacy_completed = r#"{
+            "type": "turn_completed",
+            "turn_id": "turn-1",
+            "outcome": {
+                "kind": "completed",
+                "final_text": "done",
+                "steps_executed": 1,
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120
+            }
+        }"#;
+        let decoded =
+            SqliteCodec::decode_event(legacy_completed).expect("decode legacy completed event");
+        let SessionEvent::TurnCompleted {
+            outcome: TurnOutcome::Completed(summary),
+            ..
+        } = decoded
+        else {
+            panic!("expected completed turn");
+        };
+        assert_eq!(summary.usage.cached_tokens, 0);
+        assert_eq!(summary.usage.cache_creation_tokens, 0);
+        assert_eq!(summary.usage.reasoning_tokens, 0);
+    }
+
+    #[test]
+    fn message_codec_roundtrips_detail_usage_and_reads_legacy_rows() {
+        let mut message =
+            crate::Message::assistant(vec![crate::ContentPart::Text("hi".to_owned())]);
+        message.usage = Some(detailed_usage());
+        let encoded =
+            SqliteCodec::encode_messages(std::slice::from_ref(&message)).expect("encode messages");
+        let decoded = SqliteCodec::decode_messages(&encoded).expect("decode messages");
+        assert_eq!(decoded, vec![message]);
+
+        let legacy = r#"[{
+            "role": "assistant",
+            "parts": [{"type": "text", "text": "hi"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}
+        }]"#;
+        let decoded = SqliteCodec::decode_messages(legacy).expect("decode legacy message");
+        assert_eq!(
+            decoded[0].usage,
+            Some(TokenUsage {
+                prompt_tokens: 1,
+                completion_tokens: 2,
+                total_tokens: 3,
+                ..TokenUsage::default()
+            })
         );
     }
 }

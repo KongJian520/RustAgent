@@ -226,6 +226,7 @@ async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId)
                         prompt_tokens: 5,
                         completion_tokens: 2,
                         total_tokens: 7,
+                        ..TokenUsage::default()
                     },
                 }),
             },
@@ -818,6 +819,9 @@ async fn sqlite_migrates_v1_schema_and_persists_usage_across_restart() {
                         prompt_tokens: 2_000,
                         completion_tokens: 300,
                         total_tokens: 2_300,
+                        cached_tokens: 1_200,
+                        cache_creation_tokens: 300,
+                        reasoning_tokens: 50,
                     },
                 },
             )
@@ -833,6 +837,9 @@ async fn sqlite_migrates_v1_schema_and_persists_usage_across_restart() {
                         prompt_tokens: 8_000,
                         completion_tokens: 400,
                         total_tokens: 8_400,
+                        cached_tokens: 6_000,
+                        cache_creation_tokens: 200,
+                        reasoning_tokens: 100,
                     },
                 },
             )
@@ -852,11 +859,24 @@ async fn sqlite_migrates_v1_schema_and_persists_usage_across_restart() {
             prompt_tokens: 10_000,
             completion_tokens: 700,
             total_tokens: 10_700,
+            cached_tokens: 7_200,
+            cache_creation_tokens: 500,
+            reasoning_tokens: 150,
         }
     );
     let last = record.usage.last_context.expect("last context");
     assert_eq!(last.model.model_id.as_str(), "model-b");
-    assert_eq!(last.usage.total_tokens, 8_400);
+    assert_eq!(
+        last.usage,
+        TokenUsage {
+            prompt_tokens: 8_000,
+            completion_tokens: 400,
+            total_tokens: 8_400,
+            cached_tokens: 6_000,
+            cache_creation_tokens: 200,
+            reasoning_tokens: 100,
+        }
+    );
 }
 
 #[tokio::test]

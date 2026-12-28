@@ -78,6 +78,7 @@ fn text_stream(text: &str) -> ModelStream {
             prompt_tokens: 3,
             completion_tokens: 2,
             total_tokens: 5,
+            ..TokenUsage::default()
         }),
         finish_reason: Some(FinishReason::Completed),
     };
@@ -1309,15 +1310,37 @@ fn spawn_mock_responses_server(requests: usize, text: &'static str) -> u16 {
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .expect("read timeout");
-            let _ = read_http_request(&mut stream);
-            let body = format!(
-                "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp-1\",\"object\":\"response\",\"status\":\"in_progress\"}}}}\n\n\
-                 data: {{\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"{text}\"}}\n\n\
-                 data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp-1\",\"object\":\"response\",\"model\":\"test-model\",\"status\":\"completed\",\"output\":[{{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"output_text\",\"text\":\"{text}\"}}]}}],\"usage\":{{\"input_tokens\":5,\"output_tokens\":2,\"total_tokens\":7}}}}}}\n\n"
-            );
+            let request = read_http_request(&mut stream);
+            let body = request
+                .split_once("\r\n\r\n")
+                .and_then(|(_, body)| serde_json::from_str::<Value>(body).ok());
+            let streams = body
+                .as_ref()
+                .and_then(|body| body.get("stream"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            // Turn calls stream over SSE; compaction uses the native
+            // non-streaming `complete` path, which expects one JSON response.
+            let (content_type, payload) = if streams {
+                (
+                    "text/event-stream",
+                    format!(
+                        "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp-1\",\"object\":\"response\",\"status\":\"in_progress\"}}}}\n\n\
+                         data: {{\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"{text}\"}}\n\n\
+                         data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp-1\",\"object\":\"response\",\"model\":\"test-model\",\"status\":\"completed\",\"output\":[{{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"output_text\",\"text\":\"{text}\"}}]}}],\"usage\":{{\"input_tokens\":5,\"output_tokens\":2,\"total_tokens\":7}}}}}}\n\n"
+                    ),
+                )
+            } else {
+                (
+                    "application/json",
+                    format!(
+                        "{{\"id\":\"resp-compact\",\"object\":\"response\",\"model\":\"test-model\",\"status\":\"completed\",\"output\":[{{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"output_text\",\"text\":\"{text}\"}}]}}],\"usage\":{{\"input_tokens\":5,\"output_tokens\":2,\"total_tokens\":7}}}}"
+                    ),
+                )
+            };
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nCache-Control: no-cache\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{payload}",
+                payload.len()
             );
             stream.write_all(response.as_bytes()).expect("write");
             let _ = stream.shutdown(Shutdown::Both);

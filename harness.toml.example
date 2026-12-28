@@ -20,8 +20,55 @@ max_steps = 32
 # Optional per-turn timeout in seconds (default config uses 600).
 # turn_timeout_secs = 600
 
+# Every option below is optional. Omitted options stay unset so the selected
+# provider/model keeps its own default behavior.
 [agent.model_options]
 # max_tokens = 2048
 # temperature = 0.7
 # top_p = 1.0
 # stop_sequences = ["END"]
+
+# --- Reasoning and response shaping ---
+# Reasoning effort: zero | none | minimal | low | medium | high | xhigh | max | budget:<tokens>
+# reasoning_effort = "medium"
+# Response verbosity: low | medium | high
+# verbosity = "medium"
+# Ask the provider to return reasoning content when the model supports it.
+# include_reasoning = true
+# Normalize inline reasoning markup into separate reasoning content.
+# normalize_reasoning_content = false
+# Deterministic sampling seed, when the provider supports it.
+# seed = 42
+
+# --- Usage reporting, service tier, and tool selection ---
+# Ask providers to report token usage on streaming responses.
+# include_usage = true
+# Service tier: flex | auto | default
+# service_tier = "auto"
+# Tool selection: auto | none | required | tool:<name>
+# tool_choice = "auto"
+
+# --- Prompt caching ---
+# Provider prompt-cache routing key (must be non-empty when set).
+# prompt_cache_key = "harness-session-cache"
+# Cache policy: ephemeral | memory | ephemeral5m | ephemeral1h | ephemeral24h
+# cache_control = "ephemeral"
+
+# --- Transport timeouts and provider passthrough ---
+# Timeouts are in seconds and must be greater than 0 when set.
+# stream_header_timeout_secs = 30
+# stream_read_timeout_secs = 60
+# Extra HTTP headers sent with each model request. Names and values must be
+# valid HTTP header syntax; avoid logging secrets.
+# extra_headers = { "X-Custom-Header" = "value" }
+# Provider-specific request body fields merged into the request JSON.
+# extra_body = { "custom_field" = true }
+# Capture the raw HTTP response body when the provider bridge supports it.
+# capture_raw_body = false
+# Log raw provider stream frames for debugging (may include prompt content).
+# log_raw_frames = false
+
+[compaction]
+# enabled = true
+# threshold_percent = 85
+# keep_recent_turns = 2

@@ -1,15 +1,21 @@
 //! Durable persistence of active-turn agent events and incomplete tool-group repair.
 
 use crate::{
-    AgentError, AgentEvent, ContentPart, Message, Role, SessionEvent, StreamDelta, StreamDeltaKind,
-    TurnId,
+    AgentError, AgentEvent, ContentPart, Message, Role, SessionEvent, SessionId, StreamDelta,
+    StreamDeltaKind, TurnId,
 };
 
+use super::super::active_run::ActiveRun;
+use super::super::event_hub::EventHub;
 use super::super::repair::synthetic_tool_result;
 use super::super::runtime::SessionRuntimeError;
 use super::ActorState;
 
 impl ActorState {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive mapping from agent events to durable and ephemeral session events"
+    )]
     pub(super) async fn handle_agent_event(
         &mut self,
         event: AgentEvent,
@@ -21,28 +27,35 @@ impl ActorState {
 
         match event {
             AgentEvent::TextDelta { step, delta } => {
-                let stream_index = active.next_stream_index();
-                self.hub.publish_delta(StreamDelta {
-                    session_id: self.session_id.clone(),
+                publish_stream_delta(
+                    &self.hub,
+                    &self.session_id,
+                    active,
                     turn_id,
-                    stream_index,
                     step,
-                    kind: StreamDeltaKind::Text(delta),
-                });
+                    StreamDeltaKind::Text(delta),
+                );
             }
             AgentEvent::ReasoningDelta { step, delta } => {
-                let stream_index = active.next_stream_index();
-                self.hub.publish_delta(StreamDelta {
-                    session_id: self.session_id.clone(),
+                publish_stream_delta(
+                    &self.hub,
+                    &self.session_id,
+                    active,
                     turn_id,
-                    stream_index,
                     step,
-                    kind: StreamDeltaKind::Reasoning(delta),
-                });
+                    StreamDeltaKind::Reasoning(delta),
+                );
             }
-            // Placeholder until the session layer maps live tool-call deltas to
-            // transport deltas; the executor already emits this event.
-            AgentEvent::ToolCallDelta { .. } => {}
+            AgentEvent::ToolCallDelta { step, call } => {
+                publish_stream_delta(
+                    &self.hub,
+                    &self.session_id,
+                    active,
+                    turn_id,
+                    step,
+                    StreamDeltaKind::ToolCall(call),
+                );
+            }
             AgentEvent::ToolCallStarted { step, call } => {
                 let envelope = self
                     .store
@@ -218,4 +231,23 @@ impl ActorState {
             );
         }
     }
+}
+
+/// Publishes one ephemeral live delta while keeping durable sequencing untouched.
+fn publish_stream_delta(
+    hub: &EventHub,
+    session_id: &SessionId,
+    active: &mut ActiveRun,
+    turn_id: TurnId,
+    step: usize,
+    kind: StreamDeltaKind,
+) {
+    let stream_index = active.next_stream_index();
+    hub.publish_delta(StreamDelta {
+        session_id: session_id.clone(),
+        turn_id,
+        stream_index,
+        step,
+        kind,
+    });
 }

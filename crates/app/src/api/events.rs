@@ -105,6 +105,9 @@ enum SessionEventPayload {
         prompt_tokens: u64,
         completion_tokens: u64,
         total_tokens: u64,
+        cached_tokens: u64,
+        cache_creation_tokens: u64,
+        reasoning_tokens: u64,
     },
     TurnCompleted {
         turn_id: String,
@@ -114,6 +117,9 @@ enum SessionEventPayload {
         prompt_tokens: u64,
         completion_tokens: u64,
         total_tokens: u64,
+        cached_tokens: u64,
+        cache_creation_tokens: u64,
+        reasoning_tokens: u64,
     },
     TurnCancelled {
         turn_id: String,
@@ -205,6 +211,9 @@ impl From<&SessionEvent> for SessionEventPayload {
                 prompt_tokens: usage.prompt_tokens,
                 completion_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,
+                cached_tokens: usage.cached_tokens,
+                cache_creation_tokens: usage.cache_creation_tokens,
+                reasoning_tokens: usage.reasoning_tokens,
             },
             SessionEvent::TurnCompleted { turn_id, outcome } => {
                 let (outcome_name, summary) = match outcome {
@@ -219,6 +228,9 @@ impl From<&SessionEvent> for SessionEventPayload {
                     prompt_tokens: summary.usage.prompt_tokens,
                     completion_tokens: summary.usage.completion_tokens,
                     total_tokens: summary.usage.total_tokens,
+                    cached_tokens: summary.usage.cached_tokens,
+                    cache_creation_tokens: summary.usage.cache_creation_tokens,
+                    reasoning_tokens: summary.usage.reasoning_tokens,
                 }
             }
             SessionEvent::TurnCancelled { turn_id } => Self::TurnCancelled {
@@ -267,22 +279,46 @@ struct StreamDeltaPayload {
     step: usize,
     kind: &'static str,
     delta: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call: Option<StreamToolCallPayload>,
+}
+
+/// Serialized tool-call snapshot carried by live `tool_call` deltas.
+#[derive(Debug, Serialize)]
+struct StreamToolCallPayload {
+    call_id: String,
+    name: String,
+    arguments: serde_json::Value,
 }
 
 impl StreamDeltaPayload {
-    fn into_sse(delta: StreamDelta) -> Event {
-        let (kind, text) = match delta.kind {
-            StreamDeltaKind::Text(text) => ("text", text),
-            StreamDeltaKind::Reasoning(text) => ("reasoning", text),
+    fn from_delta(delta: StreamDelta) -> Self {
+        let (kind, text, tool_call) = match delta.kind {
+            StreamDeltaKind::Text(text) => ("text", text, None),
+            StreamDeltaKind::Reasoning(text) => ("reasoning", text, None),
+            StreamDeltaKind::ToolCall(call) => (
+                "tool_call",
+                String::new(),
+                Some(StreamToolCallPayload {
+                    call_id: call.call_id,
+                    name: call.name,
+                    arguments: call.arguments,
+                }),
+            ),
         };
-        let payload = Self {
+        Self {
             session_id: delta.session_id.as_str().to_owned(),
             turn_id: delta.turn_id.as_str().to_owned(),
             stream_index: delta.stream_index,
             step: delta.step,
             kind,
             delta: text,
-        };
+            tool_call,
+        }
+    }
+
+    fn into_sse(delta: StreamDelta) -> Event {
+        let payload = Self::from_delta(delta);
         let data = serde_json::to_string(&payload).unwrap_or_default();
         // Intentionally omit `.id(...)` so live deltas never overwrite the durable cursor.
         Event::default().event("stream_delta").data(data)
@@ -550,8 +586,9 @@ mod tests {
     };
     use tokio::sync::{Notify, mpsc};
 
-    use super::pump_events;
+    use super::{SessionEventPayload, StreamDeltaPayload, pump_events};
     use harness_core::sessions::{EventHub, MemorySessionStore};
+    use harness_core::{ModelId, ModelRef, ProviderId, TokenUsage, TurnSummary};
 
     /// Store whose `list_events` blocks until the caller (or a dropped SSE task)
     /// cancels it, signalling when the replay query has begun.
@@ -657,5 +694,114 @@ mod tests {
             .await
             .expect("SSE task should stop waiting on the store after client disconnect")
             .expect("SSE task should not panic");
+    }
+
+    #[test]
+    fn stream_delta_payload_matches_text_reasoning_and_tool_call_contract() {
+        let session_id = SessionId::new("sse-shape").expect("session id");
+        let turn_id = TurnId::new("turn-1").expect("turn id");
+
+        let text = serde_json::to_value(StreamDeltaPayload::from_delta(StreamDelta {
+            session_id: session_id.clone(),
+            turn_id: turn_id.clone(),
+            stream_index: 0,
+            step: 1,
+            kind: StreamDeltaKind::Text("hello".to_owned()),
+        }))
+        .expect("serialize text delta");
+        assert_eq!(text["session_id"], "sse-shape");
+        assert_eq!(text["turn_id"], "turn-1");
+        assert_eq!(text["stream_index"], 0);
+        assert_eq!(text["step"], 1);
+        assert_eq!(text["kind"], "text");
+        assert_eq!(text["delta"], "hello");
+        assert!(
+            text.get("tool_call").is_none(),
+            "text deltas must omit tool_call: {text}"
+        );
+
+        let reasoning = serde_json::to_value(StreamDeltaPayload::from_delta(StreamDelta {
+            session_id: session_id.clone(),
+            turn_id: turn_id.clone(),
+            stream_index: 1,
+            step: 1,
+            kind: StreamDeltaKind::Reasoning("thinking".to_owned()),
+        }))
+        .expect("serialize reasoning delta");
+        assert_eq!(reasoning["kind"], "reasoning");
+        assert_eq!(reasoning["delta"], "thinking");
+        assert!(reasoning.get("tool_call").is_none());
+
+        let tool_call = serde_json::to_value(StreamDeltaPayload::from_delta(StreamDelta {
+            session_id,
+            turn_id,
+            stream_index: 2,
+            step: 2,
+            kind: StreamDeltaKind::ToolCall(harness_core::ToolCall {
+                call_id: "call-1".to_owned(),
+                name: "read".to_owned(),
+                arguments: serde_json::json!({"file_path": "README.md"}),
+            }),
+        }))
+        .expect("serialize tool call delta");
+        assert_eq!(tool_call["stream_index"], 2);
+        assert_eq!(tool_call["step"], 2);
+        assert_eq!(tool_call["kind"], "tool_call");
+        assert_eq!(tool_call["delta"], "");
+        assert_eq!(tool_call["tool_call"]["call_id"], "call-1");
+        assert_eq!(tool_call["tool_call"]["name"], "read");
+        assert_eq!(
+            tool_call["tool_call"]["arguments"]["file_path"],
+            "README.md"
+        );
+    }
+
+    #[test]
+    fn durable_usage_payloads_serialize_detail_counters() {
+        let model = ModelRef::new(
+            ProviderId::new("openai").expect("provider"),
+            ModelId::new("gpt-test").expect("model"),
+        );
+        let usage = TokenUsage {
+            prompt_tokens: 1_000,
+            completion_tokens: 200,
+            total_tokens: 1_200,
+            cached_tokens: 640,
+            cache_creation_tokens: 160,
+            reasoning_tokens: 120,
+        };
+        let turn_id = TurnId::new("turn-1").expect("turn id");
+
+        let recorded = serde_json::to_value(SessionEventPayload::from(
+            &SessionEvent::ModelUsageRecorded {
+                turn_id: turn_id.clone(),
+                model,
+                usage,
+            },
+        ))
+        .expect("serialize model usage payload");
+        assert_eq!(recorded["type"], "model_usage_recorded");
+        assert_eq!(recorded["prompt_tokens"], 1_000);
+        assert_eq!(recorded["completion_tokens"], 200);
+        assert_eq!(recorded["total_tokens"], 1_200);
+        assert_eq!(recorded["cached_tokens"], 640);
+        assert_eq!(recorded["cache_creation_tokens"], 160);
+        assert_eq!(recorded["reasoning_tokens"], 120);
+
+        let completed =
+            serde_json::to_value(SessionEventPayload::from(&SessionEvent::TurnCompleted {
+                turn_id,
+                outcome: harness_core::TurnOutcome::Completed(TurnSummary {
+                    final_text: "done".to_owned(),
+                    steps_executed: 2,
+                    usage,
+                }),
+            }))
+            .expect("serialize turn completed payload");
+        assert_eq!(completed["type"], "turn_completed");
+        assert_eq!(completed["prompt_tokens"], 1_000);
+        assert_eq!(completed["cached_tokens"], 640);
+        assert_eq!(completed["cache_creation_tokens"], 160);
+        assert_eq!(completed["reasoning_tokens"], 120);
     }
 }

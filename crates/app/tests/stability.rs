@@ -52,6 +52,7 @@ fn simple_stream(text: &str) -> ModelStream {
             prompt_tokens: 1,
             completion_tokens: 1,
             total_tokens: 2,
+            ..TokenUsage::default()
         }),
         finish_reason: Some(FinishReason::Completed),
     };
@@ -267,6 +268,7 @@ impl ChatModel for ScriptedModel {
                         prompt_tokens: 1,
                         completion_tokens: 1,
                         total_tokens: 2,
+                        ..TokenUsage::default()
                     }),
                     finish_reason: Some(FinishReason::ToolCall),
                 };

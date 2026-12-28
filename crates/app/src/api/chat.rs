@@ -44,6 +44,12 @@ pub(crate) struct UsageResponse {
     pub(crate) completion: u64,
     #[serde(rename = "total_tokens")]
     pub(crate) total: u64,
+    #[serde(rename = "cached_tokens")]
+    pub(crate) cached: u64,
+    #[serde(rename = "cache_creation_tokens")]
+    pub(crate) cache_creation: u64,
+    #[serde(rename = "reasoning_tokens")]
+    pub(crate) reasoning: u64,
 }
 
 impl From<TokenUsage> for UsageResponse {
@@ -52,6 +58,9 @@ impl From<TokenUsage> for UsageResponse {
             prompt: usage.prompt_tokens,
             completion: usage.completion_tokens,
             total: usage.total_tokens,
+            cached: usage.cached_tokens,
+            cache_creation: usage.cache_creation_tokens,
+            reasoning: usage.reasoning_tokens,
         }
     }
 }

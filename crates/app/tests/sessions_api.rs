@@ -79,6 +79,7 @@ fn simple_stream(text: &str) -> ModelStream {
             prompt_tokens: 1,
             completion_tokens: 1,
             total_tokens: 2,
+            ..TokenUsage::default()
         }),
         finish_reason: Some(FinishReason::Completed),
     };
@@ -95,6 +96,29 @@ impl ChatModel for EchoModel {
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
         let text = request.messages.last().map_or_default(Message::text);
         Ok(simple_stream(&format!("echo:{text}")))
+    }
+}
+
+struct DetailedUsageModel;
+
+#[async_trait]
+impl ChatModel for DetailedUsageModel {
+    async fn stream(&self, _request: ModelRequest) -> Result<ModelStream, ModelError> {
+        let response = ModelResponse {
+            message: Message::assistant(vec![ContentPart::Text("detailed".to_owned())]),
+            usage: Some(TokenUsage {
+                prompt_tokens: 1_000,
+                completion_tokens: 200,
+                total_tokens: 1_200,
+                cached_tokens: 640,
+                cache_creation_tokens: 160,
+                reasoning_tokens: 120,
+            }),
+            finish_reason: Some(FinishReason::Completed),
+        };
+        Ok(Box::pin(stream::iter(vec![Ok(ModelStreamEvent::End(
+            response,
+        ))])))
     }
 }
 
@@ -212,6 +236,14 @@ async fn read_sse_frames(body: Body, count: usize) -> Vec<String> {
     .await
     .expect("timed out waiting for sse frames");
     frames
+}
+
+fn parse_sse_json(frame: &str) -> Value {
+    let data = frame
+        .lines()
+        .find_map(|line| line.strip_prefix("data:"))
+        .unwrap_or_else(|| panic!("SSE frame without data line: {frame:?}"));
+    serde_json::from_str(data.trim()).expect("SSE data should be JSON")
 }
 
 #[tokio::test]
@@ -725,6 +757,145 @@ async fn sse_replays_durable_events_and_omits_id_on_deltas() {
         !second.contains("\nid:") && !second.starts_with("id:"),
         "delta must not carry SSE id: {second:?}"
     );
+}
+
+#[tokio::test]
+async fn session_snapshot_and_sse_expose_usage_detail_counters() {
+    let app = make_app(Arc::new(DetailedUsageModel), 64);
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions",
+        Some(r#"{"id":"usage-api","provider_id":"openai","model":"gpt-test"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions/usage-api/inbox",
+        Some(r#"{"content":"hi"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (_, detail) =
+                send_json(&app.router, Method::GET, "/api/sessions/usage-api", None).await;
+            if detail["summary"]["turn_status"] == "completed" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("turn should complete");
+
+    let (status, detail) =
+        send_json(&app.router, Method::GET, "/api/sessions/usage-api", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let expected = [
+        ("prompt_tokens", 1_000),
+        ("completion_tokens", 200),
+        ("total_tokens", 1_200),
+        ("cached_tokens", 640),
+        ("cache_creation_tokens", 160),
+        ("reasoning_tokens", 120),
+    ];
+    for (field, value) in expected {
+        assert_eq!(
+            detail["usage"]["total"][field], value,
+            "usage.total.{field} in snapshot"
+        );
+        assert_eq!(
+            detail["usage"]["last_context"]["usage"][field], value,
+            "usage.last_context.usage.{field} in snapshot"
+        );
+        assert_eq!(
+            detail["messages"][1]["usage"][field], value,
+            "messages[1].usage.{field} in snapshot"
+        );
+    }
+
+    let request = Request::builder()
+        .uri("/api/sessions/usage-api/events?after_seq=0")
+        .body(Body::empty())
+        .expect("sse request");
+    let response = app
+        .router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("sse response");
+    let frames = read_sse_frames(response.into_body(), 5).await;
+    let recorded = parse_sse_json(&frames[2]);
+    assert_eq!(recorded["event"]["type"], "model_usage_recorded");
+    assert_eq!(recorded["event"]["cached_tokens"], 640);
+    assert_eq!(recorded["event"]["cache_creation_tokens"], 160);
+    assert_eq!(recorded["event"]["reasoning_tokens"], 120);
+
+    let completed = parse_sse_json(&frames[4]);
+    assert_eq!(completed["event"]["type"], "turn_completed");
+    assert_eq!(completed["event"]["prompt_tokens"], 1_000);
+    assert_eq!(completed["event"]["cached_tokens"], 640);
+    assert_eq!(completed["event"]["cache_creation_tokens"], 160);
+    assert_eq!(completed["event"]["reasoning_tokens"], 120);
+}
+
+#[tokio::test]
+async fn sse_stream_delta_tool_call_payload_matches_frontend_contract() {
+    let app = make_app(Arc::new(EchoModel), 64);
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions",
+        Some(r#"{"id":"sse-tool","provider_id":"openai","model":"gpt-test"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let request = Request::builder()
+        .uri("/api/sessions/sse-tool/events?after_seq=0")
+        .body(Body::empty())
+        .expect("sse request");
+    let response = app
+        .router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("sse response");
+    let mut stream = response.into_body().into_data_stream();
+    let mut buf = String::new();
+    let first = read_sse_frame(&mut stream, &mut buf).await;
+    assert!(first.contains("session_created"));
+
+    app.hub.publish_delta(StreamDelta {
+        session_id: SessionId::new("sse-tool").expect("id"),
+        turn_id: TurnId::new("turn-tool").expect("turn"),
+        stream_index: 7,
+        step: 2,
+        kind: StreamDeltaKind::ToolCall(harness_core::ToolCall {
+            call_id: "call-1".to_owned(),
+            name: "read".to_owned(),
+            arguments: serde_json::json!({"path": "README.md"}),
+        }),
+    });
+    let second = read_sse_frame(&mut stream, &mut buf).await;
+    assert!(second.contains("event: stream_delta") || second.contains("event:stream_delta"));
+    assert!(
+        !second.contains("\nid:") && !second.starts_with("id:"),
+        "delta must not carry SSE id: {second:?}"
+    );
+    let payload = parse_sse_json(&second);
+    assert_eq!(payload["session_id"], "sse-tool");
+    assert_eq!(payload["turn_id"], "turn-tool");
+    assert_eq!(payload["stream_index"], 7);
+    assert_eq!(payload["step"], 2);
+    assert_eq!(payload["kind"], "tool_call");
+    assert_eq!(payload["delta"], "");
+    assert_eq!(payload["tool_call"]["call_id"], "call-1");
+    assert_eq!(payload["tool_call"]["name"], "read");
+    assert_eq!(payload["tool_call"]["arguments"]["path"], "README.md");
 }
 
 #[tokio::test]
