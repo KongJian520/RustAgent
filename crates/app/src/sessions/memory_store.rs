@@ -1,0 +1,211 @@
+//! In-memory [`SessionStore`] with atomic global sequence allocation.
+//!
+//! This store is intended for V1 runtime bring-up and tests. Process restarts
+//! discard all state, and durable event history is retained in memory without
+//! eviction so `after_seq` catch-up matches future SQLite semantics.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
+
+use async_trait::async_trait;
+use harness_core::{
+    EventEnvelope, EventPage, SessionEvent, SessionId, SessionRecord, SessionStore,
+    SessionStoreError, SessionSummary, TurnStatus,
+};
+use jiff::Timestamp;
+
+/// In-memory implementation of [`SessionStore`].
+pub struct MemorySessionStore {
+    state: Mutex<MemoryState>,
+}
+
+struct MemoryState {
+    next_seq: u64,
+    sessions: BTreeMap<SessionId, SessionRecord>,
+    events: Vec<EventEnvelope>,
+}
+
+impl Default for MemorySessionStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemorySessionStore {
+    /// Creates an empty in-memory session store.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: Mutex::new(MemoryState {
+                next_seq: 1,
+                sessions: BTreeMap::new(),
+                events: Vec::new(),
+            }),
+        }
+    }
+
+    fn lock_state(&self) -> Result<MutexGuard<'_, MemoryState>, SessionStoreError> {
+        self.state
+            .lock()
+            .map_err(|_| SessionStoreError::Backend("session store lock poisoned".to_owned()))
+    }
+}
+
+impl MemoryState {
+    fn allocate_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        seq
+    }
+
+    fn high_water_seq(&self) -> u64 {
+        self.next_seq.saturating_sub(1)
+    }
+
+    fn commit_event(
+        &mut self,
+        session_id: SessionId,
+        event: SessionEvent,
+        timestamp: Timestamp,
+    ) -> EventEnvelope {
+        let seq = self.allocate_seq();
+        let envelope = EventEnvelope {
+            seq,
+            session_id,
+            timestamp,
+            event,
+        };
+        self.events.push(envelope.clone());
+        envelope
+    }
+}
+
+#[async_trait]
+impl SessionStore for MemorySessionStore {
+    async fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionStoreError> {
+        let state = self.lock_state()?;
+        Ok(state
+            .sessions
+            .values()
+            .map(|record| record.summary.clone())
+            .collect())
+    }
+
+    async fn load_session(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<SessionRecord>, SessionStoreError> {
+        let state = self.lock_state()?;
+        Ok(state.sessions.get(id).cloned())
+    }
+
+    async fn create_session(
+        &self,
+        session: SessionSummary,
+    ) -> Result<EventEnvelope, SessionStoreError> {
+        let mut state = self.lock_state()?;
+        if state.sessions.contains_key(&session.id) {
+            return Err(SessionStoreError::AlreadyExists(session.id));
+        }
+        let event = SessionEvent::SessionCreated {
+            model: session.model.clone(),
+            title: session.title.clone(),
+        };
+        let timestamp = session.created_at;
+        let id = session.id.clone();
+        let envelope = state.commit_event(id.clone(), event, timestamp);
+        state.sessions.insert(
+            id,
+            SessionRecord {
+                summary: session,
+                messages: Vec::new(),
+                last_seq: envelope.seq,
+            },
+        );
+        Ok(envelope)
+    }
+
+    async fn delete_session(&self, id: &SessionId) -> Result<EventEnvelope, SessionStoreError> {
+        let mut state = self.lock_state()?;
+        if state.sessions.remove(id).is_none() {
+            return Err(SessionStoreError::NotFound(id.clone()));
+        }
+        Ok(state.commit_event(id.clone(), SessionEvent::SessionDeleted, Timestamp::now()))
+    }
+
+    async fn append_event(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<EventEnvelope, SessionStoreError> {
+        let mut state = self.lock_state()?;
+        if !state.sessions.contains_key(id) {
+            return Err(SessionStoreError::NotFound(id.clone()));
+        }
+        let timestamp = Timestamp::now();
+        let envelope = state.commit_event(id.clone(), event, timestamp);
+        if let Some(record) = state.sessions.get_mut(id) {
+            apply_event_to_record(record, &envelope);
+        }
+        Ok(envelope)
+    }
+
+    async fn list_events(
+        &self,
+        session_id: Option<&SessionId>,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<EventPage, SessionStoreError> {
+        let state = self.lock_state()?;
+        let high_water_seq = state.high_water_seq();
+        let limit = limit.max(1);
+
+        let mut events = Vec::new();
+        let mut has_more = false;
+        for envelope in state.events.iter().filter(|candidate| {
+            candidate.seq > after_seq
+                && session_id.is_none_or(|target| &candidate.session_id == target)
+        }) {
+            if events.len() == limit {
+                has_more = true;
+                break;
+            }
+            events.push(envelope.clone());
+        }
+
+        Ok(EventPage {
+            events,
+            high_water_seq,
+            has_more,
+            // MemorySessionStore retains full history in V1 without eviction.
+            resync_required: false,
+        })
+    }
+}
+
+fn apply_event_to_record(record: &mut SessionRecord, envelope: &EventEnvelope) {
+    record.last_seq = envelope.seq;
+    record.summary.updated_at = envelope.timestamp;
+    match &envelope.event {
+        SessionEvent::TurnStarted { user_message, .. } => {
+            record.summary.turn_status = TurnStatus::Running;
+            record.messages.push(user_message.clone());
+        }
+        SessionEvent::MessageAdded { message, .. } => {
+            record.messages.push(message.clone());
+        }
+        SessionEvent::TurnCompleted { .. } => {
+            record.summary.turn_status = TurnStatus::Completed;
+        }
+        SessionEvent::TurnCancelled { .. } => {
+            record.summary.turn_status = TurnStatus::Cancelled;
+        }
+        SessionEvent::TurnFailed { .. } => {
+            record.summary.turn_status = TurnStatus::Failed;
+        }
+        SessionEvent::SessionCreated { .. }
+        | SessionEvent::SessionDeleted
+        | SessionEvent::ToolCallStarted { .. }
+        | SessionEvent::ToolCallFinished { .. } => {}
+    }
+}

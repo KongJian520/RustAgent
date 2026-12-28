@@ -9,7 +9,7 @@ use harness_core::{
     Agent, AgentContext, ChatModel, CredentialStore, MemoryCredentialStore, ModelOptions,
     ReActExecutor, ToolRegistry,
 };
-use harness_provider::{ProviderConfigStore, ProviderRegistry};
+use harness_provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -22,10 +22,12 @@ fn test_app() -> TestApp {
     let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
     let directory = tempfile::tempdir().expect("provider directory");
     let providers = Arc::new(ProviderConfigStore::new(directory.path()));
-    let registry =
-        ProviderRegistry::with_openai_chat(Arc::clone(&providers), Arc::clone(&credentials))
-            .expect("provider registry");
-    let chat_model: Arc<dyn ChatModel> = Arc::new(registry);
+    let registry = Arc::new(ProviderRegistry::new(
+        Arc::clone(&providers),
+        Arc::clone(&credentials),
+    ));
+    let chat_model: Arc<dyn ChatModel> =
+        Arc::new(GenaiProvider::new(registry).expect("genai provider"));
     let context = Arc::new(AgentContext {
         model: chat_model,
         tools: Arc::new(ToolRegistry::new()),
@@ -71,6 +73,24 @@ async fn health_route_returns_ok() {
     let body = to_bytes(response.into_body(), 1024).await.expect("body");
     let body: Value = serde_json::from_slice(&body).expect("json body");
     assert_eq!(body["status"], "ok");
+}
+
+#[tokio::test]
+async fn index_route_serves_embedded_web_ui() {
+    let app = test_app();
+    let request = Request::builder()
+        .uri("/")
+        .body(Body::empty())
+        .expect("request");
+    let response = app.router.clone().oneshot(request).await.expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("body");
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("<title>ai-harness-rs</title>"));
+    assert!(html.contains("/api/events"));
 }
 
 #[tokio::test]

@@ -8,29 +8,62 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use harness_core::{
-    ChatModel, CredentialId, CredentialStore, ExposeSecret, FinishReason, MemoryCredentialStore,
-    Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream,
-    ModelStreamEvent, ProviderId, Role, SecretString, TokenUsage, ToolSpec,
+    ChatModel, ContentPart, CredentialId, CredentialStore, ExposeSecret, FinishReason,
+    MemoryCredentialStore, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
+    ModelResponse, ModelStream, ModelStreamEvent, ProviderId, Role, SecretString, TokenUsage,
+    ToolSpec,
 };
-use harness_provider::{ProviderConfigStore, ProviderProtocol, ProviderRegistry, ResolvedModel};
+use harness_provider::{
+    GenaiProvider, ProviderConfigStore, ProviderProtocol, ProviderRegistry, ResolvedModel,
+};
 use serde_json::{Map, Value};
 use tempfile::tempdir;
 
-const TEXT_SSE: &str = r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","content":"hel"},"finish_reason":null}]}
+const TEXT_SSE: &str = r#"data: {"type":"response.created","response":{"id":"resp-1","object":"response","status":"in_progress"}}
 
-data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":null}]}
+data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hel"}
 
-data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":4}}
+data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"lo"}
 
-data: [DONE]
+data: {"type":"response.completed","response":{"id":"resp-1","object":"response","model":"test-model","status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}}
 
 "#;
 
-const TOOL_SSE: &str = r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"current_time","arguments":"{}"}}]},"finish_reason":null}]}
+const REASONING_SSE: &str = r#"data: {"type":"response.created","response":{"id":"resp-reason","object":"response","status":"in_progress"}}
 
-data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+data: {"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"delta":"think "}
 
-data: [DONE]
+data: {"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"delta":"hard"}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","encrypted_content":"sig-abc-123"}}
+
+data: {"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"done"}
+
+data: {"type":"response.completed","response":{"id":"resp-reason","object":"response","model":"test-model","status":"completed","output":[{"id":"rs_1","type":"reasoning","encrypted_content":"sig-abc-123"},{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":8,"output_tokens":5,"total_tokens":13}}}
+
+"#;
+
+const MULTI_TOOL_SSE: &str = r#"data: {"type":"response.created","response":{"id":"resp-tools","object":"response","status":"in_progress"}}
+
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"current_time","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"current_time","arguments":"{}"}}
+
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"fc_2","type":"function_call","call_id":"call_2","name":"lookup","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"k\":\"v\"}"}
+
+data: {"type":"response.output_item.done","output_index":1,"item":{"id":"fc_2","type":"function_call","call_id":"call_2","name":"lookup","arguments":"{\"k\":\"v\"}"}}
+
+data: {"type":"response.completed","response":{"id":"resp-tools","object":"response","model":"test-model","status":"completed","output":[],"usage":{"input_tokens":12,"output_tokens":9,"total_tokens":21}}}
+
+"#;
+
+const INTERRUPTED_SSE: &str = r#"data: {"type":"response.created","response":{"id":"resp-cut","object":"response","status":"in_progress"}}
+
+data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"partial"}
 
 "#;
 
@@ -77,7 +110,7 @@ fn write_provider(dir: &Path, provider: &str, contents: &str) {
     fs::write(dir.join(format!("{provider}.toml")), contents).expect("write provider fragment");
 }
 
-async fn credentials_with_key(key: &str) -> Arc<dyn CredentialStore> {
+async fn credentials_with_key(key: &str) -> Arc<MemoryCredentialStore> {
     let credentials = Arc::new(MemoryCredentialStore::new());
     credentials
         .set(&credential_id(), SecretString::from(key.to_owned()))
@@ -89,8 +122,15 @@ async fn credentials_with_key(key: &str) -> Arc<dyn CredentialStore> {
 fn registry(
     store: Arc<ProviderConfigStore>,
     credentials: Arc<dyn CredentialStore>,
-) -> ProviderRegistry {
-    ProviderRegistry::with_openai_chat(store, credentials).expect("provider registry")
+) -> Arc<ProviderRegistry> {
+    Arc::new(ProviderRegistry::new(store, credentials))
+}
+
+fn provider(
+    store: Arc<ProviderConfigStore>,
+    credentials: Arc<dyn CredentialStore>,
+) -> GenaiProvider {
+    GenaiProvider::new(registry(store, credentials)).expect("genai provider")
 }
 
 fn text_request() -> ModelRequest {
@@ -223,16 +263,16 @@ async fn error_for_status(status: &'static str) -> ModelError {
         "test-provider",
         &fragment(
             "Test Provider",
-            "openai_chat",
+            "openai_responses",
             &format!("http://127.0.0.1:{port}/v1/"),
             Some("test-credential"),
             true,
         ),
     );
     let store = Arc::new(ProviderConfigStore::new(directory.path()));
-    let credentials = credentials_with_key("test-key").await;
-    let registry = registry(store, credentials);
-    match registry.stream(text_request()).await {
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
+    let model = provider(store, credentials);
+    match model.stream(text_request()).await {
         Err(error) => error,
         Ok(mut stream) => {
             while let Some(event) = stream.next().await {
@@ -253,20 +293,20 @@ async fn resolve_returns_owned_model_and_typed_lookup_errors() {
         "test-provider",
         &fragment(
             "Test Provider",
-            "openai_chat",
+            "openai_responses",
             "http://127.0.0.1:9000/v1/",
             Some("test-credential"),
             true,
         ),
     );
     let store = Arc::new(ProviderConfigStore::new(directory.path()));
-    let credentials = credentials_with_key("test-key").await;
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
     let registry = registry(store, credentials);
 
     let resolved = registry.resolve(&model_ref()).await.expect("resolve model");
     assert_eq!(resolved.provider_id.as_str(), "test-provider");
     assert_eq!(resolved.model_id.as_str(), "test-model");
-    assert_eq!(resolved.protocol, ProviderProtocol::OpenAiChat);
+    assert_eq!(resolved.protocol, ProviderProtocol::OpenAiResponses);
     assert_eq!(resolved.endpoint, "http://127.0.0.1:9000/v1/");
     assert_eq!(resolved.api_key.expose_secret(), "test-key");
 
@@ -299,14 +339,14 @@ async fn disabled_model_is_rejected() {
         "test-provider",
         &fragment(
             "Test Provider",
-            "openai_chat",
+            "openai_responses",
             "http://127.0.0.1:9000/v1/",
             Some("test-credential"),
             false,
         ),
     );
     let store = Arc::new(ProviderConfigStore::new(directory.path()));
-    let credentials = credentials_with_key("test-key").await;
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
     let registry = registry(store, credentials);
 
     assert!(matches!(
@@ -324,7 +364,7 @@ async fn missing_credential_is_unavailable() {
         "test-provider",
         &fragment(
             "Test Provider",
-            "openai_chat",
+            "openai_responses",
             "http://127.0.0.1:9000/v1/",
             Some("test-credential"),
             true,
@@ -341,30 +381,36 @@ async fn missing_credential_is_unavailable() {
 }
 
 #[tokio::test]
-async fn unsupported_protocol_is_rejected_by_stream() {
-    let directory = tempdir().expect("provider directory");
-    write_provider(
-        directory.path(),
-        "test-provider",
-        &fragment(
-            "Test Provider",
-            "anthropic_messages",
-            "http://127.0.0.1:9000/v1/",
-            Some("test-credential"),
-            true,
-        ),
-    );
-    let store = Arc::new(ProviderConfigStore::new(directory.path()));
-    let credentials = credentials_with_key("test-key").await;
-    let registry = registry(store, credentials);
+async fn unsupported_protocols_are_rejected_explicitly() {
+    for protocol in [
+        "openai_chat",
+        "anthropic_messages",
+        "gemini_generate_content",
+    ] {
+        let directory = tempdir().expect("provider directory");
+        write_provider(
+            directory.path(),
+            "test-provider",
+            &fragment(
+                "Test Provider",
+                protocol,
+                "http://127.0.0.1:9000/v1/",
+                Some("test-credential"),
+                true,
+            ),
+        );
+        let store = Arc::new(ProviderConfigStore::new(directory.path()));
+        let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
+        let model = provider(store, credentials);
 
-    let Err(error) = registry.stream(text_request()).await else {
-        panic!("unsupported protocol must fail");
-    };
-    assert!(matches!(
-        error,
-        ModelError::UnsupportedProtocol { protocol } if protocol == "anthropic_messages"
-    ));
+        let Err(error) = model.stream(text_request()).await else {
+            panic!("{protocol} must fail with UnsupportedProtocol");
+        };
+        assert!(matches!(
+            error,
+            ModelError::UnsupportedProtocol { protocol: ref got } if got == protocol
+        ));
+    }
 }
 
 #[tokio::test]
@@ -375,14 +421,14 @@ async fn configuration_update_affects_new_resolves_only() {
         "test-provider",
         &fragment(
             "Original Provider",
-            "openai_chat",
+            "openai_responses",
             "http://127.0.0.1:9000/v1/",
             Some("test-credential"),
             true,
         ),
     );
     let store = Arc::new(ProviderConfigStore::new(directory.path()));
-    let credentials = credentials_with_key("test-key").await;
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
     let registry = registry(store, credentials);
 
     let before: ResolvedModel = registry
@@ -396,7 +442,7 @@ async fn configuration_update_affects_new_resolves_only() {
         "test-provider",
         &fragment(
             "Updated Provider With Longer Name",
-            "openai_chat",
+            "openai_responses",
             "http://127.0.0.1:54321/v1/",
             Some("test-credential"),
             true,
@@ -411,6 +457,62 @@ async fn configuration_update_affects_new_resolves_only() {
 }
 
 #[tokio::test]
+async fn credential_rotation_applies_to_new_requests() {
+    let (first_port, first_request) = spawn_sse_server(TEXT_SSE);
+    let (second_port, second_request) = spawn_sse_server(TEXT_SSE);
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "First Provider",
+            "openai_responses",
+            &format!("http://127.0.0.1:{first_port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials = credentials_with_key("key-v1").await;
+    let model = provider(store, Arc::clone(&credentials) as Arc<dyn CredentialStore>);
+
+    let first_stream = model.stream(text_request()).await.expect("first stream");
+    let _ = collect_stream(first_stream).await;
+    assert!(
+        first_request
+            .lock()
+            .expect("capture lock")
+            .to_ascii_lowercase()
+            .contains("authorization: bearer key-v1")
+    );
+
+    credentials
+        .set(&credential_id(), SecretString::from("key-v2".to_owned()))
+        .await
+        .expect("rotate credential");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Second Provider",
+            "openai_responses",
+            &format!("http://127.0.0.1:{second_port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let second_stream = model.stream(text_request()).await.expect("second stream");
+    let _ = collect_stream(second_stream).await;
+    assert!(
+        second_request
+            .lock()
+            .expect("capture lock")
+            .to_ascii_lowercase()
+            .contains("authorization: bearer key-v2")
+    );
+}
+
+#[tokio::test]
 async fn existing_stream_keeps_resolved_configuration() {
     let (first_port, first_request) = spawn_sse_server(TEXT_SSE);
     let (second_port, second_request) = spawn_sse_server(TEXT_SSE);
@@ -420,23 +522,23 @@ async fn existing_stream_keeps_resolved_configuration() {
         "test-provider",
         &fragment(
             "First Provider",
-            "openai_chat",
+            "openai_responses",
             &format!("http://127.0.0.1:{first_port}/v1/"),
             Some("test-credential"),
             true,
         ),
     );
     let store = Arc::new(ProviderConfigStore::new(directory.path()));
-    let credentials = credentials_with_key("test-key").await;
-    let registry = registry(store, credentials);
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
+    let model = provider(store, credentials);
 
-    let first_stream = registry.stream(text_request()).await.expect("first stream");
+    let first_stream = model.stream(text_request()).await.expect("first stream");
     write_provider(
         directory.path(),
         "test-provider",
         &fragment(
             "Second Provider With Longer Name",
-            "openai_chat",
+            "openai_responses",
             &format!("http://127.0.0.1:{second_port}/v1/"),
             Some("test-credential"),
             true,
@@ -448,17 +550,14 @@ async fn existing_stream_keeps_resolved_configuration() {
     assert!(!first_request.lock().expect("capture lock").is_empty());
     assert!(second_request.lock().expect("capture lock").is_empty());
 
-    let second_stream = registry
-        .stream(text_request())
-        .await
-        .expect("second stream");
+    let second_stream = model.stream(text_request()).await.expect("second stream");
     let (second_text, _) = collect_stream(second_stream).await;
     assert_eq!(second_text, "hello");
     assert!(!second_request.lock().expect("capture lock").is_empty());
 }
 
 #[tokio::test]
-async fn registry_streams_text_and_maps_request() {
+async fn provider_streams_responses_text_and_maps_request() {
     let (port, captured) = spawn_sse_server(TEXT_SSE);
     let directory = tempdir().expect("provider directory");
     write_provider(
@@ -466,17 +565,17 @@ async fn registry_streams_text_and_maps_request() {
         "test-provider",
         &fragment(
             "Test Provider",
-            "openai_chat",
+            "openai_responses",
             &format!("http://127.0.0.1:{port}/v1/"),
             Some("test-credential"),
             true,
         ),
     );
     let store = Arc::new(ProviderConfigStore::new(directory.path()));
-    let credentials = credentials_with_key("test-key").await;
-    let registry = registry(store, credentials);
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
+    let model = provider(store, credentials);
 
-    let stream = registry.stream(text_request()).await.expect("stream");
+    let stream = model.stream(text_request()).await.expect("stream");
     let (text, response) = collect_stream(stream).await;
     assert_eq!(text, "hello");
     let response = response.expect("end event");
@@ -494,47 +593,133 @@ async fn registry_streams_text_and_maps_request() {
     assert!(response.message.provider_meta.is_some());
 
     let captured = captured.lock().expect("capture lock");
+    let (head, body) = captured.split_once("\r\n\r\n").expect("http request body");
+    assert!(head.starts_with("POST /v1/responses "));
     assert!(
-        captured
-            .to_ascii_lowercase()
+        head.to_ascii_lowercase()
             .contains("authorization: bearer test-key")
     );
-    let (_, body) = captured.split_once("\r\n\r\n").expect("http request body");
     let body: Value = serde_json::from_str(body).expect("json request body");
     assert_eq!(body["model"], "test-model");
-    assert!(body["messages"].is_array());
+    assert!(body["input"].is_array());
     assert!(body["tools"].is_array());
     assert_eq!(body["stream"].as_bool(), Some(true));
 }
 
 #[tokio::test]
-async fn registry_maps_streamed_tool_call() {
-    let (port, _) = spawn_sse_server(TOOL_SSE);
+async fn provider_streams_reasoning_and_preserves_replay_state() {
+    let (port, _) = spawn_sse_server(REASONING_SSE);
     let directory = tempdir().expect("provider directory");
     write_provider(
         directory.path(),
         "test-provider",
         &fragment(
             "Test Provider",
-            "openai_chat",
+            "openai_responses",
             &format!("http://127.0.0.1:{port}/v1/"),
             Some("test-credential"),
             true,
         ),
     );
     let store = Arc::new(ProviderConfigStore::new(directory.path()));
-    let credentials = credentials_with_key("test-key").await;
-    let registry = registry(store, credentials);
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
+    let model = provider(store, credentials);
 
-    let stream = registry.stream(tool_request()).await.expect("stream");
+    let mut stream = model.stream(text_request()).await.expect("stream");
+    let mut reasoning = String::new();
+    let mut text = String::new();
+    let mut end_response = None;
+    while let Some(event) = stream.next().await {
+        match event.expect("stream event") {
+            ModelStreamEvent::ReasoningDelta(delta) => reasoning.push_str(&delta),
+            ModelStreamEvent::TextDelta(delta) => text.push_str(&delta),
+            ModelStreamEvent::End(end) => end_response = Some(end),
+            _ => {}
+        }
+    }
+
+    assert_eq!(reasoning, "think hard");
+    assert_eq!(text, "done");
+    let response = end_response.expect("end event");
+    assert!(
+        response
+            .message
+            .parts
+            .iter()
+            .any(|part| matches!(part, ContentPart::Reasoning(value) if value == "think hard"))
+    );
+    let meta = response.message.provider_meta.expect("provider meta");
+    let replay_state = meta.replay_state.expect("replay state");
+    assert!(
+        replay_state.to_string().contains("sig-abc-123"),
+        "expected encrypted reasoning signature to be preserved in replay_state"
+    );
+}
+
+#[tokio::test]
+async fn provider_maps_multiple_streamed_tool_calls() {
+    let (port, _) = spawn_sse_server(MULTI_TOOL_SSE);
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_responses",
+            &format!("http://127.0.0.1:{port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
+    let model = provider(store, credentials);
+
+    let stream = model.stream(tool_request()).await.expect("stream");
     let (_, response) = collect_stream(stream).await;
     let response = response.expect("end event");
     let calls = response.message.tool_calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].call_id, "call_1");
     assert_eq!(calls[0].name, "current_time");
     assert_eq!(calls[0].arguments, Value::Object(Map::new()));
+    assert_eq!(calls[1].call_id, "call_2");
+    assert_eq!(calls[1].name, "lookup");
+    assert_eq!(calls[1].arguments, serde_json::json!({ "k": "v" }));
     assert_eq!(response.finish_reason, Some(FinishReason::ToolCall));
+}
+
+#[tokio::test]
+async fn interrupted_stream_does_not_emit_completed_end() {
+    let (port, _) = spawn_sse_server(INTERRUPTED_SSE);
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_responses",
+            &format!("http://127.0.0.1:{port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
+    let model = provider(store, credentials);
+
+    let mut stream = model.stream(text_request()).await.expect("stream");
+    let mut saw_end = false;
+    let mut saw_error = false;
+    while let Some(event) = stream.next().await {
+        match event {
+            Ok(ModelStreamEvent::End(_)) => saw_end = true,
+            Ok(_) => {}
+            Err(_) => saw_error = true,
+        }
+    }
+    assert!(!saw_end, "interrupted stream must not emit End");
+    assert!(saw_error, "interrupted stream must emit an error");
 }
 
 #[tokio::test]

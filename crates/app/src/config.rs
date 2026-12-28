@@ -26,8 +26,19 @@ pub struct Config {
     pub credentials: CredentialsConfig,
     /// Directory containing provider configuration fragments.
     pub providers_dir: PathBuf,
+    /// Session persistence configuration.
+    pub session: SessionConfig,
     /// Agent execution configuration.
     pub agent: AgentConfig,
+}
+
+/// Session persistence configuration.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    /// Path to the SQLite session database file.
+    ///
+    /// Relative paths are resolved against the process current working directory.
+    pub database_path: PathBuf,
 }
 
 /// Local credential store configuration.
@@ -56,7 +67,14 @@ struct FileConfig {
     log: FileLogConfig,
     credentials: FileCredentialsConfig,
     providers: FileProvidersConfig,
+    session: FileSessionConfig,
     agent: FileAgentConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileSessionConfig {
+    database_path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,6 +163,12 @@ impl Config {
             )?),
         };
         let providers_dir = PathBuf::from(required_string(&file.providers.dir, "`providers.dir`")?);
+        let session = SessionConfig {
+            database_path: PathBuf::from(required_string(
+                &file.session.database_path,
+                "`session.database_path`",
+            )?),
+        };
         let max_steps = NonZeroUsize::new(file.agent.max_steps)
             .context("`agent.max_steps` must be greater than 0")?;
         let system_prompt = file
@@ -168,6 +192,7 @@ impl Config {
             log_filter,
             credentials,
             providers_dir,
+            session,
             agent,
         })
     }

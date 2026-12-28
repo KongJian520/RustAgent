@@ -1,16 +1,17 @@
 //! Dynamic provider fragment store.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::{Hash as _, Hasher as _};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
 
 use harness_core::{CredentialId, ProviderId};
 use tempfile::Builder as TempFileBuilder;
 
-use super::fragment::{ProviderFragment, validate_provider_fields};
+use super::fragment::{ProviderFragment, normalize_provider, validate_provider_fields};
 use super::snapshot::ProviderSnapshot;
 use crate::diagnostic::{ProviderDiagnostic, ProviderDiagnosticKind};
 use crate::error::{ProviderError, ProviderStoreError};
@@ -29,15 +30,26 @@ struct StoreState {
 
 #[derive(Debug, Clone)]
 struct CachedFile {
-    fingerprint: FileFingerprint,
+    fingerprint: ContentFingerprint,
     parsed: ParsedFragment,
     last_good: Option<Provider>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FileFingerprint {
-    modified: Option<SystemTime>,
-    len: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContentFingerprint {
+    len: usize,
+    hash: u64,
+}
+
+impl ContentFingerprint {
+    fn of_str(text: &str) -> Self {
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        Self {
+            len: text.len(),
+            hash: hasher.finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +108,7 @@ impl ProviderConfigStore {
         let snapshot = self
             .refresh_locked(&mut state)
             .map_err(ProviderError::from)?;
+        let provider = normalize_provider(provider);
         validate_provider(&provider)?;
         let path = self.path_for(&provider.id);
         if snapshot.providers.contains_key(&provider.id) || path.exists() {
@@ -120,6 +133,7 @@ impl ProviderConfigStore {
         let snapshot = self
             .refresh_locked(&mut state)
             .map_err(ProviderError::from)?;
+        let provider = normalize_provider(provider);
         validate_provider(&provider)?;
         let path = self.path_for(&provider.id);
         if !path.exists() {
@@ -174,6 +188,12 @@ impl ProviderConfigStore {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if state.files.is_empty()
+                    && previous.providers.is_empty()
+                    && previous.diagnostics.is_empty()
+                {
+                    return Ok(previous);
+                }
                 state.files.clear();
                 let snapshot = Arc::new(ProviderSnapshot::default());
                 state.snapshot = Arc::clone(&snapshot);
@@ -190,6 +210,7 @@ impl ProviderConfigStore {
         let mut seen = BTreeSet::new();
         let mut diagnostics = Vec::new();
         let mut pending = BTreeMap::new();
+        let mut changed = false;
 
         for entry_result in entries {
             let entry = entry_result.map_err(|error| ProviderStoreError::DirectoryRead {
@@ -199,6 +220,7 @@ impl ProviderConfigStore {
             let path = entry.path();
             let file_name = entry.file_name();
             let Some(file_name) = file_name.to_str() else {
+                changed = true;
                 diagnostics.push(diagnostic(
                     None,
                     path,
@@ -211,6 +233,7 @@ impl ProviderConfigStore {
                 continue;
             };
             let Ok(provider_id) = ProviderId::new(stem) else {
+                changed = true;
                 diagnostics.push(diagnostic(
                     None,
                     path,
@@ -221,10 +244,14 @@ impl ProviderConfigStore {
             };
             seen.insert(path.clone());
 
-            let metadata = match fs::metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            let text = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    changed = true;
+                    continue;
+                }
                 Err(error) => {
+                    changed = true;
                     let last_good = state
                         .files
                         .get(&path)
@@ -242,30 +269,22 @@ impl ProviderConfigStore {
                     continue;
                 }
             };
-            let fingerprint = FileFingerprint {
-                modified: metadata.modified().ok(),
-                len: metadata.len(),
-            };
-            let cached = state.files.get(&path).filter(|cached| {
-                cached.fingerprint.modified.is_some() && cached.fingerprint == fingerprint
-            });
+            let fingerprint = ContentFingerprint::of_str(&text);
+            let cached = state
+                .files
+                .get(&path)
+                .filter(|cached| cached.fingerprint == fingerprint);
 
             let (parsed, last_good) = if let Some(cached) = cached {
                 (cached.parsed.clone(), cached.last_good.clone())
             } else {
+                changed = true;
                 let last_good = state
                     .files
                     .get(&path)
                     .and_then(|cached| cached.last_good.clone())
                     .or_else(|| previous.providers.get(&provider_id).cloned());
-                let parsed = match fs::read_to_string(&path) {
-                    Ok(text) => parse_fragment(provider_id.clone(), &text),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => ParsedFragment::Invalid(ProviderDiagnosticKind::ReadFailed(
-                        error.to_string(),
-                    )),
-                };
-                (parsed, last_good)
+                (parse_fragment(provider_id.clone(), &text), last_good)
             };
 
             let candidate = match &parsed {
@@ -292,7 +311,14 @@ impl ProviderConfigStore {
                 pending.insert(provider_id, PendingFile { path, candidate });
             }
         }
+        let previous_file_count = state.files.len();
         state.files.retain(|path, _| seen.contains(path));
+        if state.files.len() != previous_file_count {
+            changed = true;
+        }
+        if !changed && diagnostics.is_empty() && previous.diagnostics.is_empty() {
+            return Ok(previous);
+        }
 
         let mut credential_groups: BTreeMap<CredentialId, Vec<ProviderId>> = BTreeMap::new();
         for (provider_id, pending_file) in &pending {

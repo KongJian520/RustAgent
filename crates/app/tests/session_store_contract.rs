@@ -1,0 +1,393 @@
+use std::sync::Arc;
+
+use harness_app::sessions::{MemorySessionStore, SqliteSessionStore};
+use harness_core::{
+    ContentPart, Message, ModelId, ModelRef, ProviderId, SessionEvent, SessionId, SessionStatus,
+    SessionStore, SessionStoreError, SessionSummary, TokenUsage, TurnId, TurnOutcome, TurnStatus,
+    TurnSummary,
+};
+use jiff::Timestamp;
+use tempfile::tempdir;
+
+fn make_summary(id: &str) -> SessionSummary {
+    let now = Timestamp::from_millisecond(1_700_000_000_000).expect("timestamp");
+    SessionSummary {
+        id: SessionId::new(id).expect("session id"),
+        title: Some(format!("Title {id}")),
+        status: SessionStatus::Active,
+        turn_status: TurnStatus::Idle,
+        model: ModelRef::new(
+            ProviderId::new("openai").expect("provider"),
+            ModelId::new("gpt-test").expect("model"),
+        ),
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+async fn assert_store_contract<S: SessionStore>(store: S) {
+    let s1 = SessionId::new("contract-1").expect("s1");
+    let s2 = SessionId::new("contract-2").expect("s2");
+    assert_crud_and_projections(&store, &s1).await;
+    assert_terminal_statuses(&store, &s2).await;
+    assert_delete_and_pagination(&store, &s2).await;
+}
+
+async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId) {
+    let missing = SessionId::new("missing").expect("missing");
+    let t1 = TurnId::new("turn-1").expect("t1");
+
+    // Missing session behaviors.
+    assert!(store.load_session(&missing).await.expect("load").is_none());
+    assert!(matches!(
+        store.delete_session(&missing).await,
+        Err(SessionStoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        store
+            .append_event(
+                &missing,
+                SessionEvent::TurnCancelled {
+                    turn_id: t1.clone()
+                }
+            )
+            .await,
+        Err(SessionStoreError::NotFound(_))
+    ));
+
+    // Create + duplicate conflict.
+    let e1 = store
+        .create_session(make_summary("contract-1"))
+        .await
+        .expect("create s1");
+    let e2 = store
+        .create_session(make_summary("contract-2"))
+        .await
+        .expect("create s2");
+    assert_eq!(e1.seq, 1);
+    assert_eq!(e2.seq, 2);
+    assert!(matches!(
+        store.create_session(make_summary("contract-1")).await,
+        Err(SessionStoreError::AlreadyExists(_))
+    ));
+
+    let list = store.list_sessions().await.expect("list");
+    assert_eq!(list.len(), 2);
+
+    // Atomic append + projection updates across turns.
+    let e3 = store
+        .append_event(
+            s1,
+            SessionEvent::TurnStarted {
+                turn_id: t1.clone(),
+                user_message: Message::user("hello"),
+            },
+        )
+        .await
+        .expect("turn started");
+    let e4 = store
+        .append_event(
+            s1,
+            SessionEvent::MessageAdded {
+                turn_id: t1.clone(),
+                message: Message::assistant(vec![ContentPart::Text("hi".to_owned())]),
+            },
+        )
+        .await
+        .expect("message added");
+    let e5 = store
+        .append_event(
+            s1,
+            SessionEvent::TurnCompleted {
+                turn_id: t1.clone(),
+                outcome: TurnOutcome::Completed(TurnSummary {
+                    final_text: "hi".to_owned(),
+                    steps_executed: 1,
+                    usage: TokenUsage {
+                        prompt_tokens: 5,
+                        completion_tokens: 2,
+                        total_tokens: 7,
+                    },
+                }),
+            },
+        )
+        .await
+        .expect("turn completed");
+    assert_eq!((e3.seq, e4.seq, e5.seq), (3, 4, 5));
+
+    let record = store.load_session(s1).await.expect("load").expect("exists");
+    assert_eq!(record.last_seq, 5);
+    assert_eq!(record.summary.turn_status, TurnStatus::Completed);
+    assert_eq!(record.messages.len(), 2);
+    assert_eq!(record.messages[0].text(), "hello");
+    assert_eq!(record.messages[1].text(), "hi");
+}
+
+async fn assert_terminal_statuses<S: SessionStore>(store: &S, s2: &SessionId) {
+    let t2 = TurnId::new("turn-2").expect("t2");
+    // Cancelled and failed terminal states on s2.
+    let e6 = store
+        .append_event(
+            s2,
+            SessionEvent::TurnStarted {
+                turn_id: t2.clone(),
+                user_message: Message::user("stop me"),
+            },
+        )
+        .await
+        .expect("s2 start");
+    let e7 = store
+        .append_event(
+            s2,
+            SessionEvent::TurnCancelled {
+                turn_id: t2.clone(),
+            },
+        )
+        .await
+        .expect("s2 cancel");
+    assert_eq!((e6.seq, e7.seq), (6, 7));
+    assert_eq!(
+        store
+            .load_session(s2)
+            .await
+            .expect("load")
+            .expect("exists")
+            .summary
+            .turn_status,
+        TurnStatus::Cancelled
+    );
+
+    let e8 = store
+        .append_event(
+            s2,
+            SessionEvent::TurnFailed {
+                turn_id: t2,
+                error: "boom".to_owned(),
+            },
+        )
+        .await
+        .expect("s2 fail");
+    assert_eq!(e8.seq, 8);
+    assert_eq!(
+        store
+            .load_session(s2)
+            .await
+            .expect("load")
+            .expect("exists")
+            .summary
+            .turn_status,
+        TurnStatus::Failed
+    );
+}
+
+async fn assert_delete_and_pagination<S: SessionStore>(store: &S, s2: &SessionId) {
+    // Delete retains durable event history and advances global seq.
+    let e9 = store.delete_session(s2).await.expect("delete s2");
+    assert_eq!(e9.seq, 9);
+    assert!(store.load_session(s2).await.expect("load").is_none());
+
+    // Global pagination.
+    let page1 = store.list_events(None, 0, 4).await.expect("page 1");
+    assert_eq!(page1.high_water_seq, 9);
+    assert!(page1.has_more);
+    assert!(!page1.resync_required);
+    assert_eq!(
+        page1.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
+    );
+    let page2 = store.list_events(None, 4, 10).await.expect("page 2");
+    assert_eq!(page2.high_water_seq, 9);
+    assert!(!page2.has_more);
+    assert_eq!(
+        page2.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![5, 6, 7, 8, 9]
+    );
+
+    // Session-scoped pagination retains deleted session events.
+    let s2_events = store.list_events(Some(s2), 0, 10).await.expect("s2 events");
+    assert_eq!(
+        s2_events.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![2, 6, 7, 8, 9]
+    );
+    assert!(matches!(
+        s2_events.events.last().map(|e| &e.event),
+        Some(SessionEvent::SessionDeleted)
+    ));
+}
+
+#[tokio::test]
+async fn memory_store_satisfies_contract() {
+    assert_store_contract(MemorySessionStore::new()).await;
+}
+
+#[tokio::test]
+async fn sqlite_store_satisfies_contract() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("sessions.db");
+    let store = SqliteSessionStore::open(&path)
+        .await
+        .expect("open sqlite store");
+    assert_store_contract(store).await;
+}
+
+#[tokio::test]
+async fn sqlite_persists_across_restart_and_continues_seq() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("persist.db");
+    let s1 = SessionId::new("persist-1").expect("s1");
+    let t1 = TurnId::new("turn-1").expect("t1");
+
+    {
+        let store = SqliteSessionStore::open(&path).await.expect("open first");
+        store
+            .create_session(make_summary("persist-1"))
+            .await
+            .expect("create");
+        store
+            .append_event(
+                &s1,
+                SessionEvent::TurnStarted {
+                    turn_id: t1.clone(),
+                    user_message: Message::user("before restart"),
+                },
+            )
+            .await
+            .expect("start");
+        store
+            .append_event(
+                &s1,
+                SessionEvent::MessageAdded {
+                    turn_id: t1.clone(),
+                    message: Message::assistant(vec![ContentPart::Text("saved".to_owned())]),
+                },
+            )
+            .await
+            .expect("add");
+        store
+            .append_event(
+                &s1,
+                SessionEvent::TurnCompleted {
+                    turn_id: t1,
+                    outcome: TurnOutcome::Completed(TurnSummary {
+                        final_text: "saved".to_owned(),
+                        steps_executed: 1,
+                        usage: TokenUsage::default(),
+                    }),
+                },
+            )
+            .await
+            .expect("complete");
+    }
+
+    let reopened = SqliteSessionStore::open(&path).await.expect("reopen");
+    let record = reopened
+        .load_session(&s1)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(record.last_seq, 4);
+    assert_eq!(record.messages.len(), 2);
+    assert_eq!(record.messages[0].text(), "before restart");
+    assert_eq!(record.messages[1].text(), "saved");
+
+    let next = reopened
+        .create_session(make_summary("persist-2"))
+        .await
+        .expect("create after reopen");
+    assert_eq!(next.seq, 5);
+}
+
+#[tokio::test]
+async fn sqlite_recovers_running_turns_as_failed_idempotently() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("recover.db");
+    let s1 = SessionId::new("running-1").expect("s1");
+    let t1 = TurnId::new("turn-crash").expect("t1");
+
+    {
+        let store = SqliteSessionStore::open(&path).await.expect("open first");
+        store
+            .create_session(make_summary("running-1"))
+            .await
+            .expect("create");
+        store
+            .append_event(
+                &s1,
+                SessionEvent::TurnStarted {
+                    turn_id: t1.clone(),
+                    user_message: Message::user("interrupted"),
+                },
+            )
+            .await
+            .expect("start");
+    }
+
+    // First reopen recovers the running turn via a durable TurnFailed event.
+    let reopened = SqliteSessionStore::open(&path).await.expect("reopen #1");
+    let record = reopened
+        .load_session(&s1)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(record.summary.turn_status, TurnStatus::Failed);
+    assert_eq!(record.last_seq, 3);
+    let events = reopened
+        .list_events(Some(&s1), 0, 10)
+        .await
+        .expect("events");
+    assert_eq!(events.events.len(), 3);
+    assert!(matches!(
+        &events.events[2].event,
+        SessionEvent::TurnFailed { turn_id, error }
+            if turn_id == &t1 && error == "runtime restarted before turn completed"
+    ));
+    drop(reopened);
+
+    // Second reopen is idempotent: no duplicate TurnFailed event.
+    let reopened_again = SqliteSessionStore::open(&path).await.expect("reopen #2");
+    let events_again = reopened_again
+        .list_events(Some(&s1), 0, 10)
+        .await
+        .expect("events again");
+    assert_eq!(events_again.events.len(), 3);
+}
+
+#[tokio::test]
+async fn sqlite_concurrent_appends_produce_unique_monotonic_seqs() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("concurrent.db");
+    let store = Arc::new(SqliteSessionStore::open(&path).await.expect("open"));
+    let s1 = SessionId::new("conc-1").expect("s1");
+    store
+        .create_session(make_summary("conc-1"))
+        .await
+        .expect("create");
+
+    let mut handles = Vec::new();
+    for i in 0..16 {
+        let store = Arc::clone(&store);
+        let s1 = s1.clone();
+        handles.push(tokio::spawn(async move {
+            let turn_id = TurnId::new(format!("turn-{i}")).expect("turn id");
+            store
+                .append_event(
+                    &s1,
+                    SessionEvent::MessageAdded {
+                        turn_id,
+                        message: Message::user(format!("msg-{i}")),
+                    },
+                )
+                .await
+                .expect("append")
+                .seq
+        }));
+    }
+
+    let mut seqs = Vec::new();
+    for handle in handles {
+        seqs.push(handle.await.expect("join"));
+    }
+    seqs.sort_unstable();
+    let expected: Vec<u64> = (2..=17).collect();
+    assert_eq!(seqs, expected);
+}

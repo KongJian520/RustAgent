@@ -3,11 +3,12 @@
 pub mod agent;
 pub mod credential;
 pub mod model;
+pub mod session;
 pub mod tool;
 
 pub use agent::{
-    Agent, AgentContext, AgentError, AgentExecutor, AgentInput, DEFAULT_MAX_STEPS, ReActExecutor,
-    TurnOutcome, TurnScope, TurnSummary,
+    Agent, AgentContext, AgentError, AgentEvent, AgentEventSender, AgentExecutor, AgentInput,
+    DEFAULT_MAX_STEPS, ReActExecutor, TurnOutcome, TurnScope, TurnSummary,
 };
 pub use credential::{
     CredentialError, CredentialId, CredentialInfo, CredentialStore, ExposeSecret,
@@ -17,5 +18,9 @@ pub use model::{
     ChatModel, ContentPart, FinishReason, IdError, Message, ModelError, ModelId, ModelOptions,
     ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, ProviderId, ProviderMeta,
     Role, TokenUsage, ToolCall,
+};
+pub use session::{
+    EventEnvelope, EventPage, SessionEvent, SessionId, SessionRecord, SessionStatus, SessionStore,
+    SessionStoreError, SessionSummary, StreamDelta, StreamDeltaKind, TurnId, TurnStatus,
 };
 pub use tool::{CurrentTimeTool, Tool, ToolOutput, ToolRegistry, ToolSpec, ToolStatus};

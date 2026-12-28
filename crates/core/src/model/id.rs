@@ -11,6 +11,10 @@ use thiserror::Error;
 pub struct IdError(String);
 
 impl IdError {
+    pub(crate) fn from_message(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
     fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }

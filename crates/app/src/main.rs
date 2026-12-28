@@ -12,7 +12,7 @@ async fn main() -> Result<()> {
         .with_env_filter(EnvFilter::try_new(&config.log_filter).context("invalid `log.filter`")?)
         .init();
 
-    let state = state::AppState::from_config(config)?;
+    let state = state::AppState::from_config(config).await?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("failed to bind `{bind}`"))?;

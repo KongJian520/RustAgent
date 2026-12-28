@@ -1,0 +1,266 @@
+//! Session runtime coordinating [`SessionStore`], [`EventHub`], and per-session actors.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use harness_core::{
+    Agent, Message, ModelRef, SessionId, SessionRecord, SessionStatus, SessionStore,
+    SessionStoreError, SessionSummary, TurnId,
+};
+use thiserror::Error;
+
+use super::actor::{SessionHandle, spawn_session_actor};
+use super::event_hub::EventHub;
+
+/// Errors returned by [`SessionRuntime`] operations.
+#[derive(Debug, Error)]
+pub enum SessionRuntimeError {
+    /// The session does not exist in the store.
+    #[error("session not found: {0}")]
+    NotFound(SessionId),
+    /// A session with this identifier already exists.
+    #[error("session already exists: {0}")]
+    AlreadyExists(SessionId),
+    /// The session is archived and does not accept new turns.
+    #[error("session is archived: {0}")]
+    Archived(SessionId),
+    /// The session actor stopped unexpectedly.
+    #[error("session actor stopped")]
+    ActorStopped,
+    /// Storage backend error.
+    #[error(transparent)]
+    Store(SessionStoreError),
+}
+
+impl From<SessionStoreError> for SessionRuntimeError {
+    fn from(error: SessionStoreError) -> Self {
+        match error {
+            SessionStoreError::NotFound(id) => Self::NotFound(id),
+            SessionStoreError::AlreadyExists(id) => Self::AlreadyExists(id),
+            other @ SessionStoreError::Backend(_) => Self::Store(other),
+        }
+    }
+}
+
+struct ActorEntry {
+    generation: u64,
+    handle: SessionHandle,
+}
+
+/// Manages the lifecycle of session actors decoupled from durable storage.
+pub struct SessionRuntime {
+    agent: Agent,
+    store: Arc<dyn SessionStore>,
+    hub: EventHub,
+    actors: Mutex<BTreeMap<SessionId, ActorEntry>>,
+    next_actor_generation: AtomicU64,
+    next_turn_seq: AtomicU64,
+}
+
+impl SessionRuntime {
+    /// Creates a new session runtime backed by the given agent, store, and event hub.
+    #[must_use]
+    pub fn new(agent: Agent, store: Arc<dyn SessionStore>, hub: EventHub) -> Self {
+        Self {
+            agent,
+            store,
+            hub,
+            actors: Mutex::new(BTreeMap::new()),
+            next_actor_generation: AtomicU64::new(1),
+            next_turn_seq: AtomicU64::new(1),
+        }
+    }
+
+    /// Returns the underlying durable session store.
+    #[must_use]
+    pub fn store(&self) -> &Arc<dyn SessionStore> {
+        &self.store
+    }
+
+    /// Returns the live event broadcast hub.
+    #[must_use]
+    pub const fn hub(&self) -> &EventHub {
+        &self.hub
+    }
+
+    /// Lists projected summaries for all existing sessions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] if reading from the store fails.
+    pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionRuntimeError> {
+        Ok(self.store.list_sessions().await?)
+    }
+
+    /// Loads one session's projected state and message history.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] if reading from the store fails.
+    pub async fn load_session(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<SessionRecord>, SessionRuntimeError> {
+        Ok(self.store.load_session(id).await?)
+    }
+
+    /// Creates a new session in the store and publishes its creation event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] if the session already exists or persistence fails.
+    pub async fn create_session(
+        &self,
+        summary: SessionSummary,
+    ) -> Result<SessionSummary, SessionRuntimeError> {
+        let envelope = self.store.create_session(summary.clone()).await?;
+        self.hub.publish_durable(envelope);
+        Ok(summary)
+    }
+
+    /// Deletes a session, shutting down any live actor before removing the projection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] if the session does not exist or deletion fails.
+    pub async fn delete_session(&self, id: &SessionId) -> Result<(), SessionRuntimeError> {
+        let handle = self.remove_actor(id);
+        if let Some(handle) = handle {
+            handle.shutdown().await;
+        }
+        let envelope = self.store.delete_session(id).await?;
+        self.hub.publish_durable(envelope);
+        Ok(())
+    }
+
+    /// Submits a user message to a session's FIFO inbox.
+    ///
+    /// Actors are spawned lazily from durable store state when absent or after
+    /// an unexpected exit. Archived sessions reject new messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session is missing, archived,
+    /// or the actor fails to accept the message.
+    pub async fn submit(
+        &self,
+        id: &SessionId,
+        user_message: Message,
+        model_override: Option<ModelRef>,
+    ) -> Result<TurnId, SessionRuntimeError> {
+        let record = self
+            .store
+            .load_session(id)
+            .await?
+            .ok_or_else(|| SessionRuntimeError::NotFound(id.clone()))?;
+        if record.summary.status == SessionStatus::Archived {
+            return Err(SessionRuntimeError::Archived(id.clone()));
+        }
+
+        let model = model_override.unwrap_or(record.summary.model);
+        let turn_id = self.allocate_turn_id()?;
+
+        // Retry once if the cached actor exited between lookup and send.
+        for attempt in 0..2 {
+            let (generation, handle) = self.ensure_actor(id);
+            match handle
+                .submit(turn_id.clone(), user_message.clone(), model.clone())
+                .await
+            {
+                Ok(id) => return Ok(id),
+                Err(SessionRuntimeError::ActorStopped) if attempt == 0 => {
+                    self.remove_actor_if_matches(id, generation);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(SessionRuntimeError::ActorStopped)
+    }
+
+    /// Cancels the active turn in a session, if one is currently running.
+    ///
+    /// This only cancels the active run; queued inbox messages remain intact
+    /// and the session stays open.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session does not exist.
+    pub async fn stop(&self, id: &SessionId) -> Result<(), SessionRuntimeError> {
+        if self.store.load_session(id).await?.is_none() {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        if let Some((generation, handle)) = self.get_actor(id)
+            && handle.stop().await.is_err()
+        {
+            self.remove_actor_if_matches(id, generation);
+        }
+        Ok(())
+    }
+
+    fn allocate_turn_id(&self) -> Result<TurnId, SessionRuntimeError> {
+        let seq = self.next_turn_seq.fetch_add(1, Ordering::Relaxed);
+        TurnId::new(format!("turn-{seq}")).map_err(|error| {
+            SessionRuntimeError::Store(SessionStoreError::Backend(error.to_string()))
+        })
+    }
+
+    fn ensure_actor(&self, id: &SessionId) -> (u64, SessionHandle) {
+        let mut actors = self
+            .actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = actors.get(id)
+            && !existing.handle.is_closed()
+        {
+            return (existing.generation, existing.handle.clone());
+        }
+        let generation = self.next_actor_generation.fetch_add(1, Ordering::Relaxed);
+        let handle = spawn_session_actor(
+            id.clone(),
+            self.agent.clone(),
+            Arc::clone(&self.store),
+            self.hub.clone(),
+        );
+        actors.insert(
+            id.clone(),
+            ActorEntry {
+                generation,
+                handle: handle.clone(),
+            },
+        );
+        (generation, handle)
+    }
+
+    fn get_actor(&self, id: &SessionId) -> Option<(u64, SessionHandle)> {
+        let actors = self
+            .actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        actors
+            .get(id)
+            .filter(|entry| !entry.handle.is_closed())
+            .map(|entry| (entry.generation, entry.handle.clone()))
+    }
+
+    fn remove_actor(&self, id: &SessionId) -> Option<SessionHandle> {
+        let mut actors = self
+            .actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        actors.remove(id).map(|entry| entry.handle)
+    }
+
+    fn remove_actor_if_matches(&self, id: &SessionId, generation: u64) {
+        let mut actors = self
+            .actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if actors
+            .get(id)
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            actors.remove(id);
+        }
+    }
+}

@@ -1,0 +1,321 @@
+//! HTTP handlers for session CRUD, inbox submission, and turn control.
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use harness_core::{
+    ContentPart, Message, ModelId, ModelRef, ProviderId, Role, SessionId, SessionRecord,
+    SessionStatus, SessionSummary, TurnStatus,
+};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::api::ApiError;
+use crate::state::AppState;
+
+/// Request body for `POST /api/sessions`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct CreateSessionRequest {
+    /// Session identifier.
+    pub(crate) id: String,
+    /// Optional human-readable title.
+    #[serde(default)]
+    pub(crate) title: Option<String>,
+    /// Default provider identifier for this session.
+    pub(crate) provider_id: String,
+    /// Default model identifier within the provider.
+    pub(crate) model: String,
+}
+
+/// Request body for `POST /api/sessions/{id}/inbox`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct SubmitInboxRequest {
+    /// User message content.
+    pub(crate) content: String,
+    /// Optional provider override for this turn.
+    #[serde(default)]
+    pub(crate) provider_id: Option<String>,
+    /// Optional model override for this turn.
+    #[serde(default)]
+    pub(crate) model: Option<String>,
+}
+
+/// Response body for `POST /api/sessions/{id}/inbox`.
+#[derive(Debug, Serialize)]
+pub(crate) struct SubmitInboxResponse {
+    pub(crate) session_id: String,
+    pub(crate) turn_id: String,
+}
+
+/// Request body for `POST /api/sessions/{id}/control`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ControlSessionRequest {
+    /// Control action (`stop`).
+    pub(crate) action: String,
+}
+
+/// Serialized session summary.
+#[derive(Debug, Serialize)]
+pub(crate) struct SessionSummaryResponse {
+    pub(crate) id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+    pub(crate) status: &'static str,
+    pub(crate) turn_status: &'static str,
+    pub(crate) provider_id: String,
+    pub(crate) model: String,
+    pub(crate) created_at: String,
+    pub(crate) updated_at: String,
+}
+
+impl From<SessionSummary> for SessionSummaryResponse {
+    fn from(summary: SessionSummary) -> Self {
+        Self {
+            id: summary.id.as_str().to_owned(),
+            title: summary.title,
+            status: session_status_str(summary.status),
+            turn_status: turn_status_str(summary.turn_status),
+            provider_id: summary.model.provider_id.as_str().to_owned(),
+            model: summary.model.model_id.as_str().to_owned(),
+            created_at: summary.created_at.to_string(),
+            updated_at: summary.updated_at.to_string(),
+        }
+    }
+}
+
+/// Serialized message item for session snapshot responses.
+#[derive(Debug, Serialize)]
+pub(crate) struct MessageResponse {
+    pub(crate) role: &'static str,
+    pub(crate) parts: Vec<ContentPartResponse>,
+}
+
+impl From<Message> for MessageResponse {
+    fn from(message: Message) -> Self {
+        let role = match message.role {
+            Role::System => "system",
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Tool => "tool",
+        };
+        Self {
+            role,
+            parts: message
+                .parts
+                .into_iter()
+                .map(ContentPartResponse::from)
+                .collect(),
+        }
+    }
+}
+
+/// Serialized content part inside [`MessageResponse`].
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ContentPartResponse {
+    Text {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    ToolCall {
+        call_id: String,
+        name: String,
+        arguments: serde_json::Value,
+    },
+    ToolResult {
+        call_id: String,
+        name: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+impl From<ContentPart> for ContentPartResponse {
+    fn from(part: ContentPart) -> Self {
+        match part {
+            ContentPart::Text(text) => Self::Text { text },
+            ContentPart::Reasoning(text) => Self::Reasoning { text },
+            ContentPart::ToolCall(call) => Self::ToolCall {
+                call_id: call.call_id,
+                name: call.name,
+                arguments: call.arguments,
+            },
+            ContentPart::ToolResult {
+                call_id,
+                name,
+                content,
+                is_error,
+            } => Self::ToolResult {
+                call_id,
+                name,
+                content,
+                is_error,
+            },
+        }
+    }
+}
+
+/// Serialized full session snapshot returned by `GET /api/sessions/{id}`.
+#[derive(Debug, Serialize)]
+pub(crate) struct SessionRecordResponse {
+    pub(crate) summary: SessionSummaryResponse,
+    pub(crate) messages: Vec<MessageResponse>,
+    pub(crate) last_seq: u64,
+}
+
+impl From<SessionRecord> for SessionRecordResponse {
+    fn from(record: SessionRecord) -> Self {
+        Self {
+            summary: SessionSummaryResponse::from(record.summary),
+            messages: record
+                .messages
+                .into_iter()
+                .map(MessageResponse::from)
+                .collect(),
+            last_seq: record.last_seq,
+        }
+    }
+}
+
+pub(crate) async fn list_sessions(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<SessionSummaryResponse>>, ApiError> {
+    let sessions = state.sessions.list_sessions().await?;
+    Ok(Json(
+        sessions
+            .into_iter()
+            .map(SessionSummaryResponse::from)
+            .collect(),
+    ))
+}
+
+pub(crate) async fn create_session(
+    State(state): State<AppState>,
+    Json(request): Json<CreateSessionRequest>,
+) -> Result<(StatusCode, Json<SessionSummaryResponse>), ApiError> {
+    let id = parse_session_id(&request.id)?;
+    let model = parse_model_ref(request.provider_id, request.model)?;
+    let now = Timestamp::now();
+    let title = request
+        .title
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let summary = SessionSummary {
+        id,
+        title,
+        status: SessionStatus::Active,
+        turn_status: TurnStatus::Idle,
+        model,
+        created_at: now,
+        updated_at: now,
+    };
+    let created = state.sessions.create_session(summary).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(SessionSummaryResponse::from(created)),
+    ))
+}
+
+pub(crate) async fn get_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SessionRecordResponse>, ApiError> {
+    let id = parse_session_id(&id)?;
+    let record = state
+        .sessions
+        .load_session(&id)
+        .await?
+        .ok_or(crate::sessions::SessionRuntimeError::NotFound(id))?;
+    Ok(Json(SessionRecordResponse::from(record)))
+}
+
+pub(crate) async fn delete_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let id = parse_session_id(&id)?;
+    state.sessions.delete_session(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn submit_inbox(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<SubmitInboxRequest>,
+) -> Result<(StatusCode, Json<SubmitInboxResponse>), ApiError> {
+    let id = parse_session_id(&id)?;
+    if request.content.trim().is_empty() {
+        return Err(ApiError::BadRequest(
+            "`content` must not be empty".to_owned(),
+        ));
+    }
+    let model_override = match (request.provider_id, request.model) {
+        (Some(provider_id), Some(model)) => Some(parse_model_ref(provider_id, model)?),
+        (None, None) => None,
+        _ => {
+            return Err(ApiError::BadRequest(
+                "`provider_id` and `model` must be provided together".to_owned(),
+            ));
+        }
+    };
+    let turn_id = state
+        .sessions
+        .submit(&id, Message::user(request.content), model_override)
+        .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(SubmitInboxResponse {
+            session_id: id.as_str().to_owned(),
+            turn_id: turn_id.as_str().to_owned(),
+        }),
+    ))
+}
+
+pub(crate) async fn control_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<ControlSessionRequest>,
+) -> Result<StatusCode, ApiError> {
+    let id = parse_session_id(&id)?;
+    match request.action.as_str() {
+        "stop" => {
+            state.sessions.stop(&id).await?;
+            Ok(StatusCode::ACCEPTED)
+        }
+        other => Err(ApiError::BadRequest(format!(
+            "unsupported control action `{other}`"
+        ))),
+    }
+}
+
+fn parse_session_id(value: &str) -> Result<SessionId, ApiError> {
+    SessionId::new(value)
+        .map_err(|error| ApiError::BadRequest(format!("invalid `session_id`: {error}")))
+}
+
+fn parse_model_ref(provider_id: String, model: String) -> Result<ModelRef, ApiError> {
+    let provider_id = ProviderId::new(provider_id)
+        .map_err(|error| ApiError::BadRequest(format!("invalid `provider_id`: {error}")))?;
+    let model_id = ModelId::new(model)
+        .map_err(|error| ApiError::BadRequest(format!("invalid `model`: {error}")))?;
+    Ok(ModelRef::new(provider_id, model_id))
+}
+
+const fn session_status_str(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::Active => "active",
+        SessionStatus::Archived => "archived",
+    }
+}
+
+const fn turn_status_str(status: TurnStatus) -> &'static str {
+    match status {
+        TurnStatus::Idle => "idle",
+        TurnStatus::Running => "running",
+        TurnStatus::Completed => "completed",
+        TurnStatus::Cancelled => "cancelled",
+        TurnStatus::Failed => "failed",
+    }
+}

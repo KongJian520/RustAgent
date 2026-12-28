@@ -13,6 +13,9 @@ path = ".credentials.toml"
 [providers]
 dir = "providers.d"
 
+[session]
+database_path = "data/sessions.sqlite3"
+
 [agent]
 system_prompt = "  be concise  "
 max_steps = 8
@@ -36,6 +39,10 @@ fn parses_valid_config() {
         ".credentials.toml"
     );
     assert_eq!(config.providers_dir.to_string_lossy(), "providers.d");
+    assert_eq!(
+        config.session.database_path.to_string_lossy(),
+        "data/sessions.sqlite3"
+    );
     assert_eq!(config.agent.system_prompt.as_deref(), Some("be concise"));
     assert_eq!(config.agent.max_steps.get(), 8);
     assert_eq!(config.agent.model_options.max_tokens, Some(256));
@@ -73,6 +80,16 @@ fn rejects_empty_required_strings() {
     let error = Config::from_toml(&raw).expect_err("empty providers dir must fail");
     assert!(
         format!("{error:#}").contains("`providers.dir` must not be empty"),
+        "unexpected error: {error:#}"
+    );
+
+    let raw = VALID_CONFIG.replace(
+        "database_path = \"data/sessions.sqlite3\"",
+        "database_path = \"   \"",
+    );
+    let error = Config::from_toml(&raw).expect_err("empty database path must fail");
+    assert!(
+        format!("{error:#}").contains("`session.database_path` must not be empty"),
         "unexpected error: {error:#}"
     );
 }

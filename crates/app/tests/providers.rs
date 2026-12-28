@@ -14,7 +14,7 @@ use harness_core::{
     Agent, AgentContext, ChatModel, CredentialStore, MemoryCredentialStore, ModelOptions,
     ReActExecutor, ToolRegistry,
 };
-use harness_provider::{ProviderConfigStore, ProviderRegistry};
+use harness_provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use serde::Serialize;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -22,19 +22,19 @@ use tower::ServiceExt as _;
 
 const SECRET: &str = "sk-test-provider-secret-sentinel-1234567890";
 
-const HELLO_SSE: &str = r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}
+const HELLO_SSE: &str = r#"data: {"type":"response.created","response":{"id":"resp-1","object":"response","status":"in_progress"}}
 
-data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}
+data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hello"}
 
-data: [DONE]
+data: {"type":"response.completed","response":{"id":"resp-1","object":"response","model":"test-model","status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4}}}
 
 "#;
 
-const UPDATED_SSE: &str = r#"data: {"id":"chatcmpl-2","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","content":"updated"},"finish_reason":null}]}
+const UPDATED_SSE: &str = r#"data: {"type":"response.created","response":{"id":"resp-2","object":"response","status":"in_progress"}}
 
-data: {"id":"chatcmpl-2","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":1}}
+data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"updated"}
 
-data: [DONE]
+data: {"type":"response.completed","response":{"id":"resp-2","object":"response","model":"test-model","status":"completed","output":[{"id":"msg_2","type":"message","role":"assistant","content":[{"type":"output_text","text":"updated"}]}],"usage":{"input_tokens":4,"output_tokens":1,"total_tokens":5}}}
 
 "#;
 
@@ -56,10 +56,12 @@ fn test_app() -> TestApp {
 
 fn router_for_store(providers: Arc<ProviderConfigStore>) -> Router {
     let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
-    let registry =
-        ProviderRegistry::with_openai_chat(Arc::clone(&providers), Arc::clone(&credentials))
-            .expect("provider registry");
-    let chat_model: Arc<dyn ChatModel> = Arc::new(registry);
+    let registry = Arc::new(ProviderRegistry::new(
+        Arc::clone(&providers),
+        Arc::clone(&credentials),
+    ));
+    let chat_model: Arc<dyn ChatModel> =
+        Arc::new(GenaiProvider::new(registry).expect("genai provider"));
     let context = Arc::new(AgentContext {
         model: chat_model,
         tools: Arc::new(ToolRegistry::new()),
@@ -530,6 +532,7 @@ async fn http_created_and_updated_provider_is_used_by_chat() {
     assert_eq!(status, StatusCode::OK);
 
     let mut payload = provider_payload(Some("chat-provider"));
+    payload.protocol = "openai_responses".to_owned();
     payload.base_url = format!("http://127.0.0.1:{first_port}/v1/");
     payload.default_model = Some("test-model".to_owned());
     payload.models[0].id = "test-model".to_owned();

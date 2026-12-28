@@ -2,6 +2,7 @@
 
 mod context;
 mod error;
+mod event;
 mod executor;
 mod executors;
 mod input;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 pub use context::AgentContext;
 pub use error::AgentError;
+pub use event::{AgentEvent, AgentEventSender};
 pub use executor::AgentExecutor;
 pub use executors::{DEFAULT_MAX_STEPS, ReActExecutor};
 pub use input::AgentInput;

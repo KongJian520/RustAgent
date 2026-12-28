@@ -1,6 +1,9 @@
 //! Axum routes, handlers, and API error responses.
 
+mod events;
 mod providers;
+mod sessions;
+mod web;
 
 use std::collections::BTreeMap;
 
@@ -17,13 +20,29 @@ use harness_core::{
 use harness_provider::{ProviderError, ProviderStoreError};
 use serde::{Deserialize, Serialize};
 
+use crate::sessions::SessionRuntimeError;
 use crate::state::AppState;
 
 /// Builds the application router.
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/", get(web::index))
         .route("/health", get(health))
         .route("/api/chat", post(chat))
+        .route("/api/events", get(events::stream_events))
+        .route(
+            "/api/sessions",
+            get(sessions::list_sessions).post(sessions::create_session),
+        )
+        .route(
+            "/api/sessions/{id}",
+            get(sessions::get_session).delete(sessions::delete_session),
+        )
+        .route("/api/sessions/{id}/inbox", post(sessions::submit_inbox))
+        .route(
+            "/api/sessions/{id}/control",
+            post(sessions::control_session),
+        )
         .route(
             "/api/providers",
             get(providers::list_providers).post(providers::create_provider),
@@ -219,6 +238,7 @@ pub(crate) enum ApiError {
     Path(PathRejection),
     Agent(AgentError),
     Credential(CredentialError),
+    Session(SessionRuntimeError),
 }
 
 /// Error response body.
@@ -244,6 +264,12 @@ impl From<AgentError> for ApiError {
 impl From<CredentialError> for ApiError {
     fn from(error: CredentialError) -> Self {
         Self::Credential(error)
+    }
+}
+
+impl From<SessionRuntimeError> for ApiError {
+    fn from(error: SessionRuntimeError) -> Self {
+        Self::Session(error)
     }
 }
 
@@ -288,6 +314,40 @@ impl ApiError {
             Self::Path(rejection) => Self::path_error_parts(&rejection),
             Self::Agent(error) => Self::agent_error_parts(error),
             Self::Credential(error) => Self::credential_error_parts(error),
+            Self::Session(error) => Self::session_error_parts(error),
+        }
+    }
+
+    fn session_error_parts(error: SessionRuntimeError) -> (StatusCode, &'static str, String) {
+        match error {
+            SessionRuntimeError::NotFound(_) => (
+                StatusCode::NOT_FOUND,
+                "session_not_found",
+                "session not found".to_owned(),
+            ),
+            SessionRuntimeError::AlreadyExists(_) => (
+                StatusCode::CONFLICT,
+                "session_already_exists",
+                "session already exists".to_owned(),
+            ),
+            SessionRuntimeError::Archived(_) => (
+                StatusCode::CONFLICT,
+                "session_archived",
+                "session is archived".to_owned(),
+            ),
+            SessionRuntimeError::ActorStopped => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session_unavailable",
+                "session runtime unavailable".to_owned(),
+            ),
+            SessionRuntimeError::Store(error) => {
+                tracing::error!(error = %error, "session store operation failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "session_store_error",
+                    "session store operation failed".to_owned(),
+                )
+            }
         }
     }
 

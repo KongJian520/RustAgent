@@ -311,3 +311,102 @@ fn create_update_and_delete_are_explicit_operations() {
         Err(ProviderError::NotFound(_))
     ));
 }
+
+#[test]
+fn equal_length_rapid_rewrite_is_detected() {
+    let dir = tempdir().expect("tempdir");
+    let store = ProviderConfigStore::new(dir.path());
+    write_fragment(dir.path(), "local-ai", &fragment("Name 1", Some("cred-1")));
+    let first = store.snapshot().expect("first snapshot");
+    assert_eq!(first.providers[&provider_id("local-ai")].name, "Name 1");
+
+    // Same byte length written immediately after the first snapshot.
+    write_fragment(dir.path(), "local-ai", &fragment("Name 2", Some("cred-2")));
+    let second = store.snapshot().expect("second snapshot");
+    assert_eq!(second.providers[&provider_id("local-ai")].name, "Name 2");
+    assert_eq!(
+        second.providers[&provider_id("local-ai")]
+            .credential_id
+            .as_ref()
+            .map(CredentialId::as_str),
+        Some("cred-2")
+    );
+}
+
+#[test]
+fn create_and_update_return_normalized_names() {
+    let dir = tempdir().expect("tempdir");
+    let store = ProviderConfigStore::new(dir.path());
+    let mut input = sample_provider("local-ai", Some("cred-a"));
+    input.name = "  My Provider  ".to_owned();
+    input.models[0].name = "  Model A  ".to_owned();
+
+    let created = store.create(input).expect("create provider");
+    assert_eq!(created.name, "My Provider");
+    assert_eq!(created.models[0].name, "Model A");
+    let snapshot = store.snapshot().expect("snapshot after create");
+    assert_eq!(snapshot.providers[&provider_id("local-ai")], created);
+
+    let mut update = created;
+    update.name = "  Updated Provider  ".to_owned();
+    update.models[0].name = "  Model A2  ".to_owned();
+    let updated = store.update(update).expect("update provider");
+    assert_eq!(updated.name, "Updated Provider");
+    assert_eq!(updated.models[0].name, "Model A2");
+    let snapshot = store.snapshot().expect("snapshot after update");
+    assert_eq!(snapshot.providers[&provider_id("local-ai")], updated);
+}
+
+#[test]
+fn base_url_rejects_query_and_fragment() {
+    let dir = tempdir().expect("tempdir");
+    let store = ProviderConfigStore::new(dir.path());
+
+    for bad_url in [
+        "http://127.0.0.1:9000/v1/?api_key=secret",
+        "http://127.0.0.1:9000/v1/#section",
+    ] {
+        let mut provider = sample_provider("bad-url", Some("cred-a"));
+        provider.base_url = bad_url.to_owned();
+        assert!(
+            matches!(
+                store.create(provider),
+                Err(ProviderError::InvalidConfiguration(_))
+            ),
+            "expected {bad_url} to be rejected"
+        );
+    }
+
+    let fragment_text = r#"version = 1
+name = "Bad Fragment"
+protocol = "openai_responses"
+base_url = "http://127.0.0.1:9000/v1/?foo=bar"
+"#;
+    write_fragment(dir.path(), "bad-fragment", fragment_text);
+    let snapshot = store.snapshot().expect("snapshot");
+    assert!(snapshot.providers.is_empty());
+    assert!(matches!(
+        snapshot.diagnostics.first().map(|item| &item.kind),
+        Some(ProviderDiagnosticKind::InvalidConfiguration(_))
+    ));
+}
+
+#[test]
+fn unchanged_directory_reuses_snapshot_arc() {
+    let dir = tempdir().expect("tempdir");
+    let store = ProviderConfigStore::new(dir.path());
+
+    let empty_first = store.snapshot().expect("first empty snapshot");
+    let empty_second = store.snapshot().expect("second empty snapshot");
+    assert!(std::sync::Arc::ptr_eq(&empty_first, &empty_second));
+
+    write_fragment(
+        dir.path(),
+        "local-ai",
+        &fragment("Local AI", Some("cred-a")),
+    );
+    let loaded_first = store.snapshot().expect("first loaded snapshot");
+    let loaded_second = store.snapshot().expect("second loaded snapshot");
+    assert!(!std::sync::Arc::ptr_eq(&empty_first, &loaded_first));
+    assert!(std::sync::Arc::ptr_eq(&loaded_first, &loaded_second));
+}

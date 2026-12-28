@@ -67,12 +67,6 @@ impl ProviderFragment {
         if self.version != FRAGMENT_VERSION {
             return Err(ProviderError::UnsupportedVersion(self.version));
         }
-        let name = self.name.trim().to_owned();
-        if name.is_empty() {
-            return Err(ProviderError::InvalidConfiguration(
-                "`name` must not be empty".to_owned(),
-            ));
-        }
         let credential_id = self
             .credential
             .map(CredentialId::new)
@@ -87,16 +81,22 @@ impl ProviderFragment {
             .map(ModelId::new)
             .transpose()
             .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
-        validate_provider_fields(&name, &self.base_url, default_model.as_ref(), &models)?;
-        Ok(Provider {
+        let provider = normalize_provider(Provider {
             id: provider_id,
-            name,
+            name: self.name,
             protocol: self.protocol,
             base_url: self.base_url,
             credential_id,
             default_model,
             models,
-        })
+        });
+        validate_provider_fields(
+            &provider.name,
+            &provider.base_url,
+            provider.default_model.as_ref(),
+            &provider.models,
+        )?;
+        Ok(provider)
     }
 }
 
@@ -116,12 +116,6 @@ impl ModelFragment {
         let id = ModelId::new(self.id)
             .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
         let name = self.name.unwrap_or_else(|| id.to_string());
-        let name = name.trim().to_owned();
-        if name.is_empty() {
-            return Err(ProviderError::InvalidConfiguration(format!(
-                "model `{id}` name must not be empty"
-            )));
-        }
         Ok(ModelDescriptor {
             id,
             name,
@@ -131,6 +125,15 @@ impl ModelFragment {
             input_modalities: self.input_modalities,
         })
     }
+}
+
+/// Normalizes user-facing provider fields before validation or persistence.
+pub(super) fn normalize_provider(mut provider: Provider) -> Provider {
+    provider.name = provider.name.trim().to_owned();
+    for model in &mut provider.models {
+        model.name = model.name.trim().to_owned();
+    }
+    provider
 }
 
 pub(super) fn validate_provider_fields(
@@ -155,6 +158,11 @@ pub(super) fn validate_provider_fields(
     if !url.username().is_empty() || url.password().is_some() {
         return Err(ProviderError::InvalidConfiguration(
             "`base_url` must not contain embedded credentials".to_owned(),
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(ProviderError::InvalidConfiguration(
+            "`base_url` must not contain a query string or fragment".to_owned(),
         ));
     }
     let mut seen = std::collections::BTreeSet::new();

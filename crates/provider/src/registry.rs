@@ -1,50 +1,26 @@
-//! Runtime provider resolution and model-call orchestration.
+//! Runtime provider and credential resolution.
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use harness_core::{ChatModel, CredentialStore, ModelError, ModelRef, ModelRequest, ModelStream};
+use harness_core::{CredentialStore, ModelError, ModelRef};
 
-use crate::adapters::OpenAiChatAdapter;
 use crate::config::ProviderConfigStore;
-use crate::error::ProviderInitError;
 use crate::resolved_model::ResolvedModel;
-use crate::router::{ProtocolAdapter, ProtocolRouter};
 
-/// Resolves Provider configuration and dispatches model calls.
+/// Resolves provider configuration snapshots and credentials for model calls.
 pub struct ProviderRegistry {
     config: Arc<ProviderConfigStore>,
     credentials: Arc<dyn CredentialStore>,
-    router: ProtocolRouter,
 }
 
 impl ProviderRegistry {
-    /// Creates a registry from its explicit components.
+    /// Creates a registry from a configuration store and credential store.
     #[must_use]
-    pub fn new(
-        config: Arc<ProviderConfigStore>,
-        credentials: Arc<dyn CredentialStore>,
-        router: ProtocolRouter,
-    ) -> Self {
+    pub fn new(config: Arc<ProviderConfigStore>, credentials: Arc<dyn CredentialStore>) -> Self {
         Self {
             config,
             credentials,
-            router,
         }
-    }
-
-    /// Creates a registry with the built-in `OpenAI` Chat adapter.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProviderInitError`] when the underlying transport client
-    /// cannot be constructed.
-    pub fn with_openai_chat(
-        config: Arc<ProviderConfigStore>,
-        credentials: Arc<dyn CredentialStore>,
-    ) -> Result<Self, ProviderInitError> {
-        let adapter = OpenAiChatAdapter::new()?;
-        Ok(Self::new(config, credentials, ProtocolRouter::new(adapter)))
     }
 
     /// Resolves one provider/model pair from the current configuration snapshot.
@@ -94,14 +70,5 @@ impl ProviderRegistry {
             endpoint: provider.base_url.clone(),
             api_key,
         })
-    }
-}
-
-#[async_trait]
-impl ChatModel for ProviderRegistry {
-    async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
-        let resolved = self.resolve(&request.model).await?;
-        let adapter: &dyn ProtocolAdapter = self.router.route(resolved.protocol)?;
-        adapter.stream(&resolved, request).await
     }
 }

@@ -10,6 +10,10 @@ path = ".credentials.toml"
 [providers]
 dir = "providers.d"
 
+[session]
+# Relative paths are resolved against the process current working directory.
+database_path = "data/sessions.sqlite3"
+
 [agent]
 system_prompt = "You are a helpful assistant. Use tools when needed."
 max_steps = 32

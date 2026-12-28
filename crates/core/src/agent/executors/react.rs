@@ -7,7 +7,8 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 
 use crate::agent::{
-    AgentContext, AgentError, AgentExecutor, AgentInput, TurnOutcome, TurnScope, TurnSummary,
+    AgentContext, AgentError, AgentEvent, AgentEventSender, AgentExecutor, AgentInput, TurnOutcome,
+    TurnScope, TurnSummary,
 };
 use crate::model::{Message, ModelRequest, ModelStreamEvent, TokenUsage};
 use crate::tool::ToolStatus;
@@ -42,6 +43,7 @@ impl ReActExecutor {
         scope: TurnScope,
         input: AgentInput,
     ) -> Result<TurnOutcome, AgentError> {
+        let events = input.events;
         let max_steps = self.max_steps.get();
         let mut request = ModelRequest {
             model: input.model,
@@ -69,8 +71,21 @@ impl ReActExecutor {
                 let Some(event) = event else {
                     break;
                 };
-                if let ModelStreamEvent::End(model_response) = event? {
-                    response = Some(model_response);
+                match event? {
+                    ModelStreamEvent::TextDelta(delta) => {
+                        emit_event(events.as_ref(), AgentEvent::TextDelta { step, delta }).await?;
+                    }
+                    ModelStreamEvent::ReasoningDelta(delta) => {
+                        emit_event(events.as_ref(), AgentEvent::ReasoningDelta { step, delta })
+                            .await?;
+                    }
+                    ModelStreamEvent::End(model_response) => {
+                        response = Some(model_response);
+                    }
+                    ModelStreamEvent::Start
+                    | ModelStreamEvent::ToolCallDelta(_)
+                    | ModelStreamEvent::ProviderStateDelta(_)
+                    | ModelStreamEvent::Heartbeat => {}
                 }
             }
             let response = response.ok_or_else(|| {
@@ -85,6 +100,13 @@ impl ReActExecutor {
             }
 
             let tool_calls = message.tool_calls();
+            emit_event(
+                events.as_ref(),
+                AgentEvent::MessageProduced {
+                    message: message.clone(),
+                },
+            )
+            .await?;
             if tool_calls.is_empty() {
                 return Ok(TurnOutcome::Completed(TurnSummary {
                     final_text,
@@ -94,24 +116,15 @@ impl ReActExecutor {
             }
 
             request.messages.push(message);
-            for call in &tool_calls {
-                let tool =
-                    context
-                        .tools
-                        .get(&call.name)
-                        .ok_or_else(|| AgentError::UnknownTool {
-                            name: call.name.clone(),
-                        })?;
-                let output = tokio::select! {
-                    biased;
-                    error = scope.cancelled_or_expired() => return Err(error),
-                    output = tool.call(call.arguments.clone()) => output,
-                };
-                let is_error = output.status == ToolStatus::Error;
-                request
-                    .messages
-                    .push(Message::tool_result(call, output.content, is_error));
-            }
+            execute_tool_calls(
+                &context,
+                &scope,
+                events.as_ref(),
+                step,
+                &tool_calls,
+                &mut request.messages,
+            )
+            .await?;
         }
 
         Ok(TurnOutcome::MaxStepsReached {
@@ -122,6 +135,68 @@ impl ReActExecutor {
             },
         })
     }
+}
+
+async fn execute_tool_calls(
+    context: &AgentContext,
+    scope: &TurnScope,
+    events: Option<&AgentEventSender>,
+    step: usize,
+    tool_calls: &[crate::model::ToolCall],
+    messages: &mut Vec<Message>,
+) -> Result<(), AgentError> {
+    for call in tool_calls {
+        let tool = context
+            .tools
+            .get(&call.name)
+            .ok_or_else(|| AgentError::UnknownTool {
+                name: call.name.clone(),
+            })?;
+        emit_event(
+            events,
+            AgentEvent::ToolCallStarted {
+                step,
+                call: call.clone(),
+            },
+        )
+        .await?;
+        let output = tokio::select! {
+            biased;
+            error = scope.cancelled_or_expired() => return Err(error),
+            output = tool.call(call.arguments.clone()) => output,
+        };
+        let is_error = output.status == ToolStatus::Error;
+        emit_event(
+            events,
+            AgentEvent::ToolCallFinished {
+                step,
+                call_id: call.call_id.clone(),
+                content: output.content.clone(),
+                is_error,
+            },
+        )
+        .await?;
+        let tool_message = Message::tool_result(call, output.content, is_error);
+        emit_event(
+            events,
+            AgentEvent::MessageProduced {
+                message: tool_message.clone(),
+            },
+        )
+        .await?;
+        messages.push(tool_message);
+    }
+    Ok(())
+}
+
+async fn emit_event(
+    sender: Option<&AgentEventSender>,
+    event: AgentEvent,
+) -> Result<(), AgentError> {
+    if let Some(sender) = sender {
+        sender.send(event).await?;
+    }
+    Ok(())
 }
 
 impl AgentExecutor for ReActExecutor {

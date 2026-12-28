@@ -1,0 +1,339 @@
+//! Session domain contracts and durable event store boundary.
+
+use std::fmt;
+use std::str::FromStr;
+
+use async_trait::async_trait;
+use jiff::Timestamp;
+use thiserror::Error;
+
+use crate::agent::TurnOutcome;
+use crate::model::{IdError, Message, ModelRef, ToolCall};
+
+/// Validated session identifier.
+///
+/// The accepted form is `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`: no path separators
+/// and no surrounding whitespace.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionId(String);
+
+impl SessionId {
+    /// Validates and constructs a session identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdError`] when the value does not match the required syntax.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdError> {
+        let value = value.into();
+        if !is_safe_id(&value) {
+            return Err(IdError::from_message(
+                "session id must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the identifier as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SessionId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl FromStr for SessionId {
+    type Err = IdError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
+/// Validated turn identifier scoped within a session.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TurnId(String);
+
+impl TurnId {
+    /// Validates and constructs a turn identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdError`] when the value does not match the required syntax.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdError> {
+        let value = value.into();
+        if !is_safe_id(&value) {
+            return Err(IdError::from_message(
+                "turn id must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the identifier as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for TurnId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl FromStr for TurnId {
+    type Err = IdError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
+fn is_safe_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Lifecycle state of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionStatus {
+    /// Session accepts new turns.
+    Active,
+    /// Session is archived and read-only.
+    Archived,
+}
+
+/// Execution state of the most recent turn in a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnStatus {
+    /// No turn has executed yet.
+    Idle,
+    /// A turn is currently running.
+    Running,
+    /// The latest turn finished normally or hit the step limit.
+    Completed,
+    /// The latest turn was cancelled.
+    Cancelled,
+    /// The latest turn failed with an error.
+    Failed,
+}
+
+/// Projected metadata summary for one session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    /// Session identifier.
+    pub id: SessionId,
+    /// Optional human-readable title.
+    pub title: Option<String>,
+    /// Session lifecycle state.
+    pub status: SessionStatus,
+    /// Execution state of the latest turn.
+    pub turn_status: TurnStatus,
+    /// Default model bound to this session.
+    pub model: ModelRef,
+    /// Creation timestamp.
+    pub created_at: Timestamp,
+    /// Last update timestamp.
+    pub updated_at: Timestamp,
+}
+
+/// Full materialized state of one session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionRecord {
+    /// Session metadata summary.
+    pub summary: SessionSummary,
+    /// Ordered conversation messages projected from committed events.
+    pub messages: Vec<Message>,
+    /// Sequence number of the last committed event affecting this session.
+    pub last_seq: u64,
+}
+
+/// Durable, globally sequenced event envelope.
+///
+/// Ephemeral streaming deltas do **not** use this type or its sequence space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventEnvelope {
+    /// Globally monotonic event sequence number (gaps allowed, never reused).
+    pub seq: u64,
+    /// Session that owns this event.
+    pub session_id: SessionId,
+    /// Commit timestamp.
+    pub timestamp: Timestamp,
+    /// Durable event payload.
+    pub event: SessionEvent,
+}
+
+/// Durable session facts committed to [`SessionStore`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionEvent {
+    /// A new session was created.
+    SessionCreated {
+        /// Default model for the session.
+        model: ModelRef,
+        /// Optional title.
+        title: Option<String>,
+    },
+    /// The session was deleted.
+    SessionDeleted,
+    /// A new turn began with the supplied user message.
+    TurnStarted {
+        /// Turn identifier.
+        turn_id: TurnId,
+        /// User message appended to start the turn.
+        user_message: Message,
+    },
+    /// A tool call is about to execute.
+    ToolCallStarted {
+        /// Turn identifier.
+        turn_id: TurnId,
+        /// 1-based step index.
+        step: usize,
+        /// Tool call descriptor.
+        call: ToolCall,
+    },
+    /// A tool call finished executing.
+    ToolCallFinished {
+        /// Turn identifier.
+        turn_id: TurnId,
+        /// 1-based step index.
+        step: usize,
+        /// Originating tool call id.
+        call_id: String,
+        /// Tool output content.
+        content: String,
+        /// Whether the tool reported an error.
+        is_error: bool,
+    },
+    /// A finalized message was appended to the session history.
+    MessageAdded {
+        /// Turn identifier.
+        turn_id: TurnId,
+        /// Appended message.
+        message: Message,
+    },
+    /// A turn completed normally or reached its step limit.
+    TurnCompleted {
+        /// Turn identifier.
+        turn_id: TurnId,
+        /// Turn outcome and accumulated summary.
+        outcome: TurnOutcome,
+    },
+    /// A turn was cancelled.
+    TurnCancelled {
+        /// Turn identifier.
+        turn_id: TurnId,
+    },
+    /// A turn failed with an error.
+    TurnFailed {
+        /// Turn identifier.
+        turn_id: TurnId,
+        /// Human-readable error message.
+        error: String,
+    },
+}
+
+/// Kind of ephemeral live streaming delta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamDeltaKind {
+    /// Assistant text delta.
+    Text(String),
+    /// Reasoning text delta.
+    Reasoning(String),
+}
+
+/// Ephemeral live streaming delta broadcast without a durable `seq`.
+///
+/// Identified by `(turn_id, stream_index)` so clients never confuse live token
+/// deltas with the durable recovery cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamDelta {
+    /// Session identifier.
+    pub session_id: SessionId,
+    /// Turn identifier.
+    pub turn_id: TurnId,
+    /// Monotonic delta index within this turn (starting at 0).
+    pub stream_index: u64,
+    /// 1-based step index.
+    pub step: usize,
+    /// Delta payload.
+    pub kind: StreamDeltaKind,
+}
+
+/// Paginated durable event query result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventPage {
+    /// Committed events in strictly ascending `seq` order.
+    pub events: Vec<EventEnvelope>,
+    /// Global high-water sequence number observed during this query.
+    pub high_water_seq: u64,
+    /// Whether additional events remain beyond `limit`.
+    pub has_more: bool,
+    /// Whether `after_seq` predates retained history and requires a snapshot resync.
+    pub resync_required: bool,
+}
+
+/// Errors returned by [`SessionStore`] implementations.
+#[derive(Debug, Error)]
+pub enum SessionStoreError {
+    /// The referenced session does not exist.
+    #[error("session not found: {0}")]
+    NotFound(SessionId),
+    /// A session with this id already exists.
+    #[error("session already exists: {0}")]
+    AlreadyExists(SessionId),
+    /// Storage backend error.
+    #[error("session store error: {0}")]
+    Backend(String),
+}
+
+/// Durable storage boundary for sessions and globally ordered session events.
+///
+/// Implementations must allocate the global `seq`, append the event, and update
+/// the projected session state atomically.
+#[async_trait]
+pub trait SessionStore: Send + Sync {
+    /// Lists projected summaries for all active sessions.
+    async fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionStoreError>;
+
+    /// Loads one session's projected state and message history.
+    async fn load_session(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<SessionRecord>, SessionStoreError>;
+
+    /// Creates a session and atomically commits its [`SessionEvent::SessionCreated`] event.
+    async fn create_session(
+        &self,
+        session: SessionSummary,
+    ) -> Result<EventEnvelope, SessionStoreError>;
+
+    /// Deletes a session projection and atomically commits its [`SessionEvent::SessionDeleted`] event.
+    async fn delete_session(&self, id: &SessionId) -> Result<EventEnvelope, SessionStoreError>;
+
+    /// Atomically allocates the next global `seq`, appends the event, and updates
+    /// the session projection.
+    async fn append_event(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<EventEnvelope, SessionStoreError>;
+
+    /// Lists durable events strictly after `after_seq`, optionally scoped to one session.
+    async fn list_events(
+        &self,
+        session_id: Option<&SessionId>,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<EventPage, SessionStoreError>;
+}
