@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
+use harness_core::agent::{estimate_text_tokens, estimate_tool_spec_tokens};
 use harness_core::fs_tools::{EditFileTool, ReadFileTool, WriteFileTool};
 use harness_core::{
     Agent, AgentContext, ChatModel, CurrentTimeTool, ModelOptions, PresetId, ReActExecutor,
@@ -36,6 +37,7 @@ pub struct PresetInfo {
 struct PresetEntry {
     info: PresetInfo,
     agent: Agent,
+    fixed_context_tokens: u64,
 }
 
 /// Registry of available agent presets.
@@ -70,6 +72,8 @@ impl PresetRegistry {
             description: STANDARD_DESCRIPTION.to_owned(),
             tools: expected_tool_names(true),
         };
+        let standard_fixed_tokens =
+            fixed_context_tokens(configured_system_prompt.as_deref(), &standard_tools);
         let standard_agent = build_agent(
             Arc::clone(&model),
             standard_tools,
@@ -85,6 +89,8 @@ impl PresetRegistry {
             description: MINIMAL_DESCRIPTION.to_owned(),
             tools: expected_tool_names(false),
         };
+        let minimal_fixed_tokens =
+            fixed_context_tokens(Some(MINIMAL_SYSTEM_PROMPT), &minimal_tools);
         let minimal_agent = build_agent(
             model,
             minimal_tools,
@@ -98,10 +104,12 @@ impl PresetRegistry {
                 PresetEntry {
                     info: standard_info,
                     agent: standard_agent,
+                    fixed_context_tokens: standard_fixed_tokens,
                 },
                 PresetEntry {
                     info: minimal_info,
                     agent: minimal_agent,
+                    fixed_context_tokens: minimal_fixed_tokens,
                 },
             ],
         }
@@ -122,7 +130,11 @@ impl PresetRegistry {
             tools: expected_tool_names(true),
         };
         Self {
-            entries: vec![PresetEntry { info, agent }],
+            entries: vec![PresetEntry {
+                info,
+                agent,
+                fixed_context_tokens: 0,
+            }],
         }
     }
 
@@ -147,11 +159,32 @@ impl PresetRegistry {
         self.find(id).is_some()
     }
 
+    /// Returns the conservative estimate of fixed prompt tokens for `id`.
+    ///
+    /// The estimate covers the preset's system prompt and exposed tool specs;
+    /// callers add conversation message estimates to decide whether automatic
+    /// compaction is due. Returns `None` for unknown presets. Presets wrapped
+    /// with [`Self::single_standard`] report `0` because an externally supplied
+    /// [`Agent`] does not expose its system prompt or tool schemas.
+    #[must_use]
+    pub fn fixed_context_tokens(&self, id: &PresetId) -> Option<u64> {
+        self.find(id).map(|entry| entry.fixed_context_tokens)
+    }
+
     fn find(&self, id: &PresetId) -> Option<&PresetEntry> {
         self.entries
             .iter()
             .find(|entry| entry.info.id == id.as_str())
     }
+}
+
+fn fixed_context_tokens(system_prompt: Option<&str>, tools: &ToolRegistry) -> u64 {
+    let prompt_tokens = system_prompt.map_or(0, estimate_text_tokens);
+    tools
+        .specs()
+        .iter()
+        .map(estimate_tool_spec_tokens)
+        .fold(prompt_tokens, u64::saturating_add)
 }
 
 fn tool_registry(workspace_root: &Path, include_current_time: bool) -> ToolRegistry {

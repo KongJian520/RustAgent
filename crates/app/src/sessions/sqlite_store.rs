@@ -9,9 +9,9 @@ use std::thread;
 
 use async_trait::async_trait;
 use harness_core::{
-    ContextUsage, EventEnvelope, EventPage, Message, ModelId, ModelRef, PresetId, ProviderId,
-    SessionEvent, SessionId, SessionRecord, SessionStatus, SessionStore, SessionStoreError,
-    SessionSummary, SessionUsage, TurnId, TurnStatus,
+    CompactionRecord, ContextUsage, EventEnvelope, EventPage, Message, ModelId, ModelRef, PresetId,
+    ProviderId, SessionEvent, SessionId, SessionRecord, SessionStatus, SessionStore,
+    SessionStoreError, SessionSummary, SessionUsage, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use rusqlite::{
@@ -332,7 +332,7 @@ impl SqliteWorker {
         let row = self
             .conn
             .query_row(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json
                  FROM sessions
                  WHERE id = ?1",
                 params![id.as_str()],
@@ -350,6 +350,7 @@ impl SqliteWorker {
                         row.get::<_, String>(9)?,
                         row.get::<_, Option<String>>(10)?,
                         row.get::<_, String>(11)?,
+                        row.get::<_, Option<String>>(12)?,
                     ))
                 },
             )
@@ -369,6 +370,7 @@ impl SqliteWorker {
             messages_json,
             usage_json,
             preset_id,
+            compaction_json,
         )) = row
         else {
             return Ok(None);
@@ -394,6 +396,7 @@ impl SqliteWorker {
             },
             messages: SqliteCodec::decode_messages(&messages_json)?,
             usage: SqliteCodec::decode_usage(usage_json.as_deref())?,
+            compaction: SqliteCodec::decode_compaction(compaction_json.as_deref())?,
             last_seq: u64::try_from(last_seq).map_err(backend_err)?,
         }))
     }
@@ -418,8 +421,8 @@ impl SqliteWorker {
         let empty_usage = SqliteCodec::encode_usage(&SessionUsage::default())?;
 
         match tx.execute(
-            "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11)",
+            "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, NULL)",
             params![
                 session.id.as_str(),
                 session.title.as_deref(),
@@ -501,7 +504,7 @@ impl SqliteWorker {
 
         let row = tx
             .query_row(
-                "SELECT turn_status, active_turn_id, messages_json, usage_json FROM sessions WHERE id = ?1",
+                "SELECT turn_status, active_turn_id, messages_json, usage_json, compaction_json FROM sessions WHERE id = ?1",
                 params![id.as_str()],
                 |row| {
                     Ok((
@@ -509,13 +512,16 @@ impl SqliteWorker {
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
                     ))
                 },
             )
             .optional()
             .map_err(backend_err)?;
 
-        let Some((turn_status_str, mut active_turn_id, messages_json, usage_json)) = row else {
+        let Some((turn_status_str, mut active_turn_id, messages_json, usage_json, compaction_json)) =
+            row
+        else {
             return Err(SessionStoreError::NotFound(id.clone()));
         };
 
@@ -524,6 +530,7 @@ impl SqliteWorker {
             .map_err(SessionStoreError::Backend)?;
         let mut messages = SqliteCodec::decode_messages(&messages_json)?;
         let mut usage = SqliteCodec::decode_usage(usage_json.as_deref())?;
+        let mut compaction = SqliteCodec::decode_compaction(compaction_json.as_deref())?;
 
         let timestamp = Timestamp::now();
         let ts_ms = timestamp.as_millisecond();
@@ -535,14 +542,19 @@ impl SqliteWorker {
             &mut active_turn_id,
             &mut messages,
             &mut usage,
+            &mut compaction,
         );
 
         let updated_messages = SqliteCodec::encode_messages(&messages)?;
         let updated_usage = SqliteCodec::encode_usage(&usage)?;
+        let updated_compaction = compaction
+            .as_ref()
+            .map(SqliteCodec::encode_compaction)
+            .transpose()?;
         tx.execute(
             "UPDATE sessions
-             SET turn_status = ?1, active_turn_id = ?2, updated_at_ms = ?3, last_seq = ?4, messages_json = ?5, usage_json = ?6
-             WHERE id = ?7",
+             SET turn_status = ?1, active_turn_id = ?2, updated_at_ms = ?3, last_seq = ?4, messages_json = ?5, usage_json = ?6, compaction_json = ?7
+             WHERE id = ?8",
             params![
                 turn_status.as_str(),
                 active_turn_id.as_deref(),
@@ -550,6 +562,7 @@ impl SqliteWorker {
                 i64::try_from(seq).map_err(backend_err)?,
                 updated_messages,
                 updated_usage,
+                updated_compaction,
                 id.as_str(),
             ],
         )
@@ -571,6 +584,7 @@ impl SqliteWorker {
         active_turn_id: &mut Option<String>,
         messages: &mut Vec<Message>,
         usage: &mut SessionUsage,
+        compaction: &mut Option<CompactionRecord>,
     ) {
         match event {
             SessionEvent::TurnStarted {
@@ -607,6 +621,19 @@ impl SqliteWorker {
             SessionEvent::TurnFailed { .. } => {
                 *turn_status = TurnStatus::Failed;
                 *active_turn_id = None;
+            }
+            SessionEvent::ContextCompacted {
+                summary,
+                compacted_messages,
+                tokens_before,
+                tokens_after,
+            } => {
+                *compaction = Some(CompactionRecord {
+                    summary: summary.clone(),
+                    compacted_messages: *compacted_messages,
+                    tokens_before: *tokens_before,
+                    tokens_after: *tokens_after,
+                });
             }
             SessionEvent::SessionCreated { .. }
             | SessionEvent::SessionDeleted

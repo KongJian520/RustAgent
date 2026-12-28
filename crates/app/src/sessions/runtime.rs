@@ -5,14 +5,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use harness_core::{
-    Agent, Message, ModelRef, SessionId, SessionRecord, SessionStatus, SessionStore,
+    Agent, AgentError, Message, ModelRef, SessionId, SessionRecord, SessionStatus, SessionStore,
     SessionStoreError, SessionSummary, TurnId,
 };
 use harness_provider::ProviderConfigStore;
 use thiserror::Error;
 
 use super::actor::SessionHandle;
+use super::compactor::ConversationCompactor;
 use super::event_hub::EventHub;
+use crate::config::CompactionConfig;
 use crate::presets::PresetRegistry;
 
 /// Errors returned by [`SessionRuntime`] operations.
@@ -30,6 +32,18 @@ pub enum SessionRuntimeError {
     /// The session actor stopped unexpectedly.
     #[error("session actor stopped")]
     ActorStopped,
+    /// A turn is currently active in the session.
+    #[error("session has an active turn: {0}")]
+    Busy(SessionId),
+    /// The session does not contain enough turns to compact.
+    #[error("nothing to compact in session: {0}")]
+    NothingToCompact(SessionId),
+    /// No conversation compactor is configured for the runtime.
+    #[error("compaction is unavailable")]
+    CompactionUnavailable,
+    /// The compaction model call failed.
+    #[error(transparent)]
+    Compaction(AgentError),
     /// Storage backend error.
     #[error(transparent)]
     Store(SessionStoreError),
@@ -45,6 +59,27 @@ impl From<SessionStoreError> for SessionRuntimeError {
     }
 }
 
+impl From<AgentError> for SessionRuntimeError {
+    fn from(error: AgentError) -> Self {
+        Self::Compaction(error)
+    }
+}
+
+/// Result of a successful manual compaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionOutcome {
+    /// Session that was compacted.
+    pub session_id: SessionId,
+    /// Standalone summary now covering the compacted prefix.
+    pub summary: String,
+    /// Number of leading durable messages covered by the summary.
+    pub compacted_messages: usize,
+    /// Estimated effective request tokens before compaction.
+    pub tokens_before: u64,
+    /// Estimated effective request tokens after compaction.
+    pub tokens_after: u64,
+}
+
 struct ActorEntry {
     generation: u64,
     handle: SessionHandle,
@@ -56,6 +91,8 @@ pub struct SessionRuntime {
     store: Arc<dyn SessionStore>,
     hub: EventHub,
     providers: Option<Arc<ProviderConfigStore>>,
+    compactor: Option<Arc<dyn ConversationCompactor>>,
+    compaction: CompactionConfig,
     actors: Mutex<BTreeMap<SessionId, ActorEntry>>,
     next_actor_generation: AtomicU64,
     next_turn_seq: AtomicU64,
@@ -86,6 +123,8 @@ impl SessionRuntime {
             store,
             hub,
             providers: None,
+            compactor: None,
+            compaction: CompactionConfig::default(),
             actors: Mutex::new(BTreeMap::new()),
             next_actor_generation: AtomicU64::new(1),
             next_turn_seq: AtomicU64::new(1),
@@ -96,6 +135,23 @@ impl SessionRuntime {
     #[must_use]
     pub fn with_providers(mut self, providers: Arc<ProviderConfigStore>) -> Self {
         self.providers = Some(providers);
+        self
+    }
+
+    /// Attaches the conversation compactor used for automatic and manual compaction.
+    ///
+    /// Without a compactor, automatic compaction is disabled and manual
+    /// [`Self::compact`] calls return [`SessionRuntimeError::CompactionUnavailable`].
+    #[must_use]
+    pub fn with_compactor(mut self, compactor: Arc<dyn ConversationCompactor>) -> Self {
+        self.compactor = Some(compactor);
+        self
+    }
+
+    /// Overrides the automatic compaction trigger and turn-retention settings.
+    #[must_use]
+    pub const fn with_compaction_config(mut self, compaction: CompactionConfig) -> Self {
+        self.compaction = compaction;
         self
     }
 
@@ -225,6 +281,43 @@ impl SessionRuntime {
         Ok(())
     }
 
+    /// Manually compacts a session through its actor.
+    ///
+    /// The leading turns selected by the configured `keep_recent_turns` are
+    /// summarized by the attached [`ConversationCompactor`], a durable
+    /// [`SessionEvent::ContextCompacted`](harness_core::SessionEvent::ContextCompacted)
+    /// event is appended and published, and the full durable message history is
+    /// retained. Fails with [`SessionRuntimeError::Busy`] while a turn is active
+    /// and with [`SessionRuntimeError::NothingToCompact`] when no new prefix can
+    /// be compacted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session is missing, busy,
+    /// lacks a compactor, has nothing to compact, or the compactor or store
+    /// fails.
+    pub async fn compact(&self, id: &SessionId) -> Result<CompactionOutcome, SessionRuntimeError> {
+        if self.store.load_session(id).await?.is_none() {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        if self.compactor.is_none() {
+            return Err(SessionRuntimeError::CompactionUnavailable);
+        }
+
+        // Retry once if the cached actor exited between lookup and send.
+        for attempt in 0..2 {
+            let (generation, handle) = self.ensure_actor(id);
+            match handle.compact().await {
+                Ok(outcome) => return Ok(outcome),
+                Err(SessionRuntimeError::ActorStopped) if attempt == 0 => {
+                    self.remove_actor_if_matches(id, generation);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(SessionRuntimeError::ActorStopped)
+    }
+
     fn allocate_turn_id(&self) -> Result<TurnId, SessionRuntimeError> {
         let seq = self.next_turn_seq.fetch_add(1, Ordering::Relaxed);
         TurnId::new(format!("turn-{seq}")).map_err(|error| {
@@ -249,6 +342,8 @@ impl SessionRuntime {
             Arc::clone(&self.store),
             self.hub.clone(),
             self.providers.clone(),
+            self.compactor.clone(),
+            self.compaction,
         );
         actors.insert(
             id.clone(),

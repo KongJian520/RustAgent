@@ -24,8 +24,8 @@ pub use model::{
     Role, TokenUsage, ToolCall,
 };
 pub use session::{
-    ContextUsage, EventEnvelope, EventPage, PresetId, SessionEvent, SessionId, SessionRecord,
-    SessionStatus, SessionStore, SessionStoreError, SessionSummary, SessionUsage, StreamDelta,
-    StreamDeltaKind, TurnId, TurnStatus,
+    CompactionRecord, ContextUsage, EventEnvelope, EventPage, PresetId, SessionEvent, SessionId,
+    SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary, SessionUsage,
+    StreamDelta, StreamDeltaKind, TurnId, TurnStatus,
 };
 pub use tool::{CurrentTimeTool, Tool, ToolOutput, ToolRegistry, ToolSpec, ToolStatus};

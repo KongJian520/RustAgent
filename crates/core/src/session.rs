@@ -279,6 +279,23 @@ pub struct SessionUsage {
     pub last_context: Option<ContextUsage>,
 }
 
+/// Projected conversation compaction state for one session.
+///
+/// Compaction replaces the leading `compacted_messages` durable messages with
+/// `summary` for model requests while the full message history remains stored
+/// on [`SessionRecord::messages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionRecord {
+    /// Standalone summary covering the compacted prefix of the conversation.
+    pub summary: String,
+    /// Number of leading durable messages covered by `summary`.
+    pub compacted_messages: usize,
+    /// Estimated effective request tokens before compaction.
+    pub tokens_before: u64,
+    /// Estimated effective request tokens after compaction.
+    pub tokens_after: u64,
+}
+
 /// Full materialized state of one session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionRecord {
@@ -288,6 +305,8 @@ pub struct SessionRecord {
     pub messages: Vec<Message>,
     /// Projected cumulative and latest-call token usage.
     pub usage: SessionUsage,
+    /// Latest conversation compaction projection, when the session has been compacted.
+    pub compaction: Option<CompactionRecord>,
     /// Sequence number of the last committed event affecting this session.
     pub last_seq: u64,
 }
@@ -321,6 +340,20 @@ pub enum SessionEvent {
     },
     /// The session was deleted.
     SessionDeleted,
+    /// The leading conversation prefix was replaced by a summary for model requests.
+    ///
+    /// Durable `messages` history is retained unchanged; only the compaction
+    /// projection used to build effective requests is updated.
+    ContextCompacted {
+        /// Standalone summary covering the newly compacted prefix.
+        summary: String,
+        /// Number of leading durable messages covered by `summary`.
+        compacted_messages: usize,
+        /// Estimated effective request tokens before compaction.
+        tokens_before: u64,
+        /// Estimated effective request tokens after compaction.
+        tokens_after: u64,
+    },
     /// A new turn began with the supplied user message.
     TurnStarted {
         /// Turn identifier.

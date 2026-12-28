@@ -4,13 +4,15 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use harness_core::{
-    ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId, Role, SessionId,
-    SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage, TurnStatus,
+    CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId,
+    Role, SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage,
+    TurnStatus,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::api::ApiError;
+use crate::sessions::CompactionOutcome;
 use crate::state::AppState;
 
 /// Request body for `POST /api/sessions`.
@@ -222,12 +224,55 @@ impl From<SessionUsage> for SessionUsageResponse {
     }
 }
 
+/// Serialized conversation compaction projection.
+#[derive(Debug, Serialize)]
+pub(crate) struct CompactionResponse {
+    pub(crate) summary: String,
+    pub(crate) compacted_messages: usize,
+    pub(crate) tokens_before: u64,
+    pub(crate) tokens_after: u64,
+}
+
+impl From<CompactionRecord> for CompactionResponse {
+    fn from(compaction: CompactionRecord) -> Self {
+        Self {
+            summary: compaction.summary,
+            compacted_messages: compaction.compacted_messages,
+            tokens_before: compaction.tokens_before,
+            tokens_after: compaction.tokens_after,
+        }
+    }
+}
+
+/// Response body for `POST /api/sessions/{id}/compact`.
+#[derive(Debug, Serialize)]
+pub(crate) struct CompactSessionResponse {
+    pub(crate) session_id: String,
+    pub(crate) summary: String,
+    pub(crate) compacted_messages: usize,
+    pub(crate) tokens_before: u64,
+    pub(crate) tokens_after: u64,
+}
+
+impl From<CompactionOutcome> for CompactSessionResponse {
+    fn from(outcome: CompactionOutcome) -> Self {
+        Self {
+            session_id: outcome.session_id.as_str().to_owned(),
+            summary: outcome.summary,
+            compacted_messages: outcome.compacted_messages,
+            tokens_before: outcome.tokens_before,
+            tokens_after: outcome.tokens_after,
+        }
+    }
+}
+
 /// Serialized full session snapshot returned by `GET /api/sessions/{id}`.
 #[derive(Debug, Serialize)]
 pub(crate) struct SessionRecordResponse {
     pub(crate) summary: SessionSummaryResponse,
     pub(crate) messages: Vec<MessageResponse>,
     pub(crate) usage: SessionUsageResponse,
+    pub(crate) compaction: Option<CompactionResponse>,
     pub(crate) last_seq: u64,
 }
 
@@ -241,6 +286,7 @@ impl From<SessionRecord> for SessionRecordResponse {
                 .map(MessageResponse::from)
                 .collect(),
             usage: SessionUsageResponse::from(record.usage),
+            compaction: record.compaction.map(CompactionResponse::from),
             last_seq: record.last_seq,
         }
     }
@@ -364,6 +410,15 @@ pub(crate) async fn submit_inbox(
             turn_id: turn_id.as_str().to_owned(),
         }),
     ))
+}
+
+pub(crate) async fn compact_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<CompactSessionResponse>, ApiError> {
+    let id = ApiError::parse_session_id(&id)?;
+    let outcome = state.sessions.compact(&id).await?;
+    Ok(Json(CompactSessionResponse::from(outcome)))
 }
 
 pub(crate) async fn control_session(

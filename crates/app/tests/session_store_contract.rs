@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use harness_app::sessions::{MemorySessionStore, SqliteSessionStore};
 use harness_core::{
-    ContentPart, Message, ModelId, ModelRef, PresetId, ProviderId, SessionEvent, SessionId,
-    SessionStatus, SessionStore, SessionStoreError, SessionSummary, TokenUsage, TurnId,
+    CompactionRecord, ContentPart, Message, ModelId, ModelRef, PresetId, ProviderId, SessionEvent,
+    SessionId, SessionStatus, SessionStore, SessionStoreError, SessionSummary, TokenUsage, TurnId,
     TurnOutcome, TurnStatus, TurnSummary,
 };
 use jiff::Timestamp;
@@ -98,12 +98,56 @@ INSERT INTO session_events (
 );
 "#;
 
+const LEGACY_V3_SEED: &str = r#"
+PRAGMA user_version = 3;
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT,
+    status TEXT NOT NULL,
+    turn_status TEXT NOT NULL,
+    active_turn_id TEXT,
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    messages_json TEXT NOT NULL,
+    usage_json TEXT,
+    preset_id TEXT NOT NULL DEFAULT 'standard'
+);
+CREATE TABLE session_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    turn_id TEXT,
+    created_at_ms INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    event_json TEXT NOT NULL
+);
+CREATE INDEX idx_session_events_session_seq ON session_events(session_id, seq);
+INSERT INTO sessions (
+    id, title, status, turn_status, active_turn_id, provider_id, model_id,
+    created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id
+) VALUES (
+    'legacy-v3', 'Old V3', 'active', 'completed', NULL, 'openai', 'gpt-4.1',
+    1000, 1000, 1,
+    '[{"role":"user","parts":[{"type":"text","text":"legacy hello"}]}]',
+    NULL, 'minimal'
+);
+INSERT INTO session_events (
+    seq, session_id, turn_id, created_at_ms, event_type, event_json
+) VALUES (
+    1, 'legacy-v3', NULL, 1000, 'session_created',
+    '{"type":"session_created","provider_id":"openai","model_id":"gpt-4.1","preset_id":"minimal","title":"Old V3"}'
+);
+"#;
+
 async fn assert_store_contract<S: SessionStore>(store: S) {
     let s1 = SessionId::new("contract-1").expect("s1");
     let s2 = SessionId::new("contract-2").expect("s2");
     assert_crud_and_projections(&store, &s1).await;
     assert_terminal_statuses(&store, &s2).await;
     assert_delete_and_pagination(&store, &s2).await;
+    assert_compaction_projection(&store).await;
 }
 
 async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId) {
@@ -196,6 +240,7 @@ async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId)
     assert_eq!(record.messages.len(), 2);
     assert_eq!(record.messages[0].text(), "hello");
     assert_eq!(record.messages[1].text(), "hi");
+    assert!(record.compaction.is_none());
 }
 
 async fn assert_preset_projections<S: SessionStore>(store: &S) {
@@ -316,6 +361,53 @@ async fn assert_delete_and_pagination<S: SessionStore>(store: &S, s2: &SessionId
         s2_events.events.last().map(|e| &e.event),
         Some(SessionEvent::SessionDeleted)
     ));
+}
+
+async fn assert_compaction_projection<S: SessionStore>(store: &S) {
+    let s1 = SessionId::new("contract-1").expect("s1");
+    let before = store
+        .load_session(&s1)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert!(before.compaction.is_none());
+    assert_eq!(before.messages.len(), 2);
+
+    let event = SessionEvent::ContextCompacted {
+        summary: "Earlier turns summary".to_owned(),
+        compacted_messages: 1,
+        tokens_before: 1_500,
+        tokens_after: 400,
+    };
+    let envelope = store
+        .append_event(&s1, event.clone())
+        .await
+        .expect("append compaction event");
+    assert_eq!(envelope.seq, 10);
+    assert_eq!(envelope.event, event);
+
+    let record = store
+        .load_session(&s1)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(
+        record.compaction,
+        Some(CompactionRecord {
+            summary: "Earlier turns summary".to_owned(),
+            compacted_messages: 1,
+            tokens_before: 1_500,
+            tokens_after: 400,
+        })
+    );
+    // Compaction never rewrites durable history.
+    assert_eq!(record.messages, before.messages);
+    assert_eq!(record.last_seq, 10);
+
+    let events = store.list_events(Some(&s1), 0, 20).await.expect("events");
+    let last = events.events.last().expect("last event");
+    assert_eq!(last.seq, 10);
+    assert_eq!(last.event, event);
 }
 
 #[tokio::test]
@@ -517,6 +609,7 @@ async fn sqlite_migrates_v1_schema_and_persists_usage_across_restart() {
         assert_eq!(loaded.summary.preset_id, PresetId::default());
         assert_eq!(loaded.usage.total, TokenUsage::default());
         assert!(loaded.usage.last_context.is_none());
+        assert!(loaded.compaction.is_none());
 
         let t1 = TurnId::new("turn-1").expect("t1");
         let model_a = ModelRef::new(
@@ -602,6 +695,7 @@ async fn sqlite_migrates_v2_schema_and_preserves_preset_ids_across_restart() {
             .expect("legacy exists");
         assert_eq!(loaded.summary.preset_id, PresetId::default());
         assert_eq!(loaded.summary.title.as_deref(), Some("Old"));
+        assert!(loaded.compaction.is_none());
 
         let legacy_events = store
             .list_events(Some(&legacy), 0, 10)
@@ -655,5 +749,86 @@ async fn sqlite_migrates_v2_schema_and_preserves_preset_ids_across_restart() {
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .expect("user_version");
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
+}
+
+#[tokio::test]
+async fn sqlite_migrates_v3_schema_and_persists_compaction_across_restart() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("legacy-v3.db");
+    let legacy = SessionId::new("legacy-v3").expect("legacy id");
+    let compaction_event = SessionEvent::ContextCompacted {
+        summary: "legacy compacted".to_owned(),
+        compacted_messages: 1,
+        tokens_before: 250,
+        tokens_after: 80,
+    };
+
+    {
+        let conn = rusqlite::Connection::open(&path).expect("open raw v3");
+        conn.execute_batch(LEGACY_V3_SEED).expect("seed v3");
+    }
+
+    {
+        let store = SqliteSessionStore::open(&path).await.expect("migrate v3");
+        let loaded = store
+            .load_session(&legacy)
+            .await
+            .expect("load migrated")
+            .expect("legacy exists");
+        assert_eq!(loaded.summary.preset_id.as_str(), "minimal");
+        assert_eq!(loaded.messages.len(), 1);
+        assert_eq!(loaded.messages[0].text(), "legacy hello");
+        assert!(loaded.compaction.is_none());
+
+        let envelope = store
+            .append_event(&legacy, compaction_event.clone())
+            .await
+            .expect("append compaction");
+        assert_eq!(envelope.seq, 2);
+        let applied = store
+            .load_session(&legacy)
+            .await
+            .expect("load applied")
+            .expect("legacy exists");
+        assert_eq!(
+            applied.messages.len(),
+            1,
+            "compaction must not alter durable messages"
+        );
+        assert_eq!(
+            applied.compaction,
+            Some(CompactionRecord {
+                summary: "legacy compacted".to_owned(),
+                compacted_messages: 1,
+                tokens_before: 250,
+                tokens_after: 80,
+            })
+        );
+    }
+
+    let reopened = SqliteSessionStore::open(&path).await.expect("reopen v4");
+    let record = reopened
+        .load_session(&legacy)
+        .await
+        .expect("load v4")
+        .expect("legacy exists");
+    assert_eq!(
+        record.compaction.as_ref().map(|c| c.summary.as_str()),
+        Some("legacy compacted")
+    );
+    assert_eq!(record.messages.len(), 1);
+    let events = reopened
+        .list_events(Some(&legacy), 0, 10)
+        .await
+        .expect("events");
+    assert_eq!(events.events.len(), 2);
+    assert_eq!(events.events[1].seq, 2);
+    assert_eq!(events.events[1].event, compaction_event);
+
+    let conn = rusqlite::Connection::open(&path).expect("open raw migrated");
+    let version: i64 = conn
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(version, 4);
 }

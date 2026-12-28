@@ -30,6 +30,8 @@ pub struct Config {
     pub session: SessionConfig,
     /// Agent execution configuration.
     pub agent: AgentConfig,
+    /// Conversation compaction configuration.
+    pub compaction: CompactionConfig,
 }
 
 /// Session persistence configuration.
@@ -61,6 +63,32 @@ pub struct AgentConfig {
     pub model_options: ModelOptions,
 }
 
+/// Conversation compaction configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionConfig {
+    /// Whether automatic compaction runs before a turn.
+    pub enabled: bool,
+    /// Estimated context utilization percentage (`1..=100`) that triggers
+    /// automatic compaction.
+    pub threshold_percent: u8,
+    /// Number of recent user turns kept verbatim after compaction.
+    pub keep_recent_turns: usize,
+}
+
+impl Default for CompactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: DEFAULT_COMPACTION_ENABLED,
+            threshold_percent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+            keep_recent_turns: DEFAULT_COMPACTION_KEEP_RECENT_TURNS,
+        }
+    }
+}
+
+const DEFAULT_COMPACTION_ENABLED: bool = true;
+const DEFAULT_COMPACTION_THRESHOLD_PERCENT: u8 = 85;
+const DEFAULT_COMPACTION_KEEP_RECENT_TURNS: usize = 2;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
@@ -71,6 +99,8 @@ struct FileConfig {
     providers: FileProvidersConfig,
     session: FileSessionConfig,
     agent: FileAgentConfig,
+    #[serde(default)]
+    compaction: FileCompactionConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +136,39 @@ struct FileAgentConfig {
     max_steps: usize,
     #[serde(default)]
     model_options: FileModelOptions,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileCompactionConfig {
+    #[serde(default = "default_compaction_enabled")]
+    enabled: bool,
+    #[serde(default = "default_compaction_threshold_percent")]
+    threshold_percent: u8,
+    #[serde(default = "default_compaction_keep_recent_turns")]
+    keep_recent_turns: usize,
+}
+
+impl Default for FileCompactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: DEFAULT_COMPACTION_ENABLED,
+            threshold_percent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+            keep_recent_turns: DEFAULT_COMPACTION_KEEP_RECENT_TURNS,
+        }
+    }
+}
+
+const fn default_compaction_enabled() -> bool {
+    DEFAULT_COMPACTION_ENABLED
+}
+
+const fn default_compaction_threshold_percent() -> u8 {
+    DEFAULT_COMPACTION_THRESHOLD_PERCENT
+}
+
+const fn default_compaction_keep_recent_turns() -> usize {
+    DEFAULT_COMPACTION_KEEP_RECENT_TURNS
 }
 
 fn default_workspace_root() -> String {
@@ -202,6 +265,17 @@ impl Config {
                 stop_sequences: file.agent.model_options.stop_sequences,
             },
         };
+        if !(1..=100).contains(&file.compaction.threshold_percent) {
+            bail!("`compaction.threshold_percent` must be between 1 and 100");
+        }
+        if !(1..=100).contains(&file.compaction.keep_recent_turns) {
+            bail!("`compaction.keep_recent_turns` must be between 1 and 100");
+        }
+        let compaction = CompactionConfig {
+            enabled: file.compaction.enabled,
+            threshold_percent: file.compaction.threshold_percent,
+            keep_recent_turns: file.compaction.keep_recent_turns,
+        };
         Ok(Self {
             ip,
             port: file.port,
@@ -210,6 +284,7 @@ impl Config {
             providers_dir,
             session,
             agent,
+            compaction,
         })
     }
 

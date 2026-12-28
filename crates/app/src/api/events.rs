@@ -117,6 +117,12 @@ enum SessionEventPayload {
         turn_id: String,
         error: String,
     },
+    ContextCompacted {
+        summary: String,
+        compacted_messages: usize,
+        tokens_before: u64,
+        tokens_after: u64,
+    },
 }
 
 impl From<&SessionEvent> for SessionEventPayload {
@@ -201,6 +207,17 @@ impl From<&SessionEvent> for SessionEventPayload {
             SessionEvent::TurnFailed { turn_id, error } => Self::TurnFailed {
                 turn_id: turn_id.as_str().to_owned(),
                 error: error.clone(),
+            },
+            SessionEvent::ContextCompacted {
+                summary,
+                compacted_messages,
+                tokens_before,
+                tokens_after,
+            } => Self::ContextCompacted {
+                summary: summary.clone(),
+                compacted_messages: *compacted_messages,
+                tokens_before: *tokens_before,
+                tokens_after: *tokens_after,
             },
         }
     }

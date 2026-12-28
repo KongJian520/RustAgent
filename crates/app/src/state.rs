@@ -11,7 +11,9 @@ use harness_provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use crate::config::Config;
 use crate::credentials::FileCredentialStore;
 use crate::presets::PresetRegistry;
-use crate::sessions::{EventHub, MemorySessionStore, SessionRuntime, SqliteSessionStore};
+use crate::sessions::{
+    EventHub, MemorySessionStore, ModelCompactor, SessionRuntime, SqliteSessionStore,
+};
 
 /// Shared HTTP application state.
 #[derive(Clone)]
@@ -87,6 +89,7 @@ impl AppState {
         let providers_dir = config.providers_dir;
         let session_config = config.session;
         let agent_config = config.agent;
+        let compaction_config = config.compaction;
         let credentials: Arc<dyn CredentialStore> = Arc::new(
             FileCredentialStore::open(credentials_config.path)
                 .context("failed to open credential store")?,
@@ -98,6 +101,8 @@ impl AppState {
         ));
         let model: Arc<dyn ChatModel> =
             Arc::new(GenaiProvider::new(registry).context("failed to build provider client")?);
+        let compactor: Arc<dyn crate::sessions::ConversationCompactor> =
+            Arc::new(ModelCompactor::new(Arc::clone(&model)));
         let presets = Arc::new(PresetRegistry::new(
             model,
             agent_config.workspace_root,
@@ -120,7 +125,9 @@ impl AppState {
         );
         let sessions = Arc::new(
             SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
-                .with_providers(Arc::clone(&providers)),
+                .with_providers(Arc::clone(&providers))
+                .with_compactor(compactor)
+                .with_compaction_config(compaction_config),
         );
         Ok(Self::with_presets(
             agent,

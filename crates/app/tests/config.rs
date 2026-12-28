@@ -1,4 +1,4 @@
-use harness_app::config::Config;
+use harness_app::config::{CompactionConfig, Config};
 
 const VALID_CONFIG: &str = r#"
 ip = "127.0.0.1"
@@ -53,6 +53,50 @@ fn parses_valid_config() {
         config.agent.model_options.stop_sequences.as_deref(),
         Some(["END".to_owned(), "STOP".to_owned()].as_slice())
     );
+    assert_eq!(
+        config.compaction,
+        CompactionConfig {
+            enabled: true,
+            threshold_percent: 85,
+            keep_recent_turns: 2,
+        }
+    );
+}
+
+#[test]
+fn parses_compaction_section_and_rejects_invalid_bounds() {
+    let raw = format!(
+        "{VALID_CONFIG}\n[compaction]\nenabled = false\nthreshold_percent = 60\nkeep_recent_turns = 4\n"
+    );
+    let config = Config::from_toml(&raw).expect("valid compaction config");
+    assert_eq!(
+        config.compaction,
+        CompactionConfig {
+            enabled: false,
+            threshold_percent: 60,
+            keep_recent_turns: 4,
+        }
+    );
+
+    for threshold in [0_u8, 101] {
+        let raw = format!("{VALID_CONFIG}\n[compaction]\nthreshold_percent = {threshold}\n");
+        let error = Config::from_toml(&raw).expect_err("invalid threshold must fail");
+        assert!(
+            format!("{error:#}")
+                .contains("`compaction.threshold_percent` must be between 1 and 100"),
+            "unexpected error: {error:#}"
+        );
+    }
+
+    for keep in [0_usize, 101] {
+        let raw = format!("{VALID_CONFIG}\n[compaction]\nkeep_recent_turns = {keep}\n");
+        let error = Config::from_toml(&raw).expect_err("invalid keep_recent_turns must fail");
+        assert!(
+            format!("{error:#}")
+                .contains("`compaction.keep_recent_turns` must be between 1 and 100"),
+            "unexpected error: {error:#}"
+        );
+    }
 }
 
 #[test]

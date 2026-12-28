@@ -41,6 +41,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/sessions/{id}/inbox", post(sessions::submit_inbox))
         .route(
+            "/api/sessions/{id}/compact",
+            post(sessions::compact_session),
+        )
+        .route(
             "/api/sessions/{id}/control",
             post(sessions::control_session),
         )
@@ -379,6 +383,22 @@ impl ApiError {
                 "session_unavailable",
                 "session runtime unavailable".to_owned(),
             ),
+            SessionRuntimeError::Busy(_) => (
+                StatusCode::CONFLICT,
+                "session_busy",
+                "session has an active turn".to_owned(),
+            ),
+            SessionRuntimeError::NothingToCompact(_) => (
+                StatusCode::CONFLICT,
+                "nothing_to_compact",
+                "nothing to compact".to_owned(),
+            ),
+            SessionRuntimeError::CompactionUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "compaction_unavailable",
+                "compaction is unavailable".to_owned(),
+            ),
+            SessionRuntimeError::Compaction(error) => Self::agent_error_parts(error),
             SessionRuntimeError::Store(error) => {
                 tracing::error!(error = %error, "session store operation failed");
                 (

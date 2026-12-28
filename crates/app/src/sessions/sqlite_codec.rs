@@ -4,9 +4,9 @@
 //! `serde` and storage dependencies.
 
 use harness_core::{
-    ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId, ProviderMeta,
-    Role, SessionEvent, SessionStoreError, SessionUsage, TokenUsage, ToolCall, TurnId, TurnOutcome,
-    TurnSummary,
+    CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId,
+    ProviderMeta, Role, SessionEvent, SessionStoreError, SessionUsage, TokenUsage, ToolCall,
+    TurnId, TurnOutcome, TurnSummary,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -106,6 +106,12 @@ enum SessionEventDto {
     TurnFailed {
         turn_id: String,
         error: String,
+    },
+    ContextCompacted {
+        summary: String,
+        compacted_messages: usize,
+        tokens_before: u64,
+        tokens_after: u64,
     },
 }
 
@@ -355,12 +361,15 @@ impl SqliteCodec {
             SessionEvent::TurnCompleted { .. } => "turn_completed",
             SessionEvent::TurnCancelled { .. } => "turn_cancelled",
             SessionEvent::TurnFailed { .. } => "turn_failed",
+            SessionEvent::ContextCompacted { .. } => "context_compacted",
         }
     }
 
     pub(super) fn event_turn_id(event: &SessionEvent) -> Option<&str> {
         match event {
-            SessionEvent::SessionCreated { .. } | SessionEvent::SessionDeleted => None,
+            SessionEvent::SessionCreated { .. }
+            | SessionEvent::SessionDeleted
+            | SessionEvent::ContextCompacted { .. } => None,
             SessionEvent::TurnStarted { turn_id, .. }
             | SessionEvent::ToolCallStarted { turn_id, .. }
             | SessionEvent::ToolCallFinished { turn_id, .. }
@@ -432,34 +441,27 @@ impl SqliteCodec {
                 completion_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,
             },
-            SessionEvent::TurnCompleted { turn_id, outcome } => {
-                let outcome = match outcome {
-                    TurnOutcome::Completed(summary) => TurnOutcomeDto::Completed {
-                        final_text: summary.final_text.clone(),
-                        steps_executed: summary.steps_executed,
-                        prompt_tokens: summary.usage.prompt_tokens,
-                        completion_tokens: summary.usage.completion_tokens,
-                        total_tokens: summary.usage.total_tokens,
-                    },
-                    TurnOutcome::MaxStepsReached { partial } => TurnOutcomeDto::MaxStepsReached {
-                        final_text: partial.final_text.clone(),
-                        steps_executed: partial.steps_executed,
-                        prompt_tokens: partial.usage.prompt_tokens,
-                        completion_tokens: partial.usage.completion_tokens,
-                        total_tokens: partial.usage.total_tokens,
-                    },
-                };
-                SessionEventDto::TurnCompleted {
-                    turn_id: turn_id.as_str().to_owned(),
-                    outcome,
-                }
-            }
+            SessionEvent::TurnCompleted { turn_id, outcome } => SessionEventDto::TurnCompleted {
+                turn_id: turn_id.as_str().to_owned(),
+                outcome: TurnOutcomeDto::from_outcome(outcome),
+            },
             SessionEvent::TurnCancelled { turn_id } => SessionEventDto::TurnCancelled {
                 turn_id: turn_id.as_str().to_owned(),
             },
             SessionEvent::TurnFailed { turn_id, error } => SessionEventDto::TurnFailed {
                 turn_id: turn_id.as_str().to_owned(),
                 error: error.clone(),
+            },
+            SessionEvent::ContextCompacted {
+                summary,
+                compacted_messages,
+                tokens_before,
+                tokens_after,
+            } => SessionEventDto::ContextCompacted {
+                summary: summary.clone(),
+                compacted_messages: *compacted_messages,
+                tokens_before: *tokens_before,
+                tokens_after: *tokens_after,
             },
         };
         serde_json::to_string(&dto).map_err(backend_err)
@@ -553,11 +555,78 @@ impl SqliteCodec {
                 turn_id: TurnId::new(turn_id).map_err(backend_err)?,
                 error,
             }),
+            SessionEventDto::ContextCompacted {
+                summary,
+                compacted_messages,
+                tokens_before,
+                tokens_after,
+            } => Ok(SessionEvent::ContextCompacted {
+                summary,
+                compacted_messages,
+                tokens_before,
+                tokens_after,
+            }),
         }
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct CompactionRecordDto {
+    summary: String,
+    compacted_messages: usize,
+    tokens_before: u64,
+    tokens_after: u64,
+}
+
+impl SqliteCodec {
+    pub(super) fn encode_compaction(
+        compaction: &CompactionRecord,
+    ) -> Result<String, SessionStoreError> {
+        let dto = CompactionRecordDto {
+            summary: compaction.summary.clone(),
+            compacted_messages: compaction.compacted_messages,
+            tokens_before: compaction.tokens_before,
+            tokens_after: compaction.tokens_after,
+        };
+        serde_json::to_string(&dto).map_err(backend_err)
+    }
+
+    pub(super) fn decode_compaction(
+        json: Option<&str>,
+    ) -> Result<Option<CompactionRecord>, SessionStoreError> {
+        let Some(raw) = json.filter(|value| !value.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let dto: CompactionRecordDto = serde_json::from_str(raw).map_err(backend_err)?;
+        Ok(Some(CompactionRecord {
+            summary: dto.summary,
+            compacted_messages: dto.compacted_messages,
+            tokens_before: dto.tokens_before,
+            tokens_after: dto.tokens_after,
+        }))
+    }
+}
+
 impl TurnOutcomeDto {
+    fn from_outcome(outcome: &TurnOutcome) -> Self {
+        match outcome {
+            TurnOutcome::Completed(summary) => Self::Completed {
+                final_text: summary.final_text.clone(),
+                steps_executed: summary.steps_executed,
+                prompt_tokens: summary.usage.prompt_tokens,
+                completion_tokens: summary.usage.completion_tokens,
+                total_tokens: summary.usage.total_tokens,
+            },
+            TurnOutcome::MaxStepsReached { partial } => Self::MaxStepsReached {
+                final_text: partial.final_text.clone(),
+                steps_executed: partial.steps_executed,
+                prompt_tokens: partial.usage.prompt_tokens,
+                completion_tokens: partial.usage.completion_tokens,
+                total_tokens: partial.usage.total_tokens,
+            },
+        }
+    }
+
     fn into_domain(self) -> TurnOutcome {
         match self {
             Self::Completed {
@@ -593,5 +662,52 @@ impl TurnOutcomeDto {
                 },
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use harness_core::{CompactionRecord, SessionEvent};
+
+    use super::SqliteCodec;
+
+    #[test]
+    fn context_compacted_event_roundtrips_without_turn_id() {
+        let event = SessionEvent::ContextCompacted {
+            summary: "summary text".to_owned(),
+            compacted_messages: 6,
+            tokens_before: 1_200,
+            tokens_after: 340,
+        };
+        assert_eq!(SqliteCodec::event_type(&event), "context_compacted");
+        assert_eq!(SqliteCodec::event_turn_id(&event), None);
+
+        let encoded = SqliteCodec::encode_event(&event).expect("encode event");
+        assert!(encoded.contains("\"type\":\"context_compacted\""));
+        assert_eq!(
+            SqliteCodec::decode_event(&encoded).expect("decode event"),
+            event
+        );
+    }
+
+    #[test]
+    fn compaction_record_roundtrips_and_absent_is_none() {
+        let record = CompactionRecord {
+            summary: "compacted".to_owned(),
+            compacted_messages: 4,
+            tokens_before: 900,
+            tokens_after: 300,
+        };
+        let encoded = SqliteCodec::encode_compaction(&record).expect("encode compaction");
+
+        assert_eq!(
+            SqliteCodec::decode_compaction(Some(&encoded)).expect("decode compaction"),
+            Some(record)
+        );
+        assert_eq!(SqliteCodec::decode_compaction(None).expect("none"), None);
+        assert_eq!(
+            SqliteCodec::decode_compaction(Some("   ")).expect("blank"),
+            None
+        );
     }
 }
