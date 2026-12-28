@@ -129,6 +129,10 @@ impl FileCredentialStore {
     }
 
     #[cfg(not(unix))]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "non-Unix no-op keeps the same fallible signature as the Unix implementation"
+    )]
     fn set_owner_only(_path: &Path) -> Result<(), CredentialError> {
         Ok(())
     }
@@ -154,6 +158,10 @@ impl FileCredentialStore {
     }
 
     #[cfg(not(unix))]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "non-Unix no-op keeps the same fallible signature as the Unix implementation"
+    )]
     fn ensure_owner_only(_path: &Path) -> Result<(), CredentialError> {
         Ok(())
     }
