@@ -16,12 +16,12 @@ use harness_core::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::active_run::ActiveRun;
-use super::compactor::ConversationCompactor;
 use super::event_hub::EventHub;
 use super::runtime::{CompactionOutcome, SessionRuntimeError};
 use crate::config::CompactionConfig;
 use crate::presets::PresetRegistry;
 use crate::state::AppState;
+use harness_core::compaction::ConversationCompactor;
 
 const COMMAND_BUFFER: usize = 64;
 const SYNTHETIC_TOOL_RESULT_CONTENT: &str =

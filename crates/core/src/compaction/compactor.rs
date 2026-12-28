@@ -1,13 +1,12 @@
-//! [`ConversationCompactor`](super::ConversationCompactor) backed by a shared `ChatModel`.
+//! [`ConversationCompactor`] backed by a shared [`ChatModel`].
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::StreamExt as _;
-use harness_core::compaction::build_compaction_request;
-use harness_core::{AgentError, ChatModel, Message, ModelRef, ModelStreamEvent};
 
-use super::ConversationCompactor;
+use super::{ConversationCompactor, build_compaction_request};
+use crate::{AgentError, ChatModel, Message, ModelRef, ModelStreamEvent};
 
 /// [`ConversationCompactor`] backed by a shared [`ChatModel`].
 pub struct ModelCompactor {
@@ -56,12 +55,12 @@ impl ConversationCompactor for ModelCompactor {
 mod tests {
     use std::sync::Mutex;
 
-    use futures::stream;
-    use harness_core::compaction::COMPACTION_SYSTEM_PROMPT;
-    use harness_core::{
+    use crate::compaction::COMPACTION_SYSTEM_PROMPT;
+    use crate::{
         ContentPart, FinishReason, ModelError, ModelId, ModelRequest, ModelResponse, ModelStream,
         ModelStreamEvent, ProviderId, Role, TokenUsage,
     };
+    use futures::stream;
 
     use super::*;
 

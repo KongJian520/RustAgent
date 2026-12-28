@@ -3,9 +3,9 @@
 //! Compaction is a durable, model-assisted alternative to the per-request context
 //! trimming in [`crate::agent`]: instead of dropping old turns from a single
 //! request, an older prefix of the conversation is replaced by a persisted
-//! natural-language summary. This module is intentionally pure (no I/O and no
-//! model calls) so the session runtime stays in charge of persistence,
-//! scheduling, and invoking the model.
+//! natural-language summary. Planning and request construction are pure; the
+//! session runtime stays in charge of persistence, scheduling, and invoking the
+//! [`ConversationCompactor`].
 //!
 //! The lifecycle is:
 //!
@@ -17,12 +17,37 @@
 //!    calls: one system summary message followed by the remaining verbatim turns.
 //! 4. [`estimate_messages_tokens`] helps callers decide when compaction is due.
 
+use async_trait::async_trait;
+
+use crate::AgentError;
 use crate::agent::{estimate_message_tokens, is_user_turn_start};
 use crate::model::{ContentPart, Message, ModelOptions, ModelRef, ModelRequest, Role};
+
+mod compactor;
+
+pub use compactor::ModelCompactor;
 
 /// Label prefixed to the compacted summary carried by [`summary_message`].
 pub const SUMMARY_PREFIX: &str =
     "Conversation summary of earlier turns (compacted context, not a new user request):";
+
+/// Summarizes conversation messages into a standalone summary for compaction.
+#[async_trait]
+pub trait ConversationCompactor: Send + Sync {
+    /// Produces a summary of `messages`, merging `previous_summary` when supplied.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AgentError`] when the summarization model call fails or yields
+    /// no usable summary text.
+    async fn compact(
+        &self,
+        model: ModelRef,
+        previous_summary: Option<&str>,
+        messages: &[Message],
+        max_output_tokens: Option<u32>,
+    ) -> Result<String, AgentError>;
+}
 
 /// System prompt for the model call that produces a conversation summary.
 ///

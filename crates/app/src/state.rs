@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use harness_core::compaction::ModelCompactor;
 use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use harness_core::{
     Agent, ChatModel, ContextBudget, CredentialStore, ModelRef, PresetId, SessionStore,
@@ -11,9 +12,7 @@ use harness_core::{
 use crate::config::Config;
 use crate::credentials::FileCredentialStore;
 use crate::presets::PresetRegistry;
-use crate::sessions::{
-    EventHub, MemorySessionStore, ModelCompactor, SessionRuntime, SqliteSessionStore,
-};
+use crate::sessions::{EventHub, MemorySessionStore, SessionRuntime, SqliteSessionStore};
 
 /// Shared HTTP application state.
 #[derive(Clone)]
@@ -101,7 +100,7 @@ impl AppState {
         ));
         let model: Arc<dyn ChatModel> =
             Arc::new(GenaiProvider::new(registry).context("failed to build provider client")?);
-        let compactor: Arc<dyn crate::sessions::ConversationCompactor> =
+        let compactor: Arc<dyn harness_core::compaction::ConversationCompactor> =
             Arc::new(ModelCompactor::new(Arc::clone(&model)));
         let presets = Arc::new(PresetRegistry::new(
             model,

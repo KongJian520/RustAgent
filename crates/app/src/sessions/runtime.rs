@@ -13,10 +13,10 @@ use harness_core::{
 use thiserror::Error;
 
 use super::actor::SessionHandle;
-use super::compactor::ConversationCompactor;
 use super::event_hub::EventHub;
 use crate::config::CompactionConfig;
 use crate::presets::PresetRegistry;
+use harness_core::compaction::ConversationCompactor;
 
 /// Process-wide suffix keeping turn IDs distinct when two allocations happen
 /// within the same clock tick, including across runtime instances.
