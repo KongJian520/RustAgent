@@ -2,17 +2,18 @@
 
 use std::env;
 use std::fs;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use harness_core::ModelOptions;
 pub use harness_core::compaction::CompactionConfig;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const CONFIG_PATH_ENV: &str = "HARNESS_CONFIG";
 const DEFAULT_CONFIG_PATH: &str = "harness.toml";
+const DEFAULT_MAX_STEPS: usize = 32;
 
 /// Validated application configuration loaded from TOML.
 #[derive(Debug, Clone)]
@@ -68,7 +69,7 @@ const DEFAULT_COMPACTION_ENABLED: bool = true;
 const DEFAULT_COMPACTION_THRESHOLD_PERCENT: u8 = 85;
 const DEFAULT_COMPACTION_KEEP_RECENT_TURNS: usize = 2;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
     ip: String,
@@ -82,33 +83,34 @@ struct FileConfig {
     compaction: FileCompactionConfig,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileSessionConfig {
     database_path: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileCredentialsConfig {
     path: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileLogConfig {
     filter: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileProvidersConfig {
     dir: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileAgentConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     system_prompt: Option<String>,
     #[serde(default = "default_workspace_root")]
     workspace_root: String,
@@ -117,7 +119,7 @@ struct FileAgentConfig {
     model_options: FileModelOptions,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileCompactionConfig {
     #[serde(default = "default_compaction_enabled")]
@@ -154,13 +156,43 @@ fn default_workspace_root() -> String {
     ".".to_owned()
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileModelOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     stop_sequences: Option<Vec<String>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: 8080,
+            log_filter: "info".to_owned(),
+            credentials: CredentialsConfig {
+                path: PathBuf::from(".credentials.toml"),
+            },
+            providers_dir: PathBuf::from("providers.d"),
+            session: SessionConfig {
+                database_path: PathBuf::from("data/sessions.sqlite3"),
+            },
+            agent: AgentConfig {
+                system_prompt: Some(
+                    "You are a helpful assistant. Use tools when needed.".to_owned(),
+                ),
+                workspace_root: PathBuf::from("."),
+                max_steps: NonZeroUsize::new(DEFAULT_MAX_STEPS).unwrap_or(NonZeroUsize::MIN),
+                model_options: ModelOptions::default(),
+            },
+            compaction: CompactionConfig::default(),
+        }
+    }
 }
 
 impl Config {
@@ -173,7 +205,22 @@ impl Config {
     pub fn load() -> Result<Self> {
         let path = env::var_os(CONFIG_PATH_ENV)
             .map_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH), PathBuf::from);
-        Self::load_from_path(&path)
+        Self::load_or_create_from_path(&path)
+    }
+
+    /// Loads configuration from `path`, creating a default file if it is missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the default file cannot be written, the existing
+    /// configuration file cannot be read, or validation fails.
+    pub fn load_or_create_from_path(path: &Path) -> Result<Self> {
+        if path.exists() {
+            return Self::load_from_path(path);
+        }
+        let config = Self::default();
+        config.write_to_path(path)?;
+        Ok(config)
     }
 
     /// Loads configuration from an explicit path.
@@ -265,6 +312,54 @@ impl Config {
             agent,
             compaction,
         })
+    }
+
+    fn write_to_path(&self, path: &Path) -> Result<()> {
+        let file = FileConfig {
+            ip: self.ip.to_string(),
+            port: self.port,
+            log: FileLogConfig {
+                filter: self.log_filter.clone(),
+            },
+            credentials: FileCredentialsConfig {
+                path: self.credentials.path.to_string_lossy().into_owned(),
+            },
+            providers: FileProvidersConfig {
+                dir: self.providers_dir.to_string_lossy().into_owned(),
+            },
+            session: FileSessionConfig {
+                database_path: self.session.database_path.to_string_lossy().into_owned(),
+            },
+            agent: FileAgentConfig {
+                system_prompt: self.agent.system_prompt.clone(),
+                workspace_root: self.agent.workspace_root.to_string_lossy().into_owned(),
+                max_steps: self.agent.max_steps.get(),
+                model_options: FileModelOptions {
+                    max_tokens: self.agent.model_options.max_tokens,
+                    temperature: self.agent.model_options.temperature,
+                    top_p: self.agent.model_options.top_p,
+                    stop_sequences: self.agent.model_options.stop_sequences.clone(),
+                },
+            },
+            compaction: FileCompactionConfig {
+                enabled: self.compaction.enabled,
+                threshold_percent: self.compaction.threshold_percent,
+                keep_recent_turns: self.compaction.keep_recent_turns,
+            },
+        };
+        let raw = toml::to_string_pretty(&file).context("failed to serialize default config")?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|error| {
+                anyhow::anyhow!(
+                    "failed to create config directory `{}`: {error}",
+                    parent.display()
+                )
+            })?;
+        }
+        fs::write(path, raw)
+            .with_context(|| format!("failed to write default config `{}`", path.display()))
     }
 
     fn required_string(value: &str, field: &str) -> Result<String> {

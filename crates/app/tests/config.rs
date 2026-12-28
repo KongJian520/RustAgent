@@ -1,4 +1,5 @@
 use harness_app::config::{CompactionConfig, Config};
+use std::fs;
 
 const VALID_CONFIG: &str = r#"
 ip = "127.0.0.1"
@@ -167,4 +168,27 @@ fn rejects_unknown_fields() {
         format!("{error:#}").contains("unknown field"),
         "unexpected error: {error:#}"
     );
+}
+
+#[test]
+fn load_creates_default_config_when_missing() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let path = directory.path().join("nested/harness.toml");
+    assert!(!path.exists());
+
+    let config = Config::load_or_create_from_path(&path).expect("create default config");
+    assert!(path.is_file());
+    assert_eq!(config.ip.to_string(), "127.0.0.1");
+    assert_eq!(config.port, 8080);
+    assert_eq!(config.agent.workspace_root.to_string_lossy(), ".");
+    assert_eq!(config.agent.max_steps.get(), 32);
+    assert_eq!(config.compaction, CompactionConfig::default());
+
+    let raw = fs::read_to_string(&path).expect("read generated config");
+    let parsed = Config::from_toml(&raw).expect("generated config must parse");
+    assert_eq!(parsed.port, config.port);
+    assert_eq!(parsed.agent.max_steps, config.agent.max_steps);
+    assert_eq!(parsed.compaction, config.compaction);
+    let reloaded = Config::load_or_create_from_path(&path).expect("reload config");
+    assert_eq!(reloaded.port, config.port);
 }

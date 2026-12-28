@@ -4,6 +4,7 @@
 # Local runtime state & caches
 .harness/
 .credentials.toml
+/harness.toml
 
 # IDE / OS noise
 /.idea/
