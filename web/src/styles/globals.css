@@ -67,6 +67,40 @@ body,
   overflow: hidden;
 }
 
+/* Base UI portal stacking context */
+#root {
+  isolation: isolate;
+}
+
+.bui-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+  transition: opacity 150ms ease;
+}
+
+.bui-dialog-backdrop[data-starting-style],
+.bui-dialog-backdrop[data-ending-style] {
+  opacity: 0;
+}
+
+.bui-dialog-popup {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(1);
+  transition:
+    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bui-dialog-popup[data-starting-style],
+.bui-dialog-popup[data-ending-style] {
+  opacity: 0;
+  transform: translate(-50%, -48%) scale(0.97);
+}
+
 .editorial-title {
   font-family: "Newsreader", "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
   font-weight: 500;

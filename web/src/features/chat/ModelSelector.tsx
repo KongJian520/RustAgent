@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AnimatePresence, motion } from "motion/react";
+import { Popover } from "@base-ui/react/popover";
+import { motion } from "motion/react";
 import { Check, ChevronDown, Cpu, Image as ImageIcon, Search } from "lucide-react";
 import type { ProviderResponse } from "../../api/types";
 
@@ -22,30 +23,6 @@ export function ModelSelector({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
 
   const activeProvider = useMemo(
     () => providers.find((p) => p.id === selectedProviderId),
@@ -107,10 +84,8 @@ export function ModelSelector({
   }
 
   return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
         className="inline-flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg px-2 font-mono text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
         style={{ color: "var(--text-secondary)" }}
         title={
@@ -119,7 +94,9 @@ export function ModelSelector({
             : undefined
         }
       >
-        <span className="truncate">{selectedModelId || t("noEnabledModels")}</span>
+        <span className="truncate">
+          {selectedModelId || t("noEnabledModels")}
+        </span>
         {activeSupportsVision && (
           <span
             className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -127,108 +104,114 @@ export function ModelSelector({
           />
         )}
         <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
-      </button>
+      </Popover.Trigger>
 
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 4, scale: 0.97 }}
-            transition={{ type: "spring", stiffness: 460, damping: 32 }}
-            className="popover-surface absolute bottom-full right-0 z-50 mb-2 w-[310px] max-w-[88vw] space-y-2 rounded-xl p-2"
-          >
-            <div
-              className="flex h-8 items-center gap-2 rounded-lg border px-2.5"
-              style={{
-                borderColor: "var(--border-hairline)",
-                background: "var(--bg-canvas)",
-              }}
+      <Popover.Portal>
+        <Popover.Positioner
+          side="top"
+          align="end"
+          sideOffset={8}
+          className="z-50"
+        >
+          <Popover.Popup className="outline-none">
+            <motion.div
+              initial={{ opacity: 0, y: 6, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ type: "spring", stiffness: 460, damping: 32 }}
+              className="popover-surface w-[310px] max-w-[88vw] space-y-2 rounded-xl p-2"
             >
-              <Search
-                className="h-3.5 w-3.5 shrink-0"
-                style={{ color: "var(--text-muted)" }}
-              />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t("searchModelsPlaceholder")}
-                autoFocus
-                className="w-full bg-transparent text-[12px] outline-none"
-              />
-            </div>
+              <div
+                className="flex h-8 items-center gap-2 rounded-lg border px-2.5"
+                style={{
+                  borderColor: "var(--border-hairline)",
+                  background: "var(--bg-canvas)",
+                }}
+              >
+                <Search
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--text-muted)" }}
+                />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t("searchModelsPlaceholder")}
+                  autoFocus
+                  className="w-full bg-transparent text-[12px] outline-none"
+                />
+              </div>
 
-            <div className="thin-scroll max-h-[260px] space-y-2 overflow-y-auto pr-0.5">
-              {groups.map(({ provider, models }) => (
-                <div key={provider.id} className="space-y-0.5">
+              <div className="thin-scroll max-h-[260px] space-y-2 overflow-y-auto pr-0.5">
+                {groups.map(({ provider, models }) => (
+                  <div key={provider.id} className="space-y-0.5">
+                    <div
+                      className="flex items-center justify-between px-2 py-0.5 font-mono text-[10.5px] font-medium"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <span>{provider.name}</span>
+                      <span>{models.length}</span>
+                    </div>
+                    {models.map((m) => {
+                      const selected =
+                        provider.id === selectedProviderId &&
+                        m.id === selectedModelId;
+                      const hasVision = Boolean(
+                        m.input_modalities?.includes("image"),
+                      );
+                      return (
+                        <button
+                          key={`${provider.id}:${m.id}`}
+                          type="button"
+                          onClick={() => handlePick(provider.id, m.id)}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
+                          style={{
+                            background: selected
+                              ? "var(--bg-subtle)"
+                              : "transparent",
+                            color: selected
+                              ? "var(--text-primary)"
+                              : "var(--text-secondary)",
+                          }}
+                        >
+                          <span className="truncate">{m.id}</span>
+                          <span className="inline-flex shrink-0 items-center gap-1.5">
+                            {hasVision && (
+                              <span
+                                className="inline-flex items-center rounded px-1 py-0.5 text-[10px]"
+                                style={{
+                                  background: "var(--bg-surface)",
+                                  color: "var(--status-run)",
+                                }}
+                              >
+                                <ImageIcon className="h-2.5 w-2.5" />
+                              </span>
+                            )}
+                            {selected && (
+                              <Check
+                                className="h-3.5 w-3.5 shrink-0"
+                                style={{ color: "var(--status-run)" }}
+                              />
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+
+                {groups.length === 0 && (
                   <div
-                    className="flex items-center justify-between px-2 py-0.5 font-mono text-[10.5px] font-medium"
+                    className="py-5 text-center text-[12px]"
                     style={{ color: "var(--text-muted)" }}
                   >
-                    <span>{provider.name}</span>
-                    <span>{models.length}</span>
+                    {t("noEnabledModels")}
                   </div>
-                  {models.map((m) => {
-                    const selected =
-                      provider.id === selectedProviderId &&
-                      m.id === selectedModelId;
-                    const hasVision = Boolean(
-                      m.input_modalities?.includes("image"),
-                    );
-                    return (
-                      <button
-                        key={`${provider.id}:${m.id}`}
-                        type="button"
-                        onClick={() => handlePick(provider.id, m.id)}
-                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
-                        style={{
-                          background: selected
-                            ? "var(--bg-subtle)"
-                            : "transparent",
-                          color: selected
-                            ? "var(--text-primary)"
-                            : "var(--text-secondary)",
-                        }}
-                      >
-                        <span className="truncate">{m.id}</span>
-                        <span className="inline-flex shrink-0 items-center gap-1.5">
-                          {hasVision && (
-                            <span
-                              className="inline-flex items-center rounded px-1 py-0.5 text-[10px]"
-                              style={{
-                                background: "var(--bg-surface)",
-                                color: "var(--status-run)",
-                              }}
-                            >
-                              <ImageIcon className="h-2.5 w-2.5" />
-                            </span>
-                          )}
-                          {selected && (
-                            <Check
-                              className="h-3.5 w-3.5 shrink-0"
-                              style={{ color: "var(--status-run)" }}
-                            />
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-
-              {groups.length === 0 && (
-                <div
-                  className="py-5 text-center text-[12px]"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  {t("noEnabledModels")}
-                </div>
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+                )}
+              </div>
+            </motion.div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

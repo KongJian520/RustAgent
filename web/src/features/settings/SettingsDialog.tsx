@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { Dialog } from "@base-ui/react/dialog";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
@@ -962,47 +963,34 @@ export function SettingsDialog({
   );
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.14 }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-[2px]"
-          style={{ background: "var(--scrim)" }}
-          onClick={onClose}
-        >
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("settings")}
-            initial={{ opacity: 0, scale: 0.97, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 8 }}
-            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            onClick={(e) => e.stopPropagation()}
-            className="popover-surface flex h-[min(86vh,700px)] w-[min(94vw,800px)] flex-col overflow-hidden rounded-2xl outline-none md:flex-row"
+    <Dialog.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Backdrop className="bui-dialog-backdrop z-50" />
+        <Dialog.Popup className="bui-dialog-popup popover-surface z-50 flex h-[min(86vh,700px)] w-[min(94vw,800px)] flex-col overflow-hidden rounded-2xl outline-none md:flex-row">
+          {/* V1 Left Navigation Rail */}
+          <aside
+            className="flex shrink-0 flex-col border-b p-3 md:w-[184px] md:border-b-0 md:border-r"
+            style={{
+              borderColor: "var(--border-hairline)",
+              background: "var(--bg-rail)",
+            }}
           >
-            {/* V1 Left Navigation Rail */}
-            <aside
-              className="flex shrink-0 flex-col border-b p-3 md:w-[184px] md:border-b-0 md:border-r"
-              style={{
-                borderColor: "var(--border-hairline)",
-                background: "var(--bg-rail)",
-              }}
-            >
-              <div className="mb-2.5 hidden px-2.5 pb-1 pt-2 md:block">
-                <div className="text-[14px] font-semibold tracking-tight">
-                  {t("settings")}
-                </div>
-                <div
-                  className="mt-0.5 text-[11px]"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  {t("appName")}
-                </div>
+            <div className="mb-2.5 hidden px-2.5 pb-1 pt-2 md:block">
+              <Dialog.Title className="text-[14px] font-semibold tracking-tight">
+                {t("settings")}
+              </Dialog.Title>
+              <div
+                className="mt-0.5 text-[11px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {t("appName")}
               </div>
+            </div>
 
               <nav
                 className="flex flex-row gap-1 overflow-x-auto md:flex-col"
@@ -1066,14 +1054,12 @@ export function SettingsDialog({
                     {tab === "general" ? t("generalTab") : t("providersTab")}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={onClose}
+                <Dialog.Close
                   className="bui-icon-btn flex h-7 w-7 shrink-0 items-center justify-center"
                   aria-label={t("close")}
                 >
                   <X className="h-4 w-4" />
-                </button>
+                </Dialog.Close>
               </div>
 
               <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -1351,19 +1337,16 @@ export function SettingsDialog({
                   background: "var(--bg-canvas)",
                 }}
               >
-                <button
-                  type="button"
-                  onClick={onClose}
+                <Dialog.Close
                   className="h-8 rounded-lg border px-3.5 text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]"
                   style={{ borderColor: "var(--border-strong)" }}
                 >
                   {t("close")}
-                </button>
+                </Dialog.Close>
               </div>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

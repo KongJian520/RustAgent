@@ -1,7 +1,11 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Outlet, useMatch, useNavigate } from "@tanstack/react-router";
 import { AppShell } from "./components/layout/AppShell";
-import { Toaster, useToasts } from "./components/ui/Toaster";
+import {
+  GlobalToastProvider,
+  pushGlobalToast,
+  type ToastKind,
+} from "./components/ui/Toaster";
 import {
   WorkspaceProvider,
   useWorkspace,
@@ -75,12 +79,15 @@ function RootChrome({
 
 export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
-  const { toasts, pushToast, dismissToast } = useToasts();
   const chatMatch = useMatch({
     from: "/_chat/chat/$sessionId",
     shouldThrow: false,
   });
   const activeSessionId = chatMatch?.params.sessionId ?? null;
+
+  const pushToast = useCallback((kind: ToastKind, message: string) => {
+    pushGlobalToast(kind, message);
+  }, []);
 
   const handleSetTheme = (next: "light" | "dark") => {
     setTheme(next);
@@ -88,13 +95,14 @@ export default function App() {
   };
 
   return (
-    <WorkspaceProvider activeSessionId={activeSessionId} onToast={pushToast}>
-      <RootChrome
-        activeSessionId={activeSessionId}
-        theme={theme}
-        onSetTheme={handleSetTheme}
-      />
-      <Toaster toasts={toasts} onDismiss={dismissToast} />
-    </WorkspaceProvider>
+    <GlobalToastProvider>
+      <WorkspaceProvider activeSessionId={activeSessionId} onToast={pushToast}>
+        <RootChrome
+          activeSessionId={activeSessionId}
+          theme={theme}
+          onSetTheme={handleSetTheme}
+        />
+      </WorkspaceProvider>
+    </GlobalToastProvider>
   );
 }
