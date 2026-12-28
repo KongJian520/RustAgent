@@ -76,7 +76,22 @@ async fn health_route_returns_ok() {
 }
 
 #[tokio::test]
-async fn index_route_serves_embedded_web_ui() {
+async fn unknown_api_route_returns_json_404() {
+    let app = test_app();
+    let request = Request::builder()
+        .uri("/api/does-not-exist")
+        .body(Body::empty())
+        .expect("request");
+    let response = app.router.clone().oneshot(request).await.expect("response");
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = to_bytes(response.into_body(), 4096).await.expect("body");
+    let body: Value = serde_json::from_slice(&body).expect("json body");
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[tokio::test]
+async fn frontend_route_behavior_matches_build_profile() {
     let app = test_app();
     let request = Request::builder()
         .uri("/")
@@ -84,13 +99,38 @@ async fn index_route_serves_embedded_web_ui() {
         .expect("request");
     let response = app.router.clone().oneshot(request).await.expect("response");
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .expect("body");
-    let html = String::from_utf8_lossy(&body);
-    assert!(html.contains("<title>ai-harness-rs</title>"));
-    assert!(html.contains("/api/events"));
+    if cfg!(debug_assertions) {
+        assert!(matches!(
+            response.status(),
+            StatusCode::BAD_GATEWAY | StatusCode::OK
+        ));
+        if response.status() == StatusCode::BAD_GATEWAY {
+            let body = to_bytes(response.into_body(), 8192).await.expect("body");
+            let text = String::from_utf8_lossy(&body);
+            assert!(text.contains("pnpm dev"), "unexpected proxy error: {text}");
+        }
+    } else {
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+        let body = to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("<title>ai-harness-rs</title>"));
+
+        let missing = Request::builder()
+            .uri("/assets/missing-file.js")
+            .body(Body::empty())
+            .expect("request");
+        let missing_resp = app.router.clone().oneshot(missing).await.expect("response");
+        assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+    }
 }
 
 #[tokio::test]

@@ -3,7 +3,6 @@
 mod events;
 mod providers;
 mod sessions;
-mod web;
 
 use std::collections::BTreeMap;
 
@@ -11,7 +10,7 @@ use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use harness_core::{
     AgentError, AgentInput, CredentialError, CredentialId, CredentialInfo, ModelError, ModelId,
@@ -20,13 +19,13 @@ use harness_core::{
 use harness_provider::{ProviderError, ProviderStoreError};
 use serde::{Deserialize, Serialize};
 
+use crate::frontend;
 use crate::sessions::SessionRuntimeError;
 use crate::state::AppState;
 
 /// Builds the application router.
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(web::index))
         .route("/health", get(health))
         .route("/api/chat", post(chat))
         .route("/api/events", get(events::stream_events))
@@ -59,7 +58,24 @@ pub fn router(state: AppState) -> Router {
                 .put(set_credential)
                 .delete(unset_credential),
         )
+        .route("/api", any(api_not_found))
+        .route("/api/{*rest}", any(api_not_found))
+        .fallback(frontend::serve)
         .with_state(state)
+}
+
+async fn api_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(ErrorResponse {
+            error: ErrorDetail {
+                code: "not_found",
+                message: "API endpoint not found".to_owned(),
+                details: BTreeMap::new(),
+            },
+        }),
+    )
+        .into_response()
 }
 
 /// Health check response body.
