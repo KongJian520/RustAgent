@@ -67,7 +67,7 @@ const zh = {
   addProvider: "添加提供商",
   editProvider: "编辑提供商：{{id}}",
   cancelEdit: "取消编辑",
-  providerId: "提供商 ID",
+  providerId: "Provider ID",
   displayName: "显示名称",
   protocol: "协议",
   baseUrl: "Base URL",
