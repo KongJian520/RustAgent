@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { TokenUsage } from "../../api/types";
 import { formatTokenCompact } from "./ContextMeter";
+import { computeUsageBreakdown, formatCacheHitRate } from "./usageDetails";
 
 interface MessageActionsProps {
   text: string;
@@ -115,6 +116,8 @@ export function MessageActions({
     }
   };
 
+  const usageBreakdown = usage ? computeUsageBreakdown(usage) : null;
+
   return (
     <div
       data-slot="message-actions"
@@ -190,7 +193,7 @@ export function MessageActions({
         </Menu.Portal>
       </Menu.Root>
 
-      {usage && (
+      {usage && usageBreakdown && (
         <Popover.Root>
           <Popover.Trigger className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-2 font-mono text-[11px] tabular-nums text-[var(--text-secondary)] outline-none transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]">
             <Database
@@ -199,7 +202,8 @@ export function MessageActions({
               aria-hidden="true"
             />
             <span>
-              {t("usageLabel")} {formatTokenCompact(usage.total_tokens)} tok
+              {t("usageLabel")}{" "}
+              {formatTokenCompact(usageBreakdown.totalTokens)} tok
             </span>
           </Popover.Trigger>
           <Popover.Portal>
@@ -215,17 +219,35 @@ export function MessageActions({
                     label={t("usageProviderModel")}
                     value={`${providerLabel ?? "—"} / ${modelLabel ?? "—"}`}
                   />
+                  <div className="h-px bg-[var(--border-hairline)]" />
                   <UsageRow
-                    label={t("tokensInput")}
-                    value={`${usage.prompt_tokens.toLocaleString()} tok`}
+                    label={t("usageCacheHit")}
+                    value={formatCacheHitRate(usageBreakdown.cacheHitRate)}
+                  />
+                  <UsageRow
+                    label={t("usageUncachedInput")}
+                    value={`${usageBreakdown.uncachedInputTokens.toLocaleString()} tok`}
+                  />
+                  <UsageRow
+                    label={t("usageCacheRead")}
+                    value={`${usageBreakdown.cachedTokens.toLocaleString()} tok`}
+                  />
+                  <UsageRow
+                    label={t("usageCacheWrite")}
+                    value={`${usageBreakdown.cacheCreationTokens.toLocaleString()} tok`}
+                  />
+                  <UsageRow
+                    label={t("usageReasoning")}
+                    value={`${usageBreakdown.reasoningTokens.toLocaleString()} tok`}
                   />
                   <UsageRow
                     label={t("tokensOutput")}
-                    value={`${usage.completion_tokens.toLocaleString()} tok`}
+                    value={`${usageBreakdown.completionTokens.toLocaleString()} tok`}
                   />
+                  <div className="h-px bg-[var(--border-hairline)]" />
                   <UsageRow
                     label={t("tokensTotal")}
-                    value={`${usage.total_tokens.toLocaleString()} tok`}
+                    value={`${usageBreakdown.totalTokens.toLocaleString()} tok`}
                   />
                 </div>
               </Popover.Popup>

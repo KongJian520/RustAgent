@@ -2,6 +2,7 @@ import type {
   DurableEventEnvelope,
   ResyncPayload,
   StreamDeltaPayload,
+  StreamToolCall,
 } from "./types";
 
 export interface EventStreamOptions {
@@ -47,16 +48,37 @@ function isDurableEnvelope(value: unknown): value is DurableEventEnvelope {
   );
 }
 
-function isStreamDelta(value: unknown): value is StreamDeltaPayload {
+function isStreamToolCall(value: unknown): value is StreamToolCall {
   return (
     isObject(value) &&
-    typeof value.session_id === "string" &&
-    typeof value.turn_id === "string" &&
-    typeof value.stream_index === "number" &&
-    typeof value.step === "number" &&
-    (value.kind === "text" || value.kind === "reasoning") &&
-    typeof value.delta === "string"
+    typeof value.call_id === "string" &&
+    typeof value.name === "string"
   );
+}
+
+function isStreamDeltaKind(
+  value: unknown,
+): value is StreamDeltaPayload["kind"] {
+  return value === "text" || value === "reasoning" || value === "tool_call";
+}
+
+function isStreamDelta(value: unknown): value is StreamDeltaPayload {
+  if (
+    !isObject(value) ||
+    typeof value.session_id !== "string" ||
+    typeof value.turn_id !== "string" ||
+    typeof value.stream_index !== "number" ||
+    typeof value.step !== "number" ||
+    !isStreamDeltaKind(value.kind) ||
+    typeof value.delta !== "string"
+  ) {
+    return false;
+  }
+  if (value.kind === "tool_call") {
+    return isStreamToolCall(value.tool_call);
+  }
+  // Text/reasoning deltas predate `tool_call`; accept it only when well formed.
+  return value.tool_call === undefined || isStreamToolCall(value.tool_call);
 }
 
 function isResyncPayload(value: unknown): value is ResyncPayload {

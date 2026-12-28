@@ -165,4 +165,97 @@ describe("events API", () => {
     expect(onParseError).toHaveBeenCalledTimes(1);
     close();
   });
+
+  it("accepts well-formed tool_call deltas and rejects malformed ones", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const onStreamDelta = vi.fn();
+    const onParseError = vi.fn();
+    const close = openEventStream({
+      sessionId: "s1",
+      onStreamDelta,
+      onParseError,
+    });
+    const source = FakeEventSource.lastInstance;
+    const base = {
+      session_id: "s1",
+      turn_id: "turn-1",
+      stream_index: 2,
+      step: 1,
+    };
+
+    // Text deltas keep their original shape; tool_call is optional there.
+    source?.emit(
+      "stream_delta",
+      JSON.stringify({ ...base, kind: "text", delta: "hi" }),
+    );
+    expect(onStreamDelta).toHaveBeenCalledTimes(1);
+
+    const toolCallDelta = {
+      ...base,
+      stream_index: 3,
+      kind: "tool_call",
+      delta: "",
+      tool_call: {
+        call_id: "call-1",
+        name: "read",
+        arguments: { path: "README.md" },
+      },
+    };
+    source?.emit("stream_delta", JSON.stringify(toolCallDelta));
+    expect(onStreamDelta).toHaveBeenCalledTimes(2);
+    expect(onStreamDelta).toHaveBeenLastCalledWith(toolCallDelta);
+
+    // Text/reasoning deltas may carry a well-formed tool_call as well.
+    const reasoningWithToolCall = {
+      ...base,
+      stream_index: 4,
+      kind: "reasoning",
+      delta: "thinking",
+      tool_call: {
+        call_id: "call-2",
+        name: "write",
+        arguments: { path: "a.txt", content: "x" },
+      },
+    };
+    source?.emit("stream_delta", JSON.stringify(reasoningWithToolCall));
+    expect(onStreamDelta).toHaveBeenCalledTimes(3);
+
+    // tool_call kind requires a tool_call object with string call_id/name.
+    const malformed = [
+      { ...base, kind: "tool_call", delta: "" },
+      {
+        ...base,
+        kind: "tool_call",
+        delta: "",
+        tool_call: { name: "read", arguments: {} },
+      },
+      {
+        ...base,
+        kind: "tool_call",
+        delta: "",
+        tool_call: { call_id: 7, name: "read", arguments: {} },
+      },
+      {
+        ...base,
+        kind: "tool_call",
+        delta: "",
+        tool_call: "call-1",
+      },
+      // Non-tool_call kinds must not carry a malformed tool_call either.
+      {
+        ...base,
+        kind: "text",
+        delta: "hi",
+        tool_call: { call_id: "call-1", name: 42 },
+      },
+      // Unknown kinds remain rejected.
+      { ...base, kind: "tool_result", delta: "" },
+    ];
+    for (const payload of malformed) {
+      source?.emit("stream_delta", JSON.stringify(payload));
+    }
+    expect(onStreamDelta).toHaveBeenCalledTimes(3);
+    expect(onParseError).toHaveBeenCalledTimes(malformed.length);
+    close();
+  });
 });

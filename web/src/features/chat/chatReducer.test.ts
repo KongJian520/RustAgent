@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { DurableEventEnvelope } from "../../api/types";
 import {
+  accumulateTokenUsage,
   chatReducer,
   EMPTY_SESSION_USAGE,
   initialChatState,
   shouldNotifyTurnFailure,
+  upsertToolCall,
 } from "./chatReducer";
 
 describe("chatReducer", () => {
@@ -937,5 +939,236 @@ describe("chatReducer", () => {
     expect(updated.sessionOrder).toEqual(["s1"]);
     expect(updated.lastDurableSeqBySession.s1).toBe(2);
     expect(updated).not.toBe(state);
+  });
+
+  it("upserts live tool-call deltas without polluting text or reasoning", () => {
+    let state = chatReducer(initialChatState, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "Checking ",
+      },
+    });
+    expect(state.streams["turn-1"]?.tool_calls).toEqual([]);
+    expect(state.streams["turn-1"]?.text).toBe("Checking ");
+
+    const toolDelta = (
+      streamIndex: number,
+      callId: string,
+      name: string,
+      args: unknown,
+    ) => ({
+      type: "stream_delta" as const,
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: streamIndex,
+        step: 1,
+        kind: "tool_call" as const,
+        delta: "",
+        tool_call: { call_id: callId, name, arguments: args },
+      },
+    });
+
+    state = chatReducer(state, toolDelta(1, "call-1", "read", { path: "a.ts" }));
+    state = chatReducer(state, toolDelta(2, "call-2", "write", { path: "b.ts" }));
+    // A repeated call_id replaces the existing entry in place, preserving order.
+    state = chatReducer(
+      state,
+      toolDelta(3, "call-1", "read", { path: "a.ts", offset: 10 }),
+    );
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 4,
+        step: 1,
+        kind: "reasoning",
+        delta: "thinking",
+      },
+    });
+    state = chatReducer(state, toolDelta(5, "call-3", "edit", { path: "c.ts" }));
+
+    const stream = state.streams["turn-1"];
+    expect(stream?.tool_calls).toEqual([
+      {
+        call_id: "call-1",
+        name: "read",
+        arguments: { path: "a.ts", offset: 10 },
+      },
+      { call_id: "call-2", name: "write", arguments: { path: "b.ts" } },
+      { call_id: "call-3", name: "edit", arguments: { path: "c.ts" } },
+    ]);
+    expect(stream?.text).toBe("Checking ");
+    expect(stream?.reasoning).toBe("thinking");
+    expect(stream?.last_stream_index).toBe(5);
+
+    // A stale stream index that replays an older tool-call payload is ignored.
+    const stale = chatReducer(
+      state,
+      toolDelta(3, "call-1", "read", { path: "stale.ts" }),
+    );
+    expect(stale).toBe(state);
+  });
+
+  it("accumulates usage details into total and normalizes last_context", () => {
+    let state = chatReducer(initialChatState, {
+      type: "session_loaded",
+      record: {
+        summary: {
+          id: "s1",
+          status: "active",
+          turn_status: "idle",
+          provider_id: "openai",
+          model: "model-a",
+          preset_id: "standard",
+          created_at: "2026-12-28T00:00:00Z",
+          updated_at: "2026-12-28T00:00:00Z",
+        },
+        messages: [],
+        usage: {
+          total: {
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            total_tokens: 1100,
+            cached_tokens: 400,
+            cache_creation_tokens: 50,
+            reasoning_tokens: 20,
+          },
+          last_context: null,
+        },
+        last_seq: 1,
+      },
+    });
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: {
+          type: "model_usage_recorded",
+          turn_id: "turn-1",
+          provider_id: "openai",
+          model_id: "model-a",
+          prompt_tokens: 8000,
+          completion_tokens: 400,
+          total_tokens: 8400,
+          cached_tokens: 7000,
+          cache_creation_tokens: 300,
+          reasoning_tokens: 120,
+        },
+      },
+    });
+    expect(state.sessions.s1?.usage.total).toEqual({
+      prompt_tokens: 9000,
+      completion_tokens: 500,
+      total_tokens: 9500,
+      cached_tokens: 7400,
+      cache_creation_tokens: 350,
+      reasoning_tokens: 140,
+    });
+    expect(state.sessions.s1?.usage.last_context?.usage).toEqual({
+      prompt_tokens: 8000,
+      completion_tokens: 400,
+      total_tokens: 8400,
+      cached_tokens: 7000,
+      cache_creation_tokens: 300,
+      reasoning_tokens: 120,
+    });
+
+    // A legacy event without detail counters keeps accumulated details intact
+    // and reports the single-call details honestly as zero.
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 3,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:02Z",
+        event: {
+          type: "model_usage_recorded",
+          turn_id: "turn-2",
+          provider_id: "openai",
+          model_id: "model-a",
+          prompt_tokens: 100,
+          completion_tokens: 10,
+          total_tokens: 110,
+        },
+      },
+    });
+    expect(state.sessions.s1?.usage.total).toEqual({
+      prompt_tokens: 9100,
+      completion_tokens: 510,
+      total_tokens: 9610,
+      cached_tokens: 7400,
+      cache_creation_tokens: 350,
+      reasoning_tokens: 140,
+    });
+    expect(state.sessions.s1?.usage.last_context?.usage).toEqual({
+      prompt_tokens: 100,
+      completion_tokens: 10,
+      total_tokens: 110,
+      cached_tokens: 0,
+      cache_creation_tokens: 0,
+      reasoning_tokens: 0,
+    });
+  });
+});
+
+describe("token usage helpers", () => {
+  it("accumulates optional detail counters only when observed", () => {
+    expect(
+      accumulateTokenUsage(
+        { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+        { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+      ),
+    ).toEqual({ prompt_tokens: 15, completion_tokens: 3, total_tokens: 18 });
+
+    expect(
+      accumulateTokenUsage(
+        {
+          prompt_tokens: 10,
+          completion_tokens: 2,
+          total_tokens: 12,
+          cached_tokens: 4,
+        },
+        {
+          prompt_tokens: 5,
+          completion_tokens: 1,
+          total_tokens: 6,
+          cache_creation_tokens: 3,
+          reasoning_tokens: 1,
+        },
+      ),
+    ).toEqual({
+      prompt_tokens: 15,
+      completion_tokens: 3,
+      total_tokens: 18,
+      cached_tokens: 4,
+      cache_creation_tokens: 3,
+      reasoning_tokens: 1,
+    });
+  });
+
+  it("replaces matching live tool calls in place and appends new ones", () => {
+    const first = { call_id: "c1", name: "read", arguments: { path: "a" } };
+    const second = { call_id: "c2", name: "read", arguments: { path: "b" } };
+    const updatedFirst = {
+      call_id: "c1",
+      name: "read",
+      arguments: { path: "a", offset: 5 },
+    };
+    const appended = upsertToolCall([first], second);
+    expect(appended).toEqual([first, second]);
+    expect(upsertToolCall(appended, updatedFirst)).toEqual([
+      updatedFirst,
+      second,
+    ]);
   });
 });

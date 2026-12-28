@@ -54,6 +54,12 @@ export interface TokenUsage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** Prompt tokens served from the provider prompt cache. */
+  cached_tokens?: number;
+  /** Prompt tokens written into the provider prompt cache. */
+  cache_creation_tokens?: number;
+  /** Completion tokens spent on hidden reasoning. */
+  reasoning_tokens?: number;
 }
 
 export interface ContextUsage {
@@ -185,6 +191,9 @@ export type SessionEvent =
       prompt_tokens: number;
       completion_tokens: number;
       total_tokens: number;
+      cached_tokens?: number;
+      cache_creation_tokens?: number;
+      reasoning_tokens?: number;
     }
   | {
       type: "turn_completed";
@@ -215,6 +224,11 @@ export type SessionEvent =
       preset_id: string;
     };
 
+export type ModelUsageRecordedEvent = Extract<
+  SessionEvent,
+  { type: "model_usage_recorded" }
+>;
+
 export interface DurableEventEnvelope {
   seq: number;
   session_id: string;
@@ -222,13 +236,24 @@ export interface DurableEventEnvelope {
   event: SessionEvent;
 }
 
+export interface StreamToolCall {
+  call_id: string;
+  name: string;
+  arguments: unknown;
+}
+
+export type StreamDeltaKind = "text" | "reasoning" | "tool_call";
+
 export interface StreamDeltaPayload {
   session_id: string;
   turn_id: string;
   stream_index: number;
   step: number;
-  kind: "text" | "reasoning";
+  kind: StreamDeltaKind;
+  /** Text/reasoning chunk; empty string for `tool_call` deltas. */
   delta: string;
+  /** Present for `tool_call` deltas; absent for text/reasoning deltas. */
+  tool_call?: StreamToolCall;
 }
 
 export interface ResyncPayload {

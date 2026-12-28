@@ -9,6 +9,7 @@ import type { StoppedRunState, StreamState } from "./chatReducer";
 import { groupMessages } from "./groupMessages";
 import { AssistantTurnItem, UserMessageItem } from "./MessageItem";
 import { StoppedRun } from "./StoppedRun";
+import { ToolCallStep } from "./ToolCallStep";
 
 interface MessageListProps {
   messages: Message[];
@@ -157,25 +158,44 @@ export function MessageList({
                 />
               ),
             )}
-            {streams.map((stream) => (
-              <div
-                key={stream.turn_id}
-                className="fade-in flex flex-col gap-2"
-              >
-                <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                  <span className="dot-pulse h-1.5 w-1.5 rounded-full bg-[var(--accent-warm)]" />
-                  {t("streamingLabel")}
-                </div>
-                {stream.reasoning && (
-                  <div className="border-l-2 border-[var(--border-strong)] pl-3 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
-                    <div className="whitespace-pre-wrap break-words">
-                      {stream.reasoning}
-                    </div>
+            {streams.map((stream) => {
+              // Streams restored from older state snapshots may lack the field.
+              const liveToolCalls = stream.tool_calls ?? [];
+              return (
+                <div
+                  key={stream.turn_id}
+                  className="fade-in flex flex-col gap-2"
+                >
+                  <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                    <span className="dot-pulse h-1.5 w-1.5 rounded-full bg-[var(--accent-warm)]" />
+                    {t("streamingLabel")}
                   </div>
-                )}
-                {stream.text && <MarkdownRenderer content={stream.text} />}
-              </div>
-            ))}
+                  {stream.reasoning && (
+                    <div className="border-l-2 border-[var(--border-strong)] pl-3 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                      <div className="whitespace-pre-wrap break-words">
+                        {stream.reasoning}
+                      </div>
+                    </div>
+                  )}
+                  {liveToolCalls.length > 0 && (
+                    <div className="space-y-1">
+                      {liveToolCalls.map((toolCall) => (
+                        <ToolCallStep
+                          key={toolCall.call_id}
+                          item={{
+                            kind: "tool",
+                            call_id: toolCall.call_id,
+                            name: toolCall.name,
+                            arguments: toolCall.arguments,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {stream.text && <MarkdownRenderer content={stream.text} />}
+                </div>
+              );
+            })}
             {stoppedRun && (
               <StoppedRun
                 words={stoppedWords}

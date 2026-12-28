@@ -1,10 +1,13 @@
 import type {
   ContextCompaction,
   DurableEventEnvelope,
+  ModelUsageRecordedEvent,
   SessionRecord,
   SessionSummary,
   SessionUsage,
   StreamDeltaPayload,
+  StreamToolCall,
+  TokenUsage,
 } from "../../api/types";
 
 export const EMPTY_SESSION_USAGE: SessionUsage = {
@@ -23,6 +26,8 @@ export interface StreamState {
   turn_id: string;
   text: string;
   reasoning: string;
+  /** Live tool calls in first-seen order; ephemeral until the message lands. */
+  tool_calls: StreamToolCall[];
   last_stream_index: number;
 }
 
@@ -126,6 +131,84 @@ function removeStoppedRun(
   if (!(sessionId in runs)) return runs;
   const next = { ...runs };
   delete next[sessionId];
+  return next;
+}
+
+function sumOptionalCount(
+  previous: number | undefined,
+  delta: number | undefined,
+): number | undefined {
+  if (previous === undefined && delta === undefined) return undefined;
+  return (previous ?? 0) + (delta ?? 0);
+}
+
+/**
+ * Adds a single call's usage to cumulative usage. Optional detail counters
+ * stay absent until an observed value exists, so legacy payloads keep their
+ * original three-field shape instead of gaining invented zeros.
+ */
+export function accumulateTokenUsage(
+  previous: TokenUsage,
+  delta: TokenUsage,
+): TokenUsage {
+  const next: TokenUsage = {
+    prompt_tokens: previous.prompt_tokens + delta.prompt_tokens,
+    completion_tokens: previous.completion_tokens + delta.completion_tokens,
+    total_tokens: previous.total_tokens + delta.total_tokens,
+  };
+  const cached = sumOptionalCount(previous.cached_tokens, delta.cached_tokens);
+  if (cached !== undefined) next.cached_tokens = cached;
+  const cacheCreation = sumOptionalCount(
+    previous.cache_creation_tokens,
+    delta.cache_creation_tokens,
+  );
+  if (cacheCreation !== undefined) next.cache_creation_tokens = cacheCreation;
+  const reasoning = sumOptionalCount(
+    previous.reasoning_tokens,
+    delta.reasoning_tokens,
+  );
+  if (reasoning !== undefined) next.reasoning_tokens = reasoning;
+  return next;
+}
+
+/**
+ * Extracts a single call's usage from a `model_usage_recorded` event, keeping
+ * optional detail counters absent when the backend did not report them.
+ */
+export function usageFromRecordedEvent(
+  event: ModelUsageRecordedEvent,
+): TokenUsage {
+  const usage: TokenUsage = {
+    prompt_tokens: event.prompt_tokens,
+    completion_tokens: event.completion_tokens,
+    total_tokens: event.total_tokens,
+  };
+  if (event.cached_tokens !== undefined) {
+    usage.cached_tokens = event.cached_tokens;
+  }
+  if (event.cache_creation_tokens !== undefined) {
+    usage.cache_creation_tokens = event.cache_creation_tokens;
+  }
+  if (event.reasoning_tokens !== undefined) {
+    usage.reasoning_tokens = event.reasoning_tokens;
+  }
+  return usage;
+}
+
+/**
+ * Replaces a live tool call with the same `call_id` in place, or appends it,
+ * so repeated deltas update one bubble entry without reordering the list.
+ */
+export function upsertToolCall(
+  toolCalls: StreamToolCall[],
+  toolCall: StreamToolCall,
+): StreamToolCall[] {
+  const index = toolCalls.findIndex((item) => item.call_id === toolCall.call_id);
+  if (index === -1) {
+    return [...toolCalls, toolCall];
+  }
+  const next = [...toolCalls];
+  next[index] = toolCall;
   return next;
 }
 
@@ -233,23 +316,22 @@ function applyDurableEvent(
       }
       break;
     case "model_usage_recorded": {
-      const callUsage = {
-        prompt_tokens: event.prompt_tokens,
-        completion_tokens: event.completion_tokens,
-        total_tokens: event.total_tokens,
+      const callUsage = usageFromRecordedEvent(event);
+      // The single-call snapshot always exposes all detail counters as
+      // numbers so the UI can display "0" honestly for legacy callers.
+      const lastContextUsage: TokenUsage = {
+        ...callUsage,
+        cached_tokens: callUsage.cached_tokens ?? 0,
+        cache_creation_tokens: callUsage.cache_creation_tokens ?? 0,
+        reasoning_tokens: callUsage.reasoning_tokens ?? 0,
       };
       usage = {
-        total: {
-          prompt_tokens: usage.total.prompt_tokens + callUsage.prompt_tokens,
-          completion_tokens:
-            usage.total.completion_tokens + callUsage.completion_tokens,
-          total_tokens: usage.total.total_tokens + callUsage.total_tokens,
-        },
+        total: accumulateTokenUsage(usage.total, callUsage),
         last_context: {
           turn_id: event.turn_id,
           provider_id: event.provider_id,
           model_id: event.model_id,
-          usage: callUsage,
+          usage: lastContextUsage,
         },
       };
       break;
@@ -351,11 +433,19 @@ function applyStreamDelta(
     turn_id: delta.turn_id,
     text: "",
     reasoning: "",
+    tool_calls: [],
     last_stream_index: -1,
   };
+  // Older in-memory stream fixtures may predate `tool_calls`.
+  const baseToolCalls = base.tool_calls ?? [];
+  const toolCalls =
+    delta.kind === "tool_call" && delta.tool_call
+      ? upsertToolCall(baseToolCalls, delta.tool_call)
+      : baseToolCalls;
   const nextStream: StreamState = {
     ...base,
     last_stream_index: delta.stream_index,
+    tool_calls: toolCalls,
     text: delta.kind === "text" ? base.text + delta.delta : base.text,
     reasoning:
       delta.kind === "reasoning"

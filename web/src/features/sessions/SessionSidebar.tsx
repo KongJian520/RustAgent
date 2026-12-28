@@ -5,7 +5,6 @@ import { Input } from "@base-ui/react/input";
 import {
   ChevronRight,
   PanelLeftClose,
-  Plus,
   Search,
   SlidersHorizontal,
 } from "lucide-react";
