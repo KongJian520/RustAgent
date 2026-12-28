@@ -1,0 +1,15 @@
+# Normalize text files to LF in the repository and in working trees so
+# `rustfmt.toml` (`newline_style = "Unix"`) and `scripts/check.sh` behave the
+# same on Windows checkouts as on Unix.
+* text=auto
+*.rs text eol=lf
+*.sh text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
