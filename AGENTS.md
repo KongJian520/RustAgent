@@ -1,26 +1,26 @@
 # AGENTS.md
 
-## File editing rules (mandatory)
+## 文件编辑规则
 
-- Read a file with the `read` tool before editing it.
-- Modify files only with `write`, `edit`, or `apply_patch`.
-- Do **not** write files through bash: no `python - <<EOF`, no `cat > file`, no `sed -i`, no `tee`.
-- Bash is only for building, testing, running read-only searches/inspections, and querying state.
-- Do **not** pipe command output through `less`, `head`, `tail`, `cut`, or other truncation/pagination; show the full relevant output. For large output use the tool's saved output file with `read` line ranges.
-- Prefer one `apply_patch` for related edits across files or separated regions.
-- Use `glob` for path discovery and `grep` for content search; do not use `find`/`rg` through bash for these.
+- 修改文件前先用 `read` 阅读；只通过 `write` / `edit` / `apply_patch` 修改文件。
+- Bash 只用于构建、测试、运行只读搜索/检查与查询状态。
+- 不用 `cat` / `sed` / `python - <<EOF` / `tee` 等方式写文件。
+- 优先用一次 `apply_patch` 处理跨文件或多处修改。
 
-## Module & architecture rules (v2 mandatory)
+## 代码风格
 
-- Use modern Rust module layout exclusively: `foo.rs` + `foo/*.rs`. Never create `foo/mod.rs` (enforced by `clippy::mod_module_files = "deny"`).
-- Constrain capabilities statically via clean traits in `harness-core`; avoid dynamic `TypeId` service locators.
-- Maintain strict five-level structured concurrency (`Host -> Runtime -> SessionActor -> ActiveRun -> Step/Process`) and single-writer SQLite persistence.
+- 格式以 `rustfmt.toml` 为准；提交前运行 `cargo fmt --all -- --check`。
+- 通过 clippy 的全部 lint（含 pedantic），不使用 `#[allow(...)]`。
+  确有必要时仅用 `#[expect(..., reason = "...")]`，并写清原因。
+- 非测试代码不使用 `unwrap` / `expect` / `panic!` 处理可预期错误；
+  错误应带足够上下文，并在边界处转换为适合调用方的错误类型。
+- 使用 idiomatic Rust：清晰的类型与命名、借用优先、避免无谓 clone；
+  不写重复的样板式抽象和过早的通用化。
+- 公共项写清契约（`# Errors`、边界条件）；注释解释“为什么/约束”，不复述代码。
+- 日志和错误信息不得包含凭据、密钥、token；调试输出遵守同样规则。
+- 新增行为或修复缺陷时同步补测试；测试名说明场景与预期。
 
-## Project rules
+## 验证
 
-- No `#[allow(...)]`; satisfy clippy honestly (an `#[expect(..., reason = "...")]` is only acceptable when clearly justified).
-- Prefer existing crates/libraries over hand-written wheels when they fit.
-- Run at least `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  and `cargo test --workspace` before committing.
-- Keep secrets, API keys, and bearer tokens out of tracked files and logs.
-- Do not claim success from dispatch alone; verify build/test output.
+提交前至少运行 `scripts/check.sh`（Rust fmt / clippy / test 与前端
+typecheck / test / build），并修复由改动引入的问题。
