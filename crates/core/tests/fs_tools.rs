@@ -1,0 +1,699 @@
+use std::fs;
+use std::path::Path;
+
+use harness_core::fs_tools::{EditFileTool, ReadFileTool, WriteFileTool};
+use harness_core::{Tool as _, ToolOutput, ToolSpec, ToolStatus};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+fn workspace() -> TempDir {
+    tempfile::tempdir().expect("create temp workspace")
+}
+
+fn expect_success(output: ToolOutput) -> String {
+    assert_eq!(
+        output.status,
+        ToolStatus::Success,
+        "unexpected tool error: {}",
+        output.content
+    );
+    output.content
+}
+
+fn expect_error(output: ToolOutput) -> String {
+    assert_eq!(
+        output.status,
+        ToolStatus::Error,
+        "unexpected tool success: {}",
+        output.content
+    );
+    output.content
+}
+
+fn absolute_arg(path: &Path) -> String {
+    path.to_str().expect("utf8 path").to_owned()
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).expect("create symlink");
+}
+
+fn assert_schema(spec: &ToolSpec, expected_properties: &[&str], expected_required: &[&str]) {
+    let schema = spec.schema.as_object().expect("schema object");
+    assert_eq!(
+        schema.get("type").and_then(Value::as_str),
+        Some("object"),
+        "{} schema type",
+        spec.name
+    );
+    assert_eq!(
+        schema.get("additionalProperties").and_then(Value::as_bool),
+        Some(false),
+        "{} schema additionalProperties",
+        spec.name
+    );
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .expect("schema properties");
+    for name in expected_properties {
+        let property = properties
+            .get(*name)
+            .and_then(Value::as_object)
+            .expect("property schema");
+        assert!(
+            property.get("type").and_then(Value::as_str).is_some(),
+            "{} property `{name}` must declare a type",
+            spec.name
+        );
+    }
+    assert_eq!(
+        properties.len(),
+        expected_properties.len(),
+        "{} property count",
+        spec.name
+    );
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .expect("schema required")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(required, expected_required, "{} required", spec.name);
+}
+
+#[test]
+fn tool_specs_expose_expected_names_and_strict_schemas() {
+    let root = workspace();
+    let read_spec = ReadFileTool::new(root.path()).spec();
+    let write_spec = WriteFileTool::new(root.path()).spec();
+    let edit_spec = EditFileTool::new(root.path()).spec();
+
+    assert_eq!(read_spec.name, "read");
+    assert_schema(&read_spec, &["path", "start_line", "end_line"], &["path"]);
+    assert_eq!(write_spec.name, "write");
+    assert_schema(&write_spec, &["path", "content"], &["path", "content"]);
+    assert_eq!(edit_spec.name, "edit");
+    assert_schema(
+        &edit_spec,
+        &["path", "old_text", "new_text", "replace_all"],
+        &["path", "old_text", "new_text"],
+    );
+    for spec in [&read_spec, &write_spec, &edit_spec] {
+        assert!(!spec.description.is_empty(), "{} description", spec.name);
+    }
+}
+
+#[tokio::test]
+async fn read_returns_numbered_lines_and_honors_ranges() {
+    let root = workspace();
+    fs::write(root.path().join("notes.txt"), "alpha\nbeta\ngamma\ndelta\n").expect("write notes");
+    fs::write(root.path().join("solo.txt"), "solo").expect("write solo");
+    let tool = ReadFileTool::new(root.path());
+
+    let full = expect_success(tool.call(json!({"path": "notes.txt"})).await);
+    assert_eq!(full, "1: alpha\n2: beta\n3: gamma\n4: delta");
+
+    let middle = expect_success(
+        tool.call(json!({"path": "notes.txt", "start_line": 2, "end_line": 3}))
+            .await,
+    );
+    assert_eq!(middle, "2: beta\n3: gamma");
+
+    let tail = expect_success(
+        tool.call(json!({"path": "notes.txt", "start_line": 3}))
+            .await,
+    );
+    assert_eq!(tail, "3: gamma\n4: delta");
+
+    let head = expect_success(tool.call(json!({"path": "notes.txt", "end_line": 2})).await);
+    assert_eq!(head, "1: alpha\n2: beta");
+
+    let clamped = expect_success(
+        tool.call(json!({"path": "notes.txt", "end_line": 99}))
+            .await,
+    );
+    assert_eq!(clamped, full);
+
+    let solo = expect_success(tool.call(json!({"path": "solo.txt"})).await);
+    assert_eq!(solo, "1: solo");
+}
+
+#[tokio::test]
+async fn read_accepts_absolute_path_inside_workspace() {
+    let root = workspace();
+    let file = root.path().join("inside.txt");
+    fs::write(&file, "inside\n").expect("write inside");
+    let tool = ReadFileTool::new(root.path());
+
+    let output = expect_success(tool.call(json!({"path": absolute_arg(&file)})).await);
+    assert_eq!(output, "1: inside");
+}
+
+#[tokio::test]
+async fn read_errors_on_missing_directory_and_invalid_utf8() {
+    let root = workspace();
+    fs::create_dir(root.path().join("dir")).expect("create dir");
+    fs::write(root.path().join("binary.bin"), [0xff, 0xfe, 0xfd]).expect("write binary");
+    let tool = ReadFileTool::new(root.path());
+
+    let missing = expect_error(tool.call(json!({"path": "missing.txt"})).await);
+    assert!(missing.contains("failed to resolve"), "{missing}");
+
+    let directory = expect_error(tool.call(json!({"path": "dir"})).await);
+    assert!(directory.contains("is a directory"), "{directory}");
+
+    let binary = expect_error(tool.call(json!({"path": "binary.bin"})).await);
+    assert!(binary.contains("not valid UTF-8"), "{binary}");
+}
+
+#[tokio::test]
+async fn read_errors_on_bad_ranges_and_invalid_arguments() {
+    let root = workspace();
+    fs::write(root.path().join("lines.txt"), "a\nb\nc\n").expect("write lines");
+    fs::write(root.path().join("empty.txt"), "").expect("write empty");
+    let tool = ReadFileTool::new(root.path());
+
+    let empty = expect_success(tool.call(json!({"path": "empty.txt"})).await);
+    assert_eq!(empty, "");
+    let empty_range = expect_error(
+        tool.call(json!({"path": "empty.txt", "start_line": 2}))
+            .await,
+    );
+    assert!(empty_range.contains("beyond the end"), "{empty_range}");
+
+    let zero_start = expect_error(
+        tool.call(json!({"path": "lines.txt", "start_line": 0}))
+            .await,
+    );
+    assert!(zero_start.contains("at least 1"), "{zero_start}");
+
+    let zero_end = expect_error(tool.call(json!({"path": "lines.txt", "end_line": 0})).await);
+    assert!(zero_end.contains("at least 1"), "{zero_end}");
+
+    let reversed = expect_error(
+        tool.call(json!({"path": "lines.txt", "start_line": 3, "end_line": 2}))
+            .await,
+    );
+    assert!(reversed.contains("greater than or equal"), "{reversed}");
+
+    let beyond = expect_error(
+        tool.call(json!({"path": "lines.txt", "start_line": 10}))
+            .await,
+    );
+    assert!(beyond.contains("beyond the end"), "{beyond}");
+
+    let not_object = expect_error(tool.call(json!("lines.txt")).await);
+    assert!(not_object.contains("JSON object"), "{not_object}");
+
+    let missing_path = expect_error(tool.call(json!({})).await);
+    assert!(
+        missing_path.contains("missing required argument `path`"),
+        "{missing_path}"
+    );
+
+    let empty_path = expect_error(tool.call(json!({"path": ""})).await);
+    assert!(empty_path.contains("must not be empty"), "{empty_path}");
+
+    let wrong_path = expect_error(tool.call(json!({"path": 7})).await);
+    assert!(wrong_path.contains("must be a string"), "{wrong_path}");
+
+    let wrong_start = expect_error(
+        tool.call(json!({"path": "lines.txt", "start_line": "2"}))
+            .await,
+    );
+    assert!(
+        wrong_start.contains("non-negative integer"),
+        "{wrong_start}"
+    );
+
+    let negative_start = expect_error(
+        tool.call(json!({"path": "lines.txt", "start_line": -1}))
+            .await,
+    );
+    assert!(
+        negative_start.contains("non-negative integer"),
+        "{negative_start}"
+    );
+
+    let unknown = expect_error(tool.call(json!({"path": "lines.txt", "extra": true})).await);
+    assert!(unknown.contains("unknown argument `extra`"), "{unknown}");
+}
+
+#[tokio::test]
+async fn write_creates_nested_dirs_and_roundtrips_with_read() {
+    let root = workspace();
+    let write_tool = WriteFileTool::new(root.path());
+    let read_tool = ReadFileTool::new(root.path());
+    let nested = root.path().join("nested/deep/note.txt");
+
+    let output = expect_success(
+        write_tool
+            .call(json!({"path": "nested/deep/note.txt", "content": "hello\nworld\n"}))
+            .await,
+    );
+    assert!(output.contains("12 bytes"), "{output}");
+    assert_eq!(
+        fs::read_to_string(&nested).expect("read nested file"),
+        "hello\nworld\n"
+    );
+
+    let entries: Vec<_> = fs::read_dir(root.path().join("nested/deep"))
+        .expect("read parent dir")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect entries");
+    assert_eq!(entries.len(), 1, "atomic write must not leave temp files");
+    assert_eq!(entries[0].file_name().to_string_lossy(), "note.txt");
+
+    let read = expect_success(
+        read_tool
+            .call(json!({"path": "nested/deep/note.txt"}))
+            .await,
+    );
+    assert_eq!(read, "1: hello\n2: world");
+
+    let absolute = root.path().join("nested/absolute.txt");
+    expect_success(
+        write_tool
+            .call(json!({"path": absolute_arg(&absolute), "content": "absolute"}))
+            .await,
+    );
+    assert_eq!(
+        fs::read_to_string(&absolute).expect("read absolute file"),
+        "absolute"
+    );
+
+    expect_success(
+        write_tool
+            .call(json!({"path": "nested/deep/note.txt", "content": "replaced"}))
+            .await,
+    );
+    assert_eq!(
+        fs::read_to_string(&nested).expect("read overwritten file"),
+        "replaced"
+    );
+
+    expect_success(
+        write_tool
+            .call(json!({"path": "empty.txt", "content": ""}))
+            .await,
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("empty.txt")).expect("read empty file"),
+        ""
+    );
+}
+
+#[tokio::test]
+async fn write_rejects_invalid_arguments_and_directory_targets() {
+    let root = workspace();
+    fs::create_dir(root.path().join("folder")).expect("create folder");
+    let tool = WriteFileTool::new(root.path());
+
+    let not_object = expect_error(tool.call(json!(["x"])).await);
+    assert!(not_object.contains("JSON object"), "{not_object}");
+
+    let missing_content = expect_error(tool.call(json!({"path": "a.txt"})).await);
+    assert!(
+        missing_content.contains("missing required argument `content`"),
+        "{missing_content}"
+    );
+
+    let wrong_content = expect_error(tool.call(json!({"path": "a.txt", "content": 5})).await);
+    assert!(
+        wrong_content.contains("must be a string"),
+        "{wrong_content}"
+    );
+
+    let unknown = expect_error(
+        tool.call(json!({"path": "a.txt", "content": "x", "mode": 1}))
+            .await,
+    );
+    assert!(unknown.contains("unknown argument `mode`"), "{unknown}");
+
+    let empty_path = expect_error(tool.call(json!({"path": "", "content": "x"})).await);
+    assert!(empty_path.contains("must not be empty"), "{empty_path}");
+
+    let directory = expect_error(tool.call(json!({"path": "folder", "content": "x"})).await);
+    assert!(directory.contains("is a directory"), "{directory}");
+
+    let root_itself = expect_error(tool.call(json!({"path": ".", "content": "x"})).await);
+    assert!(root_itself.contains("is a directory"), "{root_itself}");
+    assert!(!root.path().join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn write_rejects_traversal_and_absolute_paths_outside_workspace() {
+    let root = workspace();
+    let outside = workspace();
+    let tool = WriteFileTool::new(root.path());
+    let root_name = root
+        .path()
+        .file_name()
+        .expect("root name")
+        .to_string_lossy()
+        .into_owned();
+    let escaped_name = format!("{root_name}-escaped.txt");
+    let traversal = format!("../{escaped_name}");
+
+    let traversal_error = expect_error(
+        tool.call(json!({"path": traversal, "content": "nope"}))
+            .await,
+    );
+    assert!(traversal_error.contains(".."), "{traversal_error}");
+    let escaped_path = root
+        .path()
+        .parent()
+        .expect("root parent")
+        .join(&escaped_name);
+    assert!(!escaped_path.exists());
+
+    let outside_file = outside.path().join("secret.txt");
+    let absolute_error = expect_error(
+        tool.call(json!({"path": absolute_arg(&outside_file), "content": "nope"}))
+            .await,
+    );
+    assert!(absolute_error.contains("escapes"), "{absolute_error}");
+    assert!(!outside_file.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_rejects_symlink_escapes_and_dangling_symlinks() {
+    let root = workspace();
+    let outside = workspace();
+    let tool = WriteFileTool::new(root.path());
+    let outside_file = outside.path().join("secret.txt");
+    fs::write(&outside_file, "outside").expect("write outside");
+
+    symlink(outside.path(), &root.path().join("dir-link"));
+    let dir_escape = expect_error(
+        tool.call(json!({"path": "dir-link/new.txt", "content": "nope"}))
+            .await,
+    );
+    assert!(dir_escape.contains("escapes"), "{dir_escape}");
+    assert!(!outside.path().join("new.txt").exists());
+
+    symlink(&outside_file, &root.path().join("file-link.txt"));
+    let file_escape = expect_error(
+        tool.call(json!({"path": "file-link.txt", "content": "nope"}))
+            .await,
+    );
+    assert!(file_escape.contains("escapes"), "{file_escape}");
+    assert_eq!(
+        fs::read_to_string(&outside_file).expect("read outside"),
+        "outside"
+    );
+
+    let dangling_target = outside.path().join("missing-target.txt");
+    symlink(&dangling_target, &root.path().join("dangling.txt"));
+    let dangling = expect_error(
+        tool.call(json!({"path": "dangling.txt", "content": "nope"}))
+            .await,
+    );
+    assert!(dangling.contains("dangling symlink"), "{dangling}");
+    assert!(!dangling_target.exists());
+}
+
+#[tokio::test]
+async fn edit_replaces_unique_match_and_deletes_text() {
+    let root = workspace();
+    let file = root.path().join("main.rs");
+    fs::write(&file, "fn main() {\n    let x = 1;\n}\n").expect("write main");
+    let tool = EditFileTool::new(root.path());
+
+    let output = expect_success(
+        tool.call(json!({
+            "path": "main.rs",
+            "old_text": "let x = 1;",
+            "new_text": "let x = 2;"
+        }))
+        .await,
+    );
+    assert!(output.contains("replaced 1 occurrence"), "{output}");
+    assert_eq!(
+        fs::read_to_string(&file).expect("read edited file"),
+        "fn main() {\n    let x = 2;\n}\n"
+    );
+
+    let deletion = expect_success(
+        tool.call(json!({
+            "path": absolute_arg(&file),
+            "old_text": "    let x = 2;\n",
+            "new_text": ""
+        }))
+        .await,
+    );
+    assert!(deletion.contains("replaced 1 occurrence"), "{deletion}");
+    assert_eq!(
+        fs::read_to_string(&file).expect("read deleted file"),
+        "fn main() {\n}\n"
+    );
+
+    let entries: Vec<_> = fs::read_dir(root.path())
+        .expect("read root")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect root entries");
+    assert_eq!(entries.len(), 1, "atomic edit must not leave temp files");
+    assert_eq!(entries[0].file_name().to_string_lossy(), "main.rs");
+}
+
+#[tokio::test]
+async fn edit_handles_ambiguous_matches_with_and_without_replace_all() {
+    let root = workspace();
+    let file = root.path().join("dup.txt");
+    fs::write(&file, "foo bar foo\n").expect("write dup");
+    let tool = EditFileTool::new(root.path());
+
+    let ambiguous = expect_error(
+        tool.call(json!({"path": "dup.txt", "old_text": "foo", "new_text": "baz"}))
+            .await,
+    );
+    assert!(ambiguous.contains("matched 2 times"), "{ambiguous}");
+    assert_eq!(
+        fs::read_to_string(&file).expect("read unchanged file"),
+        "foo bar foo\n"
+    );
+
+    let replaced = expect_success(
+        tool.call(json!({
+            "path": "dup.txt",
+            "old_text": "foo",
+            "new_text": "baz",
+            "replace_all": true
+        }))
+        .await,
+    );
+    assert!(replaced.contains("replaced 2 occurrences"), "{replaced}");
+    assert_eq!(
+        fs::read_to_string(&file).expect("read replace_all file"),
+        "baz bar baz\n"
+    );
+
+    let multiline = expect_success(
+        tool.call(json!({
+            "path": "dup.txt",
+            "old_text": "baz bar baz",
+            "new_text": "baz"
+        }))
+        .await,
+    );
+    assert!(multiline.contains("replaced 1 occurrence"), "{multiline}");
+    assert_eq!(
+        fs::read_to_string(&file).expect("read multiline file"),
+        "baz\n"
+    );
+}
+
+#[tokio::test]
+async fn edit_reports_missing_text_missing_file_and_invalid_arguments() {
+    let root = workspace();
+    fs::write(root.path().join("note.txt"), "hello\n").expect("write note");
+    fs::create_dir(root.path().join("folder")).expect("create folder");
+    let tool = EditFileTool::new(root.path());
+
+    let not_found = expect_error(
+        tool.call(json!({"path": "note.txt", "old_text": "absent", "new_text": "x"}))
+            .await,
+    );
+    assert!(not_found.contains("not found"), "{not_found}");
+
+    let empty_old = expect_error(
+        tool.call(json!({"path": "note.txt", "old_text": "", "new_text": "x"}))
+            .await,
+    );
+    assert!(empty_old.contains("must not be empty"), "{empty_old}");
+
+    let missing_file = expect_error(
+        tool.call(json!({"path": "missing.txt", "old_text": "a", "new_text": "b"}))
+            .await,
+    );
+    assert!(missing_file.contains("failed to resolve"), "{missing_file}");
+
+    let directory = expect_error(
+        tool.call(json!({"path": "folder", "old_text": "a", "new_text": "b"}))
+            .await,
+    );
+    assert!(directory.contains("is a directory"), "{directory}");
+
+    let not_object = expect_error(tool.call(json!(42)).await);
+    assert!(not_object.contains("JSON object"), "{not_object}");
+
+    let missing_new = expect_error(
+        tool.call(json!({"path": "note.txt", "old_text": "hello"}))
+            .await,
+    );
+    assert!(
+        missing_new.contains("missing required argument `new_text`"),
+        "{missing_new}"
+    );
+
+    let wrong_replace_all = expect_error(
+        tool.call(json!({
+            "path": "note.txt",
+            "old_text": "hello",
+            "new_text": "hi",
+            "replace_all": "yes"
+        }))
+        .await,
+    );
+    assert!(
+        wrong_replace_all.contains("must be a boolean"),
+        "{wrong_replace_all}"
+    );
+
+    let unknown = expect_error(
+        tool.call(json!({
+            "path": "note.txt",
+            "old_text": "hello",
+            "new_text": "hi",
+            "count": 1
+        }))
+        .await,
+    );
+    assert!(unknown.contains("unknown argument `count`"), "{unknown}");
+    assert_eq!(
+        fs::read_to_string(root.path().join("note.txt")).expect("read note"),
+        "hello\n"
+    );
+}
+
+#[tokio::test]
+async fn all_tools_reject_traversal_and_absolute_paths_outside_workspace() {
+    let root = workspace();
+    let outside = workspace();
+    let outside_file = outside.path().join("secret.txt");
+    fs::write(&outside_file, "outside").expect("write outside");
+    let read_tool = ReadFileTool::new(root.path());
+    let write_tool = WriteFileTool::new(root.path());
+    let edit_tool = EditFileTool::new(root.path());
+    let outside_arg = absolute_arg(&outside_file);
+
+    let read_traversal = expect_error(read_tool.call(json!({"path": "../secret.txt"})).await);
+    assert!(read_traversal.contains(".."), "{read_traversal}");
+    let nested_traversal = expect_error(
+        read_tool
+            .call(json!({"path": "nested/../../secret.txt"}))
+            .await,
+    );
+    assert!(nested_traversal.contains(".."), "{nested_traversal}");
+    let read_outside = expect_error(read_tool.call(json!({"path": outside_arg})).await);
+    assert!(read_outside.contains("escapes"), "{read_outside}");
+
+    let write_outside = expect_error(
+        write_tool
+            .call(json!({"path": outside_arg, "content": "nope"}))
+            .await,
+    );
+    assert!(write_outside.contains("escapes"), "{write_outside}");
+
+    let edit_outside = expect_error(
+        edit_tool
+            .call(json!({"path": outside_arg, "old_text": "outside", "new_text": "pwned"}))
+            .await,
+    );
+    assert!(edit_outside.contains("escapes"), "{edit_outside}");
+    assert_eq!(
+        fs::read_to_string(&outside_file).expect("read outside"),
+        "outside"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn all_tools_reject_symlink_escapes() {
+    let root = workspace();
+    let outside = workspace();
+    let outside_file = outside.path().join("secret.txt");
+    fs::write(&outside_file, "outside").expect("write outside");
+    symlink(&outside_file, &root.path().join("escape.txt"));
+    let outside_arg = absolute_arg(&outside_file);
+
+    let read_tool = ReadFileTool::new(root.path());
+    let read_error = expect_error(read_tool.call(json!({"path": "escape.txt"})).await);
+    assert!(read_error.contains("escapes"), "{read_error}");
+
+    let edit_tool = EditFileTool::new(root.path());
+    let edit_error = expect_error(
+        edit_tool
+            .call(json!({"path": "escape.txt", "old_text": "outside", "new_text": "pwned"}))
+            .await,
+    );
+    assert!(edit_error.contains("escapes"), "{edit_error}");
+
+    let write_tool = WriteFileTool::new(root.path());
+    let write_error = expect_error(
+        write_tool
+            .call(json!({"path": "escape.txt", "content": "pwned"}))
+            .await,
+    );
+    assert!(write_error.contains("escapes"), "{write_error}");
+
+    assert_eq!(
+        fs::read_to_string(&outside_file).expect("read outside"),
+        "outside"
+    );
+    let absolute_read = expect_error(read_tool.call(json!({"path": outside_arg})).await);
+    assert!(absolute_read.contains("escapes"), "{absolute_read}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn read_allows_symlink_pointing_inside_workspace() {
+    let root = workspace();
+    fs::write(root.path().join("real.txt"), "inside\n").expect("write real");
+    symlink(Path::new("real.txt"), &root.path().join("alias.txt"));
+    let tool = ReadFileTool::new(root.path());
+
+    let output = expect_success(tool.call(json!({"path": "alias.txt"})).await);
+    assert_eq!(output, "1: inside");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn edit_preserves_existing_file_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = workspace();
+    let file = root.path().join("script.sh");
+    fs::write(&file, "echo old\n").expect("write script");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).expect("set mode");
+    let tool = EditFileTool::new(root.path());
+
+    expect_success(
+        tool.call(json!({"path": "script.sh", "old_text": "old", "new_text": "new"}))
+            .await,
+    );
+    assert_eq!(
+        fs::read_to_string(&file).expect("read script"),
+        "echo new\n"
+    );
+    let mode = fs::metadata(&file)
+        .expect("script metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o640);
+}
