@@ -1,5 +1,6 @@
 import { apiRequest } from "./client";
 import type {
+  CompactSessionResponse,
   ControlSessionRequest,
   CreateSessionRequest,
   SessionRecord,
@@ -64,6 +65,16 @@ export function controlSession(
   return apiRequest<void>(`${sessionPath(id)}/control`, {
     method: "POST",
     body: input,
+    signal,
+  });
+}
+
+export function compactSession(
+  id: string,
+  signal?: AbortSignal,
+): Promise<CompactSessionResponse> {
+  return apiRequest<CompactSessionResponse>(`${sessionPath(id)}/compact`, {
+    method: "POST",
     signal,
   });
 }

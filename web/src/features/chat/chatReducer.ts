@@ -1,4 +1,5 @@
 import type {
+  ContextCompaction,
   DurableEventEnvelope,
   SessionRecord,
   SessionSummary,
@@ -36,6 +37,11 @@ export interface ChatState {
 export type ChatAction =
   | { type: "sessions_loaded"; sessions: SessionSummary[] }
   | { type: "session_loaded"; record: SessionRecord }
+  | {
+      type: "compaction_applied";
+      sessionId: string;
+      compaction: ContextCompaction;
+    }
   | { type: "session_removed"; sessionId: string }
   | { type: "durable_event"; envelope: DurableEventEnvelope }
   | { type: "stream_delta"; delta: StreamDeltaPayload }
@@ -130,12 +136,14 @@ function applyDurableEvent(
         turn_status: "idle",
         provider_id: event.provider_id,
         model: event.model,
+        preset_id: event.preset_id ?? "standard",
         created_at: timestamp,
         updated_at: timestamp,
       },
       messages: [],
       usage: EMPTY_SESSION_USAGE,
       last_seq: envelope.seq,
+      compaction: null,
     };
     return {
       ...state,
@@ -159,6 +167,7 @@ function applyDurableEvent(
   let usage = existing.usage ?? EMPTY_SESSION_USAGE;
   let turn_status = existing.summary.turn_status;
   let streams = state.streams;
+  let compaction = existing.compaction ?? null;
 
   switch (event.type) {
     case "turn_started":
@@ -208,6 +217,14 @@ function applyDurableEvent(
     case "tool_call_started":
     case "tool_call_finished":
       break;
+    case "context_compacted":
+      compaction = {
+        summary: event.summary,
+        compacted_messages: event.compacted_messages,
+        tokens_before: event.tokens_before,
+        tokens_after: event.tokens_after,
+      };
+      break;
   }
 
   const updated: SessionRecord = {
@@ -219,6 +236,7 @@ function applyDurableEvent(
     messages,
     usage,
     last_seq: Math.max(existing.last_seq, envelope.seq),
+    compaction,
   };
 
   return {
@@ -274,6 +292,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           messages: existing ? existing.messages : [],
           usage: existing ? existing.usage : EMPTY_SESSION_USAGE,
           last_seq: existing ? existing.last_seq : 0,
+          compaction: existing ? (existing.compaction ?? null) : null,
         };
         nextOrder.push(summary.id);
       }
@@ -292,6 +311,20 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         sessions: { ...state.sessions, [id]: action.record },
         sessionOrder: nextOrder,
+      };
+    }
+    case "compaction_applied": {
+      const existing = state.sessions[action.sessionId];
+      if (!existing) return state;
+      return {
+        ...state,
+        sessions: {
+          ...state.sessions,
+          [action.sessionId]: {
+            ...existing,
+            compaction: action.compaction,
+          },
+        },
       };
     }
     case "session_removed": {

@@ -8,9 +8,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { ApiError } from "../../api/client";
+import { listPresets } from "../../api/presets";
 import { listProviders } from "../../api/providers";
 import {
+  compactSession as compactSessionApi,
   controlSession,
   createSession,
   deleteSession,
@@ -19,6 +22,9 @@ import {
   submitInbox,
 } from "../../api/sessions";
 import type {
+  ContextCompaction,
+  PresetInfo,
+  PresetListResponse,
   ProviderResponse,
   ResyncPayload,
   SessionSummary,
@@ -31,6 +37,7 @@ import {
   shouldNotifyTurnFailure,
   type ChatState,
 } from "./chatReducer";
+import { resolveDefaultPresetId } from "./presets";
 
 export type SessionLoadState =
   | { status: "idle" }
@@ -43,17 +50,21 @@ interface WorkspaceContextValue {
   state: ChatState;
   orderedSessions: SessionSummary[];
   providers: ProviderResponse[];
+  presets: PresetInfo[];
   selectedProviderId: string;
   selectedModelId: string;
+  selectedPresetId: string;
   loadingList: boolean;
   loadState: SessionLoadState;
   sending: boolean;
   stopping: boolean;
+  compacting: boolean;
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
   getDraft: (sessionId: string | null) => string;
   setDraft: (sessionId: string | null, value: string) => void;
   selectModel: (providerId: string, modelId: string) => void;
+  selectPreset: (presetId: string) => void;
   syncModelFromSession: (sessionId: string) => void;
   loadSessionDetail: (sessionId: string) => Promise<void>;
   refreshProviders: () => Promise<void>;
@@ -63,6 +74,7 @@ interface WorkspaceContextValue {
     onSessionCreated: (createdId: string) => void,
   ) => Promise<void>;
   stopSession: (sessionId: string) => Promise<void>;
+  compactSession: (sessionId: string) => Promise<boolean>;
   removeSession: (sessionId: string) => Promise<boolean>;
   onToast: (kind: ToastKind, message: string) => void;
 }
@@ -95,10 +107,13 @@ export function WorkspaceProvider({
   onToast: (kind: ToastKind, message: string) => void;
   children: ReactNode;
 }) {
+  const { t } = useTranslation();
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
   const [providers, setProviders] = useState<ProviderResponse[]>([]);
+  const [presets, setPresets] = useState<PresetInfo[]>([]);
   const [selectedProviderId, setSelectedProviderId] = useState("");
   const [selectedModelId, setSelectedModelId] = useState("");
+  const [selectedPresetId, setSelectedPresetId] = useState("");
   const [loadingList, setLoadingList] = useState(true);
   const [loadState, setLoadState] = useState<SessionLoadState>({
     status: "idle",
@@ -106,12 +121,14 @@ export function WorkspaceProvider({
   const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [compacting, setCompacting] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [streamEnabled, setStreamEnabled] = useState(false);
   const [streamKey, setStreamKey] = useState(0);
   const [streamStartSeq, setStreamStartSeq] = useState(0);
 
   const sendingRef = useRef(false);
+  const compactingRef = useRef(false);
   const detailAbortRef = useRef<AbortController | null>(null);
   const activeSessionIdRef = useRef<string | null>(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
@@ -198,13 +215,18 @@ export function WorkspaceProvider({
     (async () => {
       try {
         const initialId = activeSessionIdRef.current;
-        const [sessionList, providerList] = await Promise.all([
+        const [sessionList, providerList, presetList] = await Promise.all([
           listSessions(),
           listProviders(),
+          listPresets().catch(
+            () => ({ presets: [] }) as PresetListResponse,
+          ),
         ]);
         if (cancelled) return;
         dispatch({ type: "sessions_loaded", sessions: sessionList });
         setProviders(providerList.providers);
+        setPresets(presetList.presets);
+        setSelectedPresetId(resolveDefaultPresetId(presetList.presets));
         const first = providerList.providers.find((p) =>
           p.models.some((m) => m.enabled),
         );
@@ -303,6 +325,15 @@ export function WorkspaceProvider({
     setSelectedModelId(modelId);
   }, []);
 
+  const selectPreset = useCallback(
+    (presetId: string) => {
+      if (presets.some((preset) => preset.id === presetId)) {
+        setSelectedPresetId(presetId);
+      }
+    },
+    [presets],
+  );
+
   const syncModelFromSession = useCallback(
     (sessionId: string) => {
       const existing = state.sessions[sessionId]?.summary;
@@ -338,6 +369,7 @@ export function WorkspaceProvider({
             title: deriveSessionTitle(content),
             provider_id: selectedProviderId,
             model: selectedModelId,
+            preset_id: selectedPresetId || undefined,
           });
           targetSessionId = created.id;
           createdNewSession = true;
@@ -376,7 +408,7 @@ export function WorkspaceProvider({
         setSending(false);
       }
     },
-    [selectedProviderId, selectedModelId, onToast],
+    [selectedProviderId, selectedModelId, selectedPresetId, onToast],
   );
 
   const stopSession = useCallback(
@@ -391,6 +423,55 @@ export function WorkspaceProvider({
       }
     },
     [onToast],
+  );
+
+  const compactSession = useCallback(
+    async (sessionId: string): Promise<boolean> => {
+      if (compactingRef.current) return false;
+      compactingRef.current = true;
+      setCompacting(true);
+      try {
+        const result = await compactSessionApi(sessionId);
+        const compaction: ContextCompaction = {
+          summary: result.summary,
+          compacted_messages: result.compacted_messages,
+          tokens_before: result.tokens_before,
+          tokens_after: result.tokens_after,
+        };
+        dispatch({ type: "compaction_applied", sessionId, compaction });
+        setDraftsByKey((prev) => {
+          const key = draftKeyFor(sessionId);
+          if (!(key in prev)) return prev;
+          return { ...prev, [key]: "" };
+        });
+        onToast(
+          "success",
+          t("compactSuccess", {
+            messages: result.compacted_messages,
+            before: result.tokens_before,
+            after: result.tokens_after,
+          }),
+        );
+        return true;
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.status === 409 &&
+          err.code === "session_busy"
+        ) {
+          onToast("error", t("compactBusy"));
+        } else if (err instanceof ApiError && err.status === 404) {
+          onToast("error", t("compactNotFound"));
+        } else {
+          onToast("error", err instanceof Error ? err.message : String(err));
+        }
+        return false;
+      } finally {
+        compactingRef.current = false;
+        setCompacting(false);
+      }
+    },
+    [onToast, t],
   );
 
   const removeSession = useCallback(
@@ -423,22 +504,27 @@ export function WorkspaceProvider({
         state,
         orderedSessions,
         providers,
+        presets,
         selectedProviderId,
         selectedModelId,
+        selectedPresetId,
         loadingList,
         loadState,
         sending,
         stopping,
+        compacting,
         settingsOpen,
         setSettingsOpen,
         getDraft,
         setDraft,
         selectModel,
+        selectPreset,
         syncModelFromSession,
         loadSessionDetail,
         refreshProviders,
         sendMessage,
         stopSession,
+        compactSession,
         removeSession,
         onToast,
       }}

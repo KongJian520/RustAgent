@@ -77,6 +77,35 @@ describe("events API", () => {
     expect(onSessionEvent).toHaveBeenCalledTimes(1);
 
     source?.emit(
+      "session_event",
+      JSON.stringify({
+        seq: 7,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: {
+          type: "context_compacted",
+          summary: "earlier turns",
+          compacted_messages: 4,
+          tokens_before: 1200,
+          tokens_after: 300,
+        },
+      }),
+    );
+    expect(onSessionEvent).toHaveBeenCalledTimes(2);
+    expect(onSessionEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        seq: 7,
+        event: {
+          type: "context_compacted",
+          summary: "earlier turns",
+          compacted_messages: 4,
+          tokens_before: 1200,
+          tokens_after: 300,
+        },
+      }),
+    );
+
+    source?.emit(
       "stream_delta",
       JSON.stringify({
         session_id: "s1",

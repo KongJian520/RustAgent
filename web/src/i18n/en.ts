@@ -23,6 +23,17 @@ const en: typeof zh = {
   send: "Send",
   sending: "Sending...",
   messagePlaceholder: "Message...",
+  messagePlaceholderCompact: "Message... (type /compact to compact context)",
+  presetLabel: "Preset: {{name}}",
+  presetSelectorTitle: "Session preset",
+  presetSelectorAria: "Choose session preset",
+  presetNone: "Default preset",
+  compacting: "Compacting...",
+  compactSuccess:
+    "Compacted {{messages}} messages ({{before}} → {{after}} tokens)",
+  compactBusy:
+    "A turn is still running, so the context cannot be compacted. Wait for it to finish or stop it first.",
+  compactNotFound: "This session no longer exists and cannot be compacted.",
   selectSessionPlaceholder: "Select a session first...",
   emptyTitle: "ai-harness-rs",
   welcomeGreeting: "What can I help with?",

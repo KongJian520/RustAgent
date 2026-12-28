@@ -7,6 +7,7 @@ import { EMPTY_SESSION_USAGE } from "./chatReducer";
 import { Composer } from "./Composer";
 import { resolveContextUsageForModel } from "./ContextMeter";
 import { MessageList } from "./MessageList";
+import { findPreset } from "./presets";
 import { useWorkspace } from "./WorkspaceContext";
 
 interface ChatPageProps {
@@ -31,18 +32,23 @@ export function ChatPage({
   const {
     state,
     providers,
+    presets,
     selectedProviderId,
     selectedModelId,
+    selectedPresetId,
     loadState,
     sending,
     stopping,
+    compacting,
     setSettingsOpen,
     getDraft,
     setDraft,
     selectModel,
+    selectPreset,
     loadSessionDetail,
     sendMessage,
     stopSession,
+    compactSession,
   } = useWorkspace();
 
   const isWelcome = sessionId === null;
@@ -280,7 +286,12 @@ export function ChatPage({
         </div>
       ) : (
         <>
-          {activeRecord && <ChatHeader session={activeRecord.summary} />}
+          {activeRecord && (
+            <ChatHeader
+              session={activeRecord.summary}
+              preset={findPreset(presets, activeRecord.summary.preset_id)}
+            />
+          )}
           <MessageList
             messages={activeRecord?.messages ?? []}
             streams={activeStreams}
@@ -294,26 +305,38 @@ export function ChatPage({
       <div ref={composerWrapRef} className="w-full shrink-0">
         <Composer
           providers={providers}
+          presets={presets}
           selectedProviderId={selectedProviderId}
           selectedModelId={selectedModelId}
+          selectedPresetId={selectedPresetId}
           draft={getDraft(sessionId)}
           disabled={
             (!isWelcome && activeRecord?.summary.status === "archived") ||
             isLoadError
           }
           sending={sending}
+          compacting={compacting}
           isRunning={!isWelcome && isRunning}
           stopping={stopping}
           showContextMeter={!isWelcome}
+          showPresetSelector={isWelcome}
           contextUsedTokens={contextUsedTokens}
           contextWindow={contextWindow}
           lastCallUsage={matchedLastCall}
           sessionTotalUsage={activeUsage.total}
           onDraftChange={(value) => setDraft(sessionId, value)}
           onSelectModel={selectModel}
+          onSelectPreset={selectPreset}
           onOpenSettings={() => setSettingsOpen(true)}
           onSend={(content) =>
             sendMessage(sessionId, content, onNavigateToSession)
+          }
+          onCompact={
+            sessionId
+              ? async () => {
+                  await compactSession(sessionId);
+                }
+              : null
           }
           onStop={() => {
             if (sessionId) void stopSession(sessionId);

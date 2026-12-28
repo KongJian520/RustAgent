@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  compactSession,
   controlSession,
   createSession,
   deleteSession,
@@ -14,6 +15,7 @@ import {
   listProviders,
   updateProvider,
 } from "./providers";
+import { listPresets } from "./presets";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -48,6 +50,29 @@ describe("sessions API", () => {
       }),
     );
 
+    const presetCreateMock = stubJson(
+      { id: "s2", preset_id: "minimal" },
+      201,
+    );
+    await createSession({
+      id: "s2",
+      provider_id: "openai",
+      model: "gpt-4o",
+      preset_id: "minimal",
+    });
+    expect(presetCreateMock).toHaveBeenCalledWith(
+      "/api/sessions",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          id: "s2",
+          provider_id: "openai",
+          model: "gpt-4o",
+          preset_id: "minimal",
+        }),
+      }),
+    );
+
     const getMock = stubJson({ last_seq: 1 });
     await getSession("a/b");
     expect(getMock).toHaveBeenCalledWith("/api/sessions/a%2Fb", expect.objectContaining({ method: "GET" }));
@@ -75,6 +100,78 @@ describe("sessions API", () => {
     const delMock = stubJson(null, 204);
     await deleteSession("s1");
     expect(delMock).toHaveBeenCalledWith("/api/sessions/s1", expect.objectContaining({ method: "DELETE" }));
+
+    const compactMock = stubJson({
+      session_id: "a/b",
+      compacted_messages: 4,
+      summary: "summary",
+      tokens_before: 1000,
+      tokens_after: 250,
+    });
+    const compacted = await compactSession("a/b");
+    expect(compactMock).toHaveBeenCalledWith(
+      "/api/sessions/a%2Fb/compact",
+      expect.objectContaining({
+        method: "POST",
+        body: undefined,
+        headers: {},
+      }),
+    );
+    expect(compacted).toEqual({
+      session_id: "a/b",
+      compacted_messages: 4,
+      summary: "summary",
+      tokens_before: 1000,
+      tokens_after: 250,
+    });
+  });
+
+  it("surfaces session_busy when compacting an active turn", async () => {
+    const busyMock = stubJson(
+      {
+        error: {
+          code: "session_busy",
+          message: "session has an active turn",
+          details: {},
+        },
+      },
+      409,
+    );
+    await expect(compactSession("s1")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      code: "session_busy",
+      message: "session has an active turn",
+    });
+    expect(busyMock).toHaveBeenCalledWith(
+      "/api/sessions/s1/compact",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+});
+
+describe("presets API", () => {
+  it("fetches /api/presets and unwraps the preset list", async () => {
+    const presets = [
+      {
+        id: "standard",
+        name: "Standard",
+        description: "Full toolset",
+        tools: ["current_time", "read", "write", "edit"],
+      },
+      {
+        id: "minimal",
+        name: "Minimal",
+        description: "Files only",
+        tools: ["read", "write", "edit"],
+      },
+    ];
+    const listMock = stubJson({ presets });
+    await expect(listPresets()).resolves.toEqual({ presets });
+    expect(listMock).toHaveBeenCalledWith(
+      "/api/presets",
+      expect.objectContaining({ method: "GET" }),
+    );
   });
 });
 

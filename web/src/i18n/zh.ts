@@ -21,6 +21,17 @@ const zh = {
   send: "发送",
   sending: "发送中...",
   messagePlaceholder: "输入消息，Enter 发送，Shift+Enter 换行...",
+  messagePlaceholderCompact:
+    "输入消息，Enter 发送，Shift+Enter 换行...（输入 /compact 压缩上下文）",
+  presetLabel: "预设：{{name}}",
+  presetSelectorTitle: "会话预设",
+  presetSelectorAria: "选择会话预设",
+  presetNone: "默认预设",
+  compacting: "压缩中...",
+  compactSuccess:
+    "已压缩 {{messages}} 条消息（{{before}} → {{after}} tokens）",
+  compactBusy: "当前回合仍在运行，无法压缩上下文。请等待完成或先停止。",
+  compactNotFound: "会话不存在或已被删除，无法压缩上下文。",
   selectSessionPlaceholder: "请先选择或创建会话...",
   emptyTitle: "ai-harness-rs",
   welcomeGreeting: "有什么可以帮你？",

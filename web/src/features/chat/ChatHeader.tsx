@@ -1,8 +1,9 @@
 import { useTranslation } from "react-i18next";
-import type { SessionSummary } from "../../api/types";
+import type { PresetInfo, SessionSummary } from "../../api/types";
 
 interface ChatHeaderProps {
   session: SessionSummary;
+  preset?: PresetInfo | null;
 }
 
 const STATUS_KEY: Record<
@@ -20,8 +21,9 @@ const STATUS_KEY: Record<
   failed: "statusFailed",
 };
 
-export function ChatHeader({ session }: ChatHeaderProps) {
+export function ChatHeader({ session, preset }: ChatHeaderProps) {
   const { t } = useTranslation();
+  const presetName = preset?.name ?? session.preset_id;
 
   return (
     <header
@@ -42,6 +44,19 @@ export function ChatHeader({ session }: ChatHeaderProps) {
         >
           {t(STATUS_KEY[session.turn_status])}
         </span>
+        {presetName && (
+          <span
+            className="shrink-0 rounded-full border px-2 py-0.5 text-[10.5px]"
+            title={preset?.description || t("presetLabel", { name: presetName })}
+            style={{
+              borderColor: "var(--border-hairline)",
+              background: "var(--bg-subtle)",
+              color: "var(--text-muted)",
+            }}
+          >
+            {t("presetLabel", { name: presetName })}
+          </span>
+        )}
       </div>
       <span
         className="hidden truncate font-mono text-[11px] sm:inline"

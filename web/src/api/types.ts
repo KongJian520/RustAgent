@@ -45,6 +45,7 @@ export interface SessionSummary {
   turn_status: TurnStatus;
   provider_id: string;
   model: string;
+  preset_id: string;
   created_at: string;
   updated_at: string;
 }
@@ -67,11 +68,19 @@ export interface SessionUsage {
   last_context: ContextUsage | null;
 }
 
+export interface ContextCompaction {
+  summary: string;
+  compacted_messages: number;
+  tokens_before: number;
+  tokens_after: number;
+}
+
 export interface SessionRecord {
   summary: SessionSummary;
   messages: Message[];
   usage: SessionUsage;
   last_seq: number;
+  compaction?: ContextCompaction | null;
 }
 
 export interface CreateSessionRequest {
@@ -79,6 +88,7 @@ export interface CreateSessionRequest {
   title?: string;
   provider_id: string;
   model: string;
+  preset_id?: string;
 }
 
 export interface SubmitInboxRequest {
@@ -96,6 +106,29 @@ export interface ControlSessionRequest {
   action: ControlAction;
 }
 
+export interface CompactSessionResponse {
+  session_id: string;
+  compacted_messages: number;
+  summary: string;
+  tokens_before: number;
+  tokens_after: number;
+}
+
+// ---------------------------------------------------------------------------
+// Presets (`crates/app/src/presets.rs`, `GET /api/presets`)
+// ---------------------------------------------------------------------------
+
+export interface PresetInfo {
+  id: string;
+  name: string;
+  description: string;
+  tools: string[];
+}
+
+export interface PresetListResponse {
+  presets: PresetInfo[];
+}
+
 // ---------------------------------------------------------------------------
 // SSE Events (`crates/app/src/api/events.rs`)
 // ---------------------------------------------------------------------------
@@ -105,6 +138,7 @@ export type SessionEvent =
       type: "session_created";
       provider_id: string;
       model: string;
+      preset_id: string;
       title?: string;
     }
   | { type: "session_deleted" }
@@ -154,7 +188,14 @@ export type SessionEvent =
       total_tokens: number;
     }
   | { type: "turn_cancelled"; turn_id: string }
-  | { type: "turn_failed"; turn_id: string; error: string };
+  | { type: "turn_failed"; turn_id: string; error: string }
+  | {
+      type: "context_compacted";
+      summary: string;
+      compacted_messages: number;
+      tokens_before: number;
+      tokens_after: number;
+    };
 
 export interface DurableEventEnvelope {
   seq: number;

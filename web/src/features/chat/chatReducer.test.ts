@@ -18,11 +18,13 @@ describe("chatReducer", () => {
           type: "session_created",
           provider_id: "openai",
           model: "gpt-4.1",
+          preset_id: "standard",
         },
       },
     });
     expect(state.lastDurableSeq).toBe(1);
     expect(state.sessions.s1?.summary.turn_status).toBe("idle");
+    expect(state.sessions.s1?.summary.preset_id).toBe("standard");
 
     // Duplicate seq=1 ignored.
     const dup = chatReducer(state, {
@@ -35,6 +37,7 @@ describe("chatReducer", () => {
           type: "session_created",
           provider_id: "openai",
           model: "gpt-4.1",
+          preset_id: "standard",
         },
       },
     });
@@ -100,6 +103,7 @@ describe("chatReducer", () => {
           type: "session_created",
           provider_id: "openai",
           model: "gpt-4.1",
+          preset_id: "standard",
         },
       },
     });
@@ -163,6 +167,7 @@ describe("chatReducer", () => {
           turn_status: "idle",
           provider_id: "openai",
           model: "model-a",
+          preset_id: "standard",
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -241,6 +246,7 @@ describe("chatReducer", () => {
           turn_status: "failed",
           provider_id: "openai",
           model: "model-a",
+          preset_id: "standard",
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -258,6 +264,7 @@ describe("chatReducer", () => {
           turn_status: "running",
           provider_id: "openai",
           model: "model-a",
+          preset_id: "standard",
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -344,5 +351,93 @@ describe("chatReducer", () => {
     });
     expect(state.sessions.s2).toBe(s2Before);
     expect(state.sessions.s1?.messages).toHaveLength(1);
+  });
+
+  it("records compaction without adding messages and keeps it across list reloads", () => {
+    let state = chatReducer(initialChatState, {
+      type: "session_loaded",
+      record: {
+        summary: {
+          id: "s1",
+          status: "active",
+          turn_status: "idle",
+          provider_id: "openai",
+          model: "model-a",
+          preset_id: "minimal",
+          created_at: "2026-12-28T00:00:00Z",
+          updated_at: "2026-12-28T00:00:00Z",
+        },
+        messages: [
+          { role: "user", parts: [{ type: "text", text: "hi" }] },
+          { role: "assistant", parts: [{ type: "text", text: "hello" }] },
+        ],
+        usage: EMPTY_SESSION_USAGE,
+        last_seq: 2,
+        compaction: null,
+      },
+    });
+    expect(state.sessions.s1?.summary.preset_id).toBe("minimal");
+    const messagesBefore = state.sessions.s1?.messages;
+
+    // Immediate local apply after POST /compact succeeds.
+    state = chatReducer(state, {
+      type: "compaction_applied",
+      sessionId: "s1",
+      compaction: {
+        summary: "interim",
+        compacted_messages: 1,
+        tokens_before: 100,
+        tokens_after: 40,
+      },
+    });
+    expect(state.sessions.s1?.compaction?.summary).toBe("interim");
+    expect(state.sessions.s1?.messages).toBe(messagesBefore);
+    expect(state.sessions.s1?.last_seq).toBe(2);
+
+    const compactedEnvelope = {
+      seq: 3,
+      session_id: "s1",
+      timestamp: "2026-12-28T00:00:02Z",
+      event: {
+        type: "context_compacted" as const,
+        summary: "Earlier conversation summary",
+        compacted_messages: 2,
+        tokens_before: 1200,
+        tokens_after: 300,
+      },
+    };
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: compactedEnvelope,
+    });
+    expect(state.sessions.s1?.compaction).toEqual({
+      summary: "Earlier conversation summary",
+      compacted_messages: 2,
+      tokens_before: 1200,
+      tokens_after: 300,
+    });
+    expect(state.sessions.s1?.messages).toBe(messagesBefore);
+    expect(state.sessions.s1?.messages).toHaveLength(2);
+    expect(state.sessions.s1?.last_seq).toBe(3);
+    expect(state.lastDurableSeq).toBe(3);
+
+    // Duplicate replay of the durable event is ignored.
+    const replayed = chatReducer(state, {
+      type: "durable_event",
+      envelope: compactedEnvelope,
+    });
+    expect(replayed).toBe(state);
+
+    // A session list reload keeps the loaded messages and compaction snapshot.
+    const summary = state.sessions.s1?.summary;
+    state = chatReducer(state, {
+      type: "sessions_loaded",
+      sessions: summary ? [summary] : [],
+    });
+    expect(state.sessions.s1?.summary.preset_id).toBe("minimal");
+    expect(state.sessions.s1?.messages).toBe(messagesBefore);
+    expect(state.sessions.s1?.compaction?.summary).toBe(
+      "Earlier conversation summary",
+    );
   });
 });
