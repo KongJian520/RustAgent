@@ -7,6 +7,7 @@ import {
 import {
   createProvider,
   deleteProvider,
+  discoverModels,
   updateProvider,
 } from "../../api/providers";
 import type {
@@ -58,6 +59,7 @@ export function SettingsDialog({
   const [defaultModel, setDefaultModel] = useState("");
   const [models, setModels] = useState<ModelDescriptor[]>([{ ...EMPTY_MODEL }]);
   const [savingProvider, setSavingProvider] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
 
   // Credential form state
   const [credId, setCredId] = useState("");
@@ -137,6 +139,51 @@ export function SettingsDialog({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingProvider(false);
+    }
+  };
+
+  const handleDiscoverModels = async () => {
+    const trimmedUrl = baseUrl.trim();
+    if (!trimmedUrl) {
+      setError("Please enter a Base URL before discovering models.");
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setDiscovering(true);
+    try {
+      const result = await discoverModels({
+        protocol,
+        base_url: trimmedUrl,
+        credential_id: credentialId.trim() || null,
+      });
+      if (result.models.length === 0) {
+        setNotice("No models returned by upstream endpoint.");
+        return;
+      }
+      setModels((prev) => {
+        const nonEmpty = prev.filter((m) => m.id.trim().length > 0);
+        const existingIds = new Set(nonEmpty.map((m) => m.id.trim()));
+        const additions: ModelDescriptor[] = result.models
+          .filter((id) => !existingIds.has(id))
+          .map((id) => ({
+            id,
+            name: id,
+            enabled: true,
+            context_window: null,
+            max_output_tokens: null,
+            input_modalities: null,
+          }));
+        return [...nonEmpty, ...additions];
+      });
+      if (!defaultModel.trim() && result.models[0]) {
+        setDefaultModel(result.models[0]);
+      }
+      setNotice(`Discovered ${result.models.length} models.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiscovering(false);
     }
   };
 
@@ -424,15 +471,25 @@ export function SettingsDialog({
                     <span className="text-[11px] text-[var(--text-secondary)]">
                       Models
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setModels((prev) => [...prev, { ...EMPTY_MODEL }])
-                      }
-                      className="text-[11px] text-[var(--accent-warm)] hover:underline"
-                    >
-                      + Add Model
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={discovering || !baseUrl.trim()}
+                        onClick={() => void handleDiscoverModels()}
+                        className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline disabled:opacity-40"
+                      >
+                        {discovering ? "Discovering..." : "Auto Discover"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setModels((prev) => [...prev, { ...EMPTY_MODEL }])
+                        }
+                        className="text-[11px] text-[var(--accent-warm)] hover:underline"
+                      >
+                        + Add Model
+                      </button>
+                    </div>
                   </div>
                   {models.map((model, index) => (
                     <div key={index} className="flex items-center gap-2">

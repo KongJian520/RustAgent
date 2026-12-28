@@ -1,6 +1,8 @@
 import { apiRequest } from "./client";
 import type {
   CreateProviderRequest,
+  DiscoverModelsRequest,
+  DiscoverModelsResponse,
   ProviderListResponse,
   ProviderResponse,
   UpdateProviderRequest,
@@ -52,6 +54,17 @@ export function deleteProvider(
 ): Promise<void> {
   return apiRequest<void>(providerPath(id), {
     method: "DELETE",
+    signal,
+  });
+}
+
+export function discoverModels(
+  input: DiscoverModelsRequest,
+  signal?: AbortSignal,
+): Promise<DiscoverModelsResponse> {
+  return apiRequest<DiscoverModelsResponse>("/api/providers/discover-models", {
+    method: "POST",
+    body: input,
     signal,
   });
 }

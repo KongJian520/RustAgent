@@ -47,6 +47,10 @@ pub fn router(state: AppState) -> Router {
             get(providers::list_providers).post(providers::create_provider),
         )
         .route(
+            "/api/providers/discover-models",
+            post(providers::discover_models),
+        )
+        .route(
             "/api/providers/{provider_id}",
             get(providers::get_provider)
                 .put(providers::update_provider)

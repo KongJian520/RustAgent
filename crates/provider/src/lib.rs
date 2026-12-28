@@ -12,7 +12,7 @@ mod resolved_model;
 pub use config::{ProviderConfigStore, ProviderSnapshot};
 pub use diagnostic::{ProviderDiagnostic, ProviderDiagnosticKind};
 pub use error::{ProviderError, ProviderInitError, ProviderStoreError};
-pub use genai_provider::GenaiProvider;
+pub use genai_provider::{GenaiProvider, discover_models};
 pub use provider::{Modality, ModelDescriptor, Provider, ProviderProtocol};
 pub use registry::ProviderRegistry;
 pub use resolved_model::ResolvedModel;

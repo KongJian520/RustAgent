@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use harness_core::{CredentialId, ModelId, ProviderId};
 use harness_provider::{
     Modality, ModelDescriptor, Provider, ProviderDiagnostic, ProviderDiagnosticKind, ProviderError,
-    ProviderProtocol,
+    ProviderProtocol, discover_models as provider_discover_models,
 };
 use serde::{Deserialize, Serialize};
 
@@ -301,6 +301,59 @@ pub(super) async fn update_provider(
     let provider = request.into_provider(provider_id)?;
     let persisted = state.providers.update(provider).map_err(ApiError::from)?;
     Ok(Json(ProviderResponse::from(&persisted)))
+}
+
+/// Request body for probing upstream models.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DiscoverModelsRequest {
+    protocol: String,
+    base_url: String,
+    #[serde(default)]
+    credential_id: Option<String>,
+}
+
+/// Response body containing discovered model identifiers.
+#[derive(Debug, Serialize)]
+pub(super) struct DiscoverModelsResponse {
+    models: Vec<String>,
+}
+
+pub(super) async fn discover_models(
+    State(state): State<AppState>,
+    payload: Result<Json<DiscoverModelsRequest>, JsonRejection>,
+) -> Result<Json<DiscoverModelsResponse>, ApiError> {
+    let Json(request) = payload.map_err(ApiError::from)?;
+    let protocol = parse_protocol(&request.protocol)?;
+    let url = url::Url::parse(request.base_url.trim()).map_err(|error| {
+        ProviderError::InvalidConfiguration(format!("`base_url` is invalid: {error}"))
+    })?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err(ApiError::from(ProviderError::InvalidConfiguration(
+            "`base_url` must use http or https and include a host".to_owned(),
+        )));
+    }
+
+    let api_key = if let Some(cred_id_raw) = request
+        .credential_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let credential_id = CredentialId::new(cred_id_raw).map_err(ApiError::from)?;
+        state
+            .credentials
+            .resolve(&credential_id)
+            .await
+            .map_err(ApiError::from)?
+    } else {
+        None
+    };
+
+    let models = provider_discover_models(protocol, url.as_str(), api_key.as_ref())
+        .await
+        .map_err(|error| ApiError::Agent(harness_core::AgentError::Model(error)))?;
+    Ok(Json(DiscoverModelsResponse { models }))
 }
 
 pub(super) async fn delete_provider(

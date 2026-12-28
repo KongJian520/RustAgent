@@ -201,6 +201,16 @@ export interface UpdateProviderRequest {
   models: ModelDescriptor[];
 }
 
+export interface DiscoverModelsRequest {
+  protocol: string;
+  base_url: string;
+  credential_id?: string | null;
+}
+
+export interface DiscoverModelsResponse {
+  models: string[];
+}
+
 // ---------------------------------------------------------------------------
 // Credentials (`crates/app/src/api.rs`)
 // ---------------------------------------------------------------------------
