@@ -1,11 +1,10 @@
-//! Tool contracts, built-in implementations, and the tool registry.
+//! Tool contracts and the tool registry.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use jiff::Timestamp;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// Provider-neutral description of a tool exposed to a model.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,27 +94,5 @@ impl ToolRegistry {
     #[must_use]
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()
-    }
-}
-
-/// Built-in tool that returns the current UTC time as an RFC 3339 timestamp.
-pub struct CurrentTimeTool;
-
-#[async_trait]
-impl Tool for CurrentTimeTool {
-    fn spec(&self) -> ToolSpec {
-        let mut schema = Map::new();
-        schema.insert("type".to_owned(), Value::String("object".to_owned()));
-        schema.insert("properties".to_owned(), Value::Object(Map::new()));
-        schema.insert("additionalProperties".to_owned(), Value::Bool(false));
-        ToolSpec {
-            name: "current_time".to_owned(),
-            description: "Get the current UTC time formatted as RFC 3339.".to_owned(),
-            schema: Value::Object(schema),
-        }
-    }
-
-    async fn call(&self, _arguments: Value) -> ToolOutput {
-        ToolOutput::success(format!("{:.0}", Timestamp::now()))
     }
 }
