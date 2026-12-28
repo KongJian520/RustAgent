@@ -1,7 +1,9 @@
 //! Provider-neutral agent execution abstractions, model contracts, and tools.
 
 pub mod agent;
+pub mod compaction;
 pub mod credential;
+pub mod fs_tools;
 pub mod model;
 pub mod session;
 pub mod tool;
