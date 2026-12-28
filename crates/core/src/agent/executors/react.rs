@@ -243,11 +243,13 @@ impl ReActExecutor {
                 ModelStreamEvent::ReasoningDelta(delta) => {
                     Self::emit_event(events, AgentEvent::ReasoningDelta { step, delta }).await?;
                 }
+                ModelStreamEvent::ToolCallDelta(call) => {
+                    Self::emit_event(events, AgentEvent::ToolCallDelta { step, call }).await?;
+                }
                 ModelStreamEvent::End(model_response) => {
                     response = Some(model_response);
                 }
                 ModelStreamEvent::Start
-                | ModelStreamEvent::ToolCallDelta(_)
                 | ModelStreamEvent::ProviderStateDelta(_)
                 | ModelStreamEvent::Heartbeat => {}
             }

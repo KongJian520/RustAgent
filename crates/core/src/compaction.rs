@@ -12,7 +12,8 @@
 //! 1. [`choose_compaction_cutoff`] picks a turn-aligned cut point so the newly
 //!    summarized prefix never splits a user turn or a tool-call group.
 //! 2. [`build_compaction_request`] builds the summarization request for the
-//!    newly covered messages, optionally folding in a previous summary.
+//!    newly covered messages, optionally folding in a previous summary, and
+//!    requests a JSON object `{ "summary": string }` via structured output.
 //! 3. [`build_effective_messages`] produces the message list for later model
 //!    calls: one system summary message followed by the remaining verbatim turns.
 //! 4. [`estimate_messages_tokens`] helps callers decide when compaction is due.
@@ -21,7 +22,9 @@ use async_trait::async_trait;
 
 use crate::AgentError;
 use crate::agent::{estimate_message_tokens, is_user_turn_start};
-use crate::model::{ContentPart, Message, ModelOptions, ModelRef, ModelRequest, Role};
+use crate::model::{
+    ContentPart, JsonSpec, Message, ModelOptions, ModelRef, ModelRequest, ResponseFormat, Role,
+};
 
 mod compactor;
 
@@ -71,11 +74,15 @@ pub trait ConversationCompactor: Send + Sync {
     ) -> Result<String, AgentError>;
 }
 
+/// Name of the JSON schema requested for structured compaction responses.
+pub const COMPACTION_SUMMARY_SCHEMA_NAME: &str = "conversation_summary";
+
 /// System prompt for the model call that produces a conversation summary.
 ///
 /// It instructs the model to preserve user goals, decisions, file paths and
 /// edits, tool outcomes, and open issues, to merge any previous summary into a
-/// single standalone summary, and never to invent facts.
+/// single standalone summary, never to invent facts, and to return the summary
+/// as a JSON object with a single `summary` field.
 pub const COMPACTION_SYSTEM_PROMPT: &str = concat!(
     "You are the conversation-compaction component of a coding agent harness. ",
     "Your job is to rewrite the earlier part of a conversation between a user and ",
@@ -92,8 +99,10 @@ pub const COMPACTION_SYSTEM_PROMPT: &str = concat!(
     "- instructions or constraints that must keep applying after compaction.\n",
     "\n",
     "Writing rules:\n",
-    "- Return concise plain text using short paragraphs and simple \"- \" bullet points. ",
-    "Do not use code fences, tables, or markdown headings.\n",
+    "- Return a single JSON object with exactly one field, \"summary\", whose value is a string ",
+    "containing the summary. Example: {\"summary\": \"...\"}\n",
+    "- Write the summary value as concise plain text using short paragraphs and simple \"- \" ",
+    "bullet points. Do not use code fences, tables, or markdown headings inside the summary.\n",
     "- Do not invent facts, paths, commands, results, or decisions that are not supported ",
     "by the transcript or the existing summary. If something is unknown or unverified, ",
     "say so explicitly.\n",
@@ -102,17 +111,17 @@ pub const COMPACTION_SYSTEM_PROMPT: &str = concat!(
     "compaction happened unless it affects the work.\n",
     "- Summarize only. Do not answer the user's requests, do not call tools, and do not ",
     "address the user directly.\n",
-    "- Return only the summary text, with no preamble or closing remarks.",
+    "- Return only the JSON object, with no code fences, preamble, or closing remarks.",
 );
 
 const PREVIOUS_SUMMARY_HEADER: &str = "Existing summary of the conversation so far \
 (it covers turns that are not shown in the transcript below):";
 const TRANSCRIPT_HEADER: &str = "Transcript of the earlier conversation messages to summarize:";
 const NEW_SUMMARY_INSTRUCTION: &str = "Produce a standalone summary of the transcript above \
-following the system instructions. Return only the summary text.";
+following the system instructions. Return only a JSON object with a \"summary\" field.";
 const UPDATED_SUMMARY_INSTRUCTION: &str = "Merge the existing summary above with the transcript \
 into one updated, standalone summary following the system instructions. \
-Return only the summary text.";
+Return only a JSON object with a \"summary\" field.";
 const EMPTY_TRANSCRIPT_PLACEHOLDER: &str =
     "(no conversation messages were provided for summarization)";
 
@@ -237,6 +246,10 @@ pub fn build_effective_messages(
 /// An empty transcript is rendered as an explicit placeholder rather than
 /// producing a malformed request. `max_output_tokens` is applied to
 /// `options.max_tokens`.
+///
+/// The request asks for a JSON object `{ "summary": string }` through
+/// `options.response_format`. Callers must still tolerate plain-text responses
+/// from providers or models that ignore structured output.
 #[must_use]
 pub fn build_compaction_request(
     model: ModelRef,
@@ -269,6 +282,21 @@ pub fn build_compaction_request(
         tools: Vec::new(),
         options: ModelOptions {
             max_tokens: max_output_tokens,
+            response_format: Some(ResponseFormat::JsonSpec(JsonSpec {
+                name: COMPACTION_SUMMARY_SCHEMA_NAME.to_owned(),
+                description: Some("A standalone summary of the compacted conversation.".to_owned()),
+                schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "summary": {
+                            "type": "string",
+                            "description": "The standalone summary of the earlier conversation."
+                        }
+                    },
+                    "required": ["summary"],
+                    "additionalProperties": false
+                }),
+            })),
             ..ModelOptions::default()
         },
     }

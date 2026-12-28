@@ -1,16 +1,22 @@
 //! Anti-corruption bridge between `harness_core` model types and `genai`.
 
+use std::time::Duration;
+
 use crate::{
-    ContentPart, ExposeSecret, FinishReason, Message, ModelError, ModelId, ModelOptions,
-    ModelRequest, ModelResponse, ModelStreamEvent, ProviderId, ProviderMeta, Role, TokenUsage,
-    ToolCall, ToolSpec,
+    CacheControl, ContentPart, ExposeSecret, FinishReason, JsonSpec, Message, ModelError, ModelId,
+    ModelOptions, ModelRequest, ModelResponse, ModelStreamEvent, ProviderId, ProviderMeta,
+    ReasoningEffort, ResponseFormat, Role, ServiceTier, TokenUsage, ToolCall, ToolChoice, ToolSpec,
+    Verbosity,
 };
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatMessage as SdkChatMessage, ChatOptions, ChatRequest, ChatStreamEvent,
-    ContentPart as SdkContentPart, MessageContent as SdkMessageContent,
+    CacheControl as SdkCacheControl, ChatFrameSink, ChatMessage as SdkChatMessage, ChatOptions,
+    ChatRequest, ChatResponse, ChatResponseFormat, ChatStreamEvent, ContentPart as SdkContentPart,
+    FrameCtx, JsonSpec as SdkJsonSpec, MessageContent as SdkMessageContent, RawFrameRef,
+    ReasoningEffort as SdkReasoningEffort, ServiceTier as SdkServiceTier,
     StopReason as SdkStopReason, StreamEnd as SdkStreamEnd, Tool as SdkTool,
-    ToolCall as SdkToolCall, ToolResponse as SdkToolResponse, Usage as SdkUsage,
+    ToolCall as SdkToolCall, ToolChoice as SdkToolChoice, ToolResponse as SdkToolResponse,
+    Usage as SdkUsage, Verbosity as SdkVerbosity,
 };
 use genai::resolver::{AuthData, Endpoint};
 use genai::{ModelIden, ServiceTarget};
@@ -80,6 +86,10 @@ impl GenaiBridge {
     }
 
     /// Converts domain [`ModelOptions`] into `genai` [`ChatOptions`].
+    ///
+    /// Streaming accumulation stays enabled so `StreamEnd` carries the
+    /// accumulated content and reasoning for replay; transport-only controls
+    /// such as timeouts and raw-frame logging never reach the provider.
     pub(crate) fn build_options(options: &ModelOptions) -> ChatOptions {
         let mut chat_options = ChatOptions::default().with_stream_accumulation(true);
         if let Some(max_tokens) = options.max_tokens {
@@ -94,7 +104,130 @@ impl GenaiBridge {
         if let Some(stop_sequences) = &options.stop_sequences {
             chat_options = chat_options.with_stop_sequences(stop_sequences.clone());
         }
+        if let Some(reasoning_effort) = options.reasoning_effort {
+            chat_options =
+                chat_options.with_reasoning_effort(Self::reasoning_effort_to_sdk(reasoning_effort));
+        }
+        if let Some(verbosity) = options.verbosity {
+            chat_options = chat_options.with_verbosity(Self::verbosity_to_sdk(verbosity));
+        }
+        if let Some(include_reasoning) = options.include_reasoning {
+            chat_options = chat_options.with_include_reasoning(include_reasoning);
+        }
+        if let Some(include_usage) = options.include_usage {
+            chat_options = chat_options.with_include_usage(include_usage);
+        }
+        if let Some(normalize_reasoning_content) = options.normalize_reasoning_content {
+            chat_options =
+                chat_options.with_normalize_reasoning_content(normalize_reasoning_content);
+        }
+        if let Some(seed) = options.seed {
+            chat_options = chat_options.with_seed(seed);
+        }
+        if let Some(service_tier) = options.service_tier {
+            chat_options = chat_options.with_service_tier(Self::service_tier_to_sdk(service_tier));
+        }
+        if let Some(tool_choice) = &options.tool_choice {
+            chat_options = chat_options.with_tool_choice(Self::tool_choice_to_sdk(tool_choice));
+        }
+        if let Some(response_format) = &options.response_format {
+            chat_options =
+                chat_options.with_response_format(Self::response_format_to_sdk(response_format));
+        }
+        if let Some(prompt_cache_key) = &options.prompt_cache_key {
+            chat_options = chat_options.with_prompt_cache_key(prompt_cache_key.clone());
+        }
+        if let Some(cache_control) = options.cache_control {
+            chat_options =
+                chat_options.with_cache_control(Self::cache_control_to_sdk(cache_control));
+        }
+        if let Some(seconds) = options.stream_header_timeout_secs {
+            chat_options = chat_options.with_stream_header_timeout(Duration::from_secs(seconds));
+        }
+        if let Some(seconds) = options.stream_read_timeout_secs {
+            chat_options = chat_options.with_stream_read_timeout(Duration::from_secs(seconds));
+        }
+        if !options.extra_headers.is_empty() {
+            let headers: Vec<(String, String)> = options
+                .extra_headers
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            chat_options = chat_options.with_extra_headers(headers);
+        }
+        if let Some(extra_body) = &options.extra_body {
+            chat_options = chat_options.with_extra_body(extra_body.clone());
+        }
+        if let Some(capture_raw_body) = options.capture_raw_body {
+            chat_options = chat_options.with_capture_raw_body(capture_raw_body);
+        }
+        if options.log_raw_frames == Some(true) {
+            chat_options = chat_options.with_raw_frame_sink(TracingFrameSink);
+        }
         chat_options
+    }
+
+    fn reasoning_effort_to_sdk(effort: ReasoningEffort) -> SdkReasoningEffort {
+        match effort {
+            ReasoningEffort::Zero => SdkReasoningEffort::Zero,
+            ReasoningEffort::Low => SdkReasoningEffort::Low,
+            ReasoningEffort::Medium => SdkReasoningEffort::Medium,
+            ReasoningEffort::High => SdkReasoningEffort::High,
+            ReasoningEffort::XHigh => SdkReasoningEffort::XHigh,
+            ReasoningEffort::Max => SdkReasoningEffort::Max,
+            ReasoningEffort::Minimal => SdkReasoningEffort::Minimal,
+            ReasoningEffort::Budget(tokens) => SdkReasoningEffort::Budget(tokens),
+        }
+    }
+
+    fn verbosity_to_sdk(verbosity: Verbosity) -> SdkVerbosity {
+        match verbosity {
+            Verbosity::Low => SdkVerbosity::Low,
+            Verbosity::Medium => SdkVerbosity::Medium,
+            Verbosity::High => SdkVerbosity::High,
+        }
+    }
+
+    fn service_tier_to_sdk(tier: ServiceTier) -> SdkServiceTier {
+        match tier {
+            ServiceTier::Flex => SdkServiceTier::Flex,
+            ServiceTier::Auto => SdkServiceTier::Auto,
+            ServiceTier::Default => SdkServiceTier::Default,
+        }
+    }
+
+    fn tool_choice_to_sdk(choice: &ToolChoice) -> SdkToolChoice {
+        match choice {
+            ToolChoice::Auto => SdkToolChoice::Auto,
+            ToolChoice::None => SdkToolChoice::None,
+            ToolChoice::Required => SdkToolChoice::Required,
+            ToolChoice::Tool(name) => SdkToolChoice::tool(name.clone()),
+        }
+    }
+
+    fn cache_control_to_sdk(cache_control: CacheControl) -> SdkCacheControl {
+        match cache_control {
+            CacheControl::Ephemeral => SdkCacheControl::Ephemeral,
+            CacheControl::Memory => SdkCacheControl::Memory,
+            CacheControl::Ephemeral5m => SdkCacheControl::Ephemeral5m,
+            CacheControl::Ephemeral1h => SdkCacheControl::Ephemeral1h,
+            CacheControl::Ephemeral24h => SdkCacheControl::Ephemeral24h,
+        }
+    }
+
+    fn response_format_to_sdk(format: &ResponseFormat) -> ChatResponseFormat {
+        match format {
+            ResponseFormat::JsonMode => ChatResponseFormat::JsonMode,
+            ResponseFormat::JsonSpec(JsonSpec {
+                name,
+                description,
+                schema,
+            }) => ChatResponseFormat::JsonSpec(SdkJsonSpec {
+                name: name.clone(),
+                description: description.clone(),
+                schema: schema.clone(),
+            }),
+        }
     }
 
     /// Converts one `genai` streaming event into a domain [`ModelStreamEvent`].
@@ -162,12 +295,79 @@ impl GenaiBridge {
         }
     }
 
+    /// Converts a non-streaming `genai` [`ChatResponse`] into a domain
+    /// [`ModelResponse`].
+    ///
+    /// The conversion mirrors [`Self::convert_stream_end`]: content, inline or
+    /// separate reasoning, tool calls, usage details, and the finish reason are
+    /// normalized identically. Safe response metadata is logged at debug level.
+    pub(crate) fn convert_chat_response(
+        response: ChatResponse,
+        provider_id: &ProviderId,
+        model_id: &ModelId,
+    ) -> Result<ModelResponse, ModelError> {
+        let response_headers = Self::safe_response_headers(response.response_headers.as_ref());
+        tracing::debug!(
+            provider_id = %provider_id,
+            model_id = %model_id,
+            response_id = response.response_id.as_deref(),
+            headers = ?response_headers,
+            captured_raw_body = response.captured_raw_body.is_some(),
+            "non-streaming model response received"
+        );
+        if let Some(raw_body) = &response.captured_raw_body {
+            tracing::trace!(
+                provider_id = %provider_id,
+                model_id = %model_id,
+                raw_body = %raw_body,
+                "captured raw model response body"
+            );
+        }
+
+        let usage = Self::usage_from_sdk(&response.usage);
+        let mut finish_reason = response
+            .stop_reason
+            .as_ref()
+            .map(Self::finish_reason_from_sdk);
+        let parts =
+            Self::parts_from_sdk_content(&response.content, response.reasoning_content.as_deref());
+        if finish_reason == Some(FinishReason::Completed)
+            && parts
+                .iter()
+                .any(|part| matches!(part, ContentPart::ToolCall(_)))
+        {
+            finish_reason = Some(FinishReason::ToolCall);
+        }
+        let message = Self::assistant_message_from_sdk(
+            response.content,
+            response.reasoning_content,
+            provider_id,
+            model_id,
+            parts,
+            usage,
+        )?;
+        Ok(ModelResponse {
+            message,
+            usage,
+            finish_reason,
+        })
+    }
+
     fn convert_stream_end(
         end: SdkStreamEnd,
         provider_id: &ProviderId,
         model_id: &ModelId,
         accumulator: Option<StreamPartAccumulator>,
     ) -> Result<ModelResponse, ModelError> {
+        let response_headers = Self::safe_response_headers(end.captured_response_headers.as_ref());
+        tracing::debug!(
+            provider_id = %provider_id,
+            model_id = %model_id,
+            response_id = end.captured_response_id.as_deref(),
+            headers = ?response_headers,
+            "model stream ended"
+        );
+
         let usage = end.captured_usage.as_ref().and_then(Self::usage_from_sdk);
         let mut finish_reason = end
             .captured_stop_reason
@@ -176,27 +376,8 @@ impl GenaiBridge {
         let captured_content = end.captured_content.unwrap_or_default();
         let captured_reasoning = end.captured_reasoning_content;
 
-        let mut end_parts = Vec::new();
-        if !captured_content.contains_reasoning_content()
-            && let Some(reasoning) = &captured_reasoning
-        {
-            end_parts.push(ContentPart::Reasoning(reasoning.clone()));
-        }
-        for part in captured_content.parts() {
-            match part {
-                SdkContentPart::Text(text) => end_parts.push(ContentPart::Text(text.clone())),
-                SdkContentPart::ToolCall(call) => {
-                    end_parts.push(ContentPart::ToolCall(Self::tool_call_from_sdk(call)));
-                }
-                SdkContentPart::ReasoningContent(text) => {
-                    end_parts.push(ContentPart::Reasoning(text.clone()));
-                }
-                SdkContentPart::Binary(_)
-                | SdkContentPart::ToolResponse(_)
-                | SdkContentPart::ThoughtSignature(_)
-                | SdkContentPart::Custom(_) => {}
-            }
-        }
+        let end_parts =
+            Self::parts_from_sdk_content(&captured_content, captured_reasoning.as_deref());
         let parts = match accumulator {
             Some(acc) => acc.finalize(end_parts),
             None => end_parts,
@@ -209,27 +390,101 @@ impl GenaiBridge {
             finish_reason = Some(FinishReason::ToolCall);
         }
 
-        let mut assistant_message = SdkChatMessage::assistant(captured_content);
-        if !assistant_message.content.contains_reasoning_content() {
-            assistant_message = assistant_message.with_reasoning_content(captured_reasoning);
-        }
-        let replay_state =
-            serde_json::to_value(&assistant_message).map_err(|_| ModelError::Internal)?;
-
+        let message = Self::assistant_message_from_sdk(
+            captured_content,
+            captured_reasoning,
+            provider_id,
+            model_id,
+            parts,
+            usage,
+        )?;
         Ok(ModelResponse {
-            message: Message {
-                role: Role::Assistant,
-                parts,
-                provider_meta: Some(ProviderMeta {
-                    provider: provider_id.to_string(),
-                    model: Some(model_id.to_string()),
-                    replay_state: Some(replay_state),
-                }),
-                usage,
-            },
+            message,
             usage,
             finish_reason,
         })
+    }
+
+    fn parts_from_sdk_content(
+        content: &SdkMessageContent,
+        reasoning_content: Option<&str>,
+    ) -> Vec<ContentPart> {
+        let mut parts = Vec::new();
+        if !content.contains_reasoning_content()
+            && let Some(reasoning) = reasoning_content
+        {
+            parts.push(ContentPart::Reasoning(reasoning.to_owned()));
+        }
+        for part in content.parts() {
+            match part {
+                SdkContentPart::Text(text) => parts.push(ContentPart::Text(text.clone())),
+                SdkContentPart::ToolCall(call) => {
+                    parts.push(ContentPart::ToolCall(Self::tool_call_from_sdk(call)));
+                }
+                SdkContentPart::ReasoningContent(text) => {
+                    parts.push(ContentPart::Reasoning(text.clone()));
+                }
+                SdkContentPart::Binary(_)
+                | SdkContentPart::ToolResponse(_)
+                | SdkContentPart::ThoughtSignature(_)
+                | SdkContentPart::Custom(_) => {}
+            }
+        }
+        parts
+    }
+
+    fn assistant_message_from_sdk(
+        content: SdkMessageContent,
+        reasoning_content: Option<String>,
+        provider_id: &ProviderId,
+        model_id: &ModelId,
+        parts: Vec<ContentPart>,
+        usage: Option<TokenUsage>,
+    ) -> Result<Message, ModelError> {
+        let mut assistant_message = SdkChatMessage::assistant(content);
+        if !assistant_message.content.contains_reasoning_content() {
+            assistant_message = assistant_message.with_reasoning_content(reasoning_content);
+        }
+        let replay_state =
+            serde_json::to_value(&assistant_message).map_err(|_| ModelError::Internal)?;
+        Ok(Message {
+            role: Role::Assistant,
+            parts,
+            provider_meta: Some(ProviderMeta {
+                provider: provider_id.to_string(),
+                model: Some(model_id.to_string()),
+                replay_state: Some(replay_state),
+            }),
+            usage,
+        })
+    }
+
+    /// Returns the subset of response headers that is safe to log: request ids,
+    /// rate-limit headers, and `retry-after`. Credentials such as
+    /// `authorization`, cookies, and API keys are never returned.
+    fn safe_response_headers(headers: Option<&genai::Headers>) -> Vec<(String, String)> {
+        headers.map_or_else(Vec::new, |headers| {
+            headers
+                .iter()
+                .filter(|(name, _)| Self::is_safe_response_header(name))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        })
+    }
+
+    fn is_safe_response_header(name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        matches!(
+            name.as_str(),
+            "retry-after"
+                | "x-request-id"
+                | "request-id"
+                | "openai-request-id"
+                | "x-ms-request-id"
+                | "x-amzn-requestid"
+                | "cf-ray"
+        ) || name.starts_with("x-ratelimit")
+            || name.starts_with("ratelimit")
     }
 
     fn message_to_sdk(
@@ -341,9 +596,18 @@ impl GenaiBridge {
     }
 
     fn usage_from_sdk(usage: &SdkUsage) -> Option<TokenUsage> {
+        let prompt_details = usage.prompt_tokens_details.as_ref();
+        let completion_details = usage.completion_tokens_details.as_ref();
+        let cached_tokens = prompt_details.and_then(|details| details.cached_tokens);
+        let cache_creation_tokens =
+            prompt_details.and_then(|details| details.cache_creation_tokens);
+        let reasoning_tokens = completion_details.and_then(|details| details.reasoning_tokens);
         if usage.prompt_tokens.is_none()
             && usage.completion_tokens.is_none()
             && usage.total_tokens.is_none()
+            && cached_tokens.is_none()
+            && cache_creation_tokens.is_none()
+            && reasoning_tokens.is_none()
         {
             return None;
         }
@@ -357,6 +621,9 @@ impl GenaiBridge {
             prompt_tokens,
             completion_tokens,
             total_tokens,
+            cached_tokens: Self::non_negative_tokens(cached_tokens),
+            cache_creation_tokens: Self::non_negative_tokens(cache_creation_tokens),
+            reasoning_tokens: Self::non_negative_tokens(reasoning_tokens),
         })
     }
 
@@ -373,6 +640,43 @@ impl GenaiBridge {
             SdkStopReason::StopSequence(_) => FinishReason::StopSequence,
             SdkStopReason::Other(raw) => FinishReason::Other(raw.clone()),
         }
+    }
+}
+
+/// Logs raw provider frames through `tracing` when [`ModelOptions::log_raw_frames`]
+/// is enabled. Frames are provider responses only; request credentials are never
+/// part of a frame.
+struct TracingFrameSink;
+
+impl ChatFrameSink for TracingFrameSink {
+    fn on_frame(&self, ctx: &FrameCtx, frame: RawFrameRef<'_>) {
+        tracing::debug!(
+            stream_id = ctx.stream_id,
+            model = %ctx.model_iden,
+            frame_index = frame.index,
+            event = frame.event,
+            elapsed_us = frame.elapsed_us,
+            data = frame.data,
+            "raw model stream frame"
+        );
+    }
+
+    fn on_end(&self, ctx: &FrameCtx, end: &SdkStreamEnd) {
+        tracing::debug!(
+            stream_id = ctx.stream_id,
+            model = %ctx.model_iden,
+            response_id = end.captured_response_id.as_deref(),
+            "raw model stream ended"
+        );
+    }
+
+    fn on_error(&self, ctx: &FrameCtx, error: &genai::Error) {
+        tracing::debug!(
+            stream_id = ctx.stream_id,
+            model = %ctx.model_iden,
+            error = %error,
+            "raw model stream errored"
+        );
     }
 }
 
@@ -460,8 +764,19 @@ impl StreamPartAccumulator {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ContentPart, ToolCall};
-    use genai::chat::{ChatStreamEvent, StreamChunk};
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use crate::{
+        CacheControl, ContentPart, JsonSpec, ModelOptions, ReasoningEffort, ResponseFormat,
+        ServiceTier, TokenUsage, ToolCall, ToolChoice, Verbosity,
+    };
+    use genai::chat::{
+        CacheControl as SdkCacheControl, ChatResponseFormat, ChatStreamEvent,
+        CompletionTokensDetails, PromptTokensDetails, ReasoningEffort as SdkReasoningEffort,
+        ServiceTier as SdkServiceTier, StreamAccumulation, StreamChunk,
+        ToolChoice as SdkToolChoice, Usage as SdkUsage, Verbosity as SdkVerbosity,
+    };
     use serde_json::json;
 
     use super::{GenaiBridge, StreamPartAccumulator};
@@ -540,6 +855,213 @@ mod tests {
                 ContentPart::Text("checking ".to_owned()),
                 ContentPart::ToolCall(call),
             ]
+        );
+    }
+
+    #[test]
+    fn usage_from_sdk_maps_detail_fields_and_preserves_provider_totals() {
+        let usage = SdkUsage {
+            prompt_tokens: Some(100),
+            prompt_tokens_details: Some(PromptTokensDetails {
+                cache_creation_tokens: Some(10),
+                cache_creation_details: None,
+                cached_tokens: Some(40),
+                audio_tokens: Some(3),
+            }),
+            completion_tokens: Some(50),
+            completion_tokens_details: Some(CompletionTokensDetails {
+                accepted_prediction_tokens: None,
+                rejected_prediction_tokens: None,
+                reasoning_tokens: Some(30),
+                audio_tokens: None,
+            }),
+            total_tokens: Some(150),
+        };
+        assert_eq!(
+            GenaiBridge::usage_from_sdk(&usage),
+            Some(TokenUsage {
+                prompt_tokens: 100,
+                completion_tokens: 50,
+                total_tokens: 150,
+                cached_tokens: 40,
+                cache_creation_tokens: 10,
+                reasoning_tokens: 30,
+            })
+        );
+    }
+
+    #[test]
+    fn usage_from_sdk_clamps_negative_details_and_handles_missing_or_detail_only_usage() {
+        let usage = SdkUsage {
+            prompt_tokens: Some(7),
+            prompt_tokens_details: Some(PromptTokensDetails {
+                cached_tokens: Some(-4),
+                cache_creation_tokens: Some(-2),
+                ..PromptTokensDetails::default()
+            }),
+            completion_tokens: Some(3),
+            completion_tokens_details: Some(CompletionTokensDetails {
+                reasoning_tokens: Some(-9),
+                ..CompletionTokensDetails::default()
+            }),
+            total_tokens: None,
+        };
+        assert_eq!(
+            GenaiBridge::usage_from_sdk(&usage),
+            Some(TokenUsage {
+                prompt_tokens: 7,
+                completion_tokens: 3,
+                total_tokens: 10,
+                cached_tokens: 0,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
+            })
+        );
+        assert_eq!(GenaiBridge::usage_from_sdk(&SdkUsage::default()), None);
+
+        let details_only = SdkUsage {
+            prompt_tokens_details: Some(PromptTokensDetails {
+                cached_tokens: Some(5),
+                ..PromptTokensDetails::default()
+            }),
+            ..SdkUsage::default()
+        };
+        assert_eq!(
+            GenaiBridge::usage_from_sdk(&details_only),
+            Some(TokenUsage {
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                total_tokens: 0,
+                cached_tokens: 5,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn build_options_maps_all_domain_controls() {
+        let mut extra_headers = BTreeMap::new();
+        extra_headers.insert("X-Test".to_owned(), "value".to_owned());
+        let options = ModelOptions {
+            max_tokens: Some(64),
+            temperature: Some(0.25),
+            top_p: Some(0.9),
+            stop_sequences: Some(vec!["STOP".to_owned()]),
+            reasoning_effort: Some(ReasoningEffort::Budget(2048)),
+            verbosity: Some(Verbosity::High),
+            include_reasoning: Some(true),
+            include_usage: Some(true),
+            normalize_reasoning_content: Some(true),
+            seed: Some(42),
+            service_tier: Some(ServiceTier::Flex),
+            tool_choice: Some(ToolChoice::Tool("lookup".to_owned())),
+            response_format: Some(ResponseFormat::JsonSpec(JsonSpec {
+                name: "answer".to_owned(),
+                description: Some("desc".to_owned()),
+                schema: json!({ "type": "object" }),
+            })),
+            prompt_cache_key: Some("cache-key".to_owned()),
+            cache_control: Some(CacheControl::Ephemeral1h),
+            stream_header_timeout_secs: Some(5),
+            stream_read_timeout_secs: Some(11),
+            extra_headers,
+            extra_body: Some(json!({ "custom": true })),
+            capture_raw_body: Some(true),
+            log_raw_frames: Some(true),
+        };
+
+        let sdk = GenaiBridge::build_options(&options);
+        assert_eq!(sdk.max_tokens, Some(64));
+        assert_eq!(sdk.temperature, Some(0.25));
+        assert_eq!(sdk.top_p, Some(0.9));
+        assert_eq!(sdk.stop_sequences, vec!["STOP".to_owned()]);
+        assert_eq!(sdk.stream_accumulation, Some(StreamAccumulation::Full));
+        assert_eq!(sdk.include_reasoning, Some(true));
+        assert_eq!(sdk.include_usage, Some(true));
+        assert_eq!(sdk.normalize_reasoning_content, Some(true));
+        assert_eq!(sdk.seed, Some(42));
+        assert_eq!(sdk.prompt_cache_key.as_deref(), Some("cache-key"));
+        assert_eq!(sdk.cache_control, Some(SdkCacheControl::Ephemeral1h));
+        assert_eq!(sdk.stream_header_timeout, Some(Duration::from_secs(5)));
+        assert_eq!(sdk.stream_read_timeout, Some(Duration::from_secs(11)));
+        assert_eq!(
+            sdk.extra_headers
+                .as_ref()
+                .and_then(|headers| headers.get("x-test")),
+            Some("value")
+        );
+        assert_eq!(sdk.extra_body, Some(json!({ "custom": true })));
+        assert_eq!(sdk.capture_raw_body, Some(true));
+        assert!(sdk.raw_frame_sink.is_some());
+        assert!(matches!(
+            sdk.reasoning_effort,
+            Some(SdkReasoningEffort::Budget(2048))
+        ));
+        assert!(matches!(sdk.verbosity, Some(SdkVerbosity::High)));
+        assert!(matches!(sdk.service_tier, Some(SdkServiceTier::Flex)));
+        assert!(matches!(
+            sdk.tool_choice,
+            Some(SdkToolChoice::Tool { ref name }) if name == "lookup"
+        ));
+        match sdk.response_format {
+            Some(ChatResponseFormat::JsonSpec(spec)) => {
+                assert_eq!(spec.name, "answer");
+                assert_eq!(spec.description.as_deref(), Some("desc"));
+                assert_eq!(spec.schema, json!({ "type": "object" }));
+            }
+            other => panic!("expected JsonSpec response format, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn build_options_maps_json_mode_auto_tool_choice_and_keeps_defaults_unset() {
+        let defaults = GenaiBridge::build_options(&ModelOptions::default());
+        assert_eq!(defaults.stream_accumulation, Some(StreamAccumulation::Full));
+        assert!(defaults.reasoning_effort.is_none());
+        assert!(defaults.raw_frame_sink.is_none());
+        assert!(defaults.extra_headers.is_none());
+        assert!(defaults.extra_body.is_none());
+        assert!(defaults.response_format.is_none());
+        assert!(defaults.tool_choice.is_none());
+
+        let sdk = GenaiBridge::build_options(&ModelOptions {
+            tool_choice: Some(ToolChoice::Auto),
+            response_format: Some(ResponseFormat::JsonMode),
+            log_raw_frames: Some(false),
+            ..ModelOptions::default()
+        });
+        assert!(matches!(sdk.tool_choice, Some(SdkToolChoice::Auto)));
+        assert!(matches!(
+            sdk.response_format,
+            Some(ChatResponseFormat::JsonMode)
+        ));
+        assert!(sdk.raw_frame_sink.is_none());
+    }
+
+    #[test]
+    fn safe_response_headers_keep_only_request_id_rate_limit_and_retry_headers() {
+        let headers = genai::Headers::from([
+            ("X-Request-Id", "req-1"),
+            ("x-ratelimit-remaining-requests", "99"),
+            ("Retry-After", "2"),
+            ("Authorization", "Bearer secret-token"),
+            ("Set-Cookie", "session=secret-cookie"),
+            ("X-Api-Key", "secret-key"),
+            ("content-type", "application/json"),
+        ]);
+        let safe: BTreeMap<String, String> = GenaiBridge::safe_response_headers(Some(&headers))
+            .into_iter()
+            .collect();
+        let expected = BTreeMap::from([
+            ("Retry-After".to_owned(), "2".to_owned()),
+            ("X-Request-Id".to_owned(), "req-1".to_owned()),
+            ("x-ratelimit-remaining-requests".to_owned(), "99".to_owned()),
+        ]);
+        assert_eq!(safe, expected);
+        assert_eq!(
+            GenaiBridge::safe_response_headers(None),
+            Vec::<(String, String)>::new()
         );
     }
 }

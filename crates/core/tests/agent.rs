@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures::stream;
 use harness_core::{
-    Agent, AgentContext, AgentError, AgentInput, ChatModel, ContentPart, CurrentTimeTool,
-    FinishReason, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
-    ModelResponse, ModelStream, ModelStreamEvent, ProviderId, ReActExecutor, Role, TokenUsage,
-    Tool, ToolCall, ToolOutput, ToolRegistry, ToolSpec, TurnOutcome, TurnScope, TurnSummary,
+    Agent, AgentContext, AgentError, AgentEvent, AgentEventSender, AgentInput, ChatModel,
+    ContentPart, CurrentTimeTool, FinishReason, Message, ModelError, ModelId, ModelOptions,
+    ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, ProviderId,
+    ReActExecutor, Role, TokenUsage, Tool, ToolCall, ToolOutput, ToolRegistry, ToolSpec,
+    TurnOutcome, TurnScope, TurnSummary,
 };
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -47,6 +48,18 @@ impl ChatModel for PendingModel {
     }
 }
 
+struct StreamEventsModel {
+    events: Mutex<Vec<ModelStreamEvent>>,
+}
+
+#[async_trait]
+impl ChatModel for StreamEventsModel {
+    async fn stream(&self, _request: ModelRequest) -> Result<ModelStream, ModelError> {
+        let events = std::mem::take(&mut *self.events.lock().expect("events lock"));
+        Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+    }
+}
+
 fn test_agent(model: Arc<dyn ChatModel>, tools: ToolRegistry, max_steps: usize) -> Agent {
     let context = Arc::new(AgentContext {
         model,
@@ -79,6 +92,9 @@ async fn agent_executes_tool_and_accumulates_usage() {
                     prompt_tokens: 10,
                     completion_tokens: 2,
                     total_tokens: 12,
+                    cached_tokens: 0,
+                    cache_creation_tokens: 0,
+                    reasoning_tokens: 0,
                 }),
                 finish_reason: Some(FinishReason::ToolCall),
             },
@@ -88,6 +104,9 @@ async fn agent_executes_tool_and_accumulates_usage() {
                     prompt_tokens: 20,
                     completion_tokens: 5,
                     total_tokens: 25,
+                    cached_tokens: 0,
+                    cache_creation_tokens: 0,
+                    reasoning_tokens: 0,
                 }),
                 finish_reason: Some(FinishReason::Completed),
             },
@@ -115,6 +134,9 @@ async fn agent_executes_tool_and_accumulates_usage() {
                 prompt_tokens: 30,
                 completion_tokens: 7,
                 total_tokens: 37,
+                cached_tokens: 0,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
             },
         })
     );
@@ -239,6 +261,9 @@ async fn agent_reports_max_steps_without_executing_tools_on_last_step() {
                 prompt_tokens: 3,
                 completion_tokens: 1,
                 total_tokens: 4,
+                cached_tokens: 0,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
             }),
             finish_reason: Some(FinishReason::ToolCall),
         }])),
@@ -343,6 +368,9 @@ async fn agent_stops_at_max_steps() {
                 prompt_tokens: 3,
                 completion_tokens: 1,
                 total_tokens: 4,
+                cached_tokens: 0,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
             }),
             finish_reason: Some(FinishReason::ToolCall),
         }])),
@@ -370,6 +398,9 @@ async fn agent_stops_at_max_steps() {
                     prompt_tokens: 3,
                     completion_tokens: 1,
                     total_tokens: 4,
+                    cached_tokens: 0,
+                    cache_creation_tokens: 0,
+                    reasoning_tokens: 0,
                 },
             },
         }
@@ -423,4 +454,55 @@ async fn agent_honours_deadline() {
         .await
         .expect_err("agent must hit deadline");
     assert!(matches!(error, AgentError::DeadlineExceeded));
+}
+
+#[tokio::test]
+async fn agent_emits_live_tool_call_delta_and_ignores_start_and_heartbeat() {
+    let delta_call = ToolCall {
+        call_id: "call-live".to_owned(),
+        name: "current_time".to_owned(),
+        arguments: Value::Object(Map::new()),
+    };
+    let end = ModelResponse {
+        message: Message::assistant(vec![ContentPart::Text("looked up".to_owned())]),
+        usage: None,
+        finish_reason: Some(FinishReason::Completed),
+    };
+    let model = Arc::new(StreamEventsModel {
+        events: Mutex::new(vec![
+            ModelStreamEvent::Start,
+            ModelStreamEvent::ToolCallDelta(delta_call.clone()),
+            ModelStreamEvent::Heartbeat,
+            ModelStreamEvent::TextDelta("looked up".to_owned()),
+            ModelStreamEvent::End(end),
+        ]),
+    });
+    let agent = test_agent(model, ToolRegistry::new(), 1);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let input =
+        AgentInput::user("what time is it?", test_model()).with_events(AgentEventSender::new(tx));
+
+    let outcome = agent
+        .run(TurnScope::default(), input)
+        .await
+        .expect("turn should complete");
+    assert!(matches!(outcome, TurnOutcome::Completed(_)));
+
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    assert_eq!(events.len(), 3, "start and heartbeat must not be emitted");
+    assert!(matches!(
+        events.first(),
+        Some(AgentEvent::ToolCallDelta { step: 1, call }) if *call == delta_call
+    ));
+    assert!(matches!(
+        events.get(1),
+        Some(AgentEvent::TextDelta { step: 1, delta }) if delta == "looked up"
+    ));
+    assert!(matches!(
+        events.get(2),
+        Some(AgentEvent::MessageProduced { .. })
+    ));
 }

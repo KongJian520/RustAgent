@@ -67,6 +67,47 @@ data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"d
 
 "#;
 
+const USAGE_DETAILS_SSE: &str = r#"data: {"type":"response.created","response":{"id":"resp-usage","object":"response","status":"in_progress"}}
+
+data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hi"}
+
+data: {"type":"response.completed","response":{"id":"resp-usage","object":"response","model":"test-model","status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150,"input_tokens_details":{"cached_tokens":40,"cache_write_tokens":10},"output_tokens_details":{"reasoning_tokens":30}}}}
+
+"#;
+
+const COMPLETE_JSON: &str = r#"{
+  "id": "resp-complete",
+  "status": "completed",
+  "model": "test-model",
+  "output": [
+    {
+      "id": "rs_1",
+      "type": "reasoning",
+      "encrypted_content": "enc-sig",
+      "content": [{"type": "reasoning_text", "text": "step by step"}]
+    },
+    {
+      "id": "msg_1",
+      "type": "message",
+      "role": "assistant",
+      "content": [{"type": "output_text", "text": "hello complete"}]
+    },
+    {
+      "type": "function_call",
+      "call_id": "call_9",
+      "name": "lookup",
+      "arguments": "{\"query\":\"rust\"}"
+    }
+  ],
+  "usage": {
+    "input_tokens": 100,
+    "output_tokens": 50,
+    "total_tokens": 150,
+    "input_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 10},
+    "output_tokens_details": {"reasoning_tokens": 30}
+  }
+}"#;
+
 fn model_ref() -> ModelRef {
     ModelRef::new(
         ProviderId::new("test-provider").expect("provider id"),
@@ -220,6 +261,34 @@ fn spawn_status_server(status: &'static str, body: &'static str) -> u16 {
         let _ = stream.shutdown(Shutdown::Both);
     });
     port
+}
+
+fn spawn_json_server(body: &'static str) -> (u16, Arc<Mutex<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock provider");
+    let port = listener.local_addr().expect("mock provider address").port();
+    let captured = Arc::new(Mutex::new(String::new()));
+    let captured_for_thread = Arc::clone(&captured);
+
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept mock provider");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        let request = read_http_request(&mut stream);
+        *captured_for_thread.lock().expect("capture lock") = request;
+
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("write mock response");
+        let _ = stream.shutdown(Shutdown::Both);
+    });
+
+    (port, captured)
 }
 
 fn read_http_request(stream: &mut TcpStream) -> String {
@@ -587,6 +656,9 @@ async fn provider_streams_responses_text_and_maps_request() {
             prompt_tokens: 10,
             completion_tokens: 4,
             total_tokens: 14,
+            cached_tokens: 0,
+            cache_creation_tokens: 0,
+            reasoning_tokens: 0,
         })
     );
     assert_eq!(response.finish_reason, Some(FinishReason::Completed));
@@ -736,4 +808,99 @@ async fn upstream_http_errors_map_to_domain_variants() {
         error_for_status("503 Service Unavailable").await,
         ModelError::Upstream
     ));
+}
+
+#[tokio::test]
+async fn provider_stream_maps_usage_details_without_changing_totals() {
+    let (port, _) = spawn_sse_server(USAGE_DETAILS_SSE);
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_responses",
+            &format!("http://127.0.0.1:{port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
+    let model = provider(store, credentials);
+
+    let stream = model.stream(text_request()).await.expect("stream");
+    let (text, response) = collect_stream(stream).await;
+    assert_eq!(text, "hi");
+    let response = response.expect("end event");
+    assert_eq!(
+        response.usage,
+        Some(TokenUsage {
+            prompt_tokens: 100,
+            completion_tokens: 50,
+            total_tokens: 150,
+            cached_tokens: 40,
+            cache_creation_tokens: 10,
+            reasoning_tokens: 30,
+        })
+    );
+}
+
+#[tokio::test]
+async fn provider_complete_maps_non_streaming_response_and_usage_details() {
+    let (port, captured) = spawn_json_server(COMPLETE_JSON);
+    let directory = tempdir().expect("provider directory");
+    write_provider(
+        directory.path(),
+        "test-provider",
+        &fragment(
+            "Test Provider",
+            "openai_responses",
+            &format!("http://127.0.0.1:{port}/v1/"),
+            Some("test-credential"),
+            true,
+        ),
+    );
+    let store = Arc::new(ProviderConfigStore::new(directory.path()));
+    let credentials: Arc<dyn CredentialStore> = credentials_with_key("test-key").await;
+    let model = provider(store, credentials);
+
+    let mut request = text_request();
+    request.options.capture_raw_body = Some(true);
+    let response = model.complete(request).await.expect("complete response");
+
+    assert_eq!(response.message.role, Role::Assistant);
+    assert_eq!(response.message.text(), "hello complete");
+    assert!(
+        response
+            .message
+            .parts
+            .iter()
+            .any(|part| matches!(part, ContentPart::Reasoning(text) if text == "step by step"))
+    );
+    let calls = response.message.tool_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].call_id, "call_9");
+    assert_eq!(calls[0].name, "lookup");
+    assert_eq!(calls[0].arguments, serde_json::json!({ "query": "rust" }));
+    assert_eq!(response.finish_reason, Some(FinishReason::ToolCall));
+    assert_eq!(
+        response.usage,
+        Some(TokenUsage {
+            prompt_tokens: 100,
+            completion_tokens: 50,
+            total_tokens: 150,
+            cached_tokens: 40,
+            cache_creation_tokens: 10,
+            reasoning_tokens: 30,
+        })
+    );
+    assert!(response.message.provider_meta.is_some());
+
+    let captured = captured.lock().expect("capture lock");
+    let (head, body) = captured.split_once("\r\n\r\n").expect("http request body");
+    assert!(head.starts_with("POST /v1/responses "));
+    let body: Value = serde_json::from_str(body).expect("json request body");
+    assert_eq!(body["model"], "test-model");
+    assert_eq!(body["stream"].as_bool(), Some(false));
 }
