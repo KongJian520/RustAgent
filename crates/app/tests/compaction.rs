@@ -349,7 +349,7 @@ async fn manual_compact_records_event_and_tokens() {
     assert_eq!(event, expected_event);
     let events = fixture
         .store
-        .list_events(Some(&id), 0, 100)
+        .list_events(&id, 0, 100)
         .await
         .expect("events");
     assert_eq!(events.events.last().map(|env| &env.event), Some(&event));
@@ -488,7 +488,7 @@ async fn repeated_compaction_advances_cutoff_and_passes_previous_summary() {
 
     let events = fixture
         .store
-        .list_events(Some(&id), 0, 100)
+        .list_events(&id, 0, 100)
         .await
         .expect("events");
     let summaries: Vec<&str> = events
@@ -1009,7 +1009,7 @@ async fn http_compact_endpoint_returns_contract_and_emits_sse_event() {
 
     // Durable SSE replay carries context_compacted without a turn_id.
     let request = Request::builder()
-        .uri("/api/events?after_seq=0")
+        .uri("/api/sessions/http-compact/events?after_seq=0")
         .body(Body::empty())
         .expect("sse request");
     let response = app

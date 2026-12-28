@@ -185,7 +185,7 @@ async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId)
         .await
         .expect("create s2");
     assert_eq!(e1.seq, 1);
-    assert_eq!(e2.seq, 2);
+    assert_eq!(e2.seq, 1);
     assert!(matches!(
         store.create_session(make_summary("contract-1")).await,
         Err(SessionStoreError::AlreadyExists(_))
@@ -232,10 +232,10 @@ async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId)
         )
         .await
         .expect("turn completed");
-    assert_eq!((e3.seq, e4.seq, e5.seq), (3, 4, 5));
+    assert_eq!((e3.seq, e4.seq, e5.seq), (2, 3, 4));
 
     let record = store.load_session(s1).await.expect("load").expect("exists");
-    assert_eq!(record.last_seq, 5);
+    assert_eq!(record.last_seq, 4);
     assert_eq!(record.summary.turn_status, TurnStatus::Completed);
     assert_eq!(record.messages.len(), 2);
     assert_eq!(record.messages[0].text(), "hello");
@@ -293,7 +293,7 @@ async fn assert_terminal_statuses<S: SessionStore>(store: &S, s2: &SessionId) {
         )
         .await
         .expect("s2 cancel");
-    assert_eq!((e6.seq, e7.seq), (6, 7));
+    assert_eq!((e6.seq, e7.seq), (2, 3));
     assert_eq!(
         store
             .load_session(s2)
@@ -315,7 +315,7 @@ async fn assert_terminal_statuses<S: SessionStore>(store: &S, s2: &SessionId) {
         )
         .await
         .expect("s2 fail");
-    assert_eq!(e8.seq, 8);
+    assert_eq!(e8.seq, 4);
     assert_eq!(
         store
             .load_session(s2)
@@ -329,36 +329,36 @@ async fn assert_terminal_statuses<S: SessionStore>(store: &S, s2: &SessionId) {
 }
 
 async fn assert_delete_and_pagination<S: SessionStore>(store: &S, s2: &SessionId) {
-    // Delete retains durable event history and advances global seq.
+    // Delete retains durable event history and advances this session's seq.
     let e9 = store.delete_session(s2).await.expect("delete s2");
-    assert_eq!(e9.seq, 9);
+    assert_eq!(e9.seq, 5);
     assert!(store.load_session(s2).await.expect("load").is_none());
 
-    // Global pagination.
-    let page1 = store.list_events(None, 0, 4).await.expect("page 1");
-    assert_eq!(page1.high_water_seq, 9);
+    // Session-local pagination retains deleted session events.
+    let page1 = store.list_events(s2, 0, 4).await.expect("page 1");
+    assert_eq!(page1.high_water_seq, 5);
     assert!(page1.has_more);
     assert!(!page1.resync_required);
     assert_eq!(
         page1.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
         vec![1, 2, 3, 4]
     );
-    let page2 = store.list_events(None, 4, 10).await.expect("page 2");
-    assert_eq!(page2.high_water_seq, 9);
+    let page2 = store.list_events(s2, 4, 10).await.expect("page 2");
+    assert_eq!(page2.high_water_seq, 5);
     assert!(!page2.has_more);
     assert_eq!(
         page2.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-        vec![5, 6, 7, 8, 9]
+        vec![5]
     );
 
-    // Session-scoped pagination retains deleted session events.
-    let s2_events = store.list_events(Some(s2), 0, 10).await.expect("s2 events");
+    let s1 = SessionId::new("contract-1").expect("s1");
+    let s1_events = store.list_events(&s1, 0, 10).await.expect("s1 events");
     assert_eq!(
-        s2_events.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-        vec![2, 6, 7, 8, 9]
+        s1_events.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
     );
     assert!(matches!(
-        s2_events.events.last().map(|e| &e.event),
+        page2.events.last().map(|e| &e.event),
         Some(SessionEvent::SessionDeleted)
     ));
 }
@@ -383,7 +383,7 @@ async fn assert_compaction_projection<S: SessionStore>(store: &S) {
         .append_event(&s1, event.clone())
         .await
         .expect("append compaction event");
-    assert_eq!(envelope.seq, 10);
+    assert_eq!(envelope.seq, 5);
     assert_eq!(envelope.event, event);
 
     let record = store
@@ -402,11 +402,11 @@ async fn assert_compaction_projection<S: SessionStore>(store: &S) {
     );
     // Compaction never rewrites durable history.
     assert_eq!(record.messages, before.messages);
-    assert_eq!(record.last_seq, 10);
+    assert_eq!(record.last_seq, 5);
 
-    let events = store.list_events(Some(&s1), 0, 20).await.expect("events");
+    let events = store.list_events(&s1, 0, 20).await.expect("events");
     let last = events.events.last().expect("last event");
-    assert_eq!(last.seq, 10);
+    assert_eq!(last.seq, 5);
     assert_eq!(last.event, event);
 }
 
@@ -489,7 +489,7 @@ async fn sqlite_persists_across_restart_and_continues_seq() {
         .create_session(make_summary("persist-2"))
         .await
         .expect("create after reopen");
-    assert_eq!(next.seq, 5);
+    assert_eq!(next.seq, 1);
 }
 
 #[tokio::test]
@@ -526,10 +526,7 @@ async fn sqlite_recovers_running_turns_as_failed_idempotently() {
         .expect("exists");
     assert_eq!(record.summary.turn_status, TurnStatus::Failed);
     assert_eq!(record.last_seq, 3);
-    let events = reopened
-        .list_events(Some(&s1), 0, 10)
-        .await
-        .expect("events");
+    let events = reopened.list_events(&s1, 0, 10).await.expect("events");
     assert_eq!(events.events.len(), 3);
     assert!(matches!(
         &events.events[2].event,
@@ -541,7 +538,7 @@ async fn sqlite_recovers_running_turns_as_failed_idempotently() {
     // Second reopen is idempotent: no duplicate TurnFailed event.
     let reopened_again = SqliteSessionStore::open(&path).await.expect("reopen #2");
     let events_again = reopened_again
-        .list_events(Some(&s1), 0, 10)
+        .list_events(&s1, 0, 10)
         .await
         .expect("events again");
     assert_eq!(events_again.events.len(), 3);
@@ -698,7 +695,7 @@ async fn sqlite_migrates_v2_schema_and_preserves_preset_ids_across_restart() {
         assert!(loaded.compaction.is_none());
 
         let legacy_events = store
-            .list_events(Some(&legacy), 0, 10)
+            .list_events(&legacy, 0, 10)
             .await
             .expect("legacy events");
         assert_eq!(legacy_events.events.len(), 1);
@@ -736,7 +733,7 @@ async fn sqlite_migrates_v2_schema_and_preserves_preset_ids_across_restart() {
     assert_eq!(modern_record.summary.preset_id.as_str(), "minimal");
 
     let modern_events = reopened
-        .list_events(Some(&modern), 0, 10)
+        .list_events(&modern, 0, 10)
         .await
         .expect("modern events");
     assert_eq!(modern_events.events.len(), 1);
@@ -749,7 +746,7 @@ async fn sqlite_migrates_v2_schema_and_preserves_preset_ids_across_restart() {
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .expect("user_version");
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[tokio::test]
@@ -818,10 +815,7 @@ async fn sqlite_migrates_v3_schema_and_persists_compaction_across_restart() {
         Some("legacy compacted")
     );
     assert_eq!(record.messages.len(), 1);
-    let events = reopened
-        .list_events(Some(&legacy), 0, 10)
-        .await
-        .expect("events");
+    let events = reopened.list_events(&legacy, 0, 10).await.expect("events");
     assert_eq!(events.events.len(), 2);
     assert_eq!(events.events[1].seq, 2);
     assert_eq!(events.events[1].event, compaction_event);
@@ -830,5 +824,104 @@ async fn sqlite_migrates_v3_schema_and_persists_compaction_across_restart() {
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .expect("user_version");
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
+}
+
+#[tokio::test]
+async fn sqlite_migrates_v4_global_seq_to_per_session_seq() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("legacy-v4.db");
+    {
+        let conn = rusqlite::Connection::open(&path).expect("open raw v4");
+        conn.execute_batch(
+            r#"
+PRAGMA user_version = 4;
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT,
+    status TEXT NOT NULL,
+    turn_status TEXT NOT NULL,
+    active_turn_id TEXT,
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    messages_json TEXT NOT NULL,
+    usage_json TEXT,
+    preset_id TEXT NOT NULL DEFAULT 'standard',
+    compaction_json TEXT
+);
+CREATE TABLE session_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    turn_id TEXT,
+    created_at_ms INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    event_json TEXT NOT NULL
+);
+CREATE INDEX idx_session_events_session_seq ON session_events(session_id, seq);
+INSERT INTO sessions (
+    id, title, status, turn_status, active_turn_id, provider_id, model_id,
+    created_at_ms, updated_at_ms, last_seq, messages_json, usage_json,
+    preset_id, compaction_json
+) VALUES
+    ('a', 'A', 'active', 'idle', NULL, 'openai', 'gpt-4.1', 1000, 1000, 5, '[]', NULL, 'standard', NULL),
+    ('b', 'B', 'active', 'idle', NULL, 'openai', 'gpt-4.1', 1000, 1000, 4, '[]', NULL, 'standard', NULL);
+INSERT INTO session_events (session_id, turn_id, created_at_ms, event_type, event_json) VALUES
+    ('a', NULL, 1000, 'session_created', '{"type":"session_created","provider_id":"openai","model_id":"gpt-4.1","preset_id":"standard","title":"A"}'),
+    ('b', NULL, 1001, 'session_created', '{"type":"session_created","provider_id":"openai","model_id":"gpt-4.1","preset_id":"standard","title":"B"}'),
+    ('a', NULL, 1002, 'message_added', '{"type":"message_added","turn_id":"turn-a","message":{"role":"user","parts":[{"type":"text","text":"a1"}]}}'),
+    ('b', NULL, 1003, 'message_added', '{"type":"message_added","turn_id":"turn-b","message":{"role":"user","parts":[{"type":"text","text":"b1"}]}}'),
+    ('a', NULL, 1004, 'message_added', '{"type":"message_added","turn_id":"turn-a","message":{"role":"user","parts":[{"type":"text","text":"a2"}]}}');
+"#,
+        )
+        .expect("seed v4");
+    }
+
+    let store = SqliteSessionStore::open(&path).await.expect("migrate v4");
+    let a = SessionId::new("a").expect("a");
+    let b = SessionId::new("b").expect("b");
+    let a_events = store.list_events(&a, 0, 10).await.expect("a events");
+    assert_eq!(
+        a_events.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(a_events.high_water_seq, 3);
+    let b_events = store.list_events(&b, 0, 10).await.expect("b events");
+    assert_eq!(
+        b_events.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(b_events.high_water_seq, 2);
+    assert_eq!(
+        store
+            .load_session(&a)
+            .await
+            .expect("load a")
+            .expect("a")
+            .last_seq,
+        3
+    );
+    assert_eq!(
+        store
+            .load_session(&b)
+            .await
+            .expect("load b")
+            .expect("b")
+            .last_seq,
+        2
+    );
+
+    let next = store
+        .append_event(
+            &a,
+            SessionEvent::MessageAdded {
+                turn_id: TurnId::new("turn-a").expect("turn id"),
+                message: Message::user("a3"),
+            },
+        )
+        .await
+        .expect("append after migration");
+    assert_eq!(next.seq, 4);
 }

@@ -8,19 +8,20 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::stream::{self, Stream};
-use harness_core::sessions::HubEvent;
+use harness_core::sessions::{HubEvent, SessionRuntimeError};
 use harness_core::{
-    EventEnvelope, SessionEvent, SessionStore, StreamDelta, StreamDeltaKind, TurnOutcome,
+    EventEnvelope, SessionEvent, SessionId, SessionStore, StreamDelta, StreamDeltaKind, TurnOutcome,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
+use super::ApiError;
 use crate::api::sessions::MessageResponse;
 use crate::state::AppState;
 
@@ -28,7 +29,7 @@ const REPLAY_PAGE_SIZE: usize = 128;
 const SSE_CHANNEL_CAPACITY: usize = 128;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
-/// Query parameters for `GET /api/events`.
+/// Query parameters for `GET /api/sessions/{id}/events`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct EventsQuery {
     /// Durable event sequence cursor to replay strictly after.
@@ -272,9 +273,15 @@ impl ResyncPayload {
 
 pub(crate) async fn stream_events(
     State(state): State<AppState>,
+    Path(id): Path<String>,
     headers: HeaderMap,
     Query(query): Query<EventsQuery>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let session_id = SessionId::new(id)
+        .map_err(|error| ApiError::BadRequest(format!("invalid `session_id`: {error}")))?;
+    if state.sessions.load_session(&session_id).await?.is_none() {
+        return Err(ApiError::from(SessionRuntimeError::NotFound(session_id)));
+    }
     let last_event_id = headers
         .get("last-event-id")
         .and_then(|value| value.to_str().ok())
@@ -286,12 +293,12 @@ pub(crate) async fn stream_events(
     let store = state.sessions.store().clone();
     let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(SSE_CHANNEL_CAPACITY);
 
-    tokio::spawn(pump_events(store, rx, tx, initial_after_seq));
+    tokio::spawn(pump_events(store, rx, tx, session_id, initial_after_seq));
 
     let body = stream::unfold(stream_rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
     });
-    Sse::new(body).keep_alive(KeepAlive::new().interval(KEEPALIVE_INTERVAL))
+    Ok(Sse::new(body).keep_alive(KeepAlive::new().interval(KEEPALIVE_INTERVAL)))
 }
 
 /// Replays durable events from `initial_after_seq`, then forwards live hub events.
@@ -303,6 +310,7 @@ async fn pump_events(
     store: Arc<dyn SessionStore>,
     mut rx: broadcast::Receiver<HubEvent>,
     tx: mpsc::Sender<Result<Event, Infallible>>,
+    session_id: SessionId,
     initial_after_seq: u64,
 ) {
     let mut last_sent_seq = initial_after_seq;
@@ -313,7 +321,7 @@ async fn pump_events(
         let page = tokio::select! {
             biased;
             () = tx.closed() => return,
-            page = store.list_events(None, cursor, REPLAY_PAGE_SIZE) => page,
+            page = store.list_events(&session_id, cursor, REPLAY_PAGE_SIZE) => page,
         };
         let Ok(page) = page else {
             let _ = tx
@@ -362,9 +370,13 @@ async fn pump_events(
             () = tx.closed() => return,
             event = rx.recv() => match event {
                 Ok(HubEvent::Durable(envelope)) => {
+                    if envelope.session_id != session_id {
+                        continue;
+                    }
                     if envelope.seq <= last_sent_seq {
                         continue;
                     }
+                    let deleted = matches!(envelope.event, SessionEvent::SessionDeleted);
                     last_sent_seq = envelope.seq;
                     if tx
                         .send(Ok(DurableEventPayload::into_sse(&envelope)))
@@ -373,8 +385,14 @@ async fn pump_events(
                     {
                         return;
                     }
+                    if deleted {
+                        return;
+                    }
                 }
                 Ok(HubEvent::Delta(delta)) => {
+                    if delta.session_id != session_id {
+                        continue;
+                    }
                     if tx
                         .send(Ok(StreamDeltaPayload::into_sse(delta)))
                         .await
@@ -453,7 +471,7 @@ mod tests {
 
         async fn list_events(
             &self,
-            session_id: Option<&SessionId>,
+            session_id: &SessionId,
             after_seq: u64,
             limit: usize,
         ) -> Result<EventPage, SessionStoreError> {
@@ -469,10 +487,11 @@ mod tests {
         let hub = EventHub::new(16);
         let rx = hub.subscribe();
         let (tx, mut stream_rx) = mpsc::channel::<Result<Event, Infallible>>(8);
-        let handle = tokio::spawn(pump_events(store, rx, tx, 0));
+        let session_id = SessionId::new("sse-test").expect("session id");
+        let handle = tokio::spawn(pump_events(store, rx, tx, session_id.clone(), 0));
 
         hub.publish_delta(StreamDelta {
-            session_id: SessionId::new("sse-test").expect("session id"),
+            session_id,
             turn_id: TurnId::new("turn-1").expect("turn id"),
             stream_index: 0,
             step: 1,
@@ -501,7 +520,8 @@ mod tests {
         let hub = EventHub::new(16);
         let rx = hub.subscribe();
         let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(8);
-        let handle = tokio::spawn(pump_events(store, rx, tx, 0));
+        let session_id = SessionId::new("sse-test").expect("session id");
+        let handle = tokio::spawn(pump_events(store, rx, tx, session_id, 0));
 
         tokio::time::timeout(Duration::from_secs(1), list_started.notified())
             .await

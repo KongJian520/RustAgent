@@ -307,16 +307,16 @@ pub struct SessionRecord {
     pub usage: SessionUsage,
     /// Latest conversation compaction projection, when the session has been compacted.
     pub compaction: Option<CompactionRecord>,
-    /// Sequence number of the last committed event affecting this session.
+    /// Per-session sequence number of the last committed event affecting this session.
     pub last_seq: u64,
 }
 
-/// Durable, globally sequenced event envelope.
+/// Durable, per-session sequenced event envelope.
 ///
 /// Ephemeral streaming deltas do **not** use this type or its sequence space.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventEnvelope {
-    /// Globally monotonic event sequence number (gaps allowed, never reused).
+    /// Session-local monotonic event sequence number (gaps allowed, never reused).
     pub seq: u64,
     /// Session that owns this event.
     pub session_id: SessionId,
@@ -450,9 +450,9 @@ pub struct StreamDelta {
 /// Paginated durable event query result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventPage {
-    /// Committed events in strictly ascending `seq` order.
+    /// Committed events for the queried session in strictly ascending `seq` order.
     pub events: Vec<EventEnvelope>,
-    /// Global high-water sequence number observed during this query.
+    /// Session-local high-water sequence number observed during this query.
     pub high_water_seq: u64,
     /// Whether additional events remain beyond `limit`.
     pub has_more: bool,
@@ -474,10 +474,10 @@ pub enum SessionStoreError {
     Backend(String),
 }
 
-/// Durable storage boundary for sessions and globally ordered session events.
+/// Durable storage boundary for sessions and session-local ordered session events.
 ///
-/// Implementations must allocate the global `seq`, append the event, and update
-/// the projected session state atomically.
+/// Implementations must allocate the next per-session `seq`, append the event,
+/// and update the projected session state atomically.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
     /// Lists projected summaries for all active sessions.
@@ -498,18 +498,18 @@ pub trait SessionStore: Send + Sync {
     /// Deletes a session projection and atomically commits its [`SessionEvent::SessionDeleted`] event.
     async fn delete_session(&self, id: &SessionId) -> Result<EventEnvelope, SessionStoreError>;
 
-    /// Atomically allocates the next global `seq`, appends the event, and updates
-    /// the session projection.
+    /// Atomically allocates the next per-session `seq`, appends the event, and
+    /// updates the session projection.
     async fn append_event(
         &self,
         id: &SessionId,
         event: SessionEvent,
     ) -> Result<EventEnvelope, SessionStoreError>;
 
-    /// Lists durable events strictly after `after_seq`, optionally scoped to one session.
+    /// Lists durable events for `session_id` strictly after `after_seq`.
     async fn list_events(
         &self,
-        session_id: Option<&SessionId>,
+        session_id: &SessionId,
         after_seq: u64,
         limit: usize,
     ) -> Result<EventPage, SessionStoreError>;

@@ -444,10 +444,7 @@ async fn runtime_turn_fails_clearly_when_session_preset_is_missing() {
         "unknown preset must not call model"
     );
 
-    let page = store
-        .list_events(Some(&id), 0, 10)
-        .await
-        .expect("list events");
+    let page = store.list_events(&id, 0, 10).await.expect("list events");
     let last = page.events.last().expect("events present");
     match &last.event {
         SessionEvent::TurnFailed { error, .. } => assert!(

@@ -15,8 +15,8 @@ use harness_core::{
     Agent, AgentContext, ChatModel, ContentPart, CredentialStore, FinishReason,
     MemoryCredentialStore, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
     ModelResponse, ModelStream, ModelStreamEvent, PresetId, ProviderId, ReActExecutor, Role,
-    SessionId, SessionStatus, SessionStore, SessionSummary, StreamDelta, StreamDeltaKind,
-    TokenUsage, ToolRegistry, TurnStatus,
+    SessionEvent, SessionId, SessionStatus, SessionStore, SessionSummary, StreamDelta,
+    StreamDeltaKind, TokenUsage, ToolRegistry, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -426,7 +426,7 @@ async fn sse_replays_durable_events_and_omits_id_on_deltas() {
     assert_eq!(status, StatusCode::CREATED);
 
     let request = Request::builder()
-        .uri("/api/events?after_seq=0")
+        .uri("/api/sessions/sse-1/events?after_seq=0")
         .body(Body::empty())
         .expect("sse request");
     let response = app
@@ -461,8 +461,16 @@ async fn sse_replays_durable_events_and_omits_id_on_deltas() {
 #[tokio::test]
 async fn sse_lagged_emits_resync() {
     let app = make_app(Arc::new(EchoModel), 2);
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions",
+        Some(r#"{"id":"lag-1","provider_id":"openai","model":"gpt-test"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
     let request = Request::builder()
-        .uri("/api/events?after_seq=0")
+        .uri("/api/sessions/lag-1/events?after_seq=1")
         .body(Body::empty())
         .expect("sse request");
     let response = app
@@ -517,7 +525,7 @@ async fn sse_disconnect_does_not_cancel_turn() {
     assert_eq!(status, StatusCode::CREATED);
 
     let request = Request::builder()
-        .uri("/api/events?after_seq=0")
+        .uri("/api/sessions/disc-1/events?after_seq=0")
         .body(Body::empty())
         .expect("sse request");
     let response = app
@@ -559,22 +567,32 @@ async fn sse_disconnect_does_not_cancel_turn() {
 async fn sse_supports_last_event_id_and_query_precedence() {
     let app = make_app(Arc::new(EchoModel), 64);
 
-    for id in ["leid-1", "leid-2", "leid-3"] {
-        let (status, _) = send_json(
-            &app.router,
-            Method::POST,
-            "/api/sessions",
-            Some(&format!(
-                r#"{{"id":"{id}","provider_id":"openai","model":"gpt-test"}}"#
-            )),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions",
+        Some(r#"{"id":"leid-1","provider_id":"openai","model":"gpt-test"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let session_id = SessionId::new("leid-1").expect("session id");
+    for (index, text) in ["first", "second"].into_iter().enumerate() {
+        app.runtime
+            .store()
+            .append_event(
+                &session_id,
+                SessionEvent::MessageAdded {
+                    turn_id: TurnId::new(format!("turn-{index}")).expect("turn id"),
+                    message: Message::user(text),
+                },
+            )
+            .await
+            .expect("append event");
     }
 
     // Without query parameter, Last-Event-ID: 1 replays seq 2 and 3.
     let request = Request::builder()
-        .uri("/api/events")
+        .uri("/api/sessions/leid-1/events")
         .header("last-event-id", "1")
         .body(Body::empty())
         .expect("sse request");
@@ -590,7 +608,7 @@ async fn sse_supports_last_event_id_and_query_precedence() {
 
     // Explicit after_seq overrides Last-Event-ID.
     let request = Request::builder()
-        .uri("/api/events?after_seq=2")
+        .uri("/api/sessions/leid-1/events?after_seq=2")
         .header("last-event-id", "0")
         .body(Body::empty())
         .expect("sse request");

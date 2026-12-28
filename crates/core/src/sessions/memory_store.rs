@@ -1,4 +1,4 @@
-//! In-memory [`SessionStore`] with atomic global sequence allocation.
+//! In-memory [`SessionStore`] with per-session sequence allocation.
 //!
 //! This store is intended for V1 runtime bring-up and tests. Process restarts
 //! discard all state, and durable event history is retained in memory without
@@ -20,9 +20,8 @@ pub struct MemorySessionStore {
 }
 
 struct MemoryState {
-    next_seq: u64,
     sessions: BTreeMap<SessionId, SessionRecord>,
-    events: Vec<EventEnvelope>,
+    events: BTreeMap<SessionId, Vec<EventEnvelope>>,
 }
 
 impl Default for MemorySessionStore {
@@ -37,9 +36,8 @@ impl MemorySessionStore {
     pub const fn new() -> Self {
         Self {
             state: Mutex::new(MemoryState {
-                next_seq: 1,
                 sessions: BTreeMap::new(),
-                events: Vec::new(),
+                events: BTreeMap::new(),
             }),
         }
     }
@@ -52,30 +50,27 @@ impl MemorySessionStore {
 }
 
 impl MemoryState {
-    fn allocate_seq(&mut self) -> u64 {
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-        seq
-    }
-
-    fn high_water_seq(&self) -> u64 {
-        self.next_seq.saturating_sub(1)
-    }
-
     fn commit_event(
         &mut self,
         session_id: SessionId,
         event: SessionEvent,
         timestamp: Timestamp,
     ) -> EventEnvelope {
-        let seq = self.allocate_seq();
+        let seq = self
+            .events
+            .get(&session_id)
+            .and_then(|events| events.last())
+            .map_or(1, |envelope| envelope.seq.saturating_add(1));
         let envelope = EventEnvelope {
             seq,
-            session_id,
+            session_id: session_id.clone(),
             timestamp,
             event,
         };
-        self.events.push(envelope.clone());
+        self.events
+            .entry(session_id)
+            .or_default()
+            .push(envelope.clone());
         envelope
     }
 
@@ -207,20 +202,24 @@ impl SessionStore for MemorySessionStore {
 
     async fn list_events(
         &self,
-        session_id: Option<&SessionId>,
+        session_id: &SessionId,
         after_seq: u64,
         limit: usize,
     ) -> Result<EventPage, SessionStoreError> {
         let state = self.lock_state()?;
-        let high_water_seq = state.high_water_seq();
         let limit = limit.max(1);
+        let session_events = state.events.get(session_id);
+        let high_water_seq = session_events
+            .and_then(|events| events.last())
+            .map_or(0, |envelope| envelope.seq);
 
         let mut events = Vec::new();
         let mut has_more = false;
-        for envelope in state.events.iter().filter(|candidate| {
-            candidate.seq > after_seq
-                && session_id.is_none_or(|target| &candidate.session_id == target)
-        }) {
+        for envelope in session_events
+            .into_iter()
+            .flatten()
+            .filter(|candidate| candidate.seq > after_seq)
+        {
             if events.len() == limit {
                 has_more = true;
                 break;

@@ -13,6 +13,7 @@ use harness_core::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use super::events;
 use crate::api::ApiError;
 use crate::state::AppState;
 
@@ -21,6 +22,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/", get(list_sessions).post(create_session))
         .route("/{id}", get(get_session).delete(delete_session))
         .route("/{id}/inbox", post(submit_inbox))
+        .route("/{id}/events", get(events::stream_events))
         .route("/{id}/compact", post(compact_session))
         .route("/{id}/control", post(control_session))
 }

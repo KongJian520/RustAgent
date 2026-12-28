@@ -54,7 +54,7 @@ fn session_and_turn_ids_validate_safe_syntax() {
 }
 
 #[tokio::test]
-async fn memory_store_allocates_global_monotonic_seq_and_projects_state() {
+async fn memory_store_allocates_per_session_seq_and_projects_state() {
     let store = MemorySessionStore::new();
     let s1 = SessionId::new("sess-1").expect("s1");
     let s2 = SessionId::new("sess-2").expect("s2");
@@ -69,7 +69,7 @@ async fn memory_store_allocates_global_monotonic_seq_and_projects_state() {
         .await
         .expect("create s2");
     assert_eq!(e1.seq, 1);
-    assert_eq!(e2.seq, 2);
+    assert_eq!(e2.seq, 1);
 
     assert!(matches!(
         store.create_session(summary("sess-1")).await,
@@ -110,21 +110,21 @@ async fn memory_store_allocates_global_monotonic_seq_and_projects_state() {
         )
         .await
         .expect("turn completed");
-    assert_eq!((e3.seq, e4.seq, e5.seq), (3, 4, 5));
+    assert_eq!((e3.seq, e4.seq, e5.seq), (2, 3, 4));
 
     let record = store
         .load_session(&s1)
         .await
         .expect("load s1")
         .expect("s1 exists");
-    assert_eq!(record.last_seq, 5);
+    assert_eq!(record.last_seq, 4);
     assert_eq!(record.summary.turn_status, TurnStatus::Completed);
     assert_eq!(record.messages.len(), 2);
     assert_eq!(record.messages[0].text(), "hello");
     assert_eq!(record.messages[1].text(), "hi");
 
     let e6 = store.delete_session(&s2).await.expect("delete s2");
-    assert_eq!(e6.seq, 6);
+    assert_eq!(e6.seq, 2);
     assert!(
         store
             .load_session(&s2)
@@ -139,7 +139,7 @@ async fn memory_store_allocates_global_monotonic_seq_and_projects_state() {
 }
 
 #[tokio::test]
-async fn memory_store_paginates_global_and_scoped_events() {
+async fn memory_store_paginates_per_session_events() {
     let store = MemorySessionStore::new();
     let s1 = SessionId::new("sess-1").expect("s1");
     let s2 = SessionId::new("sess-2").expect("s2");
@@ -174,28 +174,29 @@ async fn memory_store_paginates_global_and_scoped_events() {
         .await
         .expect("append s2");
 
-    let page1 = store.list_events(None, 0, 2).await.expect("page 1");
-    assert_eq!(page1.high_water_seq, 4);
+    let page1 = store.list_events(&s1, 0, 1).await.expect("page 1");
+    assert_eq!(page1.high_water_seq, 2);
     assert!(page1.has_more);
     assert!(!page1.resync_required);
     assert_eq!(
         page1.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-        vec![1, 2]
+        vec![1]
     );
 
-    let page2 = store.list_events(None, 2, 10).await.expect("page 2");
-    assert_eq!(page2.high_water_seq, 4);
+    let page2 = store.list_events(&s1, 1, 10).await.expect("page 2");
+    assert_eq!(page2.high_water_seq, 2);
     assert!(!page2.has_more);
     assert_eq!(
         page2.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-        vec![3, 4]
+        vec![2]
     );
 
-    let scoped = store.list_events(Some(&s1), 0, 10).await.expect("scoped");
+    let scoped = store.list_events(&s2, 0, 10).await.expect("scoped");
     assert_eq!(
         scoped.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-        vec![1, 3]
+        vec![1, 2]
     );
+    assert_eq!(scoped.high_water_seq, 2);
 }
 
 #[tokio::test]
@@ -225,7 +226,7 @@ async fn event_hub_supports_subscribe_before_catchup_deltas_and_lag_detection() 
         .expect("append");
     hub.publish_durable(committed.clone());
 
-    let page = store.list_events(None, 0, 10).await.expect("catchup");
+    let page = store.list_events(&s1, 0, 10).await.expect("catchup");
     let last_replayed = page.events.last().map_or(0, |e| e.seq);
     assert_eq!(last_replayed, 2);
 

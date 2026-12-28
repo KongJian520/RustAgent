@@ -12,7 +12,7 @@ pub const DEFAULT_BROADCAST_CAPACITY: usize = 512;
 /// Item distributed over [`EventHub`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum HubEvent {
-    /// A durable, globally sequenced event committed to the store.
+    /// A durable, per-session sequenced event committed to the store.
     Durable(EventEnvelope),
     /// An ephemeral streaming delta with no durable sequence number.
     Delta(StreamDelta),

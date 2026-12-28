@@ -54,7 +54,7 @@ enum DbCommand {
         reply: oneshot::Sender<Result<EventEnvelope, SessionStoreError>>,
     },
     ListEvents {
-        session_id: Option<SessionId>,
+        session_id: SessionId,
         after_seq: u64,
         limit: usize,
         reply: oneshot::Sender<Result<EventPage, SessionStoreError>>,
@@ -162,11 +162,11 @@ impl SessionStore for SqliteSessionStore {
 
     async fn list_events(
         &self,
-        session_id: Option<&SessionId>,
+        session_id: &SessionId,
         after_seq: u64,
         limit: usize,
     ) -> Result<EventPage, SessionStoreError> {
-        let session_id = session_id.cloned();
+        let session_id = session_id.clone();
         self.call(|reply| DbCommand::ListEvents {
             session_id,
             after_seq,
@@ -220,7 +220,7 @@ impl SqliteWorker {
                     limit,
                     reply,
                 } => {
-                    let _ = reply.send(self.list_events(session_id.as_ref(), after_seq, limit));
+                    let _ = reply.send(self.list_events(&session_id, after_seq, limit));
                 }
             }
         }
@@ -644,15 +644,15 @@ impl SqliteWorker {
 
     fn list_events(
         &self,
-        session_id: Option<&SessionId>,
+        session_id: &SessionId,
         after_seq: u64,
         limit: usize,
     ) -> Result<EventPage, SessionStoreError> {
         let high_water_i64: i64 = self
             .conn
             .query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM session_events",
-                [],
+                "SELECT COALESCE(MAX(seq), 0) FROM session_events WHERE session_id = ?1",
+                params![session_id.as_str()],
                 |row| row.get(0),
             )
             .map_err(backend_err)?;
@@ -663,51 +663,28 @@ impl SqliteWorker {
         let mut events = Vec::new();
         let mut has_more = false;
 
-        if let Some(session_id) = session_id {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT seq, session_id, created_at_ms, event_json
-                     FROM session_events
-                     WHERE session_id = ?1 AND seq > ?2
-                     ORDER BY seq ASC
-                     LIMIT ?3",
-                )
-                .map_err(backend_err)?;
-            let rows = stmt
-                .query_map(
-                    params![session_id.as_str(), after_i64, fetch_limit],
-                    Self::row_to_event,
-                )
-                .map_err(backend_err)?;
-            for row in rows {
-                if events.len() == limit.max(1) {
-                    has_more = true;
-                    break;
-                }
-                events.push(row.map_err(backend_err)??);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT seq, session_id, created_at_ms, event_json
+                 FROM session_events
+                 WHERE session_id = ?1 AND seq > ?2
+                 ORDER BY seq ASC
+                 LIMIT ?3",
+            )
+            .map_err(backend_err)?;
+        let rows = stmt
+            .query_map(
+                params![session_id.as_str(), after_i64, fetch_limit],
+                Self::row_to_event,
+            )
+            .map_err(backend_err)?;
+        for row in rows {
+            if events.len() == limit.max(1) {
+                has_more = true;
+                break;
             }
-        } else {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT seq, session_id, created_at_ms, event_json
-                     FROM session_events
-                     WHERE seq > ?1
-                     ORDER BY seq ASC
-                     LIMIT ?2",
-                )
-                .map_err(backend_err)?;
-            let rows = stmt
-                .query_map(params![after_i64, fetch_limit], Self::row_to_event)
-                .map_err(backend_err)?;
-            for row in rows {
-                if events.len() == limit.max(1) {
-                    has_more = true;
-                    break;
-                }
-                events.push(row.map_err(backend_err)??);
-            }
+            events.push(row.map_err(backend_err)??);
         }
 
         Ok(EventPage {
@@ -725,11 +702,19 @@ impl SqliteWorker {
         created_at_ms: i64,
     ) -> Result<u64, SessionStoreError> {
         let payload = SqliteCodec::encode_event(event)?;
+        let seq: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM session_events WHERE session_id = ?1",
+                params![session_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(backend_err)?;
         tx.execute(
-            "INSERT INTO session_events (session_id, turn_id, created_at_ms, event_type, event_json)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO session_events (session_id, seq, turn_id, created_at_ms, event_type, event_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 session_id.as_str(),
+                seq,
                 SqliteCodec::event_turn_id(event),
                 created_at_ms,
                 SqliteCodec::event_type(event),
@@ -737,7 +722,7 @@ impl SqliteWorker {
             ],
         )
         .map_err(backend_err)?;
-        u64::try_from(tx.last_insert_rowid()).map_err(backend_err)
+        u64::try_from(seq).map_err(backend_err)
     }
 
     fn row_to_event(

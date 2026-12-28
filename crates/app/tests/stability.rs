@@ -361,7 +361,7 @@ impl SessionStore for FailTurnStartStore {
 
     async fn list_events(
         &self,
-        session_id: Option<&SessionId>,
+        session_id: &SessionId,
         after_seq: u64,
         limit: usize,
     ) -> Result<EventPage, SessionStoreError> {
@@ -464,7 +464,7 @@ async fn unknown_tool_failure_repairs_history_before_next_turn() {
 
     let events = runtime
         .store()
-        .list_events(Some(&session_id), 0, 100)
+        .list_events(&session_id, 0, 100)
         .await
         .expect("list events")
         .events;
@@ -554,7 +554,7 @@ async fn cancelled_turn_with_hanging_tool_repairs_history_before_next_turn() {
 
     let events = runtime
         .store()
-        .list_events(Some(&session_id), 0, 100)
+        .list_events(&session_id, 0, 100)
         .await
         .expect("list events")
         .events;
@@ -650,7 +650,7 @@ async fn actor_survives_recoverable_start_failure_and_processes_queued_turns() {
 
     let events = runtime
         .store()
-        .list_events(Some(&session_id), 0, 100)
+        .list_events(&session_id, 0, 100)
         .await
         .expect("list events")
         .events;

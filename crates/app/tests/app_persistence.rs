@@ -258,7 +258,7 @@ async fn app_state_uses_configured_sqlite_store_and_survives_restart() {
     assert_eq!(presets[1]["id"], "minimal");
 
     let request = Request::builder()
-        .uri("/api/events?after_seq=0")
+        .uri("/api/sessions/persist-http/events?after_seq=0")
         .body(Body::empty())
         .expect("sse request");
     let response = app.clone().oneshot(request).await.expect("sse response");
@@ -357,7 +357,7 @@ async fn app_start_recovers_interrupted_turn_via_durable_event_idempotently() {
         assert_eq!(detail["last_seq"], 3);
 
         let request = Request::builder()
-            .uri("/api/events?after_seq=2")
+            .uri("/api/sessions/crash-http/events?after_seq=2")
             .body(Body::empty())
             .expect("sse request");
         let response = app.clone().oneshot(request).await.expect("sse response");

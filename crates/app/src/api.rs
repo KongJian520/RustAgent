@@ -23,7 +23,6 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/chat", post(chat::chat))
         .route("/presets", get(presets::list_presets))
-        .route("/events", get(events::stream_events))
         .nest("/sessions", sessions::router())
         .nest("/providers", providers::router())
         .nest("/credentials", credentials::router())
