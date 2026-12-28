@@ -7,8 +7,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use harness_core::{
     CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId,
-    Role, SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage,
-    TurnStatus,
+    SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage, TurnStatus,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -112,14 +111,8 @@ pub(crate) struct MessageResponse {
 
 impl From<Message> for MessageResponse {
     fn from(message: Message) -> Self {
-        let role = match message.role {
-            Role::System => "system",
-            Role::User => "user",
-            Role::Assistant => "assistant",
-            Role::Tool => "tool",
-        };
         Self {
-            role,
+            role: message.role.as_str(),
             parts: message
                 .parts
                 .into_iter()

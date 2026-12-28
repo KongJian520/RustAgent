@@ -12,6 +12,8 @@ mod scope;
 
 use std::sync::Arc;
 
+use crate::tools::ToolSpec;
+
 pub use context::AgentContext;
 pub use context_budget::{
     BudgetExceededScope, ContextBudget, DEFAULT_MAX_OUTPUT_RESERVE, DEFAULT_TRIM_TARGET_PERCENT,
@@ -56,5 +58,11 @@ impl Agent {
         self.executor
             .execute(Arc::clone(&self.context), scope, input)
             .await
+    }
+
+    /// Returns the model-facing specifications for this agent's tools.
+    #[must_use]
+    pub fn tool_specs(&self) -> Vec<ToolSpec> {
+        self.context.tools.specs()
     }
 }

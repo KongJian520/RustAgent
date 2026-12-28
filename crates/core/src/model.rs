@@ -42,6 +42,19 @@ pub enum Role {
     Tool,
 }
 
+impl Role {
+    /// Returns the canonical snake-case role name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::Tool => "tool",
+        }
+    }
+}
+
 /// A tool call received from a model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {

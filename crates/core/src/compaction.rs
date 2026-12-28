@@ -213,7 +213,7 @@ pub fn build_compaction_request(
     };
     messages.push(Message::user(format!(
         "{TRANSCRIPT_HEADER}\n\n{}\n\n---\n{instruction}",
-        render_transcript(messages_to_summarize)
+        TranscriptRenderer::render(messages_to_summarize)
     )));
     ModelRequest {
         model,
@@ -239,63 +239,58 @@ pub fn estimate_messages_tokens(messages: &[Message]) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-fn render_transcript(messages: &[Message]) -> String {
-    if messages.is_empty() {
-        return EMPTY_TRANSCRIPT_PLACEHOLDER.to_owned();
-    }
-    let rendered: Vec<String> = messages.iter().map(render_message).collect();
-    rendered.join("\n\n")
-}
+struct TranscriptRenderer;
 
-fn render_message(message: &Message) -> String {
-    let role = role_label(message.role);
-    let body: Vec<String> = message.parts.iter().filter_map(render_part).collect();
-    if body.is_empty() {
-        format!("[{role}]\n(empty message)")
-    } else {
-        format!("[{role}]\n{}", body.join("\n"))
+impl TranscriptRenderer {
+    fn render(messages: &[Message]) -> String {
+        if messages.is_empty() {
+            return EMPTY_TRANSCRIPT_PLACEHOLDER.to_owned();
+        }
+        let rendered: Vec<String> = messages.iter().map(Self::render_message).collect();
+        rendered.join("\n\n")
     }
-}
 
-fn render_part(part: &ContentPart) -> Option<String> {
-    match part {
-        ContentPart::Text(text) => {
-            if text.trim().is_empty() {
-                None
-            } else {
-                Some(text.clone())
+    fn render_message(message: &Message) -> String {
+        let role = message.role.as_str();
+        let body: Vec<String> = message.parts.iter().filter_map(Self::render_part).collect();
+        if body.is_empty() {
+            format!("[{role}]\n(empty message)")
+        } else {
+            format!("[{role}]\n{}", body.join("\n"))
+        }
+    }
+
+    fn render_part(part: &ContentPart) -> Option<String> {
+        match part {
+            ContentPart::Text(text) => {
+                if text.trim().is_empty() {
+                    None
+                } else {
+                    Some(text.clone())
+                }
+            }
+            // Reasoning traces are intentionally omitted: they are verbose, provider
+            // specific, and not required to preserve user-visible outcomes.
+            ContentPart::Reasoning(_) => None,
+            ContentPart::ToolCall(call) => {
+                let arguments = serde_json::to_string(&call.arguments)
+                    .unwrap_or_else(|_| "<unserializable arguments>".to_owned());
+                Some(format!(
+                    "[tool call] name={} call_id={} arguments={arguments}",
+                    call.name, call.call_id
+                ))
+            }
+            ContentPart::ToolResult {
+                call_id,
+                name,
+                content,
+                is_error,
+            } => {
+                let status = if *is_error { "error" } else { "ok" };
+                Some(format!(
+                    "[tool result] name={name} call_id={call_id} status={status}\n{content}"
+                ))
             }
         }
-        // Reasoning traces are intentionally omitted: they are verbose, provider
-        // specific, and not required to preserve user-visible outcomes.
-        ContentPart::Reasoning(_) => None,
-        ContentPart::ToolCall(call) => {
-            let arguments = serde_json::to_string(&call.arguments)
-                .unwrap_or_else(|_| "<unserializable arguments>".to_owned());
-            Some(format!(
-                "[tool call] name={} call_id={} arguments={arguments}",
-                call.name, call.call_id
-            ))
-        }
-        ContentPart::ToolResult {
-            call_id,
-            name,
-            content,
-            is_error,
-        } => {
-            let status = if *is_error { "error" } else { "ok" };
-            Some(format!(
-                "[tool result] name={name} call_id={call_id} status={status}\n{content}"
-            ))
-        }
-    }
-}
-
-const fn role_label(role: Role) -> &'static str {
-    match role {
-        Role::System => "system",
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::Tool => "tool",
     }
 }

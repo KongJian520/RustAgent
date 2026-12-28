@@ -262,10 +262,10 @@ async fn preset_registry_exposes_metadata_and_distinct_tool_whitelists() {
     assert_eq!(definitions[0].name, "Standard");
     assert_eq!(
         definitions[0].tools,
-        vec!["current_time", "read", "write", "edit"]
+        vec!["current_time", "edit", "read", "write"]
     );
     assert_eq!(definitions[1].name, "Minimal");
-    assert_eq!(definitions[1].tools, vec!["read", "write", "edit"]);
+    assert_eq!(definitions[1].tools, vec!["edit", "read", "write"]);
     assert!(definitions.iter().all(|info| !info.description.is_empty()));
 
     let standard_id = PresetId::new("standard").expect("preset id");
@@ -321,13 +321,13 @@ async fn presets_api_lists_builtins_and_sessions_bind_selected_preset() {
     assert_eq!(presets[0]["name"], "Standard");
     assert_eq!(
         presets[0]["tools"],
-        serde_json::json!(["current_time", "read", "write", "edit"])
+        serde_json::json!(["current_time", "edit", "read", "write"])
     );
     assert_eq!(presets[1]["id"], "minimal");
     assert_eq!(presets[1]["name"], "Minimal");
     assert_eq!(
         presets[1]["tools"],
-        serde_json::json!(["read", "write", "edit"])
+        serde_json::json!(["edit", "read", "write"])
     );
 
     let (status, created) = send_json(

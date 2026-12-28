@@ -140,14 +140,8 @@ enum TurnOutcomeDto {
 
 impl From<&Message> for MessageDto {
     fn from(message: &Message) -> Self {
-        let role = match message.role {
-            Role::System => "system",
-            Role::User => "user",
-            Role::Assistant => "assistant",
-            Role::Tool => "tool",
-        };
         Self {
-            role: role.to_owned(),
+            role: message.role.as_str().to_owned(),
             parts: message.parts.iter().map(ContentPartDto::from).collect(),
             provider_meta: message.provider_meta.as_ref().map(|meta| ProviderMetaDto {
                 provider: meta.provider.clone(),

@@ -65,16 +65,18 @@ impl PresetRegistry {
     ) -> Self {
         let root = workspace_root.as_ref().to_path_buf();
 
-        let standard_tools = tool_registry(&root, true);
+        let standard_tools = Self::tool_registry(&root, true);
         let standard_info = PresetInfo {
             id: STANDARD_PRESET_ID.to_owned(),
             name: "Standard".to_owned(),
             description: STANDARD_DESCRIPTION.to_owned(),
-            tools: expected_tool_names(true),
+            tools: Self::tool_names(&standard_tools),
         };
-        let standard_fixed_tokens =
-            fixed_context_tokens(configured_system_prompt.as_deref(), &standard_tools);
-        let standard_agent = build_agent(
+        let standard_fixed_tokens = Self::estimate_fixed_context_tokens(
+            configured_system_prompt.as_deref(),
+            &standard_tools,
+        );
+        let standard_agent = Self::build_agent(
             Arc::clone(&model),
             standard_tools,
             configured_system_prompt.map(Arc::from),
@@ -82,16 +84,16 @@ impl PresetRegistry {
             max_steps,
         );
 
-        let minimal_tools = tool_registry(&root, false);
+        let minimal_tools = Self::tool_registry(&root, false);
         let minimal_info = PresetInfo {
             id: MINIMAL_PRESET_ID.to_owned(),
             name: "Minimal".to_owned(),
             description: MINIMAL_DESCRIPTION.to_owned(),
-            tools: expected_tool_names(false),
+            tools: Self::tool_names(&minimal_tools),
         };
         let minimal_fixed_tokens =
-            fixed_context_tokens(Some(MINIMAL_SYSTEM_PROMPT), &minimal_tools);
-        let minimal_agent = build_agent(
+            Self::estimate_fixed_context_tokens(Some(MINIMAL_SYSTEM_PROMPT), &minimal_tools);
+        let minimal_agent = Self::build_agent(
             model,
             minimal_tools,
             Some(Arc::from(MINIMAL_SYSTEM_PROMPT)),
@@ -123,11 +125,16 @@ impl PresetRegistry {
     /// `standard` preset.
     #[must_use]
     pub fn single_standard(agent: Agent) -> Self {
+        let tools = agent
+            .tool_specs()
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
         let info = PresetInfo {
             id: STANDARD_PRESET_ID.to_owned(),
             name: "Standard".to_owned(),
             description: STANDARD_DESCRIPTION.to_owned(),
-            tools: expected_tool_names(true),
+            tools,
         };
         Self {
             entries: vec![PresetEntry {
@@ -176,71 +183,44 @@ impl PresetRegistry {
             .iter()
             .find(|entry| entry.info.id == id.as_str())
     }
-}
 
-fn fixed_context_tokens(system_prompt: Option<&str>, tools: &ToolRegistry) -> u64 {
-    let prompt_tokens = system_prompt.map_or(0, estimate_text_tokens);
-    tools
-        .specs()
-        .iter()
-        .map(estimate_tool_spec_tokens)
-        .fold(prompt_tokens, u64::saturating_add)
-}
-
-fn tool_registry(workspace_root: &Path, include_current_time: bool) -> ToolRegistry {
-    let mut tools = ToolRegistry::new();
-    if include_current_time {
-        tools.register(Arc::new(CurrentTimeTool));
-    }
-    tools.register(Arc::new(ReadFileTool::new(workspace_root.to_path_buf())));
-    tools.register(Arc::new(WriteFileTool::new(workspace_root.to_path_buf())));
-    tools.register(Arc::new(EditFileTool::new(workspace_root.to_path_buf())));
-    tools
-}
-
-fn expected_tool_names(include_current_time: bool) -> Vec<String> {
-    let mut names = Vec::new();
-    if include_current_time {
-        names.push("current_time".to_owned());
-    }
-    names.extend(["read", "write", "edit"].into_iter().map(str::to_owned));
-    names
-}
-
-fn build_agent(
-    model: Arc<dyn ChatModel>,
-    tools: ToolRegistry,
-    system_prompt: Option<Arc<str>>,
-    model_options: ModelOptions,
-    max_steps: NonZeroUsize,
-) -> Agent {
-    let context = Arc::new(AgentContext {
-        model,
-        tools: Arc::new(tools),
-        system_prompt,
-        model_options,
-    });
-    Agent::new(context, Arc::new(ReActExecutor::new(max_steps)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn assert_named_tools(include_current_time: bool) {
-        assert_eq!(
-            expected_tool_names(include_current_time),
-            if include_current_time {
-                vec!["current_time", "read", "write", "edit"]
-            } else {
-                vec!["read", "write", "edit"]
-            }
-        );
+    fn estimate_fixed_context_tokens(system_prompt: Option<&str>, tools: &ToolRegistry) -> u64 {
+        let prompt_tokens = system_prompt.map_or(0, estimate_text_tokens);
+        tools
+            .specs()
+            .iter()
+            .map(estimate_tool_spec_tokens)
+            .fold(prompt_tokens, u64::saturating_add)
     }
 
-    #[test]
-    fn expected_tool_names_lists_whitelisted_tools_in_order() {
-        assert_named_tools(true);
-        assert_named_tools(false);
+    fn tool_registry(workspace_root: &Path, include_current_time: bool) -> ToolRegistry {
+        let mut tools = ToolRegistry::new();
+        if include_current_time {
+            tools.register(Arc::new(CurrentTimeTool));
+        }
+        tools.register(Arc::new(ReadFileTool::new(workspace_root.to_path_buf())));
+        tools.register(Arc::new(WriteFileTool::new(workspace_root.to_path_buf())));
+        tools.register(Arc::new(EditFileTool::new(workspace_root.to_path_buf())));
+        tools
+    }
+
+    fn tool_names(tools: &ToolRegistry) -> Vec<String> {
+        tools.specs().into_iter().map(|spec| spec.name).collect()
+    }
+
+    fn build_agent(
+        model: Arc<dyn ChatModel>,
+        tools: ToolRegistry,
+        system_prompt: Option<Arc<str>>,
+        model_options: ModelOptions,
+        max_steps: NonZeroUsize,
+    ) -> Agent {
+        let context = Arc::new(AgentContext {
+            model,
+            tools: Arc::new(tools),
+            system_prompt,
+            model_options,
+        });
+        Agent::new(context, Arc::new(ReActExecutor::new(max_steps)))
     }
 }

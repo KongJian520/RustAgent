@@ -1,4 +1,4 @@
-//! Provider-neutral agent execution abstractions, model contracts, and tools.
+//! Backend agent engine: execution loop, provider adapters, sessions, compaction, and tools.
 
 pub mod agent;
 pub mod compaction;
