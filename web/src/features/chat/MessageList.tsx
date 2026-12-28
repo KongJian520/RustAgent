@@ -1,23 +1,29 @@
 import { useEffect, useRef } from "react";
 import type { Message } from "../../api/types";
+import type { StreamState } from "./chatReducer";
 import { MessageItem } from "./MessageItem";
 
 interface MessageListProps {
   messages: Message[];
+  streams: StreamState[];
   hasSession: boolean;
   loading: boolean;
 }
 
 export function MessageList({
   messages,
+  streams,
   hasSession,
   loading,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const streamSignature = streams
+    .map((s) => `${s.turn_id}:${s.last_stream_index}`)
+    .join("|");
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+  }, [messages.length, streamSignature]);
 
   if (!hasSession) {
     return (
@@ -40,7 +46,7 @@ export function MessageList({
     );
   }
 
-  if (messages.length === 0) {
+  if (messages.length === 0 && streams.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-[var(--text-muted)]">
         Send a message to start this session.
@@ -53,6 +59,26 @@ export function MessageList({
       <div className="mx-auto flex w-full max-w-[720px] flex-col gap-5">
         {messages.map((message, index) => (
           <MessageItem key={index} message={message} />
+        ))}
+        {streams.map((stream) => (
+          <div key={stream.turn_id} className="fade-in flex flex-col gap-2">
+            <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-warm)]" />
+              assistant · streaming
+            </div>
+            {stream.reasoning && (
+              <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+                <div className="whitespace-pre-wrap break-words">
+                  {stream.reasoning}
+                </div>
+              </div>
+            )}
+            {stream.text && (
+              <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]">
+                {stream.text}
+              </div>
+            )}
+          </div>
         ))}
         <div ref={bottomRef} />
       </div>
