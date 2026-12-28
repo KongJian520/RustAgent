@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { DurableEventEnvelope } from "../../api/types";
 import {
   chatReducer,
   EMPTY_SESSION_USAGE,
@@ -22,7 +23,7 @@ describe("chatReducer", () => {
         },
       },
     });
-    expect(state.lastDurableSeq).toBe(1);
+    expect(state.lastDurableSeqBySession.s1).toBe(1);
     expect(state.sessions.s1?.summary.turn_status).toBe("idle");
     expect(state.sessions.s1?.summary.preset_id).toBe("standard");
 
@@ -43,7 +44,7 @@ describe("chatReducer", () => {
     });
     expect(dup).toBe(state);
 
-    // Ephemeral deltas never advance lastDurableSeq or touch messages.
+    // Ephemeral deltas never advance durable seqs or touch messages.
     state = chatReducer(state, {
       type: "stream_delta",
       delta: {
@@ -66,7 +67,7 @@ describe("chatReducer", () => {
         delta: "lo",
       },
     });
-    expect(state.lastDurableSeq).toBe(1);
+    expect(state.lastDurableSeqBySession.s1).toBe(1);
     expect(state.sessions.s1?.messages).toHaveLength(0);
     expect(state.streams["turn-1"]?.text).toBe("hello");
 
@@ -87,7 +88,7 @@ describe("chatReducer", () => {
         },
       },
     });
-    expect(state.lastDurableSeq).toBe(2);
+    expect(state.lastDurableSeqBySession.s1).toBe(2);
     expect(state.streams["turn-1"]).toBeUndefined();
     expect(state.sessions.s1?.messages).toHaveLength(1);
   });
@@ -153,8 +154,12 @@ describe("chatReducer", () => {
     expect(state.sessions.s1).toBeUndefined();
     expect(state.streams["turn-2"]).toBeUndefined();
 
-    state = chatReducer(state, { type: "resync_reset", highWaterSeq: 10 });
-    expect(state.lastDurableSeq).toBe(10);
+    state = chatReducer(state, {
+      type: "resync_reset",
+      sessionId: "s1",
+      highWaterSeq: 10,
+    });
+    expect(state.lastDurableSeqBySession.s1).toBe(10);
   });
 
   it("tracks last_context separately from cumulative total and deduplicates replay", () => {
@@ -285,7 +290,7 @@ describe("chatReducer", () => {
         error: "old failure",
       },
     };
-    expect(shouldNotifyTurnFailure(oldFailed, "s1", state, 5)).toBeNull();
+    expect(shouldNotifyTurnFailure(oldFailed, "s1", state)).toBeNull();
     // Applying it must not mutate s1's messages/state either.
     const afterOld = chatReducer(state, {
       type: "durable_event",
@@ -304,22 +309,26 @@ describe("chatReducer", () => {
         error: "upstream timeout",
       },
     };
-    expect(shouldNotifyTurnFailure(liveActiveFailed, "s2", state, 5)).toBe(
+    expect(shouldNotifyTurnFailure(liveActiveFailed, "s2", state)).toBe(
       "Turn turn-2 failed: upstream timeout",
     );
 
     // 3. Background session failure while viewing s1 -> NO toast!
-    expect(shouldNotifyTurnFailure(liveActiveFailed, "s1", state, 5)).toBeNull();
+    expect(shouldNotifyTurnFailure(liveActiveFailed, "s1", state)).toBeNull();
 
-    // 4. Applying liveActiveFailed advances lastDurableSeq; duplicate seq 6 -> ignored & NO toast.
+    // 4. Applying liveActiveFailed advances s2's durable seq; duplicate seq 6 -> ignored & NO toast.
     state = chatReducer(state, {
       type: "durable_event",
       envelope: liveActiveFailed,
     });
-    expect(shouldNotifyTurnFailure(liveActiveFailed, "s2", state, 5)).toBeNull();
+    expect(shouldNotifyTurnFailure(liveActiveFailed, "s2", state)).toBeNull();
 
-    // 5. After resync to highWaterSeq=20, historical failures <= 20 -> NO toast.
-    state = chatReducer(state, { type: "resync_reset", highWaterSeq: 20 });
+    // 5. After resyncing s2 to highWaterSeq=20, historical failures <= 20 -> NO toast.
+    state = chatReducer(state, {
+      type: "resync_reset",
+      sessionId: "s2",
+      highWaterSeq: 20,
+    });
     const postResyncHistorical = {
       seq: 18,
       session_id: "s2",
@@ -330,9 +339,7 @@ describe("chatReducer", () => {
         error: "resynced historical error",
       },
     };
-    expect(
-      shouldNotifyTurnFailure(postResyncHistorical, "s2", state, 20),
-    ).toBeNull();
+    expect(shouldNotifyTurnFailure(postResyncHistorical, "s2", state)).toBeNull();
 
     // 6. Late SSE event for old session s1 after user switched to s2 does not touch s2.
     const s2Before = state.sessions.s2;
@@ -419,7 +426,7 @@ describe("chatReducer", () => {
     expect(state.sessions.s1?.messages).toBe(messagesBefore);
     expect(state.sessions.s1?.messages).toHaveLength(2);
     expect(state.sessions.s1?.last_seq).toBe(3);
-    expect(state.lastDurableSeq).toBe(3);
+    expect(state.lastDurableSeqBySession.s1).toBe(3);
 
     // Duplicate replay of the durable event is ignored.
     const replayed = chatReducer(state, {
@@ -439,5 +446,206 @@ describe("chatReducer", () => {
     expect(state.sessions.s1?.compaction?.summary).toBe(
       "Earlier conversation summary",
     );
+  });
+
+  it("keeps durable seq dedupe and resync floors per session", () => {
+    let state = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: {
+        seq: 1,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:00Z",
+        event: {
+          type: "session_created",
+          provider_id: "openai",
+          model: "model-a",
+          preset_id: "standard",
+        },
+      },
+    });
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: {
+          type: "turn_started",
+          turn_id: "turn-s1",
+          user_message: {
+            role: "user",
+            parts: [{ type: "text", text: "hi" }],
+          },
+        },
+      },
+    });
+    expect(state.lastDurableSeqBySession.s1).toBe(2);
+
+    // s2's session-local sequence starts at 1 even though s1 already reached 2.
+    const s2Created: DurableEventEnvelope = {
+      seq: 1,
+      session_id: "s2",
+      timestamp: "2026-12-28T00:00:02Z",
+      event: {
+        type: "session_created",
+        provider_id: "openai",
+        model: "model-a",
+        preset_id: "standard",
+      },
+    };
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: s2Created,
+    });
+    expect(state.sessions.s2?.last_seq).toBe(1);
+    expect(state.lastDurableSeqBySession).toEqual({ s1: 2, s2: 1 });
+
+    // Duplicate seq within a session is ignored without touching other sessions.
+    expect(
+      chatReducer(state, { type: "durable_event", envelope: s2Created }),
+    ).toBe(state);
+
+    // A failure at s2 seq 2 is live for active s2 despite s1 covering seq 2.
+    const s2Failed: DurableEventEnvelope = {
+      seq: 2,
+      session_id: "s2",
+      timestamp: "2026-12-28T00:00:03Z",
+      event: { type: "turn_failed", turn_id: "turn-s2", error: "boom" },
+    };
+    expect(shouldNotifyTurnFailure(s2Failed, "s2", state)).toBe(
+      "Turn turn-s2 failed: boom",
+    );
+    state = chatReducer(state, { type: "durable_event", envelope: s2Failed });
+    expect(state.sessions.s2?.summary.turn_status).toBe("failed");
+    expect(state.lastDurableSeqBySession).toEqual({ s1: 2, s2: 2 });
+    expect(shouldNotifyTurnFailure(s2Failed, "s2", state)).toBeNull();
+
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-s1",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "s1 stream",
+      },
+    });
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s2",
+        turn_id: "turn-s2",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "s2 stream",
+      },
+    });
+
+    // Resyncing s2 clears only s2 streams and raises only s2's replay floor.
+    state = chatReducer(state, {
+      type: "resync_reset",
+      sessionId: "s2",
+      highWaterSeq: 10,
+    });
+    expect(state.streams["turn-s2"]).toBeUndefined();
+    expect(state.streams["turn-s1"]?.text).toBe("s1 stream");
+    expect(state.lastDurableSeqBySession).toEqual({ s1: 2, s2: 10 });
+
+    const s2Historical: DurableEventEnvelope = {
+      seq: 9,
+      session_id: "s2",
+      timestamp: "2026-12-28T00:00:04Z",
+      event: {
+        type: "message_added",
+        turn_id: "turn-s2",
+        message: {
+          role: "assistant",
+          parts: [{ type: "text", text: "stale" }],
+        },
+      },
+    };
+    expect(
+      chatReducer(state, { type: "durable_event", envelope: s2Historical }),
+    ).toBe(state);
+
+    const s2Live: DurableEventEnvelope = {
+      seq: 11,
+      session_id: "s2",
+      timestamp: "2026-12-28T00:00:05Z",
+      event: {
+        type: "message_added",
+        turn_id: "turn-s2",
+        message: {
+          role: "assistant",
+          parts: [{ type: "text", text: "fresh" }],
+        },
+      },
+    };
+    state = chatReducer(state, { type: "durable_event", envelope: s2Live });
+    expect(state.sessions.s2?.last_seq).toBe(11);
+    expect(state.lastDurableSeqBySession).toEqual({ s1: 2, s2: 11 });
+
+    // Resyncing s1 does not disturb s2's independent cursor.
+    state = chatReducer(state, {
+      type: "resync_reset",
+      sessionId: "s1",
+      highWaterSeq: 3,
+    });
+    expect(state.lastDurableSeqBySession).toEqual({ s1: 3, s2: 11 });
+  });
+
+  it("ignores a stale session snapshot that arrives after live events", () => {
+    const snapshotAtSeq3 = {
+      summary: {
+        id: "s1",
+        status: "active" as const,
+        turn_status: "running" as const,
+        provider_id: "openai",
+        model: "model-a",
+        preset_id: "standard",
+        created_at: "2026-12-28T00:00:00Z",
+        updated_at: "2026-12-28T00:00:00Z",
+      },
+      messages: [
+        { role: "user" as const, parts: [{ type: "text" as const, text: "hi" }] },
+      ],
+      usage: EMPTY_SESSION_USAGE,
+      last_seq: 3,
+    };
+    let state = chatReducer(initialChatState, {
+      type: "session_loaded",
+      record: snapshotAtSeq3,
+    });
+    expect(state.lastDurableSeqBySession.s1).toBe(3);
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 4,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:04Z",
+        event: {
+          type: "message_added",
+          turn_id: "turn-1",
+          message: {
+            role: "assistant",
+            parts: [{ type: "text", text: "hello" }],
+          },
+        },
+      },
+    });
+    expect(state.sessions.s1?.last_seq).toBe(4);
+    expect(state.sessions.s1?.messages).toHaveLength(2);
+    expect(state.lastDurableSeqBySession.s1).toBe(4);
+
+    // A slow refresh response with last_seq 3 must not roll back seq 4.
+    const afterStaleSnapshot = chatReducer(state, {
+      type: "session_loaded",
+      record: snapshotAtSeq3,
+    });
+    expect(afterStaleSnapshot).toBe(state);
+    expect(afterStaleSnapshot.sessions.s1?.messages).toHaveLength(2);
   });
 });

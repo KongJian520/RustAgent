@@ -5,6 +5,7 @@ import type {
 } from "./types";
 
 export interface EventStreamOptions {
+  sessionId: string;
   afterSeq?: number;
   onOpen?: () => void;
   onError?: (event: Event) => void;
@@ -50,15 +51,17 @@ function isResyncPayload(value: unknown): value is ResyncPayload {
 }
 
 /**
- * Builds the SSE URL for `/api/events`.
+ * Builds the SSE URL for `/api/sessions/{sessionId}/events`.
  *
- * When `afterSeq` is omitted, the backend defaults to `Last-Event-ID` or `0`.
+ * `afterSeq` is a session-local durable event sequence. When omitted, the
+ * backend defaults to `Last-Event-ID` or `0`.
  */
-export function buildEventsUrl(afterSeq?: number): string {
+export function buildEventsUrl(sessionId: string, afterSeq?: number): string {
+  const base = `/api/sessions/${encodeURIComponent(sessionId)}/events`;
   if (afterSeq === undefined) {
-    return "/api/events";
+    return base;
   }
-  return `/api/events?after_seq=${encodeURIComponent(String(afterSeq))}`;
+  return `${base}?after_seq=${encodeURIComponent(String(afterSeq))}`;
 }
 
 /**
@@ -67,7 +70,9 @@ export function buildEventsUrl(afterSeq?: number): string {
  * Returns a cleanup function that closes the underlying connection.
  */
 export function openEventStream(options: EventStreamOptions): () => void {
-  const source = new EventSource(buildEventsUrl(options.afterSeq));
+  const source = new EventSource(
+    buildEventsUrl(options.sessionId, options.afterSeq),
+  );
 
   source.onopen = () => {
     options.onOpen?.();

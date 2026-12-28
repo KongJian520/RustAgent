@@ -27,6 +27,7 @@ import type {
   PresetListResponse,
   ProviderResponse,
   ResyncPayload,
+  SessionRecord,
   SessionSummary,
 } from "../../api/types";
 import type { ToastKind } from "../../components/ui/Toaster";
@@ -66,7 +67,7 @@ interface WorkspaceContextValue {
   selectModel: (providerId: string, modelId: string) => void;
   selectPreset: (presetId: string) => void;
   syncModelFromSession: (sessionId: string) => void;
-  loadSessionDetail: (sessionId: string) => Promise<void>;
+  loadSessionDetail: (sessionId: string) => Promise<SessionRecord | null>;
   refreshProviders: () => Promise<void>;
   sendMessage: (
     sessionId: string | null,
@@ -123,9 +124,14 @@ export function WorkspaceProvider({
   const [stopping, setStopping] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [streamEnabled, setStreamEnabled] = useState(false);
   const [streamKey, setStreamKey] = useState(0);
-  const [streamStartSeq, setStreamStartSeq] = useState(0);
+  // Cursor anchor for the active session's SSE connection. It is captured from
+  // that session's loaded snapshot (or a resync high-water mark), never shared
+  // across sessions because durable seqs are session-local.
+  const [streamAnchor, setStreamAnchor] = useState<{
+    sessionId: string;
+    afterSeq: number;
+  } | null>(null);
 
   const sendingRef = useRef(false);
   const compactingRef = useRef(false);
@@ -134,7 +140,6 @@ export function WorkspaceProvider({
   activeSessionIdRef.current = activeSessionId;
   const stateRef = useRef<ChatState>(state);
   stateRef.current = state;
-  const replayFloorSeqRef = useRef<number>(0);
 
   const getDraft = useCallback(
     (sessionId: string | null) => draftsByKey[draftKeyFor(sessionId)] ?? "",
@@ -150,27 +155,47 @@ export function WorkspaceProvider({
   }, []);
 
   const loadSessionDetail = useCallback(
-    async (sessionId: string) => {
+    async (
+      sessionId: string,
+      options?: { anchorStream?: boolean },
+    ): Promise<SessionRecord | null> => {
       detailAbortRef.current?.abort();
       const controller = new AbortController();
       detailAbortRef.current = controller;
       setLoadState({ status: "loading", sessionId });
       try {
         const record = await getSession(sessionId, controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return null;
         dispatch({ type: "session_loaded", record });
         setSelectedProviderId(record.summary.provider_id);
         setSelectedModelId(record.summary.model);
         setLoadState({ status: "ready", sessionId });
+        if (options?.anchorStream !== false) {
+          // Never move the cursor behind live events that arrived while the
+          // snapshot request was in flight.
+          const cachedSeq = stateRef.current.sessions[sessionId]?.last_seq ?? 0;
+          setStreamAnchor({
+            sessionId,
+            afterSeq: Math.max(record.last_seq, cachedSeq),
+          });
+        }
+        return record;
       } catch (err) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return null;
         if (err instanceof ApiError && err.status === 404) {
           setLoadState({ status: "not_found", sessionId });
-          return;
+          return null;
         }
         const message = err instanceof Error ? err.message : String(err);
         setLoadState({ status: "error", sessionId, message });
         onToast("error", message);
+        // Keep live updates working from the last cached snapshot if the
+        // refresh failed transiently after the session had already loaded.
+        const cached = stateRef.current.sessions[sessionId];
+        if (cached && options?.anchorStream !== false) {
+          setStreamAnchor({ sessionId, afterSeq: cached.last_seq });
+        }
+        return null;
       }
     },
     [onToast],
@@ -178,6 +203,9 @@ export function WorkspaceProvider({
 
   // Sync URL sessionId -> load detail / abort stale request
   useEffect(() => {
+    setStreamAnchor((prev) =>
+      prev && prev.sessionId === activeSessionId ? prev : null,
+    );
     if (!activeSessionId) {
       detailAbortRef.current?.abort();
       detailAbortRef.current = null;
@@ -238,28 +266,6 @@ export function WorkspaceProvider({
             "";
           setSelectedModelId(defaultModel);
         }
-        // Anchor initial SSE cursor to the loaded session snapshot when deep-linking
-        // so historical events for the active session are not replayed on refresh.
-        if (initialId) {
-          try {
-            const record = await getSession(initialId);
-            if (!cancelled) {
-              dispatch({ type: "session_loaded", record });
-              setSelectedProviderId(record.summary.provider_id);
-              setSelectedModelId(record.summary.model);
-              setLoadState({ status: "ready", sessionId: initialId });
-              replayFloorSeqRef.current = record.last_seq;
-              setStreamStartSeq(record.last_seq);
-            }
-          } catch (err) {
-            if (!cancelled && err instanceof ApiError && err.status === 404) {
-              setLoadState({ status: "not_found", sessionId: initialId });
-            }
-          }
-        }
-        if (!cancelled) {
-          setStreamEnabled(true);
-        }
       } catch (err) {
         if (!cancelled) {
           onToast("error", err instanceof Error ? err.message : String(err));
@@ -276,32 +282,46 @@ export function WorkspaceProvider({
   }, [onToast]);
 
   const handleResync = useCallback(
-    async (payload: ResyncPayload) => {
-      replayFloorSeqRef.current = Math.max(
-        replayFloorSeqRef.current,
-        payload.high_water_seq,
-      );
-      dispatch({ type: "resync_reset", highWaterSeq: payload.high_water_seq });
+    async (sessionId: string, payload: ResyncPayload) => {
+      if (activeSessionIdRef.current !== sessionId) return;
+      dispatch({
+        type: "resync_reset",
+        sessionId,
+        highWaterSeq: payload.high_water_seq,
+      });
+      let reloaded: SessionRecord | null = null;
       try {
         const sessionList = await listSessions();
         dispatch({ type: "sessions_loaded", sessions: sessionList });
-        const currentId = activeSessionIdRef.current;
-        if (currentId) {
-          await loadSessionDetail(currentId);
-        }
+        if (activeSessionIdRef.current !== sessionId) return;
+        reloaded = await loadSessionDetail(sessionId, { anchorStream: false });
       } catch (err) {
         onToast("error", err instanceof Error ? err.message : String(err));
       }
-      setStreamStartSeq(payload.high_water_seq);
+      if (activeSessionIdRef.current !== sessionId) return;
+      // The resync high-water mark is scoped to this session's stream.
+      const cachedSeq = Math.max(
+        reloaded?.last_seq ?? 0,
+        stateRef.current.sessions[sessionId]?.last_seq ?? 0,
+      );
+      setStreamAnchor({
+        sessionId,
+        afterSeq: Math.max(payload.high_water_seq, cachedSeq),
+      });
       setStreamKey((prev) => prev + 1);
     },
     [loadSessionDetail, onToast],
   );
 
+  const activeStreamAnchor =
+    activeSessionId && streamAnchor?.sessionId === activeSessionId
+      ? streamAnchor
+      : null;
+
   useEventStream({
-    enabled: streamEnabled,
+    sessionId: activeStreamAnchor?.sessionId ?? null,
     connectionKey: streamKey,
-    afterSeq: streamStartSeq,
+    afterSeq: activeStreamAnchor?.afterSeq ?? null,
     onStatusChange: (status) =>
       dispatch({ type: "connection_changed", status }),
     onSessionEvent: (envelope) => {
@@ -309,7 +329,6 @@ export function WorkspaceProvider({
         envelope,
         activeSessionIdRef.current,
         stateRef.current,
-        replayFloorSeqRef.current,
       );
       dispatch({ type: "durable_event", envelope });
       if (errorToast) {
@@ -317,7 +336,7 @@ export function WorkspaceProvider({
       }
     },
     onStreamDelta: (delta) => dispatch({ type: "stream_delta", delta }),
-    onResync: (payload) => void handleResync(payload),
+    onResync: (sessionId, payload) => void handleResync(sessionId, payload),
   });
 
   const selectModel = useCallback((providerId: string, modelId: string) => {

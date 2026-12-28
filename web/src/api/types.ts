@@ -130,7 +130,8 @@ export interface PresetListResponse {
 }
 
 // ---------------------------------------------------------------------------
-// SSE Events (`crates/app/src/api/events.rs`)
+// SSE Events (`crates/app/src/api/events.rs`, `GET /api/sessions/{id}/events`)
+// `seq`, SSE `Last-Event-ID`, and resync `high_water_seq` are session-local.
 // ---------------------------------------------------------------------------
 
 export type SessionEvent =

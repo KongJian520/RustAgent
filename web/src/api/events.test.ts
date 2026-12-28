@@ -41,13 +41,20 @@ afterEach(() => {
 });
 
 describe("events API", () => {
-  it("builds URLs with optional after_seq", () => {
-    expect(buildEventsUrl()).toBe("/api/events");
-    expect(buildEventsUrl(0)).toBe("/api/events?after_seq=0");
-    expect(buildEventsUrl(42)).toBe("/api/events?after_seq=42");
+  it("builds per-session URLs with optional after_seq", () => {
+    expect(buildEventsUrl("s1")).toBe("/api/sessions/s1/events");
+    expect(buildEventsUrl("s1", 0)).toBe(
+      "/api/sessions/s1/events?after_seq=0",
+    );
+    expect(buildEventsUrl("s1", 42)).toBe(
+      "/api/sessions/s1/events?after_seq=42",
+    );
+    expect(buildEventsUrl("a/b", 7)).toBe(
+      "/api/sessions/a%2Fb/events?after_seq=7",
+    );
   });
 
-  it("parses durable events, deltas, resync, and closes on cleanup", () => {
+  it("opens the session-scoped stream, parses events, and closes on cleanup", () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     const onSessionEvent = vi.fn();
     const onStreamDelta = vi.fn();
@@ -55,6 +62,7 @@ describe("events API", () => {
     const onParseError = vi.fn();
 
     const close = openEventStream({
+      sessionId: "s1",
       afterSeq: 5,
       onSessionEvent,
       onStreamDelta,
@@ -63,7 +71,7 @@ describe("events API", () => {
     });
 
     const source = FakeEventSource.lastInstance;
-    expect(source?.url).toBe("/api/events?after_seq=5");
+    expect(source?.url).toBe("/api/sessions/s1/events?after_seq=5");
 
     source?.emit(
       "session_event",

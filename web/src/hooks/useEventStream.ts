@@ -8,21 +8,23 @@ import type {
 import type { ConnectionStatus } from "../features/chat/chatReducer";
 
 interface UseEventStreamOptions {
-  enabled: boolean;
+  sessionId: string | null;
   connectionKey: number;
-  afterSeq: number;
+  afterSeq: number | null;
   onStatusChange: (status: ConnectionStatus) => void;
   onSessionEvent: (envelope: DurableEventEnvelope) => void;
   onStreamDelta: (delta: StreamDeltaPayload) => void;
-  onResync: (payload: ResyncPayload) => void;
+  onResync: (sessionId: string, payload: ResyncPayload) => void;
 }
 
 /**
- * Manages the `EventSource` lifecycle within React effects so StrictMode
- * remounts never leave duplicate subscriptions open.
+ * Manages the per-session `EventSource` lifecycle within React effects so
+ * StrictMode remounts never leave duplicate subscriptions open. Only the
+ * session with a known snapshot cursor holds an open connection; switching
+ * sessions or clearing the cursor closes the previous one.
  */
 export function useEventStream({
-  enabled,
+  sessionId,
   connectionKey,
   afterSeq,
   onStatusChange,
@@ -44,10 +46,11 @@ export function useEventStream({
   };
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!sessionId || afterSeq === null) return;
     callbacksRef.current.onStatusChange("connecting");
 
     const close = openEventStream({
+      sessionId,
       afterSeq,
       onOpen: () => callbacksRef.current.onStatusChange("open"),
       onError: () => callbacksRef.current.onStatusChange("reconnecting"),
@@ -56,10 +59,10 @@ export function useEventStream({
       onStreamDelta: (delta) => callbacksRef.current.onStreamDelta(delta),
       onResync: (payload) => {
         close();
-        callbacksRef.current.onResync(payload);
+        callbacksRef.current.onResync(sessionId, payload);
       },
     });
 
     return close;
-  }, [enabled, connectionKey, afterSeq]);
+  }, [sessionId, connectionKey, afterSeq]);
 }

@@ -30,7 +30,8 @@ export interface ChatState {
   sessions: Record<string, SessionRecord>;
   sessionOrder: string[];
   streams: Record<string, StreamState>;
-  lastDurableSeq: number;
+  /** Highest durable seq observed per session; sequences are session-local. */
+  lastDurableSeqBySession: Record<string, number>;
   connectionStatus: ConnectionStatus;
 }
 
@@ -45,14 +46,14 @@ export type ChatAction =
   | { type: "session_removed"; sessionId: string }
   | { type: "durable_event"; envelope: DurableEventEnvelope }
   | { type: "stream_delta"; delta: StreamDeltaPayload }
-  | { type: "resync_reset"; highWaterSeq: number }
+  | { type: "resync_reset"; sessionId: string; highWaterSeq: number }
   | { type: "connection_changed"; status: ConnectionStatus };
 
 export const initialChatState: ChatState = {
   sessions: {},
   sessionOrder: [],
   streams: {},
-  lastDurableSeq: 0,
+  lastDurableSeqBySession: {},
   connectionStatus: "connecting",
 };
 
@@ -64,11 +65,12 @@ export function shouldNotifyTurnFailure(
   envelope: DurableEventEnvelope,
   activeSessionId: string | null,
   state: ChatState,
-  replayFloorSeq: number,
 ): string | null {
   if (envelope.event.type !== "turn_failed") return null;
   if (!activeSessionId || envelope.session_id !== activeSessionId) return null;
-  if (envelope.seq <= state.lastDurableSeq || envelope.seq <= replayFloorSeq) {
+  const lastDurableSeq =
+    state.lastDurableSeqBySession[envelope.session_id] ?? 0;
+  if (envelope.seq <= lastDurableSeq) {
     return null;
   }
   const existing = state.sessions[envelope.session_id];
@@ -105,19 +107,27 @@ function applyDurableEvent(
   state: ChatState,
   envelope: DurableEventEnvelope,
 ): ChatState {
-  if (envelope.seq <= state.lastDurableSeq) {
+  const id = envelope.session_id;
+  const seenSeq = state.lastDurableSeqBySession[id] ?? 0;
+  if (envelope.seq <= seenSeq) {
     return state;
   }
 
-  const lastDurableSeq = envelope.seq;
-  const { session_id: id, event, timestamp } = envelope;
+  const lastDurableSeqBySession = {
+    ...state.lastDurableSeqBySession,
+    [id]: envelope.seq,
+  };
+  const { event, timestamp } = envelope;
 
   if (event.type === "session_deleted") {
+    if (!(id in state.sessions)) {
+      return { ...state, lastDurableSeqBySession };
+    }
     const nextSessions = { ...state.sessions };
     delete nextSessions[id];
     return {
       ...state,
-      lastDurableSeq,
+      lastDurableSeqBySession,
       sessions: nextSessions,
       sessionOrder: state.sessionOrder.filter((item) => item !== id),
       streams: removeStreamForSession(state.streams, id),
@@ -126,7 +136,7 @@ function applyDurableEvent(
 
   if (event.type === "session_created") {
     if (id in state.sessions) {
-      return { ...state, lastDurableSeq };
+      return { ...state, lastDurableSeqBySession };
     }
     const created: SessionRecord = {
       summary: {
@@ -147,7 +157,7 @@ function applyDurableEvent(
     };
     return {
       ...state,
-      lastDurableSeq,
+      lastDurableSeqBySession,
       sessions: { ...state.sessions, [id]: created },
       sessionOrder: [...state.sessionOrder, id],
     };
@@ -155,12 +165,12 @@ function applyDurableEvent(
 
   const existing = state.sessions[id];
   if (!existing) {
-    return { ...state, lastDurableSeq };
+    return { ...state, lastDurableSeqBySession };
   }
 
   // Skip re-applying events already covered by the loaded session snapshot.
   if (envelope.seq <= existing.last_seq) {
-    return { ...state, lastDurableSeq };
+    return { ...state, lastDurableSeqBySession };
   }
 
   let messages = existing.messages;
@@ -241,7 +251,7 @@ function applyDurableEvent(
 
   return {
     ...state,
-    lastDurableSeq,
+    lastDurableSeqBySession,
     sessions: { ...state.sessions, [id]: updated },
     streams,
   };
@@ -304,6 +314,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
     case "session_loaded": {
       const id = action.record.summary.id;
+      const existing = state.sessions[id];
+      // A response from an older snapshot request must not roll back state
+      // already advanced by live durable events on the active stream.
+      if (existing && existing.last_seq > action.record.last_seq) {
+        return state;
+      }
       const nextOrder = state.sessionOrder.includes(id)
         ? state.sessionOrder
         : [...state.sessionOrder, id];
@@ -311,6 +327,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         sessions: { ...state.sessions, [id]: action.record },
         sessionOrder: nextOrder,
+        lastDurableSeqBySession: {
+          ...state.lastDurableSeqBySession,
+          [id]: Math.max(
+            state.lastDurableSeqBySession[id] ?? 0,
+            action.record.last_seq,
+          ),
+        },
       };
     }
     case "compaction_applied": {
@@ -346,8 +369,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "resync_reset":
       return {
         ...state,
-        streams: {},
-        lastDurableSeq: Math.max(state.lastDurableSeq, action.highWaterSeq),
+        streams: removeStreamForSession(state.streams, action.sessionId),
+        lastDurableSeqBySession: {
+          ...state.lastDurableSeqBySession,
+          [action.sessionId]: Math.max(
+            state.lastDurableSeqBySession[action.sessionId] ?? 0,
+            action.highWaterSeq,
+          ),
+        },
       };
     case "connection_changed":
       return {
