@@ -1,8 +1,9 @@
 //! Workspace-scoped `edit` tool for literal replacements.
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use super::schema::{ObjectSchema, PropertySchema};
 use super::shared::{
     Access, atomic_write, optional_bool, parse_arguments, read_utf8, reject_unknown_keys,
     required_string, resolve_workspace_path,
@@ -82,29 +83,33 @@ impl Tool for EditFileTool {
         ToolSpec {
             name: "edit".to_owned(),
             description: "Edit an existing UTF-8 text file by replacing literal text.".to_owned(),
-            schema: json!({
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "Path to edit, resolved by the filesystem backend. Provide `file_path` before `old_string` and `new_string` in the arguments."
-                    },
-                    "old_string": {
-                        "type": "string",
-                        "description": "Literal text to replace."
-                    },
-                    "new_string": {
-                        "type": "string",
-                        "description": "Literal replacement text. Use an empty string to delete the match."
-                    },
-                    "replace_all": {
-                        "type": "boolean",
-                        "description": "Replace all matches. Defaults to false; when false, old_string must appear exactly once."
-                    }
-                },
-                "required": ["file_path", "old_string", "new_string"],
-                "additionalProperties": false
-            }),
+            schema: ObjectSchema::new()
+                .property(
+                    "file_path",
+                    PropertySchema::string(
+                        "Path to edit, resolved by the filesystem backend. Provide `file_path` \
+                         before `old_string` and `new_string` in the arguments.",
+                    ),
+                )
+                .property(
+                    "old_string",
+                    PropertySchema::string("Literal text to replace."),
+                )
+                .property(
+                    "new_string",
+                    PropertySchema::string(
+                        "Literal replacement text. Use an empty string to delete the match.",
+                    ),
+                )
+                .property(
+                    "replace_all",
+                    PropertySchema::boolean(
+                        "Replace all matches. Defaults to false; when false, old_string must \
+                         appear exactly once.",
+                    ),
+                )
+                .required(&["file_path", "old_string", "new_string"])
+                .into_value(),
         }
     }
 

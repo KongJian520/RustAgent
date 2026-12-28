@@ -1,8 +1,9 @@
 //! Workspace-scoped `write` tool with atomic replacement.
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use super::schema::{ObjectSchema, PropertySchema};
 use super::shared::{
     Access, atomic_write, parse_arguments, reject_unknown_keys, required_string,
     resolve_workspace_path,
@@ -50,21 +51,20 @@ impl Tool for WriteFileTool {
         ToolSpec {
             name: "write".to_owned(),
             description: "Create or fully replace a UTF-8 text file.".to_owned(),
-            schema: json!({
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "Path to write, resolved by the filesystem backend. Provide `file_path` before `content` in the arguments."
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Full UTF-8 text content to write."
-                    }
-                },
-                "required": ["file_path", "content"],
-                "additionalProperties": false
-            }),
+            schema: ObjectSchema::new()
+                .property(
+                    "file_path",
+                    PropertySchema::string(
+                        "Path to write, resolved by the filesystem backend. Provide \
+                         `file_path` before `content` in the arguments.",
+                    ),
+                )
+                .property(
+                    "content",
+                    PropertySchema::string("Full UTF-8 text content to write."),
+                )
+                .required(&["file_path", "content"])
+                .into_value(),
         }
     }
 

@@ -1,8 +1,9 @@
 //! Workspace-scoped `read` tool with DSH-compatible windows.
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use super::schema::{ObjectSchema, PropertySchema};
 use super::shared::{
     Access, optional_positive_usize, parse_arguments, read_utf8, reject_unknown_keys,
     required_string, resolve_workspace_path,
@@ -108,27 +109,25 @@ impl Tool for ReadFileTool {
         ToolSpec {
             name: "read".to_owned(),
             description: "Read a UTF-8 text file and return line-numbered content.".to_owned(),
-            schema: json!({
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "Path to read, resolved by the filesystem backend."
-                    },
-                    "offset": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "1-based first line to return. Defaults to 1."
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": format!("Maximum number of lines to return. Defaults to {READ_LIMIT}.")
-                    }
-                },
-                "required": ["file_path"],
-                "additionalProperties": false
-            }),
+            schema: ObjectSchema::new()
+                .property(
+                    "file_path",
+                    PropertySchema::string("Path to read, resolved by the filesystem backend."),
+                )
+                .property(
+                    "offset",
+                    PropertySchema::integer("1-based first line to return. Defaults to 1.")
+                        .minimum(1),
+                )
+                .property(
+                    "limit",
+                    PropertySchema::integer(format!(
+                        "Maximum number of lines to return. Defaults to {READ_LIMIT}."
+                    ))
+                    .minimum(1),
+                )
+                .required(&["file_path"])
+                .into_value(),
         }
     }
 

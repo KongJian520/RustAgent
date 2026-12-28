@@ -481,7 +481,7 @@ impl Tool for BigPayloadTool {
         ToolSpec {
             name: "big_read".to_owned(),
             description: "returns a large payload".to_owned(),
-            schema: json!({"type": "object", "properties": {}}),
+            schema: Value::Object(serde_json::Map::new()),
         }
     }
 

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::model::{ChatModel, ModelOptions};
-use crate::tool::ToolRegistry;
+use crate::tools::ToolRegistry;
 
 /// Immutable resources and model configuration shared across turns.
 #[derive(Clone)]

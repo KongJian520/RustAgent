@@ -28,5 +28,5 @@ pub use session::{
     SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary, SessionUsage,
     StreamDelta, StreamDeltaKind, TurnId, TurnStatus,
 };
-pub use tool::{Tool, ToolOutput, ToolRegistry, ToolSpec, ToolStatus};
-pub use tools::CurrentTimeTool;
+pub use tool::{Tool, ToolOutput, ToolSpec, ToolStatus};
+pub use tools::{CurrentTimeTool, ToolRegistry};
