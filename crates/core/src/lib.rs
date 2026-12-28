@@ -8,7 +8,9 @@ pub mod tool;
 
 pub use agent::{
     Agent, AgentContext, AgentError, AgentEvent, AgentEventSender, AgentExecutor, AgentInput,
-    DEFAULT_MAX_STEPS, ReActExecutor, TurnOutcome, TurnScope, TurnSummary,
+    BudgetExceededScope, ContextBudget, DEFAULT_MAX_STEPS, ReActExecutor, SequenceViolation,
+    TokenCalibrator, TrimOutcome, TurnOutcome, TurnScope, TurnSummary, prepare_model_request,
+    trim_messages_for_budget, validate_sequence,
 };
 pub use credential::{
     CredentialError, CredentialId, CredentialInfo, CredentialStore, ExposeSecret,

@@ -1,6 +1,7 @@
 //! Agent execution abstractions and the built-in `ReAct` executor.
 
 mod context;
+mod context_budget;
 mod error;
 mod event;
 mod executor;
@@ -12,6 +13,13 @@ mod scope;
 use std::sync::Arc;
 
 pub use context::AgentContext;
+pub use context_budget::{
+    BudgetExceededScope, ContextBudget, DEFAULT_MAX_OUTPUT_RESERVE, DEFAULT_TRIM_TARGET_PERCENT,
+    MIN_SAFETY_MARGIN_TOKENS, SequenceViolation, TokenCalibrator, TrimOutcome,
+    compute_usable_input_budget, estimate_content_part_tokens, estimate_message_tokens,
+    estimate_text_tokens, estimate_tool_spec_tokens, is_tool_result_message, is_user_turn_start,
+    prepare_model_request, trim_messages_for_budget, validate_sequence,
+};
 pub use error::AgentError;
 pub use event::{AgentEvent, AgentEventSender};
 pub use executor::AgentExecutor;

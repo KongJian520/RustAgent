@@ -8,6 +8,7 @@ use harness_core::{
     Agent, Message, ModelRef, SessionId, SessionRecord, SessionStatus, SessionStore,
     SessionStoreError, SessionSummary, TurnId,
 };
+use harness_provider::ProviderConfigStore;
 use thiserror::Error;
 
 use super::actor::{SessionHandle, spawn_session_actor};
@@ -53,6 +54,7 @@ pub struct SessionRuntime {
     agent: Agent,
     store: Arc<dyn SessionStore>,
     hub: EventHub,
+    providers: Option<Arc<ProviderConfigStore>>,
     actors: Mutex<BTreeMap<SessionId, ActorEntry>>,
     next_actor_generation: AtomicU64,
     next_turn_seq: AtomicU64,
@@ -66,10 +68,18 @@ impl SessionRuntime {
             agent,
             store,
             hub,
+            providers: None,
             actors: Mutex::new(BTreeMap::new()),
             next_actor_generation: AtomicU64::new(1),
             next_turn_seq: AtomicU64::new(1),
         }
+    }
+
+    /// Attaches a provider configuration store so turns resolve model context budgets.
+    #[must_use]
+    pub fn with_providers(mut self, providers: Arc<ProviderConfigStore>) -> Self {
+        self.providers = Some(providers);
+        self
     }
 
     /// Returns the underlying durable session store.
@@ -221,6 +231,7 @@ impl SessionRuntime {
             self.agent.clone(),
             Arc::clone(&self.store),
             self.hub.clone(),
+            self.providers.clone(),
         );
         actors.insert(
             id.clone(),

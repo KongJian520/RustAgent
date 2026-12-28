@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use harness_core::{
-    Agent, AgentContext, CredentialStore, CurrentTimeTool, ReActExecutor, SessionStore,
-    ToolRegistry,
+    Agent, AgentContext, ContextBudget, CredentialStore, CurrentTimeTool, ModelRef, ReActExecutor,
+    SessionStore, ToolRegistry,
 };
 use harness_provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 
@@ -32,11 +32,10 @@ impl AppState {
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
         let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
-        let sessions = Arc::new(SessionRuntime::new(
-            agent.clone(),
-            store,
-            EventHub::default(),
-        ));
+        let sessions = Arc::new(
+            SessionRuntime::new(agent.clone(), store, EventHub::default())
+                .with_providers(Arc::clone(&providers)),
+        );
         Self::with_sessions(agent, providers, credentials, sessions)
     }
 
@@ -100,11 +99,29 @@ impl AppState {
                     )
                 })?,
         );
-        let sessions = Arc::new(SessionRuntime::new(
-            agent.clone(),
-            store,
-            EventHub::default(),
-        ));
+        let sessions = Arc::new(
+            SessionRuntime::new(agent.clone(), store, EventHub::default())
+                .with_providers(Arc::clone(&providers)),
+        );
         Ok(Self::with_sessions(agent, providers, credentials, sessions))
     }
+}
+
+/// Resolves the configured [`ContextBudget`] for `model` from the provider
+/// snapshot, returning `None` when the model has no configured `context_window`.
+pub(crate) fn resolve_context_budget(
+    providers: &ProviderConfigStore,
+    model: &ModelRef,
+) -> Option<ContextBudget> {
+    let snapshot = providers.snapshot().ok()?;
+    let provider = snapshot.providers.get(&model.provider_id)?;
+    let descriptor = provider
+        .models
+        .iter()
+        .find(|candidate| candidate.id == model.model_id)?;
+    let context_window = descriptor.context_window?;
+    Some(ContextBudget::new(
+        context_window,
+        descriptor.max_output_tokens,
+    ))
 }

@@ -7,11 +7,13 @@ use harness_core::{
     Agent, AgentError, AgentEvent, Message, ModelRef, SessionEvent, SessionId, SessionStore,
     StreamDelta, StreamDeltaKind, TurnId,
 };
+use harness_provider::ProviderConfigStore;
 use tokio::sync::{mpsc, oneshot};
 
 use super::active_run::ActiveRun;
 use super::event_hub::EventHub;
 use super::runtime::SessionRuntimeError;
+use crate::state::resolve_context_budget;
 
 const COMMAND_BUFFER: usize = 64;
 
@@ -98,6 +100,7 @@ struct ActorState {
     agent: Agent,
     store: Arc<dyn SessionStore>,
     hub: EventHub,
+    providers: Option<Arc<ProviderConfigStore>>,
     inbox: VecDeque<QueuedTurn>,
     active: Option<ActiveRun>,
     event_rx: Option<mpsc::Receiver<AgentEvent>>,
@@ -109,6 +112,7 @@ pub(super) fn spawn_session_actor(
     agent: Agent,
     store: Arc<dyn SessionStore>,
     hub: EventHub,
+    providers: Option<Arc<ProviderConfigStore>>,
 ) -> SessionHandle {
     let (tx, rx) = mpsc::channel(COMMAND_BUFFER);
     let actor = ActorState {
@@ -116,6 +120,7 @@ pub(super) fn spawn_session_actor(
         agent,
         store,
         hub,
+        providers,
         inbox: VecDeque::new(),
         active: None,
         event_rx: None,
@@ -233,11 +238,16 @@ impl ActorState {
 
         let mut messages = record.messages;
         messages.push(queued.user_message);
+        let context_budget = self
+            .providers
+            .as_deref()
+            .and_then(|providers| resolve_context_budget(providers, &queued.model));
         let (run, rx) = ActiveRun::spawn(
             self.agent.clone(),
             queued.turn_id,
             queued.model,
             messages,
+            context_budget,
             None,
         );
         self.active = Some(run);

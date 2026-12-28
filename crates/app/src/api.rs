@@ -162,12 +162,15 @@ async fn chat(
     let model_id = ModelId::new(request.model)
         .map_err(|error| ApiError::BadRequest(format!("invalid `model`: {error}")))?;
 
+    let model_ref = ModelRef::new(provider_id, model_id);
+    let mut input = AgentInput::user(request.message, model_ref.clone());
+    if let Some(budget) = crate::state::resolve_context_budget(&state.providers, &model_ref) {
+        input = input.with_context_budget(budget);
+    }
+
     let outcome = state
         .agent
-        .run(
-            TurnScope::default(),
-            AgentInput::user(request.message, ModelRef::new(provider_id, model_id)),
-        )
+        .run(TurnScope::default(), input)
         .await
         .map_err(ApiError::from)?;
     let (outcome_name, summary) = match outcome {
@@ -511,6 +514,14 @@ impl ApiError {
             ),
             AgentError::InvalidStream(message) => {
                 (StatusCode::BAD_GATEWAY, "invalid_stream", message)
+            }
+            error @ AgentError::ContextBudgetExceeded { .. } => (
+                StatusCode::BAD_REQUEST,
+                "context_budget_exceeded",
+                error.to_string(),
+            ),
+            AgentError::InvalidMessageSequence(message) => {
+                (StatusCode::BAD_REQUEST, "invalid_message_sequence", message)
             }
             AgentError::Cancelled => (
                 StatusCode::REQUEST_TIMEOUT,

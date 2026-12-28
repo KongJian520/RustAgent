@@ -1,6 +1,6 @@
 //! Per-turn business input.
 
-use crate::agent::AgentEventSender;
+use crate::agent::{AgentEventSender, ContextBudget};
 use crate::model::{Message, ModelRef};
 
 /// Input passed to an agent executor for one turn.
@@ -10,6 +10,8 @@ pub struct AgentInput {
     pub messages: Vec<Message>,
     /// Model selected for this turn.
     pub model: ModelRef,
+    /// Optional model context window budget for pre-send history trimming.
+    pub context_budget: Option<ContextBudget>,
     /// Optional execution event channel for live streaming and projection.
     pub events: Option<AgentEventSender>,
 }
@@ -21,6 +23,7 @@ impl AgentInput {
         Self {
             messages,
             model,
+            context_budget: None,
             events: None,
         }
     }
@@ -31,8 +34,16 @@ impl AgentInput {
         Self {
             messages: vec![Message::user(content)],
             model,
+            context_budget: None,
             events: None,
         }
+    }
+
+    /// Attaches a context budget to this input.
+    #[must_use]
+    pub const fn with_context_budget(mut self, budget: ContextBudget) -> Self {
+        self.context_budget = Some(budget);
+        self
     }
 
     /// Attaches an execution event sender to this input.

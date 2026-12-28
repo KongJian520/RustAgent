@@ -3,8 +3,8 @@
 use std::time::Instant;
 
 use harness_core::{
-    Agent, AgentError, AgentEvent, AgentEventSender, AgentInput, Message, ModelRef, TurnId,
-    TurnOutcome, TurnScope,
+    Agent, AgentError, AgentEvent, AgentEventSender, AgentInput, ContextBudget, Message, ModelRef,
+    TurnId, TurnOutcome, TurnScope,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -28,6 +28,7 @@ impl ActiveRun {
         turn_id: TurnId,
         model: ModelRef,
         messages: Vec<Message>,
+        context_budget: Option<ContextBudget>,
         deadline: Option<Instant>,
     ) -> (Self, mpsc::Receiver<AgentEvent>) {
         let cancel = CancellationToken::new();
@@ -36,7 +37,10 @@ impl ActiveRun {
             deadline,
         };
         let (tx, rx) = mpsc::channel(AGENT_EVENT_BUFFER);
-        let input = AgentInput::new(messages, model).with_events(AgentEventSender::new(tx));
+        let mut input = AgentInput::new(messages, model).with_events(AgentEventSender::new(tx));
+        if let Some(budget) = context_budget {
+            input = input.with_context_budget(budget);
+        }
         let task = tokio::spawn(async move { agent.run(scope, input).await });
         let run = Self {
             turn_id,
