@@ -26,6 +26,16 @@ pub enum AgentEvent {
         /// Reasoning delta chunk.
         delta: String,
     },
+    /// Incremental tool-call data produced during a step.
+    ///
+    /// The call is the provider's current snapshot for that call identifier
+    /// and may still be partial while arguments are streaming.
+    ToolCallDelta {
+        /// 1-based step index.
+        step: usize,
+        /// Tool call snapshot as reported by the provider.
+        call: ToolCall,
+    },
     /// A tool call is about to execute.
     ToolCallStarted {
         /// 1-based step index.

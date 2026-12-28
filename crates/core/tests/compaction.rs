@@ -2,11 +2,13 @@
 
 use harness_core::agent::{estimate_message_tokens, is_user_turn_start};
 use harness_core::compaction::{
-    COMPACTION_SYSTEM_PROMPT, SUMMARY_PREFIX, build_compaction_request, build_effective_messages,
-    choose_compaction_cutoff, estimate_messages_tokens, summary_message,
+    COMPACTION_SUMMARY_SCHEMA_NAME, COMPACTION_SYSTEM_PROMPT, SUMMARY_PREFIX,
+    build_compaction_request, build_effective_messages, choose_compaction_cutoff,
+    estimate_messages_tokens, summary_message,
 };
 use harness_core::{
-    ContentPart, Message, ModelId, ModelRef, ProviderId, Role, ToolCall, validate_sequence,
+    ContentPart, Message, ModelId, ModelRef, ProviderId, ResponseFormat, Role, ToolCall,
+    validate_sequence,
 };
 use serde_json::{Value, json};
 
@@ -358,6 +360,18 @@ fn compaction_request_includes_previous_summary_and_tool_outcomes() {
     assert_eq!(request.messages.len(), 2);
     assert!(request.messages.iter().all(|m| m.role == Role::User));
     assert!(validate_sequence(&request.messages).is_ok());
+    let Some(ResponseFormat::JsonSpec(spec)) = &request.options.response_format else {
+        panic!("compaction request must ask for a JSON summary schema");
+    };
+    assert_eq!(spec.name, COMPACTION_SUMMARY_SCHEMA_NAME);
+    assert!(spec.description.is_some());
+    assert_eq!(spec.schema["type"], json!("object"));
+    assert_eq!(spec.schema["required"], json!(["summary"]));
+    assert_eq!(
+        spec.schema["properties"]["summary"]["type"],
+        json!("string")
+    );
+    assert_eq!(spec.schema["additionalProperties"], json!(false));
 
     let previous = request.messages[0].text();
     assert!(previous.contains("Earlier: the user asked for a parser review."));
@@ -400,10 +414,15 @@ fn compaction_request_without_previous_summary_requests_standalone_summary() {
     assert_eq!(request.messages[0].role, Role::User);
     assert!(request.options.max_tokens.is_none());
     assert_eq!(request.system.as_deref(), Some(COMPACTION_SYSTEM_PROMPT));
+    assert!(matches!(
+        &request.options.response_format,
+        Some(ResponseFormat::JsonSpec(spec)) if spec.name == COMPACTION_SUMMARY_SCHEMA_NAME
+    ));
     let prompt = request.messages[0].text();
     assert!(prompt.contains("Summarize my weekend plans"));
     assert!(prompt.contains("You planned a hike."));
     assert!(prompt.contains("standalone summary"));
+    assert!(prompt.contains("\"summary\""));
     assert!(!prompt.contains("Existing summary"));
     assert!(!prompt.contains("Merge the existing summary"));
     assert!(validate_sequence(&request.messages).is_ok());
@@ -435,6 +454,8 @@ fn compaction_system_prompt_covers_required_guidance() {
         "open questions",
         "do not invent",
         "plain text",
+        "json object",
+        "\"summary\"",
         "standalone summary",
     ] {
         assert!(lowered.contains(needle), "system prompt missing {needle:?}");

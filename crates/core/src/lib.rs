@@ -21,9 +21,10 @@ pub use credential::{
     FileCredentialStore, MemoryCredentialStore, SecretString, mask_secret,
 };
 pub use model::{
-    ChatModel, ContentPart, FinishReason, IdError, Message, ModelError, ModelId, ModelOptions,
-    ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, ProviderId, ProviderMeta,
-    Role, TokenUsage, ToolCall,
+    CacheControl, ChatModel, ContentPart, FinishReason, IdError, JsonSpec, Message, ModelError,
+    ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent,
+    ProviderId, ProviderMeta, ReasoningEffort, ResponseFormat, Role, ServiceTier, TokenUsage,
+    ToolCall, ToolChoice, Verbosity,
 };
 pub use session::{
     CompactionRecord, ContextUsage, EventEnvelope, EventPage, PresetId, SessionEvent, SessionId,

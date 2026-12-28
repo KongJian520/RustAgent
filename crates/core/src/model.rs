@@ -1,10 +1,11 @@
 //! Provider-neutral model contracts used by the `ReAct` loop.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::pin::Pin;
 
 use async_trait::async_trait;
-use futures::Stream;
+use futures::{Stream, StreamExt as _};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -18,7 +19,7 @@ pub use id::{IdError, ModelId, ModelRef, ProviderId};
 pub type ModelStream =
     Pin<Box<dyn Stream<Item = Result<ModelStreamEvent, ModelError>> + Send + 'static>>;
 
-/// A model backend that can execute a streaming chat request.
+/// A model backend that can execute streaming and non-streaming chat requests.
 #[async_trait]
 pub trait ChatModel: Send + Sync {
     /// Opens a model stream for the supplied request.
@@ -28,6 +29,29 @@ pub trait ChatModel: Send + Sync {
     /// Returns [`ModelError`] when the request cannot be built, the provider
     /// call fails, or the provider stream is invalid.
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError>;
+
+    /// Executes a chat request and returns its final response without exposing
+    /// intermediate stream deltas.
+    ///
+    /// The default implementation drains [`Self::stream`] and returns the
+    /// response carried by [`ModelStreamEvent::End`]. Providers with a native
+    /// non-streaming endpoint should override this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModelError`] when the request cannot be built, the provider
+    /// call fails, a stream event fails, or the stream ends without an
+    /// [`ModelStreamEvent::End`] event, which maps to [`ModelError::Internal`].
+    async fn complete(&self, request: ModelRequest) -> Result<ModelResponse, ModelError> {
+        let mut stream = self.stream(request).await?;
+        let mut response = None;
+        while let Some(event) = stream.next().await {
+            if let ModelStreamEvent::End(model_response) = event? {
+                response = Some(model_response);
+            }
+        }
+        response.ok_or(ModelError::Internal)
+    }
 }
 
 /// Model role in a provider-neutral conversation.
@@ -178,6 +202,97 @@ impl Message {
     }
 }
 
+/// Provider-neutral reasoning effort hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    /// Explicitly request no reasoning.
+    Zero,
+    /// Low reasoning effort.
+    Low,
+    /// Medium reasoning effort.
+    Medium,
+    /// High reasoning effort.
+    High,
+    /// Extra-high reasoning effort.
+    XHigh,
+    /// Maximum reasoning effort.
+    Max,
+    /// Legacy minimal reasoning effort.
+    Minimal,
+    /// Provider-specific reasoning token budget.
+    Budget(u32),
+}
+
+/// Provider-neutral verbosity hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verbosity {
+    /// Concise responses.
+    Low,
+    /// Balanced responses.
+    Medium,
+    /// Detailed responses.
+    High,
+}
+
+/// Provider service-tier preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceTier {
+    /// Flex processing: lower cost, slower responses.
+    Flex,
+    /// Automatic tier selection.
+    Auto,
+    /// Provider default tier.
+    Default,
+}
+
+/// Tool selection preference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolChoice {
+    /// Let the model decide whether to call tools.
+    Auto,
+    /// Prevent tool calls.
+    None,
+    /// Require at least one tool call.
+    Required,
+    /// Require a call to the named tool.
+    Tool(String),
+}
+
+/// Prompt-cache policy preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheControl {
+    /// Default ephemeral cache.
+    Ephemeral,
+    /// Provider memory cache.
+    Memory,
+    /// Explicit five-minute ephemeral cache.
+    Ephemeral5m,
+    /// Extended one-hour ephemeral cache.
+    Ephemeral1h,
+    /// Extended 24-hour ephemeral cache.
+    Ephemeral24h,
+}
+
+/// Named JSON schema for structured model output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonSpec {
+    /// Schema name; providers may restrict it to `-` and `_` characters.
+    pub name: String,
+    /// Optional human-readable description.
+    pub description: Option<String>,
+    /// JSON schema enforced on the response.
+    pub schema: Value,
+}
+
+/// Requested response format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResponseFormat {
+    /// Request JSON-mode output without a schema.
+    JsonMode,
+    /// Request structured output conforming to the supplied JSON schema.
+    JsonSpec(JsonSpec),
+}
+
 /// Model request options independent of any provider.
 #[derive(Debug, Clone, Default)]
 pub struct ModelOptions {
@@ -189,6 +304,40 @@ pub struct ModelOptions {
     pub top_p: Option<f64>,
     /// Stop sequences.
     pub stop_sequences: Option<Vec<String>>,
+    /// Reasoning effort hint.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Verbosity hint.
+    pub verbosity: Option<Verbosity>,
+    /// Whether the provider should include reasoning output.
+    pub include_reasoning: Option<bool>,
+    /// Whether the provider should include usage in streaming responses.
+    pub include_usage: Option<bool>,
+    /// Whether to extract inline reasoning markup into reasoning content.
+    pub normalize_reasoning_content: Option<bool>,
+    /// Deterministic sampling seed, when supported.
+    pub seed: Option<u64>,
+    /// Service-tier preference.
+    pub service_tier: Option<ServiceTier>,
+    /// Tool selection preference.
+    pub tool_choice: Option<ToolChoice>,
+    /// Requested response format.
+    pub response_format: Option<ResponseFormat>,
+    /// Provider prompt-cache key.
+    pub prompt_cache_key: Option<String>,
+    /// Request-level prompt-cache policy.
+    pub cache_control: Option<CacheControl>,
+    /// Maximum wait for streaming response headers, in seconds.
+    pub stream_header_timeout_secs: Option<u64>,
+    /// Maximum wait for each streaming response chunk, in seconds.
+    pub stream_read_timeout_secs: Option<u64>,
+    /// Extra HTTP headers sent with the request.
+    pub extra_headers: BTreeMap<String, String>,
+    /// Provider-specific extra request body fields.
+    pub extra_body: Option<Value>,
+    /// Whether to capture the raw HTTP response body when supported.
+    pub capture_raw_body: Option<bool>,
+    /// Whether to log raw provider stream frames for debugging.
+    pub log_raw_frames: Option<bool>,
 }
 
 /// A provider-neutral model request.
@@ -245,6 +394,12 @@ pub struct TokenUsage {
     pub completion_tokens: u64,
     /// Total tokens.
     pub total_tokens: u64,
+    /// Prompt tokens served from a provider cache (a subset of `prompt_tokens`).
+    pub cached_tokens: u64,
+    /// Prompt tokens written to a provider cache (a subset of `prompt_tokens`).
+    pub cache_creation_tokens: u64,
+    /// Completion tokens spent on reasoning (a subset of `completion_tokens`).
+    pub reasoning_tokens: u64,
 }
 
 impl TokenUsage {
@@ -255,6 +410,11 @@ impl TokenUsage {
             .completion_tokens
             .saturating_add(other.completion_tokens);
         self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+        self.cached_tokens = self.cached_tokens.saturating_add(other.cached_tokens);
+        self.cache_creation_tokens = self
+            .cache_creation_tokens
+            .saturating_add(other.cache_creation_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
     }
 }
 

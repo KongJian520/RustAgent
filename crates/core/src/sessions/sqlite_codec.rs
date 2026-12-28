@@ -198,6 +198,9 @@ impl TryFrom<MessageDto> for Message {
             prompt_tokens: u.prompt,
             completion_tokens: u.completion,
             total_tokens: u.total,
+            cached_tokens: 0,
+            cache_creation_tokens: 0,
+            reasoning_tokens: 0,
         });
         Ok(Self {
             role,
@@ -341,6 +344,9 @@ impl SqliteCodec {
                         prompt_tokens: ctx.usage.prompt,
                         completion_tokens: ctx.usage.completion,
                         total_tokens: ctx.usage.total,
+                        cached_tokens: 0,
+                        cache_creation_tokens: 0,
+                        reasoning_tokens: 0,
                     },
                 })
             })
@@ -350,6 +356,9 @@ impl SqliteCodec {
                 prompt_tokens: dto.total.prompt,
                 completion_tokens: dto.total.completion,
                 total_tokens: dto.total.total,
+                cached_tokens: 0,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
             },
             last_context,
         })
@@ -570,6 +579,9 @@ impl SqliteCodec {
                     prompt_tokens,
                     completion_tokens,
                     total_tokens,
+                    cached_tokens: 0,
+                    cache_creation_tokens: 0,
+                    reasoning_tokens: 0,
                 },
             }),
             SessionEventDto::TurnCompleted { turn_id, outcome } => {
@@ -698,6 +710,9 @@ impl TurnOutcomeDto {
                     prompt_tokens,
                     completion_tokens,
                     total_tokens,
+                    cached_tokens: 0,
+                    cache_creation_tokens: 0,
+                    reasoning_tokens: 0,
                 },
             }),
             Self::MaxStepsReached {
@@ -714,6 +729,9 @@ impl TurnOutcomeDto {
                         prompt_tokens,
                         completion_tokens,
                         total_tokens,
+                        cached_tokens: 0,
+                        cache_creation_tokens: 0,
+                        reasoning_tokens: 0,
                     },
                 },
             },

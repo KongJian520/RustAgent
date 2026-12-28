@@ -40,6 +40,9 @@ impl ActorState {
                     kind: StreamDeltaKind::Reasoning(delta),
                 });
             }
+            // Placeholder until the session layer maps live tool-call deltas to
+            // transport deltas; the executor already emits this event.
+            AgentEvent::ToolCallDelta { .. } => {}
             AgentEvent::ToolCallStarted { step, call } => {
                 let envelope = self
                     .store
