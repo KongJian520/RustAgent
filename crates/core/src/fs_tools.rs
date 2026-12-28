@@ -20,11 +20,19 @@ const READ_TOOL_NAME: &str = "read";
 const WRITE_TOOL_NAME: &str = "write";
 const EDIT_TOOL_NAME: &str = "edit";
 
-/// File editing tool that replaces literal text within the workspace.
+/// Default and maximum number of lines returned by a single `read` call.
+pub const READ_LIMIT: usize = 2000;
+/// Maximum characters returned for one line before truncation.
+pub const READ_MAX_LINE_LENGTH: usize = 2000;
+/// Maximum bytes returned for the selected lines of one `read` call.
+pub const READ_MAX_BYTES: usize = 50 * 1024;
+
+/// Edit an existing UTF-8 text file by replacing literal text.
 ///
-/// The `edit` tool takes `path`, `old_text`, `new_text`, and an optional
-/// `replace_all` flag (default `false`). It fails when `old_text` is empty,
-/// missing, or ambiguous unless `replace_all` is enabled.
+/// The `edit` tool takes `file_path`, `old_string`, `new_string`, and an
+/// optional `replace_all` flag (default `false`). It fails when `old_string`
+/// is empty, equals `new_string`, is missing, or is ambiguous unless
+/// `replace_all` is enabled.
 pub struct EditFileTool {
     root: PathBuf,
 }
@@ -38,40 +46,51 @@ impl EditFileTool {
 
     fn edit(&self, arguments: &Value) -> Result<String, String> {
         let map = parse_arguments(arguments)?;
-        reject_unknown_keys(map, &["path", "old_text", "new_text", "replace_all"])?;
-        let raw = required_string(map, "path")?;
-        let old_text = required_string(map, "old_text")?;
-        let new_text = required_string(map, "new_text")?;
+        reject_unknown_keys(
+            map,
+            &["file_path", "old_string", "new_string", "replace_all"],
+        )?;
+        let raw = required_string(map, "file_path")?;
+        if raw.trim().is_empty() {
+            return Err("file_path must be a non-empty string".to_owned());
+        }
+        let old_string = required_string(map, "old_string")?;
+        let new_string = required_string(map, "new_string")?;
         let replace_all = optional_bool(map, "replace_all")?;
-        if old_text.is_empty() {
-            return Err("`old_text` must not be empty".to_owned());
+        if old_string.is_empty() {
+            return Err("old_string must be a non-empty string".to_owned());
+        }
+        if old_string == new_string {
+            return Err("old_string and new_string must differ".to_owned());
         }
 
         let path = resolve_workspace_path(&self.root, raw, Access::Existing)?;
         let content = read_utf8(&path, raw)?;
-        let matches = content.matches(old_text).count();
+        let matches = content.matches(old_string).count();
         if matches == 0 {
-            return Err(format!("`old_text` was not found in `{raw}`"));
+            return Err(format!("old_string was not found in `{raw}`"));
         }
         if matches > 1 && !replace_all {
             return Err(format!(
-                "`old_text` matched {matches} times in `{raw}`; provide more context or set \
+                "old_string matched {matches} times in `{raw}`; provide more context or set \
                  `replace_all` to true"
             ));
         }
 
-        let (updated, replaced) = if replace_all {
-            (content.replace(old_text, new_text), matches)
+        let updated = if replace_all {
+            content.replace(old_string, new_string)
         } else {
-            (content.replacen(old_text, new_text, 1), 1)
+            content.replacen(old_string, new_string, 1)
         };
         atomic_write(&path, &updated, raw)?;
-        let noun = if replaced == 1 {
-            "occurrence"
+        let display = path.display();
+        if replace_all {
+            Ok(format!(
+                "The file {display} has been updated. All occurrences were successfully replaced."
+            ))
         } else {
-            "occurrences"
-        };
-        Ok(format!("replaced {replaced} {noun} in `{raw}`"))
+            Ok(format!("The file {display} has been updated successfully."))
+        }
     }
 }
 
@@ -80,32 +99,28 @@ impl Tool for EditFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: EDIT_TOOL_NAME.to_owned(),
-            description: "Replace literal text in a workspace file. By default `old_text` must \
-                          match exactly once; set `replace_all` to replace every match. Paths \
-                          are resolved relative to the workspace root."
-                .to_owned(),
+            description: "Edit an existing UTF-8 text file by replacing literal text.".to_owned(),
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": {
+                    "file_path": {
                         "type": "string",
-                        "description": "Workspace-relative path (or absolute path inside the workspace)."
+                        "description": "Path to edit, resolved by the filesystem backend. Provide `file_path` before `old_string` and `new_string` in the arguments."
                     },
-                    "old_text": {
+                    "old_string": {
                         "type": "string",
-                        "description": "Exact literal text to find; must not be empty."
+                        "description": "Literal text to replace."
                     },
-                    "new_text": {
+                    "new_string": {
                         "type": "string",
-                        "description": "Replacement text for each match."
+                        "description": "Literal replacement text. Use an empty string to delete the match."
                     },
                     "replace_all": {
                         "type": "boolean",
-                        "description": "Replace every match instead of requiring a unique match.",
-                        "default": false
+                        "description": "Replace all matches. Defaults to false; when false, old_string must appear exactly once."
                     }
                 },
-                "required": ["path", "old_text", "new_text"],
+                "required": ["file_path", "old_string", "new_string"],
                 "additionalProperties": false
             }),
         }
@@ -119,10 +134,12 @@ impl Tool for EditFileTool {
     }
 }
 
-/// Workspace-scoped file reading tool with optional 1-based line ranges.
+/// Workspace-scoped file reading tool with DSH-compatible windows.
 ///
-/// The `read` tool takes `path` and optional inclusive `start_line` and
-/// `end_line` bounds. Output lines are numbered as `"1: ..."`.
+/// The `read` tool takes `file_path` and optional 1-based `offset` / positive
+/// `limit` bounds. Output is a line-numbered `<content>` envelope with a
+/// continuation or end-of-file footer, capped by [`READ_LIMIT`],
+/// [`READ_MAX_LINE_LENGTH`], and [`READ_MAX_BYTES`].
 pub struct ReadFileTool {
     root: PathBuf,
 }
@@ -136,60 +153,70 @@ impl ReadFileTool {
 
     fn read(&self, arguments: &Value) -> Result<String, String> {
         let map = parse_arguments(arguments)?;
-        reject_unknown_keys(map, &["path", "start_line", "end_line"])?;
-        let raw = required_string(map, "path")?;
-        let start_line = optional_u64(map, "start_line")?;
-        let end_line = optional_u64(map, "end_line")?;
-        let start = match start_line {
-            Some(0) => return Err("`start_line` must be at least 1".to_owned()),
-            Some(value) => usize::try_from(value)
-                .map_err(|_| format!("`start_line` ({value}) is out of range"))?,
-            None => 1,
-        };
-        let requested_end = match end_line {
-            Some(0) => return Err("`end_line` must be at least 1".to_owned()),
-            Some(value) => Some(
-                usize::try_from(value)
-                    .map_err(|_| format!("`end_line` ({value}) is out of range"))?,
-            ),
-            None => None,
-        };
-        if let Some(end) = requested_end
-            && end < start
-        {
-            return Err(format!(
-                "`end_line` ({end}) must be greater than or equal to `start_line` ({start})"
-            ));
+        reject_unknown_keys(map, &["file_path", "offset", "limit"])?;
+        let raw = required_string(map, "file_path")?;
+        if raw.trim().is_empty() {
+            return Err("file_path must be a non-empty string".to_owned());
+        }
+        let offset = optional_positive_usize(map, "offset")?.unwrap_or(1);
+        let limit = optional_positive_usize(map, "limit")?.unwrap_or(READ_LIMIT);
+        if limit > READ_LIMIT {
+            return Err(format!("limit must be less than or equal to {READ_LIMIT}"));
         }
 
         let path = resolve_workspace_path(&self.root, raw, Access::Existing)?;
         let content = read_utf8(&path, raw)?;
+        let display = path.display();
         let lines: Vec<&str> = content.lines().collect();
-        let total = lines.len();
-        if total == 0 {
-            if start > 1 {
-                return Err(format!(
-                    "`start_line` ({start}) is beyond the end of `{raw}` (empty file)"
-                ));
-            }
-            return Ok(String::new());
-        }
-        if start > total {
+        let total_lines = lines.len();
+        if offset > total_lines && !(total_lines == 0 && offset == 1) {
             return Err(format!(
-                "`start_line` ({start}) is beyond the end of `{raw}` ({total} lines)"
+                "offset {offset} is out of range for \"{display}\" ({total_lines} lines)"
             ));
         }
-        let end = requested_end.map_or(total, |end| end.min(total));
-        let mut output = String::new();
-        for (offset, line) in lines[start - 1..end].iter().enumerate() {
-            if offset > 0 {
-                output.push('\n');
+
+        let start_index = offset.saturating_sub(1);
+        let end_index = start_index.saturating_add(limit).min(total_lines);
+        let mut output_lines = Vec::new();
+        let mut output_bytes = 0_usize;
+        let mut truncated_by_bytes = false;
+        for (line_index, line_text) in lines.iter().enumerate().take(end_index).skip(start_index) {
+            let text = truncate_line(line_text, READ_MAX_LINE_LENGTH);
+            let separator_bytes = usize::from(!output_lines.is_empty());
+            let line_bytes = text.len().saturating_add(separator_bytes);
+            if output_bytes.saturating_add(line_bytes) > READ_MAX_BYTES {
+                truncated_by_bytes = true;
+                break;
             }
-            output.push_str(&(start + offset).to_string());
-            output.push_str(": ");
-            output.push_str(line);
+            output_bytes = output_bytes.saturating_add(line_bytes);
+            output_lines.push(format!("{}: {text}", line_index + 1));
         }
-        Ok(output)
+
+        let end_line = if output_lines.is_empty() {
+            offset.saturating_sub(1)
+        } else {
+            offset.saturating_add(output_lines.len().saturating_sub(1))
+        };
+        let next_offset = end_line.saturating_add(1);
+        let footer = if truncated_by_bytes {
+            format!(
+                "(Output capped. Showing lines {offset}-{end_line}. Use offset={next_offset} to continue.)"
+            )
+        } else if end_line < total_lines {
+            format!(
+                "(Showing lines {offset}-{end_line} of {total_lines}. Use offset={next_offset} to continue.)"
+            )
+        } else {
+            format!("(End of file - total {total_lines} lines)")
+        };
+        let body = if output_lines.is_empty() {
+            footer
+        } else {
+            format!("{}\n\n{footer}", output_lines.join("\n"))
+        };
+        Ok(format!(
+            "<path>{display}</path>\n<type>file</type>\n<content>\n{body}\n</content>"
+        ))
     }
 }
 
@@ -198,29 +225,26 @@ impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: READ_TOOL_NAME.to_owned(),
-            description: "Read a UTF-8 file from the workspace, optionally limited to an \
-                          inclusive 1-based line range. Output lines are prefixed with their \
-                          line number. Paths are resolved relative to the workspace root."
-                .to_owned(),
+            description: "Read a UTF-8 text file and return line-numbered content.".to_owned(),
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": {
+                    "file_path": {
                         "type": "string",
-                        "description": "Workspace-relative path (or absolute path inside the workspace)."
+                        "description": "Path to read, resolved by the filesystem backend."
                     },
-                    "start_line": {
+                    "offset": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "First line to return (1-based, inclusive). Defaults to 1."
+                        "description": "1-based first line to return. Defaults to 1."
                     },
-                    "end_line": {
+                    "limit": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Last line to return (1-based, inclusive). Defaults to the end of the file."
+                        "description": format!("Maximum number of lines to return. Defaults to {READ_LIMIT}.")
                     }
                 },
-                "required": ["path"],
+                "required": ["file_path"],
                 "additionalProperties": false
             }),
         }
@@ -236,7 +260,7 @@ impl Tool for ReadFileTool {
 
 /// Workspace-scoped file writing tool with atomic replacement.
 ///
-/// The `write` tool takes `path` and `content`, creates missing parent
+/// The `write` tool takes `file_path` and `content`, creates missing parent
 /// directories, writes through a temporary file in the destination directory,
 /// and persists it over the target.
 pub struct WriteFileTool {
@@ -252,12 +276,20 @@ impl WriteFileTool {
 
     fn write(&self, arguments: &Value) -> Result<String, String> {
         let map = parse_arguments(arguments)?;
-        reject_unknown_keys(map, &["path", "content"])?;
-        let raw = required_string(map, "path")?;
+        reject_unknown_keys(map, &["file_path", "content"])?;
+        let raw = required_string(map, "file_path")?;
+        if raw.trim().is_empty() {
+            return Err("file_path must be a non-empty string".to_owned());
+        }
         let content = required_string(map, "content")?;
         let path = resolve_workspace_path(&self.root, raw, Access::Create)?;
+        let existed = path.exists();
         atomic_write(&path, content, raw)?;
-        Ok(format!("wrote {} bytes to `{raw}`", content.len()))
+        let verb = if existed { "Updated" } else { "Created" };
+        Ok(format!(
+            "<path>{}</path>\n<type>file</type>\n<content>\n{verb} file\n</content>",
+            path.display()
+        ))
     }
 }
 
@@ -266,23 +298,20 @@ impl Tool for WriteFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: WRITE_TOOL_NAME.to_owned(),
-            description: "Write UTF-8 content to a workspace file, creating parent directories \
-                          as needed and replacing the file atomically. Paths are resolved \
-                          relative to the workspace root."
-                .to_owned(),
+            description: "Create or fully replace a UTF-8 text file.".to_owned(),
             schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": {
+                    "file_path": {
                         "type": "string",
-                        "description": "Workspace-relative path (or absolute path inside the workspace)."
+                        "description": "Path to write, resolved by the filesystem backend. Provide `file_path` before `content` in the arguments."
                     },
                     "content": {
                         "type": "string",
-                        "description": "Full UTF-8 file content to write."
+                        "description": "Full UTF-8 text content to write."
                     }
                 },
-                "required": ["path", "content"],
+                "required": ["file_path", "content"],
                 "additionalProperties": false
             }),
         }
@@ -323,14 +352,18 @@ fn required_string<'a>(map: &'a Map<String, Value>, name: &str) -> Result<&'a st
     }
 }
 
-fn optional_u64(map: &Map<String, Value>, name: &str) -> Result<Option<u64>, String> {
+fn optional_positive_usize(map: &Map<String, Value>, name: &str) -> Result<Option<usize>, String> {
     match map.get(name) {
         None => Ok(None),
-        Some(Value::Number(number)) => number
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| format!("argument `{name}` must be a non-negative integer")),
-        Some(_) => Err(format!("argument `{name}` must be a non-negative integer")),
+        Some(Value::Number(number)) => {
+            let Some(value) = number.as_u64().filter(|&value| value > 0) else {
+                return Err(format!("{name} must be a positive integer"));
+            };
+            usize::try_from(value)
+                .map(Some)
+                .map_err(|_| format!("{name} must be a positive integer"))
+        }
+        Some(_) => Err(format!("{name} must be a positive integer")),
     }
 }
 
@@ -340,6 +373,14 @@ fn optional_bool(map: &Map<String, Value>, name: &str) -> Result<bool, String> {
         Some(Value::Bool(value)) => Ok(*value),
         Some(_) => Err(format!("argument `{name}` must be a boolean")),
     }
+}
+
+fn truncate_line(line: &str, max_chars: usize) -> String {
+    if line.chars().count() <= max_chars {
+        return line.to_owned();
+    }
+    let prefix: String = line.chars().take(max_chars).collect();
+    format!("{prefix}... (line truncated to {max_chars} chars)")
 }
 
 fn resolve_workspace_path(root: &Path, raw: &str, access: Access) -> Result<PathBuf, String> {
@@ -366,7 +407,7 @@ fn resolve_workspace_path(root: &Path, raw: &str, access: Access) -> Result<Path
 
 fn candidate_path(canonical_root: &Path, raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() {
-        return Err("`path` must not be empty".to_owned());
+        return Err("`file_path` must not be empty".to_owned());
     }
     let raw_path = Path::new(raw);
     if raw_path
