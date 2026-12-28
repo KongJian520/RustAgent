@@ -1,9 +1,9 @@
 //! JSON serialization DTOs for SQLite session projections and durable events.
 //!
-//! Keeping these DTOs private to `harness-app` keeps `harness-core` free of
-//! `serde` and storage dependencies.
+//! Keeping these DTOs private to the sessions module keeps storage details out
+//! of the session domain model.
 
-use harness_core::{
+use crate::{
     CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId,
     ProviderMeta, Role, SessionEvent, SessionStoreError, SessionUsage, TokenUsage, ToolCall,
     TurnId, TurnOutcome, TurnSummary,
@@ -661,7 +661,7 @@ impl TurnOutcomeDto {
 
 #[cfg(test)]
 mod tests {
-    use harness_core::{CompactionRecord, SessionEvent};
+    use crate::{CompactionRecord, SessionEvent};
 
     use super::SqliteCodec;
 

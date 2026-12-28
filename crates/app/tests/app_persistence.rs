@@ -10,8 +10,8 @@ use axum::http::{Method, Request, StatusCode, header::CONTENT_TYPE};
 use futures::StreamExt as _;
 use harness_app::api::router;
 use harness_app::config::Config;
-use harness_app::sessions::SqliteSessionStore;
 use harness_app::state::AppState;
+use harness_core::sessions::SqliteSessionStore;
 use harness_core::{
     Message, ModelId, ModelRef, PresetId, ProviderId, SessionEvent, SessionId, SessionStatus,
     SessionStore, SessionSummary, TurnId, TurnStatus,

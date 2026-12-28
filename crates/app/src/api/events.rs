@@ -12,6 +12,7 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::stream::{self, Stream};
+use harness_core::sessions::HubEvent;
 use harness_core::{
     EventEnvelope, SessionEvent, SessionStore, StreamDelta, StreamDeltaKind, TurnOutcome,
 };
@@ -21,7 +22,6 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
 use crate::api::sessions::MessageResponse;
-use crate::sessions::HubEvent;
 use crate::state::AppState;
 
 const REPLAY_PAGE_SIZE: usize = 128;
@@ -410,7 +410,7 @@ mod tests {
     use tokio::sync::{Notify, mpsc};
 
     use super::pump_events;
-    use crate::sessions::{EventHub, MemorySessionStore};
+    use harness_core::sessions::{EventHub, MemorySessionStore};
 
     /// Store whose `list_events` blocks until the caller (or a dropped SSE task)
     /// cancels it, signalling when the replay query has begun.

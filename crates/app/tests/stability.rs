@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::stream;
-use harness_app::sessions::{EventHub, MemorySessionStore, SessionRuntime};
+use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime};
 use harness_core::{
     Agent, AgentContext, ChatModel, ContentPart, EventEnvelope, EventPage, FinishReason, Message,
     ModelError, ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream,

@@ -8,6 +8,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::agent::ContextBudget;
+use crate::model::ModelRef;
 use crate::{CredentialId, ProviderId};
 use tempfile::Builder as TempFileBuilder;
 
@@ -80,6 +82,23 @@ impl ProviderConfigStore {
     #[must_use]
     pub fn directory(&self) -> &Path {
         &self.dir
+    }
+
+    /// Resolves the configured [`ContextBudget`] for `model`, returning `None`
+    /// when the model has no configured `context_window`.
+    #[must_use]
+    pub fn resolve_context_budget(&self, model: &ModelRef) -> Option<ContextBudget> {
+        let snapshot = self.snapshot().ok()?;
+        let provider = snapshot.providers.get(&model.provider_id)?;
+        let descriptor = provider
+            .models
+            .iter()
+            .find(|candidate| candidate.id == model.model_id)?;
+        let context_window = descriptor.context_window?;
+        Some(ContextBudget::new(
+            context_window,
+            descriptor.max_output_tokens,
+        ))
     }
 
     /// Returns the current provider snapshot, refreshing changed fragments.

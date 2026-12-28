@@ -659,6 +659,7 @@ dependencies = [
  "genai",
  "jiff",
  "reqwest",
+ "rusqlite",
  "secrecy",
  "serde",
  "serde_json",

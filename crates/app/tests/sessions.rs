@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::stream;
-use harness_app::sessions::{
+use harness_core::sessions::{
     EventHub, HubEvent, MemorySessionStore, SessionRuntime, SessionRuntimeError,
 };
 use harness_core::{
@@ -668,12 +668,12 @@ async fn runtime_separates_last_context_from_cumulative_usage_and_preserves_on_f
 }
 
 async fn wait_for_turn_event(
-    rx: &mut tokio::sync::broadcast::Receiver<harness_app::sessions::HubEvent>,
+    rx: &mut tokio::sync::broadcast::Receiver<harness_core::sessions::HubEvent>,
     predicate: impl Fn(&SessionEvent) -> bool,
 ) {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Ok(harness_app::sessions::HubEvent::Durable(envelope)) = rx.recv().await
+            if let Ok(harness_core::sessions::HubEvent::Durable(envelope)) = rx.recv().await
                 && predicate(&envelope.event)
             {
                 return;

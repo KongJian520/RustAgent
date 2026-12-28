@@ -5,11 +5,11 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use async_trait::async_trait;
-use harness_core::{
+use super::{
     CredentialError, CredentialId, CredentialInfo, CredentialStore, ExposeSecret, SecretString,
     mask_secret,
 };
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use tokio::sync::RwLock;

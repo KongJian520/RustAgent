@@ -9,10 +9,10 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header::CONTENT_TYPE};
 use futures::stream;
 use harness_app::api::router;
-use harness_app::presets::PresetRegistry;
-use harness_app::sessions::{EventHub, MemorySessionStore, SessionRuntime};
 use harness_app::state::AppState;
+use harness_core::presets::PresetRegistry;
 use harness_core::provider::ProviderConfigStore;
+use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime};
 use harness_core::{
     AgentInput, ChatModel, ContentPart, CredentialStore, FinishReason, MemoryCredentialStore,
     Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream,

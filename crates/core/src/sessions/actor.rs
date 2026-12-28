@@ -7,18 +7,16 @@ mod handle;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use harness_core::compaction::{ConversationCompactor, build_effective_messages};
-use harness_core::provider::ProviderConfigStore;
-use harness_core::{AgentEvent, SessionEvent, SessionId, SessionStore, ToolCall};
+use crate::compaction::{CompactionConfig, ConversationCompactor, build_effective_messages};
+use crate::provider::ProviderConfigStore;
+use crate::{AgentEvent, SessionEvent, SessionId, SessionStore, ToolCall};
 use tokio::sync::mpsc;
 
 use self::handle::{ActorCommand, QueuedTurn};
 use super::active_run::ActiveRun;
 use super::event_hub::EventHub;
 use super::runtime::SessionRuntimeError;
-use crate::config::CompactionConfig;
 use crate::presets::PresetRegistry;
-use crate::state::AppState;
 
 pub(super) use self::handle::SessionHandle;
 
@@ -225,7 +223,7 @@ impl ActorState {
         let context_budget = self
             .providers
             .as_deref()
-            .and_then(|providers| AppState::resolve_context_budget(providers, &queued.model));
+            .and_then(|providers| providers.resolve_context_budget(&queued.model));
         let (run, rx) = ActiveRun::spawn(
             agent,
             queued.turn_id,

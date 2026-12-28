@@ -3,16 +3,15 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use harness_core::compaction::ConversationCompactor;
-use harness_core::provider::ProviderConfigStore;
-use harness_core::{Message, ModelRef, SessionId, SessionStore, TurnId};
+use crate::compaction::{CompactionConfig, ConversationCompactor};
+use crate::presets::PresetRegistry;
+use crate::provider::ProviderConfigStore;
+use crate::{Message, ModelRef, SessionId, SessionStore, TurnId};
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::event_hub::EventHub;
 use super::super::runtime::{CompactionOutcome, SessionRuntimeError};
 use super::ActorState;
-use crate::config::CompactionConfig;
-use crate::presets::PresetRegistry;
 
 const COMMAND_BUFFER: usize = 64;
 

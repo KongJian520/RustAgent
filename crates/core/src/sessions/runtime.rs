@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use harness_core::provider::ProviderConfigStore;
-use harness_core::{
+use crate::compaction::ConversationCompactor;
+use crate::provider::ProviderConfigStore;
+use crate::{
     Agent, AgentError, Message, ModelRef, SessionId, SessionRecord, SessionStatus, SessionStore,
     SessionStoreError, SessionSummary, TurnId,
 };
@@ -14,9 +15,8 @@ use thiserror::Error;
 
 use super::actor::SessionHandle;
 use super::event_hub::EventHub;
-use crate::config::CompactionConfig;
+use crate::compaction::CompactionConfig;
 use crate::presets::PresetRegistry;
-use harness_core::compaction::ConversationCompactor;
 
 /// Process-wide suffix keeping turn IDs distinct when two allocations happen
 /// within the same clock tick, including across runtime instances.
@@ -288,7 +288,7 @@ impl SessionRuntime {
     ///
     /// The leading turns selected by the configured `keep_recent_turns` are
     /// summarized by the attached [`ConversationCompactor`], a durable
-    /// [`SessionEvent::ContextCompacted`](harness_core::SessionEvent::ContextCompacted)
+    /// [`SessionEvent::ContextCompacted`](crate::SessionEvent::ContextCompacted)
     /// event is appended and published, and the full durable message history is
     /// retained. Fails with [`SessionRuntimeError::Busy`] while a turn is active
     /// and with [`SessionRuntimeError::NothingToCompact`] when no new prefix can

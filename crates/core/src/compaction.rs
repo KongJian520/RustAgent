@@ -31,6 +31,28 @@ pub use compactor::ModelCompactor;
 pub const SUMMARY_PREFIX: &str =
     "Conversation summary of earlier turns (compacted context, not a new user request):";
 
+/// Whether and when conversation compaction runs automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionConfig {
+    /// Whether automatic compaction runs before a turn.
+    pub enabled: bool,
+    /// Estimated context utilization percentage (`1..=100`) that triggers
+    /// automatic compaction.
+    pub threshold_percent: u8,
+    /// Number of recent user turns kept verbatim after compaction.
+    pub keep_recent_turns: usize,
+}
+
+impl Default for CompactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold_percent: 85,
+            keep_recent_turns: 2,
+        }
+    }
+}
+
 /// Summarizes conversation messages into a standalone summary for compaction.
 #[async_trait]
 pub trait ConversationCompactor: Send + Sync {

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use harness_core::ModelOptions;
+pub use harness_core::compaction::CompactionConfig;
 use serde::Deserialize;
 
 const CONFIG_PATH_ENV: &str = "HARNESS_CONFIG";
@@ -61,28 +62,6 @@ pub struct AgentConfig {
     pub max_steps: NonZeroUsize,
     /// Model request options.
     pub model_options: ModelOptions,
-}
-
-/// Conversation compaction configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CompactionConfig {
-    /// Whether automatic compaction runs before a turn.
-    pub enabled: bool,
-    /// Estimated context utilization percentage (`1..=100`) that triggers
-    /// automatic compaction.
-    pub threshold_percent: u8,
-    /// Number of recent user turns kept verbatim after compaction.
-    pub keep_recent_turns: usize,
-}
-
-impl Default for CompactionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: DEFAULT_COMPACTION_ENABLED,
-            threshold_percent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
-            keep_recent_turns: DEFAULT_COMPACTION_KEEP_RECENT_TURNS,
-        }
-    }
 }
 
 const DEFAULT_COMPACTION_ENABLED: bool = true;

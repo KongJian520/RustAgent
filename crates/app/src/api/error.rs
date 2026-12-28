@@ -10,7 +10,7 @@ use harness_core::provider::{ProviderError, ProviderStoreError};
 use harness_core::{AgentError, CredentialError, ModelError};
 use serde::Serialize;
 
-use crate::sessions::SessionRuntimeError;
+use harness_core::sessions::SessionRuntimeError;
 
 pub(super) async fn api_not_found() -> Response {
     (

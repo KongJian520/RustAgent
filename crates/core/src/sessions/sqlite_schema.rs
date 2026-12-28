@@ -1,6 +1,6 @@
 //! SQLite schema initialization and migrations for [`SqliteSessionStore`](super::sqlite_store::SqliteSessionStore).
 
-use harness_core::SessionStoreError;
+use crate::SessionStoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
 const CURRENT_SCHEMA_VERSION: i64 = 4;

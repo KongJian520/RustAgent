@@ -4,15 +4,13 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use harness_core::compaction::ModelCompactor;
+use harness_core::credential::FileCredentialStore;
+use harness_core::presets::PresetRegistry;
 use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
-use harness_core::{
-    Agent, ChatModel, ContextBudget, CredentialStore, ModelRef, PresetId, SessionStore,
-};
+use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime, SqliteSessionStore};
+use harness_core::{Agent, ChatModel, CredentialStore, PresetId, SessionStore};
 
 use crate::config::Config;
-use crate::credentials::FileCredentialStore;
-use crate::presets::PresetRegistry;
-use crate::sessions::{EventHub, MemorySessionStore, SessionRuntime, SqliteSessionStore};
 
 /// Shared HTTP application state.
 #[derive(Clone)]
@@ -134,25 +132,6 @@ impl AppState {
             providers,
             credentials,
             sessions,
-        ))
-    }
-
-    /// Resolves the configured [`ContextBudget`] for `model` from the provider
-    /// snapshot, returning `None` when the model has no configured `context_window`.
-    pub(crate) fn resolve_context_budget(
-        providers: &ProviderConfigStore,
-        model: &ModelRef,
-    ) -> Option<ContextBudget> {
-        let snapshot = providers.snapshot().ok()?;
-        let provider = snapshot.providers.get(&model.provider_id)?;
-        let descriptor = provider
-            .models
-            .iter()
-            .find(|candidate| candidate.id == model.model_id)?;
-        let context_window = descriptor.context_window?;
-        Some(ContextBudget::new(
-            context_window,
-            descriptor.max_output_tokens,
         ))
     }
 }

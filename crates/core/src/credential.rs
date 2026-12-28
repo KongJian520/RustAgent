@@ -7,8 +7,10 @@ pub use secrecy::ExposeSecret;
 pub use secrecy::SecretString;
 use thiserror::Error;
 
+mod file;
 mod memory;
 
+pub use file::FileCredentialStore;
 pub use memory::MemoryCredentialStore;
 
 /// A named credential reference.

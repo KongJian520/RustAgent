@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use harness_app::sessions::{MemorySessionStore, SqliteSessionStore};
+use harness_core::sessions::{MemorySessionStore, SqliteSessionStore};
 use harness_core::{
     CompactionRecord, ContentPart, Message, ModelId, ModelRef, PresetId, ProviderId, SessionEvent,
     SessionId, SessionStatus, SessionStore, SessionStoreError, SessionSummary, TokenUsage, TurnId,

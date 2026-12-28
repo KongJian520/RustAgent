@@ -7,11 +7,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
-use async_trait::async_trait;
-use harness_core::{
+use crate::{
     CompactionRecord, ContextUsage, EventEnvelope, EventPage, SessionEvent, SessionId,
     SessionRecord, SessionStore, SessionStoreError, SessionSummary, SessionUsage, TurnStatus,
 };
+use async_trait::async_trait;
 use jiff::Timestamp;
 
 /// In-memory implementation of [`SessionStore`].

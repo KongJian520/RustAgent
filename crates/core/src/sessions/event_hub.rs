@@ -1,9 +1,9 @@
 //! Live broadcast hub for committed durable events and ephemeral deltas.
 //!
 //! `EventHub` never allocates sequence numbers; durable events must already be
-//! committed to a [`harness_core::SessionStore`] before being published here.
+//! committed to a [`crate::SessionStore`] before being published here.
 
-use harness_core::{EventEnvelope, StreamDelta};
+use crate::{EventEnvelope, StreamDelta};
 use tokio::sync::broadcast;
 
 /// Default bounded capacity for live broadcast subscribers.

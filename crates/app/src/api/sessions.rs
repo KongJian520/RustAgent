@@ -5,6 +5,7 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
+use harness_core::sessions::CompactionOutcome;
 use harness_core::{
     CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId,
     SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage, TurnStatus,
@@ -13,7 +14,6 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::api::ApiError;
-use crate::sessions::CompactionOutcome;
 use crate::state::AppState;
 
 pub(super) fn router() -> Router<AppState> {
@@ -370,7 +370,7 @@ pub(crate) async fn get_session(
         .sessions
         .load_session(&id)
         .await?
-        .ok_or(crate::sessions::SessionRuntimeError::NotFound(id))?;
+        .ok_or(harness_core::sessions::SessionRuntimeError::NotFound(id))?;
     Ok(Json(SessionRecordResponse::from(record)))
 }
 

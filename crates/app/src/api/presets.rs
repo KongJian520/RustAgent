@@ -4,8 +4,8 @@ use axum::Json;
 use axum::extract::State;
 use serde::Serialize;
 
-use crate::presets::PresetInfo;
 use crate::state::AppState;
+use harness_core::presets::PresetInfo;
 
 #[derive(Debug, Serialize)]
 pub(super) struct PresetListResponse {

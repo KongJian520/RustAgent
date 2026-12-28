@@ -7,12 +7,12 @@
 use std::path::Path;
 use std::thread;
 
-use async_trait::async_trait;
-use harness_core::{
+use crate::{
     CompactionRecord, ContextUsage, EventEnvelope, EventPage, Message, ModelId, ModelRef, PresetId,
     ProviderId, SessionEvent, SessionId, SessionRecord, SessionStatus, SessionStore,
     SessionStoreError, SessionSummary, SessionUsage, TurnId, TurnStatus,
 };
+use async_trait::async_trait;
 use jiff::Timestamp;
 use rusqlite::{
     Connection, Error as SqliteError, ErrorCode, OptionalExtension as _, Transaction,

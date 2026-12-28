@@ -2,18 +2,17 @@
 
 use std::sync::Arc;
 
-use harness_core::agent::compute_usable_input_budget;
-use harness_core::compaction::{
+use crate::agent::compute_usable_input_budget;
+use crate::compaction::{
     ConversationCompactor, build_effective_messages, choose_compaction_cutoff,
     estimate_messages_tokens,
 };
-use harness_core::provider::ProviderConfigStore;
-use harness_core::{AgentError, ModelOptions, ModelRef, PresetId, SessionEvent, SessionRecord};
+use crate::provider::ProviderConfigStore;
+use crate::{AgentError, ModelOptions, ModelRef, PresetId, SessionEvent, SessionRecord};
 
 use super::super::runtime::{CompactionOutcome, SessionRuntimeError};
 use super::ActorState;
 use super::handle::QueuedTurn;
-use crate::state::AppState;
 
 pub(super) struct CompactionPlan {
     pub(super) cutoff: usize,
@@ -39,7 +38,7 @@ impl ActorState {
         let budget = self
             .providers
             .as_deref()
-            .and_then(|providers| AppState::resolve_context_budget(providers, &queued.model))?;
+            .and_then(|providers| providers.resolve_context_budget(&queued.model))?;
         let existing_cutoff = record
             .compaction
             .as_ref()
@@ -187,7 +186,7 @@ impl ActorState {
         providers: Option<&ProviderConfigStore>,
         model: &ModelRef,
     ) -> Option<u32> {
-        let budget = AppState::resolve_context_budget(providers?, model)?;
+        let budget = providers?.resolve_context_budget(model)?;
         budget
             .max_output_tokens
             .and_then(|tokens| u32::try_from(tokens).ok())

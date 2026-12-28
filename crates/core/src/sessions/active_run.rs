@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use harness_core::{
+use crate::{
     Agent, AgentError, AgentEvent, AgentEventSender, AgentInput, ContextBudget, Message, ModelRef,
     TurnId, TurnOutcome, TurnScope,
 };

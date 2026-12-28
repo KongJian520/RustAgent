@@ -82,7 +82,7 @@ pub(super) async fn chat(
 
     let model_ref = ModelRef::new(provider_id, model_id);
     let mut input = AgentInput::user(request.message, model_ref.clone());
-    if let Some(budget) = AppState::resolve_context_budget(&state.providers, &model_ref) {
+    if let Some(budget) = state.providers.resolve_context_budget(&model_ref) {
         input = input.with_context_budget(budget);
     }
 

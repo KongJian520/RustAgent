@@ -1,4 +1,4 @@
-use harness_app::credentials::FileCredentialStore;
+use harness_core::credential::FileCredentialStore;
 use harness_core::{CredentialId, CredentialStore, ExposeSecret, SecretString};
 use tempfile::tempdir;
 

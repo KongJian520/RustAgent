@@ -4,9 +4,9 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
-use harness_core::agent::{estimate_text_tokens, estimate_tool_spec_tokens};
-use harness_core::tools::{EditFileTool, ReadFileTool, WriteFileTool};
-use harness_core::{
+use crate::agent::{estimate_text_tokens, estimate_tool_spec_tokens};
+use crate::tools::{EditFileTool, ReadFileTool, WriteFileTool};
+use crate::{
     Agent, AgentContext, ChatModel, CurrentTimeTool, ModelOptions, PresetId, ReActExecutor,
     ToolRegistry,
 };

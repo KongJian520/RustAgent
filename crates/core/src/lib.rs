@@ -4,8 +4,10 @@ pub mod agent;
 pub mod compaction;
 pub mod credential;
 pub mod model;
+pub mod presets;
 pub mod provider;
 pub mod session;
+pub mod sessions;
 pub mod tools;
 
 pub use agent::{
@@ -16,7 +18,7 @@ pub use agent::{
 };
 pub use credential::{
     CredentialError, CredentialId, CredentialInfo, CredentialStore, ExposeSecret,
-    MemoryCredentialStore, SecretString, mask_secret,
+    FileCredentialStore, MemoryCredentialStore, SecretString, mask_secret,
 };
 pub use model::{
     ChatModel, ContentPart, FinishReason, IdError, Message, ModelError, ModelId, ModelOptions,

@@ -1,6 +1,6 @@
 //! Durable persistence of active-turn agent events and incomplete tool-group repair.
 
-use harness_core::{
+use crate::{
     AgentError, AgentEvent, ContentPart, Message, Role, SessionEvent, StreamDelta, StreamDeltaKind,
     TurnId,
 };

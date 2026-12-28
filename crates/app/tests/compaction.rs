@@ -17,17 +17,17 @@ use axum::http::{Method, Request, StatusCode, header::CONTENT_TYPE};
 use futures::{StreamExt as _, stream};
 use harness_app::api::router;
 use harness_app::config::{CompactionConfig, Config};
-use harness_app::presets::PresetRegistry;
-use harness_app::sessions::{
-    EventHub, HubEvent, MemorySessionStore, SessionRuntime, SessionRuntimeError,
-};
 use harness_app::state::AppState;
 use harness_core::agent::compute_usable_input_budget;
 use harness_core::compaction::{
     COMPACTION_SYSTEM_PROMPT, ConversationCompactor, ModelCompactor, SUMMARY_PREFIX,
     build_effective_messages, estimate_messages_tokens,
 };
+use harness_core::presets::PresetRegistry;
 use harness_core::provider::{ModelDescriptor, Provider, ProviderConfigStore, ProviderProtocol};
+use harness_core::sessions::{
+    EventHub, HubEvent, MemorySessionStore, SessionRuntime, SessionRuntimeError,
+};
 use harness_core::{
     ChatModel, CompactionRecord, ContentPart, ContextBudget, CredentialStore, FinishReason,
     MemoryCredentialStore, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
