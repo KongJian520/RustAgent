@@ -1,0 +1,202 @@
+/**
+ * Wire DTOs mirroring `crates/app/src/api/{sessions,events,providers}.rs`
+ * and `crates/app/src/api.rs` exactly (preserving snake_case field names).
+ */
+
+export interface ApiErrorEnvelope {
+  error: {
+    code: string;
+    message: string;
+    details: Record<string, string>;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Sessions (`crates/app/src/api/sessions.rs`)
+// ---------------------------------------------------------------------------
+
+export type SessionStatus = "active" | "archived";
+export type TurnStatus = "idle" | "running" | "completed" | "cancelled" | "failed";
+export type MessageRole = "system" | "user" | "assistant" | "tool";
+export type ControlAction = "stop";
+
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "reasoning"; text: string }
+  | { type: "tool_call"; call_id: string; name: string; arguments: unknown }
+  | {
+      type: "tool_result";
+      call_id: string;
+      name: string;
+      content: string;
+      is_error: boolean;
+    };
+
+export interface Message {
+  role: MessageRole;
+  parts: ContentPart[];
+}
+
+export interface SessionSummary {
+  id: string;
+  title?: string;
+  status: SessionStatus;
+  turn_status: TurnStatus;
+  provider_id: string;
+  model: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionRecord {
+  summary: SessionSummary;
+  messages: Message[];
+  last_seq: number;
+}
+
+export interface CreateSessionRequest {
+  id: string;
+  title?: string;
+  provider_id: string;
+  model: string;
+}
+
+export interface SubmitInboxRequest {
+  content: string;
+  provider_id?: string;
+  model?: string;
+}
+
+export interface SubmitInboxResponse {
+  session_id: string;
+  turn_id: string;
+}
+
+export interface ControlSessionRequest {
+  action: ControlAction;
+}
+
+// ---------------------------------------------------------------------------
+// SSE Events (`crates/app/src/api/events.rs`)
+// ---------------------------------------------------------------------------
+
+export type SessionEvent =
+  | {
+      type: "session_created";
+      provider_id: string;
+      model: string;
+      title?: string;
+    }
+  | { type: "session_deleted" }
+  | {
+      type: "turn_started";
+      turn_id: string;
+      user_message: Message;
+    }
+  | {
+      type: "tool_call_started";
+      turn_id: string;
+      step: number;
+      call_id: string;
+      name: string;
+      arguments: unknown;
+    }
+  | {
+      type: "tool_call_finished";
+      turn_id: string;
+      step: number;
+      call_id: string;
+      content: string;
+      is_error: boolean;
+    }
+  | {
+      type: "message_added";
+      turn_id: string;
+      message: Message;
+    }
+  | {
+      type: "turn_completed";
+      turn_id: string;
+      outcome: "completed" | "max_steps_reached";
+      final_text: string;
+      steps_executed: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+    }
+  | { type: "turn_cancelled"; turn_id: string }
+  | { type: "turn_failed"; turn_id: string; error: string };
+
+export interface DurableEventEnvelope {
+  seq: number;
+  session_id: string;
+  timestamp: string;
+  event: SessionEvent;
+}
+
+export interface StreamDeltaPayload {
+  session_id: string;
+  turn_id: string;
+  stream_index: number;
+  step: number;
+  kind: "text" | "reasoning";
+  delta: string;
+}
+
+export interface ResyncPayload {
+  reason: string;
+  high_water_seq: number;
+}
+
+// ---------------------------------------------------------------------------
+// Providers (`crates/app/src/api/providers.rs`)
+// ---------------------------------------------------------------------------
+
+export interface ModelDescriptor {
+  id: string;
+  name: string;
+  enabled: boolean;
+  context_window: number | null;
+  max_output_tokens: number | null;
+  input_modalities: string[] | null;
+}
+
+export interface ProviderResponse {
+  id: string;
+  name: string;
+  protocol: string;
+  base_url: string;
+  credential_id: string | null;
+  default_model: string | null;
+  models: ModelDescriptor[];
+}
+
+export interface ProviderDiagnostic {
+  provider_id: string | null;
+  kind: string;
+  using_last_good: boolean;
+}
+
+export interface ProviderListResponse {
+  providers: ProviderResponse[];
+  diagnostics: ProviderDiagnostic[];
+}
+
+export interface CreateProviderRequest {
+  id: string;
+  name: string;
+  protocol: string;
+  base_url: string;
+  credential_id: string | null;
+  default_model: string | null;
+  models: ModelDescriptor[];
+}
+
+export interface UpdateProviderRequest {
+  name: string;
+  protocol: string;
+  base_url: string;
+  credential_id: string | null;
+  default_model: string | null;
+  models: ModelDescriptor[];
+}

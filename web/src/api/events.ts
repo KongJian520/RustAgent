@@ -1,0 +1,137 @@
+import type {
+  DurableEventEnvelope,
+  ResyncPayload,
+  StreamDeltaPayload,
+} from "./types";
+
+export interface EventStreamOptions {
+  afterSeq?: number;
+  onOpen?: () => void;
+  onError?: (event: Event) => void;
+  onSessionEvent?: (envelope: DurableEventEnvelope) => void;
+  onStreamDelta?: (delta: StreamDeltaPayload) => void;
+  onResync?: (payload: ResyncPayload) => void;
+  onParseError?: (eventName: string, rawData: string, error: unknown) => void;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isDurableEnvelope(value: unknown): value is DurableEventEnvelope {
+  return (
+    isObject(value) &&
+    typeof value.seq === "number" &&
+    typeof value.session_id === "string" &&
+    typeof value.timestamp === "string" &&
+    isObject(value.event) &&
+    typeof value.event.type === "string"
+  );
+}
+
+function isStreamDelta(value: unknown): value is StreamDeltaPayload {
+  return (
+    isObject(value) &&
+    typeof value.session_id === "string" &&
+    typeof value.turn_id === "string" &&
+    typeof value.stream_index === "number" &&
+    typeof value.step === "number" &&
+    (value.kind === "text" || value.kind === "reasoning") &&
+    typeof value.delta === "string"
+  );
+}
+
+function isResyncPayload(value: unknown): value is ResyncPayload {
+  return (
+    isObject(value) &&
+    typeof value.reason === "string" &&
+    typeof value.high_water_seq === "number"
+  );
+}
+
+/**
+ * Builds the SSE URL for `/api/events`.
+ *
+ * When `afterSeq` is omitted, the backend defaults to `Last-Event-ID` or `0`.
+ */
+export function buildEventsUrl(afterSeq?: number): string {
+  if (afterSeq === undefined) {
+    return "/api/events";
+  }
+  return `/api/events?after_seq=${encodeURIComponent(String(afterSeq))}`;
+}
+
+/**
+ * Opens an `EventSource` connection and parses typed backend events.
+ *
+ * Returns a cleanup function that closes the underlying connection.
+ */
+export function openEventStream(options: EventStreamOptions): () => void {
+  const source = new EventSource(buildEventsUrl(options.afterSeq));
+
+  source.onopen = () => {
+    options.onOpen?.();
+  };
+
+  source.onerror = (event) => {
+    options.onError?.(event);
+  };
+
+  source.addEventListener("session_event", (event) => {
+    const raw = (event as MessageEvent<string>).data;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!isDurableEnvelope(parsed)) {
+        options.onParseError?.(
+          "session_event",
+          raw,
+          new Error("Invalid durable event payload"),
+        );
+        return;
+      }
+      options.onSessionEvent?.(parsed);
+    } catch (error) {
+      options.onParseError?.("session_event", raw, error);
+    }
+  });
+
+  source.addEventListener("stream_delta", (event) => {
+    const raw = (event as MessageEvent<string>).data;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!isStreamDelta(parsed)) {
+        options.onParseError?.(
+          "stream_delta",
+          raw,
+          new Error("Invalid stream delta payload"),
+        );
+        return;
+      }
+      options.onStreamDelta?.(parsed);
+    } catch (error) {
+      options.onParseError?.("stream_delta", raw, error);
+    }
+  });
+
+  source.addEventListener("resync", (event) => {
+    const raw = (event as MessageEvent<string>).data;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!isResyncPayload(parsed)) {
+        options.onParseError?.(
+          "resync",
+          raw,
+          new Error("Invalid resync payload"),
+        );
+        return;
+      }
+      options.onResync?.(parsed);
+    } catch (error) {
+      options.onParseError?.("resync", raw, error);
+    }
+  });
+
+  return () => {
+    source.close();
+  };
+}

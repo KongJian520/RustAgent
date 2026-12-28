@@ -1,0 +1,95 @@
+import type { ApiErrorEnvelope } from "./types";
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export interface RequestOptions {
+  method?: string;
+  body?: unknown;
+  signal?: AbortSignal;
+  headers?: Record<string, string>;
+}
+
+function isErrorEnvelope(value: unknown): value is ApiErrorEnvelope {
+  if (typeof value !== "object" || value === null || !("error" in value)) {
+    return false;
+  }
+  const err = (value as Record<string, unknown>).error;
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    typeof (err as Record<string, unknown>).code === "string" &&
+    typeof (err as Record<string, unknown>).message === "string"
+  );
+}
+
+/**
+ * Thin JSON HTTP helper using relative paths.
+ *
+ * Does not retry requests automatically, show toasts, or touch UI state.
+ */
+export async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const headers: Record<string, string> = { ...options.headers };
+  let body: string | undefined;
+
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
+
+  const response = await fetch(path, {
+    method: options.method ?? "GET",
+    headers,
+    body,
+    signal: options.signal,
+  });
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const rawText = await response.text();
+  let parsed: unknown = undefined;
+  let parseFailed = false;
+
+  if (rawText.length > 0) {
+    try {
+      parsed = JSON.parse(rawText) as unknown;
+    } catch {
+      parseFailed = true;
+    }
+  }
+
+  if (!response.ok) {
+    if (!parseFailed && isErrorEnvelope(parsed)) {
+      throw new ApiError(
+        response.status,
+        parsed.error.code,
+        parsed.error.message,
+      );
+    }
+    const fallbackMessage = rawText.trim() || `HTTP ${response.status}`;
+    throw new ApiError(response.status, "http_error", fallbackMessage);
+  }
+
+  if (parseFailed) {
+    throw new ApiError(
+      response.status,
+      "invalid_json",
+      "Server returned invalid JSON",
+    );
+  }
+
+  return parsed as T;
+}
