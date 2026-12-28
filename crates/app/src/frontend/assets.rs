@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
-#[folder = "../../web/dist/"]
+#[folder = "$FRONTEND_DIST/"]
 struct FrontendAssets;
 
 const INDEX_HTML_PATH: &str = "index.html";
