@@ -304,13 +304,15 @@ pub(super) async fn update_provider(
 }
 
 /// Request body for probing upstream models.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DiscoverModelsRequest {
     protocol: String,
     base_url: String,
     #[serde(default)]
     credential_id: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
 }
 
 /// Response body containing discovered model identifiers.
@@ -334,7 +336,15 @@ pub(super) async fn discover_models(
         )));
     }
 
-    let api_key = if let Some(cred_id_raw) = request
+    let inline_key = request
+        .api_key
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(harness_core::SecretString::from);
+
+    let api_key = if inline_key.is_some() {
+        inline_key
+    } else if let Some(cred_id_raw) = request
         .credential_id
         .as_deref()
         .map(str::trim)

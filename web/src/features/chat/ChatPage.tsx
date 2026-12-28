@@ -10,7 +10,9 @@ import {
 } from "../../api/sessions";
 import type { ProviderResponse, ResyncPayload } from "../../api/types";
 import { AppShell } from "../../components/layout/AppShell";
+import type { ToastKind } from "../../components/ui/Toaster";
 import { useEventStream } from "../../hooks/useEventStream";
+import type { Locale, Messages } from "../../i18n";
 import { SessionSidebar } from "../sessions/SessionSidebar";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { ChatHeader } from "./ChatHeader";
@@ -20,10 +22,21 @@ import { MessageList } from "./MessageList";
 
 interface ChatPageProps {
   theme: "light" | "dark";
+  locale: Locale;
+  t: Messages;
   onToggleTheme: () => void;
+  onToggleLocale: () => void;
+  onToast: (kind: ToastKind, message: string) => void;
 }
 
-export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
+export function ChatPage({
+  theme,
+  locale,
+  t,
+  onToggleTheme,
+  onToggleLocale,
+  onToast,
+}: ChatPageProps) {
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [providers, setProviders] = useState<ProviderResponse[]>([]);
@@ -64,6 +77,13 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
   }, [selectedProviderId]);
 
   useEffect(() => {
+    if (state.error) {
+      onToast("error", state.error);
+      dispatch({ type: "error_set", error: null });
+    }
+  }, [state.error, onToast]);
+
+  useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
@@ -86,10 +106,7 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
         setStreamEnabled(true);
       } catch (err) {
         if (!cancelled) {
-          dispatch({
-            type: "error_set",
-            error: err instanceof Error ? err.message : String(err),
-          });
+          onToast("error", err instanceof Error ? err.message : String(err));
         }
       } finally {
         if (!cancelled) {
@@ -100,7 +117,7 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [onToast]);
 
   const handleResync = useCallback(
     async (payload: ResyncPayload) => {
@@ -113,15 +130,12 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
           dispatch({ type: "session_loaded", record });
         }
       } catch (err) {
-        dispatch({
-          type: "error_set",
-          error: err instanceof Error ? err.message : String(err),
-        });
+        onToast("error", err instanceof Error ? err.message : String(err));
       }
       setStreamStartSeq(payload.high_water_seq);
       setStreamKey((prev) => prev + 1);
     },
-    [activeSessionId],
+    [activeSessionId, onToast],
   );
 
   useEventStream({
@@ -146,20 +160,15 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
   };
 
   const handleSelectSession = async (id: string) => {
-    dispatch({ type: "error_set", error: null });
     setActiveSessionId(id);
     try {
       await loadDetail(id);
     } catch (err) {
-      dispatch({
-        type: "error_set",
-        error: err instanceof Error ? err.message : String(err),
-      });
+      onToast("error", err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleCreateSession = async (id: string, title?: string) => {
-    dispatch({ type: "error_set", error: null });
     try {
       const created = await createSession({
         id,
@@ -170,15 +179,11 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
       setActiveSessionId(created.id);
       await loadDetail(created.id);
     } catch (err) {
-      dispatch({
-        type: "error_set",
-        error: err instanceof Error ? err.message : String(err),
-      });
+      onToast("error", err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleDeleteSession = async (id: string) => {
-    dispatch({ type: "error_set", error: null });
     try {
       await deleteSession(id);
       dispatch({ type: "session_removed", sessionId: id });
@@ -186,24 +191,17 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
         setActiveSessionId(null);
       }
     } catch (err) {
-      dispatch({
-        type: "error_set",
-        error: err instanceof Error ? err.message : String(err),
-      });
+      onToast("error", err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleSend = async (content: string) => {
     if (!activeSessionId) return;
-    dispatch({ type: "error_set", error: null });
     setSending(true);
     try {
       await submitInbox(activeSessionId, { content });
     } catch (err) {
-      dispatch({
-        type: "error_set",
-        error: err instanceof Error ? err.message : String(err),
-      });
+      onToast("error", err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
     }
@@ -211,16 +209,11 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
 
   const handleStop = async () => {
     if (!activeSessionId) return;
-    dispatch({ type: "error_set", error: null });
     setStopping(true);
     try {
-      // Wait for durable turn_cancelled over SSE instead of faking cancellation on 202.
       await controlSession(activeSessionId, { action: "stop" });
     } catch (err) {
-      dispatch({
-        type: "error_set",
-        error: err instanceof Error ? err.message : String(err),
-      });
+      onToast("error", err instanceof Error ? err.message : String(err));
     } finally {
       setStopping(false);
     }
@@ -247,7 +240,10 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
           selectedModelId={selectedModelId}
           loading={loadingList}
           theme={theme}
+          locale={locale}
+          t={t}
           onToggleTheme={onToggleTheme}
+          onToggleLocale={onToggleLocale}
           onOpenSettings={() => setSettingsOpen(true)}
           onSelectProvider={handleSelectProvider}
           onSelectModel={setSelectedModelId}
@@ -261,19 +257,16 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
         session={activeRecord?.summary ?? null}
         connectionStatus={state.connectionStatus}
         lastDurableSeq={state.lastDurableSeq}
+        t={t}
         onStop={() => void handleStop()}
         stopping={stopping}
       />
-      {state.error && (
-        <div className="border-b border-red-500/20 bg-red-500/10 px-5 py-2 text-xs text-red-700 dark:text-red-300">
-          {state.error}
-        </div>
-      )}
       <MessageList
         messages={activeRecord?.messages ?? []}
         streams={activeStreams}
         hasSession={activeSessionId !== null}
         loading={loadingDetail}
+        t={t}
       />
       <Composer
         disabled={
@@ -281,13 +274,16 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
           activeRecord?.summary.status === "archived"
         }
         sending={sending}
+        t={t}
         onSend={handleSend}
       />
       <SettingsDialog
         open={settingsOpen}
         providers={providers}
+        t={t}
         onClose={() => setSettingsOpen(false)}
         onProvidersChanged={refreshProviders}
+        onToast={onToast}
       />
     </AppShell>
   );

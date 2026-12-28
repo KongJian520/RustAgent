@@ -1,10 +1,12 @@
 import type { SessionSummary } from "../../api/types";
+import { turnStatusLabel, type Messages } from "../../i18n";
 import type { ConnectionStatus } from "./chatReducer";
 
 interface ChatHeaderProps {
   session: SessionSummary | null;
   connectionStatus: ConnectionStatus;
   lastDurableSeq: number;
+  t: Messages;
   onStop: () => void;
   stopping: boolean;
 }
@@ -19,6 +21,7 @@ export function ChatHeader({
   session,
   connectionStatus,
   lastDurableSeq,
+  t,
   onStop,
   stopping,
 }: ChatHeaderProps) {
@@ -26,12 +29,12 @@ export function ChatHeader({
     <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5">
       <div className="flex min-w-0 items-center gap-2.5">
         <span className="truncate text-sm font-medium text-[var(--text-primary)]">
-          {session ? session.title || session.id : "Workspace"}
+          {session ? session.title || session.id : t.workspace}
         </span>
         {session && (
           <>
             <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
-              {session.turn_status}
+              {turnStatusLabel(session.turn_status, t)}
             </span>
             <span className="hidden truncate text-[11px] text-[var(--text-muted)] sm:inline">
               {session.provider_id} / {session.model}
@@ -48,7 +51,7 @@ export function ChatHeader({
             disabled={stopping}
             className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-600 transition-colors hover:bg-red-500/20 disabled:opacity-50 dark:text-red-400"
           >
-            {stopping ? "Stopping..." : "Stop"}
+            {stopping ? t.stopping : t.stop}
           </button>
         )}
         <span

@@ -1,10 +1,12 @@
 import type { ContentPart, Message } from "../../api/types";
+import type { Messages } from "../../i18n";
 
 interface MessageItemProps {
   message: Message;
+  t: Messages;
 }
 
-function renderPart(part: ContentPart, index: number) {
+function renderPart(part: ContentPart, index: number, t: Messages) {
   switch (part.type) {
     case "text":
       return (
@@ -22,7 +24,7 @@ function renderPart(part: ContentPart, index: number) {
           className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]"
         >
           <summary className="cursor-pointer select-none font-medium text-[var(--text-muted)]">
-            Reasoning
+            {t.reasoning}
           </summary>
           <div className="mt-1.5 whitespace-pre-wrap break-words">
             {part.text}
@@ -61,14 +63,14 @@ function renderPart(part: ContentPart, index: number) {
   }
 }
 
-export function MessageItem({ message }: MessageItemProps) {
+export function MessageItem({ message, t }: MessageItemProps) {
   const isUser = message.role === "user";
 
   if (isUser) {
     return (
       <div className="fade-in flex justify-end">
         <div className="max-w-[82%] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 py-2.5">
-          {message.parts.map(renderPart)}
+          {message.parts.map((part, index) => renderPart(part, index, t))}
         </div>
       </div>
     );
@@ -79,7 +81,9 @@ export function MessageItem({ message }: MessageItemProps) {
       <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
         {message.role}
       </div>
-      <div className="space-y-2">{message.parts.map(renderPart)}</div>
+      <div className="space-y-2">
+        {message.parts.map((part, index) => renderPart(part, index, t))}
+      </div>
     </div>
   );
 }

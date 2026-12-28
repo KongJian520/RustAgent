@@ -205,6 +205,7 @@ export interface DiscoverModelsRequest {
   protocol: string;
   base_url: string;
   credential_id?: string | null;
+  api_key?: string | null;
 }
 
 export interface DiscoverModelsResponse {

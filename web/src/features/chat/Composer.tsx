@@ -1,12 +1,14 @@
 import { useRef, useState, type KeyboardEvent, type FormEvent } from "react";
+import type { Messages } from "../../i18n";
 
 interface ComposerProps {
   disabled: boolean;
   sending: boolean;
+  t: Messages;
   onSend: (content: string) => Promise<void>;
 }
 
-export function Composer({ disabled, sending, onSend }: ComposerProps) {
+export function Composer({ disabled, sending, t, onSend }: ComposerProps) {
   const [draft, setDraft] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -55,7 +57,9 @@ export function Composer({ disabled, sending, onSend }: ComposerProps) {
             resize();
           }}
           onKeyDown={handleKeyDown}
-          placeholder={disabled ? "Select a session first..." : "Message..."}
+          placeholder={
+            disabled ? t.selectSessionPlaceholder : t.messagePlaceholder
+          }
           className="max-h-40 min-h-[36px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none disabled:opacity-50"
         />
         <button
@@ -63,7 +67,7 @@ export function Composer({ disabled, sending, onSend }: ComposerProps) {
           disabled={disabled || sending || !draft.trim()}
           className="shrink-0 rounded-xl bg-[var(--accent-solid)] px-3.5 py-2 text-xs font-medium text-[var(--accent-solid-text)] transition-opacity disabled:opacity-35"
         >
-          {sending ? "Sending..." : "Send"}
+          {sending ? t.sending : t.send}
         </button>
       </form>
     </div>
