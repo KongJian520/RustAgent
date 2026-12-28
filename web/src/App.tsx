@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { Tooltip } from "@base-ui/react/tooltip";
 import { Outlet, useMatch, useNavigate } from "@tanstack/react-router";
 import { AppShell } from "./components/layout/AppShell";
 import {
@@ -77,8 +78,20 @@ function RootChrome({
   );
 }
 
+const THEME_STORAGE_KEY = "harness-theme";
+
+function loadInitialTheme(): "light" | "dark" {
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === "light" || stored === "dark") return stored;
+  } catch {
+    // Ignore storage access failures (private mode, disabled storage).
+  }
+  return "light";
+}
+
 export default function App() {
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [theme, setTheme] = useState<"light" | "dark">(loadInitialTheme);
   const chatMatch = useMatch({
     from: "/_chat/chat/$sessionId",
     shouldThrow: false,
@@ -91,18 +104,28 @@ export default function App() {
 
   const handleSetTheme = (next: "light" | "dark") => {
     setTheme(next);
-    document.documentElement.setAttribute("data-theme", next);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage access failures (private mode, disabled storage).
+    }
   };
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
 
   return (
     <GlobalToastProvider>
-      <WorkspaceProvider activeSessionId={activeSessionId} onToast={pushToast}>
-        <RootChrome
-          activeSessionId={activeSessionId}
-          theme={theme}
-          onSetTheme={handleSetTheme}
-        />
-      </WorkspaceProvider>
+      <Tooltip.Provider>
+        <WorkspaceProvider activeSessionId={activeSessionId} onToast={pushToast}>
+          <RootChrome
+            activeSessionId={activeSessionId}
+            theme={theme}
+            onSetTheme={handleSetTheme}
+          />
+        </WorkspaceProvider>
+      </Tooltip.Provider>
     </GlobalToastProvider>
   );
 }

@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@base-ui/react/button";
+import { Tooltip } from "@base-ui/react/tooltip";
 import { AnimatePresence, motion } from "motion/react";
 import { PanelLeftClose, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
 import type { SessionSummary } from "../../api/types";
+import { ScrollPane } from "../../components/ui/ScrollPane";
 
 interface SessionSidebarProps {
   sessions: SessionSummary[];
@@ -83,18 +86,32 @@ export function SessionSidebar({
                   data-active={active}
                   className="bui-nav-item group flex items-start gap-1 pr-1"
                 >
-                  <button
+                  <Button
                     type="button"
                     onClick={() => onSelectSession(session.id)}
                     className="flex min-w-0 flex-1 items-start gap-2.5 px-2.5 py-2 text-left"
                   >
-                    <span
-                      title={t(STATUS_KEY[session.turn_status])}
-                      className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
-                        dot.pulse ? "dot-pulse" : ""
-                      }`}
-                      style={{ background: dot.color }}
-                    />
+                    <Tooltip.Root>
+                      <Tooltip.Trigger
+                        render={
+                          <span
+                            tabIndex={0}
+                            aria-label={t(STATUS_KEY[session.turn_status])}
+                            className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                              dot.pulse ? "dot-pulse" : ""
+                            }`}
+                            style={{ background: dot.color }}
+                          />
+                        }
+                      />
+                      <Tooltip.Portal>
+                        <Tooltip.Positioner sideOffset={6} className="z-[80]">
+                          <Tooltip.Popup className="popover-surface rounded-md px-2 py-1 text-[11px]">
+                            {t(STATUS_KEY[session.turn_status])}
+                          </Tooltip.Popup>
+                        </Tooltip.Positioner>
+                      </Tooltip.Portal>
+                    </Tooltip.Root>
                     <div className="min-w-0 flex-1">
                       <div
                         className="truncate text-[13px]"
@@ -109,8 +126,8 @@ export function SessionSidebar({
                         {session.model}
                       </div>
                     </div>
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
                     aria-label={t("deleteSessionLabel", { id: session.id })}
                     onClick={(e) => {
@@ -121,7 +138,7 @@ export function SessionSidebar({
                     style={{ color: "var(--text-muted)" }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  </Button>
                 </motion.div>
               );
             })}
@@ -142,7 +159,7 @@ export function SessionSidebar({
     >
       {/* Top spine row */}
       <div className="flex h-14 shrink-0 items-center gap-2 px-3">
-        <button
+        <Button
           type="button"
           onClick={() => setSidebarOpen((open) => !open)}
           className="bui-icon-btn flex h-9 w-9 shrink-0 items-center justify-center"
@@ -152,10 +169,10 @@ export function SessionSidebar({
             className="h-[17px] w-[17px] transition-transform duration-200"
             style={{ transform: sidebarOpen ? "scaleX(1)" : "scaleX(-1)" }}
           />
-        </button>
+        </Button>
 
         {sidebarOpen && (
-          <button
+          <Button
             type="button"
             onClick={onNewChat}
             className="flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)]"
@@ -172,13 +189,13 @@ export function SessionSidebar({
             <span className="truncate text-[14px] font-semibold tracking-tight">
               {t("appName")}
             </span>
-          </button>
+          </Button>
         )}
       </div>
 
       {/* Primary action: New Chat -> jump straight to Welcome stage */}
       <div className="shrink-0 px-3 pb-2">
-        <button
+        <Button
           type="button"
           onClick={onNewChat}
           data-active={activeSessionId === null}
@@ -193,11 +210,15 @@ export function SessionSidebar({
               {t("newSession").replace(/^\+\s*/, "")}
             </span>
           )}
-        </button>
+        </Button>
       </div>
 
       {/* Session list */}
-      <div className="thin-scroll flex-1 space-y-4 overflow-y-auto px-2.5 py-1">
+      <ScrollPane
+        className="min-h-0 flex-1"
+        viewportClassName="h-full overflow-y-auto px-2.5 py-1"
+        contentClassName="space-y-4"
+      >
         {sidebarOpen && (
           <>
             {loading && (
@@ -220,14 +241,14 @@ export function SessionSidebar({
             {!loading && renderGroup(t("sessionsHeading"), historyList)}
           </>
         )}
-      </div>
+      </ScrollPane>
 
       {/* Bottom spine action: Settings only (Language & Theme live in Settings -> General) */}
       <div
         className="shrink-0 border-t px-3 py-2.5"
         style={{ borderColor: "var(--border-hairline)" }}
       >
-        <button
+        <Button
           type="button"
           onClick={onOpenSettings}
           className="bui-nav-item flex h-9 w-full items-center text-[12.5px]"
@@ -246,7 +267,7 @@ export function SessionSidebar({
           {sidebarOpen && (
             <span className="truncate pr-2">{t("settings")}</span>
           )}
-        </button>
+        </Button>
       </div>
     </aside>
   );

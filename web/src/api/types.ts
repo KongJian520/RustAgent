@@ -196,6 +196,15 @@ export type SessionEvent =
       compacted_messages: number;
       tokens_before: number;
       tokens_after: number;
+    }
+  | { type: "model_changed"; provider_id: string; model: string }
+  | {
+      type: "session_updated";
+      title: string | null;
+      status: SessionStatus;
+      provider_id: string;
+      model: string;
+      preset_id: string;
     };
 
 export interface DurableEventEnvelope {

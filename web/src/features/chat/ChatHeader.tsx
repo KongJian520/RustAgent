@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { Tooltip } from "@base-ui/react/tooltip";
 import type { PresetInfo, SessionSummary } from "../../api/types";
 
 interface ChatHeaderProps {
@@ -45,17 +46,30 @@ export function ChatHeader({ session, preset }: ChatHeaderProps) {
           {t(STATUS_KEY[session.turn_status])}
         </span>
         {presetName && (
-          <span
-            className="shrink-0 rounded-full border px-2 py-0.5 text-[10.5px]"
-            title={preset?.description || t("presetLabel", { name: presetName })}
-            style={{
-              borderColor: "var(--border-hairline)",
-              background: "var(--bg-subtle)",
-              color: "var(--text-muted)",
-            }}
-          >
-            {t("presetLabel", { name: presetName })}
-          </span>
+          <Tooltip.Root>
+            <Tooltip.Trigger
+              render={
+                <span
+                  tabIndex={0}
+                  className="shrink-0 rounded-full border px-2 py-0.5 text-[10.5px]"
+                  style={{
+                    borderColor: "var(--border-hairline)",
+                    background: "var(--bg-subtle)",
+                    color: "var(--text-muted)",
+                  }}
+                />
+              }
+            >
+              {t("presetLabel", { name: presetName })}
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+              <Tooltip.Positioner sideOffset={6} className="z-[80]">
+                <Tooltip.Popup className="popover-surface max-w-[280px] rounded-md px-2 py-1 text-[11px]">
+                  {preset?.description || t("presetLabel", { name: presetName })}
+                </Tooltip.Popup>
+              </Tooltip.Positioner>
+            </Tooltip.Portal>
+          </Tooltip.Root>
         )}
       </div>
       <span

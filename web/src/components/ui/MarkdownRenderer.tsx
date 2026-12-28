@@ -1,4 +1,5 @@
 import { isValidElement, useEffect, useState, type ReactNode } from "react";
+import { Button } from "@base-ui/react/button";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
@@ -7,6 +8,7 @@ import {
   highlightCodeAsync,
   highlightCodeSync,
 } from "../../lib/shikiHighlighter";
+import { ScrollPane } from "./ScrollPane";
 
 interface MarkdownRendererProps {
   content: string;
@@ -58,7 +60,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
         }}
       >
         <span className="font-mono lowercase">{language || "code"}</span>
-        <button
+        <Button
           type="button"
           onClick={handleCopy}
           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--bg-hover)]"
@@ -70,20 +72,30 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
             <Copy className="h-3 w-3" />
           )}
           <span>{copied ? t("copied") : t("copy")}</span>
-        </button>
+        </Button>
       </div>
       {highlightedHtml ? (
-        <div
-          className="shiki-wrap"
-          dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-        />
-      ) : (
-        <pre
-          className="thin-scroll m-0 overflow-x-auto p-3 font-mono text-[12.5px] leading-[1.6]"
-          style={{ color: "var(--text-primary)" }}
+        <ScrollPane
+          orientation="horizontal"
+          viewportClassName="overflow-x-auto"
         >
-          <code>{code}</code>
-        </pre>
+          <div
+            className="shiki-wrap"
+            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+          />
+        </ScrollPane>
+      ) : (
+        <ScrollPane
+          orientation="horizontal"
+          viewportClassName="overflow-x-auto"
+        >
+          <pre
+            className="m-0 p-3 font-mono text-[12.5px] leading-[1.6]"
+            style={{ color: "var(--text-primary)" }}
+          >
+            <code>{code}</code>
+          </pre>
+        </ScrollPane>
       )}
     </div>
   );
@@ -197,14 +209,16 @@ const components: Components = {
     );
   },
   table: ({ children }) => (
-    <div
-      className="thin-scroll my-2.5 overflow-x-auto rounded-xl border"
-      style={{ borderColor: "var(--border-hairline)" }}
+    <ScrollPane
+      orientation="horizontal"
+      className="my-2.5 rounded-xl border"
+      rootStyle={{ borderColor: "var(--border-hairline)" }}
+      viewportClassName="overflow-x-auto"
     >
       <table className="w-full border-collapse text-left text-[13px]">
         {children}
       </table>
-    </div>
+    </ScrollPane>
   ),
   thead: ({ children }) => (
     <thead style={{ background: "var(--bg-subtle)" }}>{children}</thead>

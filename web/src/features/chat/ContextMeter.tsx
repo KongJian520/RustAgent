@@ -1,5 +1,7 @@
 import { useTranslation } from "react-i18next";
+import { Meter } from "@base-ui/react/meter";
 import { Popover } from "@base-ui/react/popover";
+import { Tooltip } from "@base-ui/react/tooltip";
 import { motion } from "motion/react";
 import type { ContextUsage, TokenUsage } from "../../api/types";
 
@@ -117,47 +119,59 @@ export function ContextMeter({
 
   return (
     <Popover.Root>
-      <Popover.Trigger
-        className="ghost-icon-btn inline-flex h-8 items-center gap-1.5 rounded-lg px-2 font-mono text-[11.5px]"
-        style={{
-          color:
-            tone === "danger" || tone === "warning"
-              ? color
-              : "var(--text-muted)",
-        }}
-        title={t("contextUsageTitle")}
-      >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 14 14"
-          className="-rotate-90 shrink-0"
-          aria-hidden="true"
+      <Tooltip.Root>
+        <Tooltip.Trigger
+          render={
+            <Popover.Trigger
+              className="ghost-icon-btn inline-flex h-8 items-center gap-1.5 rounded-lg px-2 font-mono text-[11.5px]"
+              style={{
+                color:
+                  tone === "danger" || tone === "warning"
+                    ? color
+                    : "var(--text-muted)",
+              }}
+            />
+          }
         >
-          <circle
-            cx="7"
-            cy="7"
-            r={radius}
-            fill="none"
-            stroke="var(--border-strong)"
-            strokeWidth="1.6"
-          />
-          {ratio !== null && (
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 14 14"
+            className="-rotate-90 shrink-0"
+            aria-hidden="true"
+          >
             <circle
               cx="7"
               cy="7"
               r={radius}
               fill="none"
-              stroke={color}
+              stroke="var(--border-strong)"
               strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeDasharray={circumference}
-              strokeDashoffset={dashOffset}
             />
-          )}
-        </svg>
-        <span className="tabular-nums">{triggerLabel}</span>
-      </Popover.Trigger>
+            {ratio !== null && (
+              <circle
+                cx="7"
+                cy="7"
+                r={radius}
+                fill="none"
+                stroke={color}
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={dashOffset}
+              />
+            )}
+          </svg>
+          <span className="tabular-nums">{triggerLabel}</span>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Positioner sideOffset={6} className="z-[80]">
+            <Tooltip.Popup className="popover-surface rounded-md px-2 py-1 text-[11px]">
+              {t("contextUsageTitle")}
+            </Tooltip.Popup>
+          </Tooltip.Positioner>
+        </Tooltip.Portal>
+      </Tooltip.Root>
 
       <Popover.Portal>
         <Popover.Positioner
@@ -185,18 +199,21 @@ export function ContextMeter({
                     {percentLabel}
                   </span>
                 </div>
-                <div
+                <Meter.Root
+                  value={progress * 100}
+                  min={0}
+                  max={100}
+                  aria-label={t("contextUsageTitle")}
                   className="h-1.5 w-full overflow-hidden rounded-full"
                   style={{ background: "var(--bg-subtle)" }}
                 >
-                  <div
-                    className="h-full rounded-full transition-all duration-200"
-                    style={{
-                      width: `${progress * 100}%`,
-                      background: color,
-                    }}
-                  />
-                </div>
+                  <Meter.Track className="h-full w-full">
+                    <Meter.Indicator
+                      className="rounded-full transition-all duration-200"
+                      style={{ background: color }}
+                    />
+                  </Meter.Track>
+                </Meter.Root>
                 <div
                   className="font-mono text-[11px] tabular-nums"
                   style={{ color: "var(--text-muted)" }}

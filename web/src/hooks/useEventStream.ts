@@ -15,6 +15,12 @@ interface UseEventStreamOptions {
   onSessionEvent: (envelope: DurableEventEnvelope) => void;
   onStreamDelta: (delta: StreamDeltaPayload) => void;
   onResync: (sessionId: string, payload: ResyncPayload) => void;
+  onParseError?: (
+    sessionId: string,
+    eventName: string,
+    rawData: string,
+    error: unknown,
+  ) => void;
 }
 
 /**
@@ -31,18 +37,21 @@ export function useEventStream({
   onSessionEvent,
   onStreamDelta,
   onResync,
+  onParseError,
 }: UseEventStreamOptions) {
   const callbacksRef = useRef({
     onStatusChange,
     onSessionEvent,
     onStreamDelta,
     onResync,
+    onParseError,
   });
   callbacksRef.current = {
     onStatusChange,
     onSessionEvent,
     onStreamDelta,
     onResync,
+    onParseError,
   };
 
   useEffect(() => {
@@ -57,6 +66,13 @@ export function useEventStream({
       onSessionEvent: (envelope) =>
         callbacksRef.current.onSessionEvent(envelope),
       onStreamDelta: (delta) => callbacksRef.current.onStreamDelta(delta),
+      onParseError: (eventName, rawData, error) =>
+        callbacksRef.current.onParseError?.(
+          sessionId,
+          eventName,
+          rawData,
+          error,
+        ),
       onResync: (payload) => {
         close();
         callbacksRef.current.onResync(sessionId, payload);

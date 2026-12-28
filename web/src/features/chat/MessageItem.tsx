@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AnimatePresence, motion } from "motion/react";
+import { Collapsible } from "@base-ui/react/collapsible";
+import { motion } from "motion/react";
 import {
   AlertCircle,
   Brain,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import type { Message } from "../../api/types";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
+import { ScrollPane } from "../../components/ui/ScrollPane";
 import type { AssistantStepItem, AssistantTurnGroup } from "./groupMessages";
 
 function ReasoningStep({ text }: { text: string }) {
@@ -18,7 +20,12 @@ function ReasoningStep({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
 
   return (
-    <div className="timeline-step" data-open={open}>
+    <Collapsible.Root
+      className="timeline-step"
+      data-open={open}
+      open={open}
+      onOpenChange={setOpen}
+    >
       <span className="timeline-rail-top" aria-hidden="true" />
       <span className="timeline-rail-bottom" aria-hidden="true" />
       <span
@@ -26,9 +33,8 @@ function ReasoningStep({ text }: { text: string }) {
         style={{ background: "var(--text-muted)" }}
         aria-hidden="true"
       />
-      <button
+      <Collapsible.Trigger
         type="button"
-        onClick={() => setOpen((v) => !v)}
         className="inline-flex items-center gap-1.5 rounded-md py-0.5 pr-1.5 text-[12px] font-medium transition-colors hover:text-[var(--text-primary)]"
         style={{ color: "var(--text-muted)" }}
       >
@@ -38,27 +44,17 @@ function ReasoningStep({ text }: { text: string }) {
           className="h-3 w-3 shrink-0 transition-transform duration-150"
           style={{ transform: open ? "rotate(180deg)" : "rotate(0deg)" }}
         />
-      </button>
+      </Collapsible.Trigger>
 
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="overflow-hidden"
-          >
-            <div
-              className="mt-1 whitespace-pre-wrap break-words py-0.5 text-[12.5px] leading-relaxed"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              {text}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+      <Collapsible.Panel className="h-[var(--collapsible-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
+        <div
+          className="mt-1 whitespace-pre-wrap break-words py-0.5 text-[12.5px] leading-relaxed"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {text}
+        </div>
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
 
@@ -81,7 +77,12 @@ function ToolStep({
     );
 
   return (
-    <div className="timeline-step" data-open={open}>
+    <Collapsible.Root
+      className="timeline-step"
+      data-open={open}
+      open={open}
+      onOpenChange={setOpen}
+    >
       <span className="timeline-rail-top" aria-hidden="true" />
       <span className="timeline-rail-bottom" aria-hidden="true" />
       <span
@@ -95,9 +96,8 @@ function ToolStep({
         }}
         aria-hidden="true"
       />
-      <button
+      <Collapsible.Trigger
         type="button"
-        onClick={() => setOpen((v) => !v)}
         className="inline-flex max-w-full items-center gap-1.5 rounded-md py-0.5 pr-1.5 text-[12px] transition-colors hover:text-[var(--text-primary)]"
         style={{ color: "var(--text-secondary)" }}
       >
@@ -130,24 +130,16 @@ function ToolStep({
           className="h-3 w-3 shrink-0 opacity-70 transition-transform duration-150"
           style={{ transform: open ? "rotate(180deg)" : "rotate(0deg)" }}
         />
-      </button>
+      </Collapsible.Trigger>
 
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="overflow-hidden"
-          >
-            <div
-              className="mt-1.5 space-y-2 rounded-xl border p-2.5 text-[11.5px]"
-              style={{
-                borderColor: "var(--border-hairline)",
-                background: "var(--bg-subtle)",
-              }}
-            >
+      <Collapsible.Panel className="h-[var(--collapsible-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
+        <div
+          className="mt-1.5 space-y-2 rounded-xl border p-2.5 text-[11.5px]"
+          style={{
+            borderColor: "var(--border-hairline)",
+            background: "var(--bg-subtle)",
+          }}
+        >
               {hasArgs && (
                 <div className="space-y-1">
                   <div
@@ -156,9 +148,14 @@ function ToolStep({
                   >
                     Input
                   </div>
-                  <pre className="thin-scroll m-0 overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
-                    {JSON.stringify(item.arguments, null, 2)}
-                  </pre>
+                  <ScrollPane
+                    orientation="horizontal"
+                    viewportClassName="overflow-x-auto"
+                  >
+                    <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
+                      {JSON.stringify(item.arguments, null, 2)}
+                    </pre>
+                  </ScrollPane>
                 </div>
               )}
               {item.result && (
@@ -174,16 +171,19 @@ function ToolStep({
                   >
                     {isError ? "Error" : "Output"}
                   </div>
-                  <pre className="thin-scroll m-0 overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
-                    {item.result.content}
-                  </pre>
+                  <ScrollPane
+                    orientation="horizontal"
+                    viewportClassName="overflow-x-auto"
+                  >
+                    <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
+                      {item.result.content}
+                    </pre>
+                  </ScrollPane>
                 </div>
               )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+        </div>
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
 

@@ -32,6 +32,8 @@ export interface ChatState {
   streams: Record<string, StreamState>;
   /** Highest durable seq observed per session; sequences are session-local. */
   lastDurableSeqBySession: Record<string, number>;
+  /** Turns that already reached a terminal event, per session. */
+  closedTurnsBySession: Record<string, Record<string, true>>;
   connectionStatus: ConnectionStatus;
 }
 
@@ -54,6 +56,7 @@ export const initialChatState: ChatState = {
   sessionOrder: [],
   streams: {},
   lastDurableSeqBySession: {},
+  closedTurnsBySession: {},
   connectionStatus: "connecting",
 };
 
@@ -125,12 +128,15 @@ function applyDurableEvent(
     }
     const nextSessions = { ...state.sessions };
     delete nextSessions[id];
+    const nextClosedTurns = { ...state.closedTurnsBySession };
+    delete nextClosedTurns[id];
     return {
       ...state,
       lastDurableSeqBySession,
       sessions: nextSessions,
       sessionOrder: state.sessionOrder.filter((item) => item !== id),
       streams: removeStreamForSession(state.streams, id),
+      closedTurnsBySession: nextClosedTurns,
     };
   }
 
@@ -178,6 +184,16 @@ function applyDurableEvent(
   let turn_status = existing.summary.turn_status;
   let streams = state.streams;
   let compaction = existing.compaction ?? null;
+  let closedTurnsBySession = state.closedTurnsBySession;
+  const closeTurn = (turnId: string) => {
+    closedTurnsBySession = {
+      ...closedTurnsBySession,
+      [id]: {
+        ...(closedTurnsBySession[id] ?? {}),
+        [turnId]: true,
+      },
+    };
+  };
 
   switch (event.type) {
     case "turn_started":
@@ -215,14 +231,17 @@ function applyDurableEvent(
     case "turn_completed":
       turn_status = "completed";
       streams = removeStreamByTurn(streams, event.turn_id);
+      closeTurn(event.turn_id);
       break;
     case "turn_cancelled":
       turn_status = "cancelled";
       streams = removeStreamByTurn(streams, event.turn_id);
+      closeTurn(event.turn_id);
       break;
     case "turn_failed":
       turn_status = "failed";
       streams = removeStreamByTurn(streams, event.turn_id);
+      closeTurn(event.turn_id);
       break;
     case "tool_call_started":
     case "tool_call_finished":
@@ -235,13 +254,29 @@ function applyDurableEvent(
         tokens_after: event.tokens_after,
       };
       break;
+    case "model_changed":
+    case "session_updated":
+      break;
   }
 
+  const summaryOverrides =
+    event.type === "model_changed"
+      ? { provider_id: event.provider_id, model: event.model }
+      : event.type === "session_updated"
+        ? {
+            title: event.title ?? undefined,
+            status: event.status,
+            provider_id: event.provider_id,
+            model: event.model,
+            preset_id: event.preset_id,
+          }
+        : {};
   const updated: SessionRecord = {
     summary: {
       ...existing.summary,
       turn_status,
       updated_at: timestamp,
+      ...summaryOverrides,
     },
     messages,
     usage,
@@ -254,6 +289,7 @@ function applyDurableEvent(
     lastDurableSeqBySession,
     sessions: { ...state.sessions, [id]: updated },
     streams,
+    closedTurnsBySession,
   };
 }
 
@@ -261,6 +297,9 @@ function applyStreamDelta(
   state: ChatState,
   delta: StreamDeltaPayload,
 ): ChatState {
+  if (state.closedTurnsBySession[delta.session_id]?.[delta.turn_id]) {
+    return state;
+  }
   const existing = state.streams[delta.turn_id];
   if (existing && delta.stream_index <= existing.last_stream_index) {
     return state;
@@ -353,6 +392,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "session_removed": {
       const nextSessions = { ...state.sessions };
       delete nextSessions[action.sessionId];
+      const nextClosedTurns = { ...state.closedTurnsBySession };
+      delete nextClosedTurns[action.sessionId];
       return {
         ...state,
         sessions: nextSessions,
@@ -360,6 +401,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           (item) => item !== action.sessionId,
         ),
         streams: removeStreamForSession(state.streams, action.sessionId),
+        closedTurnsBySession: nextClosedTurns,
       };
     }
     case "durable_event":

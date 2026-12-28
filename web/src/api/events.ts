@@ -19,6 +19,22 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+const DURABLE_EVENT_TYPES = new Set([
+  "session_created",
+  "session_deleted",
+  "turn_started",
+  "tool_call_started",
+  "tool_call_finished",
+  "message_added",
+  "model_usage_recorded",
+  "turn_completed",
+  "turn_cancelled",
+  "turn_failed",
+  "context_compacted",
+  "model_changed",
+  "session_updated",
+]);
+
 function isDurableEnvelope(value: unknown): value is DurableEventEnvelope {
   return (
     isObject(value) &&
@@ -26,7 +42,8 @@ function isDurableEnvelope(value: unknown): value is DurableEventEnvelope {
     typeof value.session_id === "string" &&
     typeof value.timestamp === "string" &&
     isObject(value.event) &&
-    typeof value.event.type === "string"
+    typeof value.event.type === "string" &&
+    DURABLE_EVENT_TYPES.has(value.event.type)
   );
 }
 

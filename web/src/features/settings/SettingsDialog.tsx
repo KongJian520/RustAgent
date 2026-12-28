@@ -1,6 +1,18 @@
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { Accordion } from "@base-ui/react/accordion";
+import { Button } from "@base-ui/react/button";
 import { Dialog } from "@base-ui/react/dialog";
+import { Field } from "@base-ui/react/field";
+import { Form } from "@base-ui/react/form";
+import { Input } from "@base-ui/react/input";
+import { NumberField } from "@base-ui/react/number-field";
+import { PasswordFieldPreview as PasswordField } from "@base-ui/react/password-field";
+import { Select } from "@base-ui/react/select";
+import { Tabs } from "@base-ui/react/tabs";
+import { Toggle } from "@base-ui/react/toggle";
+import { ToggleGroup } from "@base-ui/react/toggle-group";
+import { Tooltip } from "@base-ui/react/tooltip";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
@@ -32,6 +44,7 @@ import type {
   ProviderResponse,
 } from "../../api/types";
 import type { ToastKind } from "../../components/ui/Toaster";
+import { ScrollPane } from "../../components/ui/ScrollPane";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -386,7 +399,7 @@ export function SettingsDialog({
   };
 
   const renderProviderForm = () => (
-    <form
+    <Form
       onSubmit={(e) => void handleSaveProvider(e)}
       className="space-y-4 rounded-2xl border p-4"
       style={{
@@ -401,12 +414,12 @@ export function SettingsDialog({
       )}
 
       <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
-        <label
+        <Field.Root
           className="space-y-1.5 text-[11px] font-medium"
           style={{ color: "var(--text-muted)" }}
         >
-          <span>{t("providerId")}</span>
-          <input
+          <Field.Label>{t("providerId")}</Field.Label>
+          <Input
             value={providerId}
             onChange={(e) => setProviderId(e.target.value)}
             disabled={editingId !== null}
@@ -419,16 +432,16 @@ export function SettingsDialog({
               color: "var(--text-primary)",
             }}
           />
-          <span className="block text-[10.5px] font-normal leading-relaxed">
+          <Field.Description className="block text-[10.5px] font-normal leading-relaxed">
             {t("providerIdHint")}
-          </span>
-        </label>
-        <label
+          </Field.Description>
+        </Field.Root>
+        <Field.Root
           className="space-y-1.5 text-[11px] font-medium"
           style={{ color: "var(--text-muted)" }}
         >
-          <span>{t("displayName")}</span>
-          <input
+          <Field.Label>{t("displayName")}</Field.Label>
+          <Input
             value={providerName}
             onChange={(e) => setProviderName(e.target.value)}
             placeholder={t("displayName")}
@@ -440,35 +453,70 @@ export function SettingsDialog({
               color: "var(--text-primary)",
             }}
           />
-        </label>
-        <label
+        </Field.Root>
+        <Field.Root
           className="space-y-1.5 text-[11px] font-medium"
           style={{ color: "var(--text-muted)" }}
         >
-          <span>{t("protocol")}</span>
-          <select
+          <Field.Label>{t("protocol")}</Field.Label>
+          <Select.Root
             value={protocol}
-            onChange={(e) => setProtocol(e.target.value)}
-            className="h-9 w-full rounded-lg border px-3 text-[12.5px] outline-none"
-            style={{
-              borderColor: "var(--border-strong)",
-              background: "var(--bg-surface)",
-              color: "var(--text-primary)",
+            onValueChange={(value) => {
+              if (typeof value === "string") {
+                setProtocol(value);
+              }
             }}
           >
-            {protocolOptions.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label
+            <Select.Trigger
+              className="flex h-9 w-full items-center justify-between rounded-lg border px-3 text-[12.5px] outline-none"
+              style={{
+                borderColor: "var(--border-strong)",
+                background: "var(--bg-surface)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <Select.Value>
+                {(value) =>
+                  protocolOptions.find((item) => item.value === value)?.label ??
+                  String(value ?? "")
+                }
+              </Select.Value>
+              <Select.Icon>
+                <ChevronDown className="h-3.5 w-3.5 opacity-65" />
+              </Select.Icon>
+            </Select.Trigger>
+            <Select.Portal>
+              <Select.Positioner sideOffset={4} className="z-[90]">
+                <Select.Popup className="popover-surface max-h-72 overflow-y-auto rounded-lg p-1">
+                  <Select.List>
+                    {protocolOptions.map((item) => (
+                      <Select.Item
+                        key={item.value}
+                        value={item.value}
+                        className="flex cursor-default items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        <Select.ItemText>{item.label}</Select.ItemText>
+                        <Select.ItemIndicator>
+                          <Check
+                            className="h-3.5 w-3.5"
+                            style={{ color: "var(--status-run)" }}
+                          />
+                        </Select.ItemIndicator>
+                      </Select.Item>
+                    ))}
+                  </Select.List>
+                </Select.Popup>
+              </Select.Positioner>
+            </Select.Portal>
+          </Select.Root>
+        </Field.Root>
+        <Field.Root
           className="space-y-1.5 text-[11px] font-medium"
           style={{ color: "var(--text-muted)" }}
         >
-          <span>{t("baseUrl")}</span>
-          <input
+          <Field.Label>{t("baseUrl")}</Field.Label>
+          <Input
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
             placeholder="https://gateway.example/v1"
@@ -480,44 +528,47 @@ export function SettingsDialog({
               color: "var(--text-primary)",
             }}
           />
-        </label>
+        </Field.Root>
 
         <div className="space-y-1.5 sm:col-span-2">
-          <label
-            className="text-[11px] font-medium"
+          <Field.Root
+            className="space-y-1.5 text-[11px] font-medium"
             style={{ color: "var(--text-muted)" }}
           >
-            {t("apiKeyLabel")}
-          </label>
-          <div
-            className="flex h-9 items-center rounded-lg border px-3"
-            style={{
-              borderColor: "var(--border-strong)",
-              background: "var(--bg-surface)",
-            }}
-          >
-            <input
-              type={showApiKey ? "text" : "password"}
-              autoComplete="off"
-              value={inlineApiKey}
-              onChange={(e) => setInlineApiKey(e.target.value)}
-              placeholder={t("apiKeyPlaceholder")}
-              className="w-full bg-transparent font-mono text-[12.5px] outline-none"
-              style={{ color: "var(--text-primary)" }}
-            />
-            <button
-              type="button"
-              onClick={() => setShowApiKey((v) => !v)}
-              className="shrink-0 p-0.5 opacity-70 hover:opacity-100"
-              aria-label={showApiKey ? "Hide API key" : "Show API key"}
+            <Field.Label>{t("apiKeyLabel")}</Field.Label>
+            <PasswordField.Root
+              revealed={showApiKey}
+              onRevealedChange={setShowApiKey}
             >
-              {showApiKey ? (
-                <EyeOff className="h-3.5 w-3.5" />
-              ) : (
-                <Eye className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
+              <PasswordField.Group
+                className="flex h-9 items-center rounded-lg border px-3"
+                style={{
+                  borderColor: "var(--border-strong)",
+                  background: "var(--bg-surface)",
+                }}
+              >
+                <PasswordField.Input
+                  autoComplete="off"
+                  value={inlineApiKey}
+                  onChange={(e) => setInlineApiKey(e.target.value)}
+                  placeholder={t("apiKeyPlaceholder")}
+                  className="w-full bg-transparent font-mono text-[12.5px] outline-none"
+                  style={{ color: "var(--text-primary)" }}
+                />
+                <PasswordField.Toggle
+                  className="shrink-0 p-0.5 opacity-70 hover:opacity-100"
+                  aria-label={t("apiKeyToggle")}
+                >
+                  <PasswordField.ToggleIndicator match="off">
+                    <Eye className="h-3.5 w-3.5" />
+                  </PasswordField.ToggleIndicator>
+                  <PasswordField.ToggleIndicator match="on">
+                    <EyeOff className="h-3.5 w-3.5" />
+                  </PasswordField.ToggleIndicator>
+                </PasswordField.Toggle>
+              </PasswordField.Group>
+            </PasswordField.Root>
+          </Field.Root>
         </div>
       </div>
 
@@ -533,9 +584,8 @@ export function SettingsDialog({
           >
             {t("models")}
           </span>
-          <motion.button
+          <Button
             type="button"
-            whileTap={{ scale: 0.97 }}
             disabled={discovering || !baseUrl.trim()}
             onClick={() => void handleDiscoverModels()}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[11.5px] font-medium hover:opacity-80 disabled:opacity-40"
@@ -551,11 +601,23 @@ export function SettingsDialog({
               <Sparkles className="h-3 w-3" />
             )}
             <span>{discovering ? t("discovering") : t("autoDiscover")}</span>
-          </motion.button>
+          </Button>
         </div>
 
         {models.length > 0 && (
-          <div className="thin-scroll max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+          <ScrollPane
+            className="w-full"
+            viewportClassName="max-h-56 overflow-y-auto pr-0.5"
+            contentClassName="space-y-1.5"
+          >
+            <Accordion.Root
+              value={expandedModelId ? [expandedModelId] : []}
+              onValueChange={(values) => {
+                const first = values[0];
+                setExpandedModelId(typeof first === "string" ? first : null);
+              }}
+              className="space-y-1.5"
+            >
             <AnimatePresence initial={false}>
               {models.map((m) => {
                 const isModelOpen = expandedModelId === m.id;
@@ -582,37 +644,39 @@ export function SettingsDialog({
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, height: 0 }}
                     transition={{ duration: 0.14 }}
-                    className="overflow-hidden rounded-lg border transition-colors"
-                    style={{
-                      borderColor: isModelOpen
-                        ? "var(--border-strong)"
-                        : "var(--border-hairline)",
-                      background: "var(--bg-surface)",
-                    }}
                   >
-                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedModelId(isModelOpen ? null : m.id)
-                        }
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
-                      >
-                        <ChevronDown
-                          className="h-3.5 w-3.5 shrink-0 transition-transform duration-150"
-                          style={{
-                            color: "var(--text-muted)",
-                            transform: isModelOpen
-                              ? "rotate(180deg)"
-                              : "rotate(0deg)",
-                          }}
-                        />
-                        <span className="truncate font-mono text-[11.5px] font-medium">
-                          {m.id}
-                        </span>
-                      </button>
+                    <Accordion.Item
+                      value={m.id}
+                      className="overflow-hidden rounded-lg border transition-colors"
+                      style={{
+                        borderColor: isModelOpen
+                          ? "var(--border-strong)"
+                          : "var(--border-hairline)",
+                        background: "var(--bg-surface)",
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                        <Accordion.Header className="min-w-0 flex-1">
+                          <Accordion.Trigger
+                            type="button"
+                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
+                          >
+                            <ChevronDown
+                              className="h-3.5 w-3.5 shrink-0 transition-transform duration-150"
+                              style={{
+                                color: "var(--text-muted)",
+                                transform: isModelOpen
+                                  ? "rotate(180deg)"
+                                  : "rotate(0deg)",
+                              }}
+                            />
+                            <span className="truncate font-mono text-[11.5px] font-medium">
+                              {m.id}
+                            </span>
+                          </Accordion.Trigger>
+                        </Accordion.Header>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-1.5">
                         {m.context_window !== null && (
                           <span
                             className="rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums"
@@ -646,14 +710,11 @@ export function SettingsDialog({
                             }}
                           >
                             <ImageIcon className="h-2.5 w-2.5" />
-                            <span>图像</span>
+                            <span>{t("imageModality")}</span>
                           </span>
                         )}
-                        <button
+                        <Accordion.Trigger
                           type="button"
-                          onClick={() =>
-                            setExpandedModelId(isModelOpen ? null : m.id)
-                          }
                           className="rounded border px-1.5 py-0.5 text-[10.5px] transition-colors hover:opacity-90"
                           style={{
                             borderColor: isModelOpen
@@ -667,74 +728,75 @@ export function SettingsDialog({
                               : "var(--text-muted)",
                           }}
                         >
-                          选项
-                        </button>
-                        <button
+                          {t("options")}
+                        </Accordion.Trigger>
+                        <Button
                           type="button"
                           onClick={() => toggleModel(m.id)}
                           className="p-0.5 opacity-60 hover:opacity-100"
                           aria-label={t("removeModelLabel", { id: m.id })}
                         >
                           <X className="h-3.5 w-3.5" />
-                        </button>
+                        </Button>
                       </div>
                     </div>
 
-                    <AnimatePresence initial={false}>
-                      {isModelOpen && (
-                        <motion.div
-                          initial={{ height: 0, opacity: 0 }}
-                          animate={{ height: "auto", opacity: 1 }}
-                          exit={{ height: 0, opacity: 0 }}
-                          transition={{
-                            duration: 0.16,
-                            ease: [0.22, 1, 0.36, 1],
-                          }}
-                          className="overflow-hidden"
-                        >
-                          <div
-                            className="space-y-2.5 border-t px-3 pb-3 pt-2.5"
-                            style={{
-                              borderColor: "var(--border-hairline)",
-                              background: "var(--bg-subtle)",
-                            }}
-                          >
+                    <Accordion.Panel className="h-[var(--accordion-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
+                      <div
+                        className="space-y-2.5 border-t px-3 pb-3 pt-2.5"
+                        style={{
+                          borderColor: "var(--border-hairline)",
+                          background: "var(--bg-subtle)",
+                        }}
+                      >
                             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                              <div className="space-y-1">
-                                <label
+                              <Field.Root className="space-y-1">
+                                <Field.Label
                                   className="text-[11px] font-medium"
                                   style={{ color: "var(--text-muted)" }}
                                 >
-                                  上下文窗口 (tokens)
-                                </label>
-                                <input
-                                  type="number"
+                                  {t("contextWindowLabel")}
+                                </Field.Label>
+                                <NumberField.Root
+                                  value={m.context_window}
                                   min={1}
-                                  value={m.context_window ?? ""}
-                                  onChange={(e) => {
-                                    const raw = e.target.value.trim();
+                                  onValueChange={(value) =>
+                                    updateModel(m.id, {
+                                      context_window: value,
+                                    })
+                                  }
+                                >
+                                  <NumberField.Input
+                                    placeholder={t(
+                                      "contextWindowPlaceholder",
+                                    )}
+                                    className="h-7 w-full rounded-lg border px-2 font-mono text-[11.5px] outline-none"
+                                    style={{
+                                      borderColor: "var(--border-strong)",
+                                      background: "var(--bg-surface)",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  />
+                                </NumberField.Root>
+                                <ToggleGroup
+                                  value={
+                                    m.context_window !== null &&
+                                    CONTEXT_PRESETS.includes(m.context_window)
+                                      ? [String(m.context_window)]
+                                      : []
+                                  }
+                                  onValueChange={(values) => {
+                                    const raw = values[0];
                                     updateModel(m.id, {
                                       context_window: raw ? Number(raw) : null,
                                     });
                                   }}
-                                  placeholder="默认 128K"
-                                  className="h-7 w-full rounded-lg border px-2 font-mono text-[11.5px] outline-none"
-                                  style={{
-                                    borderColor: "var(--border-strong)",
-                                    background: "var(--bg-surface)",
-                                    color: "var(--text-primary)",
-                                  }}
-                                />
-                                <div className="flex flex-wrap gap-1">
+                                  className="flex flex-wrap gap-1"
+                                >
                                   {CONTEXT_PRESETS.map((val) => (
-                                    <button
+                                    <Toggle
                                       key={val}
-                                      type="button"
-                                      onClick={() =>
-                                        updateModel(m.id, {
-                                          context_window: val,
-                                        })
-                                      }
+                                      value={String(val)}
                                       className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
                                       style={{
                                         borderColor:
@@ -746,50 +808,62 @@ export function SettingsDialog({
                                       }}
                                     >
                                       {formatTokenShort(val)}
-                                    </button>
+                                    </Toggle>
                                   ))}
-                                </div>
-                              </div>
+                                </ToggleGroup>
+                              </Field.Root>
 
-                              <div className="space-y-1">
-                                <label
+                              <Field.Root className="space-y-1">
+                                <Field.Label
                                   className="text-[11px] font-medium"
                                   style={{ color: "var(--text-muted)" }}
                                 >
-                                  最大输出 token 数
-                                </label>
-                                <input
-                                  type="number"
+                                  {t("maxOutputTokensLabel")}
+                                </Field.Label>
+                                <NumberField.Root
+                                  value={m.max_output_tokens}
                                   min={1}
-                                  value={m.max_output_tokens ?? ""}
-                                  onChange={(e) => {
-                                    const raw = e.target.value.trim();
+                                  onValueChange={(value) =>
+                                    updateModel(m.id, {
+                                      max_output_tokens: value,
+                                    })
+                                  }
+                                >
+                                  <NumberField.Input
+                                    placeholder={t(
+                                      "maxOutputTokensPlaceholder",
+                                    )}
+                                    className="h-7 w-full rounded-lg border px-2 font-mono text-[11.5px] outline-none"
+                                    style={{
+                                      borderColor: hasConflict
+                                        ? "#b45309"
+                                        : "var(--border-strong)",
+                                      background: "var(--bg-surface)",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  />
+                                </NumberField.Root>
+                                <ToggleGroup
+                                  value={
+                                    m.max_output_tokens !== null &&
+                                    OUTPUT_PRESETS.includes(m.max_output_tokens)
+                                      ? [String(m.max_output_tokens)]
+                                      : []
+                                  }
+                                  onValueChange={(values) => {
+                                    const raw = values[0];
                                     updateModel(m.id, {
                                       max_output_tokens: raw
                                         ? Number(raw)
                                         : null,
                                     });
                                   }}
-                                  placeholder="留空不限"
-                                  className="h-7 w-full rounded-lg border px-2 font-mono text-[11.5px] outline-none"
-                                  style={{
-                                    borderColor: hasConflict
-                                      ? "#b45309"
-                                      : "var(--border-strong)",
-                                    background: "var(--bg-surface)",
-                                    color: "var(--text-primary)",
-                                  }}
-                                />
-                                <div className="flex flex-wrap gap-1">
+                                  className="flex flex-wrap gap-1"
+                                >
                                   {OUTPUT_PRESETS.map((val) => (
-                                    <button
+                                    <Toggle
                                       key={val}
-                                      type="button"
-                                      onClick={() =>
-                                        updateModel(m.id, {
-                                          max_output_tokens: val,
-                                        })
-                                      }
+                                      value={String(val)}
                                       className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
                                       style={{
                                         borderColor:
@@ -801,10 +875,10 @@ export function SettingsDialog({
                                       }}
                                     >
                                       {formatTokenShort(val)}
-                                    </button>
+                                    </Toggle>
                                   ))}
-                                </div>
-                              </div>
+                                </ToggleGroup>
+                              </Field.Root>
                             </div>
 
                             <div
@@ -816,7 +890,7 @@ export function SettingsDialog({
                                   className="text-[11px] font-medium"
                                   style={{ color: "var(--text-muted)" }}
                                 >
-                                  输入模态
+                                  {t("inputModalities")}
                                 </span>
                                 <span
                                   className="select-none rounded-md border px-2 py-0.5 text-[10.5px] font-medium"
@@ -826,11 +900,11 @@ export function SettingsDialog({
                                     color: "var(--text-secondary)",
                                   }}
                                 >
-                                  文本
+                                  {t("textModality")}
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => toggleImageModality(m)}
+                                <Toggle
+                                  pressed={hasImage}
+                                  onPressedChange={() => toggleImageModality(m)}
                                   className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition-colors"
                                   style={{
                                     borderColor: hasImage
@@ -845,12 +919,12 @@ export function SettingsDialog({
                                   }}
                                 >
                                   <ImageIcon className="h-3 w-3" />
-                                  <span>图像</span>
-                                </button>
+                                  <span>{t("imageModality")}</span>
+                                </Toggle>
                               </div>
                               <div className="flex items-center gap-2.5">
                                 {hasDiscoveredMeta && discoveredMeta && (
-                                  <button
+                                  <Button
                                     type="button"
                                     onClick={() =>
                                       updateModel(m.id, {
@@ -872,11 +946,11 @@ export function SettingsDialog({
                                     style={{ color: "var(--text-secondary)" }}
                                   >
                                     {t("syncMetadata")}
-                                  </button>
+                                  </Button>
                                 )}
                                 {(m.context_window !== null ||
                                   m.max_output_tokens !== null) && (
-                                  <button
+                                  <Button
                                     type="button"
                                     onClick={() =>
                                       updateModel(m.id, {
@@ -887,20 +961,20 @@ export function SettingsDialog({
                                     className="text-[10.5px] hover:opacity-80"
                                     style={{ color: "var(--text-muted)" }}
                                   >
-                                    清空容量配置
-                                  </button>
+                                    {t("clearCapacityConfig")}
+                                  </Button>
                                 )}
                               </div>
                             </div>
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </motion.div>
+                      </div>
+                    </Accordion.Panel>
+                  </Accordion.Item>
+                </motion.div>
                 );
               })}
             </AnimatePresence>
-          </div>
+            </Accordion.Root>
+          </ScrollPane>
         )}
 
         <div
@@ -914,9 +988,10 @@ export function SettingsDialog({
             className="h-4 w-4 shrink-0"
             style={{ color: "var(--text-muted)" }}
           />
-          <input
+          <Input
             type="text"
             value={modelSearch}
+            aria-label={t("models")}
             onChange={(e) => setModelSearch(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -934,13 +1009,14 @@ export function SettingsDialog({
             className="w-full bg-transparent font-mono text-[12px] outline-none"
           />
           {modelSearch && (
-            <button
+            <Button
               type="button"
               onClick={() => setModelSearch("")}
               className="opacity-60 hover:opacity-100"
+              aria-label={t("clearModelSearch")}
             >
               <X className="h-3.5 w-3.5" />
-            </button>
+            </Button>
           )}
         </div>
 
@@ -954,13 +1030,31 @@ export function SettingsDialog({
               className="overflow-hidden"
             >
               <div
-                className="thin-scroll max-h-36 space-y-1.5 overflow-y-auto rounded-xl border p-2"
+                className="rounded-xl border"
                 style={{
                   borderColor: "var(--border-hairline)",
                   background: "var(--bg-surface)",
                 }}
               >
-                <div className="flex flex-wrap gap-1.5">
+                <ScrollPane
+                  viewportClassName="max-h-36 overflow-y-auto p-2"
+                  contentClassName="space-y-1.5"
+                >
+                <ToggleGroup
+                  multiple
+                  value={filteredDiscovered.filter((id) =>
+                    selectedModelIds.has(id),
+                  )}
+                  onValueChange={(values) => {
+                    const next = new Set(values);
+                    for (const id of filteredDiscovered) {
+                      if (selectedModelIds.has(id) !== next.has(id)) {
+                        toggleModel(id);
+                      }
+                    }
+                  }}
+                  className="flex flex-wrap gap-1.5"
+                >
                   {filteredDiscovered.map((m) => {
                     const enabled = selectedModelIds.has(m);
                     const meta = discoveredDetails[m];
@@ -976,44 +1070,51 @@ export function SettingsDialog({
                       );
                     }
                     return (
-                      <motion.button
-                        key={m}
-                        type="button"
-                        whileTap={{ scale: 0.95 }}
-                        onClick={() => toggleModel(m)}
-                        title={
-                          tooltipParts.length > 0
-                            ? `${m} (${tooltipParts.join(" · ")})`
-                            : m
-                        }
-                        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors"
-                        style={{
-                          borderColor: enabled
-                            ? "var(--accent-solid)"
-                            : "var(--border-hairline)",
-                          background: enabled
-                            ? "var(--accent-solid)"
-                            : "var(--bg-subtle)",
-                          color: enabled
-                            ? "var(--accent-solid-text)"
-                            : "var(--text-secondary)",
-                        }}
-                      >
-                        {enabled ? (
-                          <Check className="h-3 w-3 shrink-0" />
-                        ) : (
-                          <Plus className="h-3 w-3 shrink-0 opacity-60" />
-                        )}
-                        <span>{m}</span>
-                        {meta?.context_window != null && (
-                          <span className="ml-0.5 text-[9.5px] opacity-75 tabular-nums">
-                            {formatTokenShort(meta.context_window)}
-                          </span>
-                        )}
-                      </motion.button>
+                      <Tooltip.Root key={m}>
+                        <Tooltip.Trigger
+                          render={
+                            <Toggle
+                              value={m}
+                              className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors"
+                              style={{
+                                borderColor: enabled
+                                  ? "var(--accent-solid)"
+                                  : "var(--border-hairline)",
+                                background: enabled
+                                  ? "var(--accent-solid)"
+                                  : "var(--bg-subtle)",
+                                color: enabled
+                                  ? "var(--accent-solid-text)"
+                                  : "var(--text-secondary)",
+                              }}
+                            />
+                          }
+                        >
+                          {enabled ? (
+                            <Check className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <Plus className="h-3 w-3 shrink-0 opacity-60" />
+                          )}
+                          <span>{m}</span>
+                          {meta?.context_window != null && (
+                            <span className="ml-0.5 text-[9.5px] opacity-75 tabular-nums">
+                              {formatTokenShort(meta.context_window)}
+                            </span>
+                          )}
+                        </Tooltip.Trigger>
+                        <Tooltip.Portal>
+                          <Tooltip.Positioner sideOffset={6} className="z-[90]">
+                            <Tooltip.Popup className="popover-surface rounded-md px-2 py-1 text-[11px]">
+                              {tooltipParts.length > 0
+                                ? `${m} (${tooltipParts.join(" · ")})`
+                                : m}
+                            </Tooltip.Popup>
+                          </Tooltip.Positioner>
+                        </Tooltip.Portal>
+                      </Tooltip.Root>
                     );
                   })}
-                </div>
+                </ToggleGroup>
                 {filteredDiscovered.length === 0 && (
                   <div
                     className="py-2 text-center text-[11.5px]"
@@ -1022,6 +1123,7 @@ export function SettingsDialog({
                     {t("modelNoMatch", { query: modelSearch.trim() })}
                   </div>
                 )}
+                </ScrollPane>
               </div>
             </motion.div>
           )}
@@ -1032,7 +1134,7 @@ export function SettingsDialog({
         className="flex justify-end gap-2 border-t pt-4"
         style={{ borderColor: "var(--border-hairline)" }}
       >
-        <button
+        <Button
           type="button"
           onClick={() => {
             resetProviderForm();
@@ -1046,10 +1148,9 @@ export function SettingsDialog({
           }}
         >
           {t("cancel")}
-        </button>
-        <motion.button
+        </Button>
+        <Button
           type="submit"
-          whileTap={{ scale: 0.97 }}
           disabled={savingProvider}
           className="h-9 rounded-lg px-4 text-[12.5px] font-medium transition-opacity hover:opacity-90 disabled:opacity-40"
           style={{
@@ -1062,9 +1163,9 @@ export function SettingsDialog({
             : editingId
               ? t("saveChanges")
               : t("createProvider")}
-        </motion.button>
+        </Button>
       </div>
-    </form>
+    </Form>
   );
 
   return (
@@ -1076,7 +1177,16 @@ export function SettingsDialog({
     >
       <Dialog.Portal>
         <Dialog.Backdrop className="bui-dialog-backdrop z-50" />
-        <Dialog.Popup className="bui-dialog-popup popover-surface z-50 flex h-[min(86vh,700px)] w-[min(94vw,800px)] flex-col overflow-hidden rounded-2xl outline-none md:flex-row">
+        <Dialog.Popup className="bui-dialog-popup popover-surface z-50 h-[min(86vh,700px)] w-[min(94vw,800px)] overflow-hidden rounded-2xl outline-none">
+          <Tabs.Root
+            value={tab}
+            onValueChange={(value) => {
+              if (value === "general" || value === "providers") {
+                setTab(value);
+              }
+            }}
+            className="flex h-full min-h-0 flex-col md:flex-row"
+          >
           {/* V1 Left Navigation Rail */}
           <aside
             className="flex shrink-0 flex-col border-b p-3 md:w-[184px] md:border-b-0 md:border-r"
@@ -1097,8 +1207,13 @@ export function SettingsDialog({
               </div>
             </div>
 
-              <nav
-                className="flex flex-row gap-1 overflow-x-auto md:flex-col"
+              <ScrollPane
+                orientation="horizontal"
+                className="w-full min-w-0"
+                viewportClassName="overflow-x-auto"
+              >
+              <Tabs.List
+                className="flex flex-row gap-1 md:flex-col"
                 aria-label={t("settings")}
               >
                 {(
@@ -1117,10 +1232,9 @@ export function SettingsDialog({
                 ).map(({ id, label, Icon }) => {
                   const active = tab === id;
                   return (
-                    <button
+                    <Tabs.Tab
                       key={id}
-                      type="button"
-                      onClick={() => setTab(id)}
+                      value={id}
                       className="relative flex h-9 shrink-0 items-center gap-2 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors"
                       style={{
                         color: active
@@ -1142,10 +1256,11 @@ export function SettingsDialog({
                       )}
                       <Icon className="relative z-10 h-4 w-4 shrink-0" />
                       <span className="relative z-10 truncate">{label}</span>
-                    </button>
+                    </Tabs.Tab>
                   );
                 })}
-              </nav>
+              </Tabs.List>
+              </ScrollPane>
             </aside>
 
             {/* V1 Right Detail Area */}
@@ -1167,17 +1282,11 @@ export function SettingsDialog({
                 </Dialog.Close>
               </div>
 
-              <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
-                <AnimatePresence mode="wait" initial={false}>
-                  {tab === "general" ? (
-                    <motion.div
-                      key="tab-general"
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -4 }}
-                      transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
-                      className="space-y-4"
-                    >
+              <ScrollPane
+                className="min-h-0 flex-1"
+                viewportClassName="h-full overflow-y-auto px-5 py-4"
+              >
+                <Tabs.Panel value="general" className="space-y-4">
                       <div
                         className="flex items-center justify-between gap-4 rounded-xl border px-4 py-3"
                         style={{
@@ -1194,20 +1303,61 @@ export function SettingsDialog({
                             {t("languageLabel")}
                           </span>
                         </div>
-                        <select
-                          aria-label={t("languageLabel")}
+                        <Select.Root
                           value={(i18n.resolvedLanguage ?? "zh").startsWith("en") ? "en" : "zh"}
-                          onChange={(e) => void i18n.changeLanguage(e.target.value)}
-                          className="h-8 rounded-lg border px-2.5 text-[12.5px] outline-none"
-                          style={{
-                            borderColor: "var(--border-strong)",
-                            background: "var(--bg-canvas)",
-                            color: "var(--text-primary)",
+                          onValueChange={(value) => {
+                            if (typeof value === "string") {
+                              void i18n.changeLanguage(value);
+                            }
                           }}
                         >
-                          <option value="zh">简体中文</option>
-                          <option value="en">English</option>
-                        </select>
+                          <Select.Trigger
+                            aria-label={t("languageLabel")}
+                            className="flex h-8 items-center justify-between gap-2 rounded-lg border px-2.5 text-[12.5px] outline-none"
+                            style={{
+                              borderColor: "var(--border-strong)",
+                              background: "var(--bg-canvas)",
+                              color: "var(--text-primary)",
+                            }}
+                          >
+                            <Select.Value>
+                              {(value) =>
+                                value === "en" ? "English" : "简体中文"
+                              }
+                            </Select.Value>
+                            <Select.Icon>
+                              <ChevronDown className="h-3.5 w-3.5 opacity-65" />
+                            </Select.Icon>
+                          </Select.Trigger>
+                          <Select.Portal>
+                            <Select.Positioner sideOffset={4} className="z-[90]">
+                              <Select.Popup className="popover-surface min-w-40 rounded-lg p-1">
+                                <Select.List>
+                                  {[
+                                    { value: "zh", label: "简体中文" },
+                                    { value: "en", label: "English" },
+                                  ].map((option) => (
+                                    <Select.Item
+                                      key={option.value}
+                                      value={option.value}
+                                      className="flex cursor-default items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+                                    >
+                                      <Select.ItemText>
+                                        {option.label}
+                                      </Select.ItemText>
+                                      <Select.ItemIndicator>
+                                        <Check
+                                          className="h-3.5 w-3.5"
+                                          style={{ color: "var(--status-run)" }}
+                                        />
+                                      </Select.ItemIndicator>
+                                    </Select.Item>
+                                  ))}
+                                </Select.List>
+                              </Select.Popup>
+                            </Select.Positioner>
+                          </Select.Portal>
+                        </Select.Root>
                       </div>
 
                       <div
@@ -1233,7 +1383,14 @@ export function SettingsDialog({
                             {t("themeLabel")}
                           </span>
                         </div>
-                        <div
+                        <ToggleGroup
+                          value={[theme]}
+                          onValueChange={(values) => {
+                            const next = values[0];
+                            if (next === "light" || next === "dark") {
+                              onSetTheme(next);
+                            }
+                          }}
                           className="flex gap-1 rounded-lg p-0.5"
                           style={{ background: "var(--bg-subtle)" }}
                         >
@@ -1245,10 +1402,9 @@ export function SettingsDialog({
                           ).map(({ id, label, Icon }) => {
                             const active = theme === id;
                             return (
-                              <button
+                              <Toggle
                                 key={id}
-                                type="button"
-                                onClick={() => onSetTheme(id)}
+                                value={id}
                                 className="inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-[12px] font-medium transition-colors"
                                 style={{
                                   background: active
@@ -1264,21 +1420,13 @@ export function SettingsDialog({
                               >
                                 <Icon className="h-3.5 w-3.5" />
                                 <span>{label}</span>
-                              </button>
+                              </Toggle>
                             );
                           })}
-                        </div>
+                        </ToggleGroup>
                       </div>
-                    </motion.div>
-                  ) : (
-                    <motion.div
-                      key="tab-providers"
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -4 }}
-                      transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
-                      className="space-y-3"
-                    >
+                </Tabs.Panel>
+                <Tabs.Panel value="providers" className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span
                       className="text-[12px] font-medium"
@@ -1286,9 +1434,8 @@ export function SettingsDialog({
                     >
                       {t("configuredProviders")} ({providers.length})
                     </span>
-                    <motion.button
+                    <Button
                       type="button"
-                      whileTap={{ scale: 0.97 }}
                       onClick={openAddForm}
                       className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium transition-colors"
                       style={{
@@ -1301,7 +1448,7 @@ export function SettingsDialog({
                     >
                       <Plus className="h-3.5 w-3.5" />
                       <span>{t("addProvider")}</span>
-                    </motion.button>
+                    </Button>
                   </div>
 
                   <AnimatePresence initial={false}>
@@ -1322,7 +1469,27 @@ export function SettingsDialog({
                     )}
                   </AnimatePresence>
 
-                  <div className="space-y-2">
+                  <Accordion.Root
+                    value={formOpen && editingId ? [editingId] : []}
+                    onValueChange={(values) => {
+                      const next = values[0];
+                      if (typeof next === "string") {
+                        const provider = providers.find(
+                          (item) => item.id === next,
+                        );
+                        if (
+                          provider &&
+                          (editingId !== provider.id || !formOpen)
+                        ) {
+                          toggleEditProvider(provider);
+                        }
+                      } else if (editingId) {
+                        resetProviderForm();
+                        setFormOpen(false);
+                      }
+                    }}
+                    className="space-y-2"
+                  >
                     <AnimatePresence initial={false}>
                       {providers.map((provider) => {
                         const isOpen = editingId === provider.id && formOpen;
@@ -1334,20 +1501,23 @@ export function SettingsDialog({
                             animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, height: 0 }}
                             transition={{ duration: 0.16 }}
-                            className="overflow-hidden rounded-xl border"
-                            style={{
-                              borderColor: isOpen
-                                ? "var(--border-strong)"
-                                : "var(--border-hairline)",
-                              background: "var(--bg-surface)",
-                            }}
                           >
-                            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                              <button
-                                type="button"
-                                onClick={() => toggleEditProvider(provider)}
-                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                              >
+                            <Accordion.Item
+                              value={provider.id}
+                              className="overflow-hidden rounded-xl border"
+                              style={{
+                                borderColor: isOpen
+                                  ? "var(--border-strong)"
+                                  : "var(--border-hairline)",
+                                background: "var(--bg-surface)",
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                                <Accordion.Header className="min-w-0 flex-1">
+                                  <Accordion.Trigger
+                                    type="button"
+                                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                  >
                                 <ChevronDown
                                   className="h-4 w-4 shrink-0 transition-transform duration-150"
                                   style={{
@@ -1380,8 +1550,9 @@ export function SettingsDialog({
                                     {provider.models.length} models
                                   </div>
                                 </div>
-                              </button>
-                              <button
+                                  </Accordion.Trigger>
+                                </Accordion.Header>
+                              <Button
                                 type="button"
                                 onClick={() =>
                                   void handleDeleteProvider(provider.id)
@@ -1391,28 +1562,20 @@ export function SettingsDialog({
                                 style={{ color: "var(--text-muted)" }}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              </Button>
                             </div>
 
-                            <AnimatePresence initial={false}>
-                              {isOpen && (
-                                <motion.div
-                                  initial={{ opacity: 0, height: 0 }}
-                                  animate={{ opacity: 1, height: "auto" }}
-                                  exit={{ opacity: 0, height: 0 }}
-                                  transition={{
-                                    duration: 0.18,
-                                    ease: [0.22, 1, 0.36, 1],
-                                  }}
-                                  className="overflow-hidden border-t p-3"
-                                  style={{
-                                    borderColor: "var(--border-hairline)",
-                                  }}
-                                >
-                                  {renderProviderForm()}
-                                </motion.div>
-                              )}
-                            </AnimatePresence>
+                            <Accordion.Panel className="h-[var(--accordion-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
+                              <div
+                                className="border-t p-3"
+                                style={{
+                                  borderColor: "var(--border-hairline)",
+                                }}
+                              >
+                                {renderProviderForm()}
+                              </div>
+                            </Accordion.Panel>
+                            </Accordion.Item>
                           </motion.div>
                         );
                       })}
@@ -1429,11 +1592,9 @@ export function SettingsDialog({
                         {t("noProvidersConfigured")}
                       </div>
                     )}
-                  </div>
-                </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
+                  </Accordion.Root>
+                </Tabs.Panel>
+              </ScrollPane>
 
               <div
                 className="flex shrink-0 items-center justify-end border-t px-5 py-3"
@@ -1449,7 +1610,8 @@ export function SettingsDialog({
                   {t("close")}
                 </Dialog.Close>
               </div>
-            </div>
+              </div>
+          </Tabs.Root>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

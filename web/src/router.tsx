@@ -6,6 +6,7 @@ import {
   useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
+import { Button } from "@base-ui/react/button";
 import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
 import App from "./App";
@@ -58,7 +59,7 @@ function NotFoundPage() {
       >
         {t("pageNotFoundDesc")}
       </p>
-      <button
+      <Button
         type="button"
         onClick={() => void navigate({ to: "/" })}
         className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-[12.5px] font-medium"
@@ -69,7 +70,7 @@ function NotFoundPage() {
       >
         <Plus className="h-3.5 w-3.5" />
         <span>{t("backToHome")}</span>
-      </button>
+      </Button>
     </section>
   );
 }

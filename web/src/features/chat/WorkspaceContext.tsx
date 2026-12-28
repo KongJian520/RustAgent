@@ -26,7 +26,6 @@ import type {
   PresetInfo,
   PresetListResponse,
   ProviderResponse,
-  ResyncPayload,
   SessionRecord,
   SessionSummary,
 } from "../../api/types";
@@ -282,13 +281,8 @@ export function WorkspaceProvider({
   }, [onToast]);
 
   const handleResync = useCallback(
-    async (sessionId: string, payload: ResyncPayload) => {
+    async (sessionId: string, highWaterSeq: number) => {
       if (activeSessionIdRef.current !== sessionId) return;
-      dispatch({
-        type: "resync_reset",
-        sessionId,
-        highWaterSeq: payload.high_water_seq,
-      });
       let reloaded: SessionRecord | null = null;
       try {
         const sessionList = await listSessions();
@@ -299,15 +293,18 @@ export function WorkspaceProvider({
         onToast("error", err instanceof Error ? err.message : String(err));
       }
       if (activeSessionIdRef.current !== sessionId) return;
-      // The resync high-water mark is scoped to this session's stream.
-      const cachedSeq = Math.max(
-        reloaded?.last_seq ?? 0,
-        stateRef.current.sessions[sessionId]?.last_seq ?? 0,
-      );
-      setStreamAnchor({
+      const cachedSeq = stateRef.current.sessions[sessionId]?.last_seq ?? 0;
+      // Only advance the dedup floor after the snapshot succeeded; otherwise a
+      // failed fetch would permanently skip the events in between.
+      const afterSeq = reloaded
+        ? Math.max(highWaterSeq, reloaded.last_seq, cachedSeq)
+        : cachedSeq;
+      dispatch({
+        type: "resync_reset",
         sessionId,
-        afterSeq: Math.max(payload.high_water_seq, cachedSeq),
+        highWaterSeq: afterSeq,
       });
+      setStreamAnchor({ sessionId, afterSeq });
       setStreamKey((prev) => prev + 1);
     },
     [loadSessionDetail, onToast],
@@ -325,6 +322,15 @@ export function WorkspaceProvider({
     onStatusChange: (status) =>
       dispatch({ type: "connection_changed", status }),
     onSessionEvent: (envelope) => {
+      if (envelope.session_id === activeSessionIdRef.current) {
+        if (
+          envelope.event.type === "model_changed" ||
+          envelope.event.type === "session_updated"
+        ) {
+          setSelectedProviderId(envelope.event.provider_id);
+          setSelectedModelId(envelope.event.model);
+        }
+      }
       const errorToast = shouldNotifyTurnFailure(
         envelope,
         activeSessionIdRef.current,
@@ -336,8 +342,25 @@ export function WorkspaceProvider({
       }
     },
     onStreamDelta: (delta) => dispatch({ type: "stream_delta", delta }),
-    onResync: (sessionId, payload) => void handleResync(sessionId, payload),
+    onResync: (sessionId, payload) =>
+      void handleResync(sessionId, payload.high_water_seq),
+    onParseError: (sessionId) => void handleResync(sessionId, 0),
   });
+
+  const hasRunningSessions = state.sessionOrder.some(
+    (id) => state.sessions[id]?.summary.turn_status === "running",
+  );
+  useEffect(() => {
+    if (!hasRunningSessions) return;
+    const timer = window.setInterval(() => {
+      void listSessions()
+        .then((sessionList) =>
+          dispatch({ type: "sessions_loaded", sessions: sessionList }),
+        )
+        .catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [hasRunningSessions]);
 
   const selectModel = useCallback((providerId: string, modelId: string) => {
     setSelectedProviderId(providerId);

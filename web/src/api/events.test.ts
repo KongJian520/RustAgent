@@ -141,4 +141,28 @@ describe("events API", () => {
     close();
     expect(source?.closed).toBe(true);
   });
+
+  it("rejects unknown durable event types instead of advancing state", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const onSessionEvent = vi.fn();
+    const onParseError = vi.fn();
+    const close = openEventStream({
+      sessionId: "s1",
+      onSessionEvent,
+      onParseError,
+    });
+    const source = FakeEventSource.lastInstance;
+    source?.emit(
+      "session_event",
+      JSON.stringify({
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:00Z",
+        event: { type: "future_unknown_event" },
+      }),
+    );
+    expect(onSessionEvent).not.toHaveBeenCalled();
+    expect(onParseError).toHaveBeenCalledTimes(1);
+    close();
+  });
 });

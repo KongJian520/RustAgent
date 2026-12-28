@@ -162,6 +162,145 @@ describe("chatReducer", () => {
     expect(state.lastDurableSeqBySession.s1).toBe(10);
   });
 
+  it("applies model changes and ignores late deltas for terminal turns", () => {
+    let state = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: {
+        seq: 1,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:00Z",
+        event: {
+          type: "session_created",
+          provider_id: "openai",
+          model: "gpt-4.1",
+          preset_id: "standard",
+        },
+      },
+    });
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: {
+          type: "model_changed",
+          provider_id: "openai",
+          model: "gpt-other",
+        },
+      },
+    });
+    expect(state.sessions.s1?.summary.model).toBe("gpt-other");
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 3,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:02Z",
+        event: {
+          type: "turn_started",
+          turn_id: "turn-1",
+          user_message: {
+            role: "user",
+            parts: [{ type: "text", text: "hello" }],
+          },
+        },
+      },
+    });
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 4,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:03Z",
+        event: {
+          type: "turn_completed",
+          turn_id: "turn-1",
+          outcome: "completed",
+          final_text: "hi",
+          steps_executed: 1,
+          prompt_tokens: 3,
+          completion_tokens: 2,
+          total_tokens: 5,
+        },
+      },
+    });
+
+    // A delta that was buffered during replay and arrives after the terminal
+    // event must not recreate a ghost streaming bubble.
+    const afterTerminal = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "late",
+      },
+    });
+    expect(afterTerminal.streams["turn-1"]).toBeUndefined();
+    expect(afterTerminal).toBe(state);
+  });
+
+  it("applies session metadata updates including cleared titles", () => {
+    let state = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: {
+        seq: 1,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:00Z",
+        event: {
+          type: "session_created",
+          provider_id: "openai",
+          model: "gpt-4.1",
+          preset_id: "standard",
+          title: "Old title",
+        },
+      },
+    });
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: {
+          type: "session_updated",
+          title: "New title",
+          status: "archived",
+          provider_id: "openai",
+          model: "gpt-other",
+          preset_id: "minimal",
+        },
+      },
+    });
+    expect(state.sessions.s1?.summary.title).toBe("New title");
+    expect(state.sessions.s1?.summary.status).toBe("archived");
+    expect(state.sessions.s1?.summary.model).toBe("gpt-other");
+    expect(state.sessions.s1?.summary.preset_id).toBe("minimal");
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 3,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:02Z",
+        event: {
+          type: "session_updated",
+          title: null,
+          status: "active",
+          provider_id: "openai",
+          model: "gpt-other",
+          preset_id: "minimal",
+        },
+      },
+    });
+    expect(state.sessions.s1?.summary.title).toBeUndefined();
+    expect(state.sessions.s1?.summary.status).toBe("active");
+  });
+
   it("tracks last_context separately from cumulative total and deduplicates replay", () => {
     let state = chatReducer(initialChatState, {
       type: "session_loaded",
