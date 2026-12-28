@@ -7,6 +7,7 @@ import type {
   SessionSummary,
   SubmitInboxRequest,
   SubmitInboxResponse,
+  UpdateSessionRequest,
 } from "./types";
 
 function sessionPath(id: string): string {
@@ -41,6 +42,18 @@ export function deleteSession(
 ): Promise<void> {
   return apiRequest<void>(sessionPath(id), {
     method: "DELETE",
+    signal,
+  });
+}
+
+export function updateSession(
+  id: string,
+  input: UpdateSessionRequest,
+  signal?: AbortSignal,
+): Promise<SessionSummary> {
+  return apiRequest<SessionSummary>(sessionPath(id), {
+    method: "PATCH",
+    body: input,
     signal,
   });
 }

@@ -20,6 +20,7 @@ import {
   getSession,
   listSessions,
   submitInbox,
+  updateSession as updateSessionApi,
 } from "../../api/sessions";
 import type {
   ContextCompaction,
@@ -28,6 +29,7 @@ import type {
   ProviderResponse,
   SessionRecord,
   SessionSummary,
+  UpdateSessionRequest,
 } from "../../api/types";
 import type { ToastKind } from "../../components/ui/Toaster";
 import { useEventStream } from "../../hooks/useEventStream";
@@ -73,9 +75,15 @@ interface WorkspaceContextValue {
     content: string,
     onSessionCreated: (createdId: string) => void,
   ) => Promise<void>;
+  regenerateMessage: (sessionId: string, content: string) => Promise<void>;
+  dismissStoppedRun: (sessionId: string) => void;
   stopSession: (sessionId: string) => Promise<void>;
   compactSession: (sessionId: string) => Promise<boolean>;
   removeSession: (sessionId: string) => Promise<boolean>;
+  updateSession: (
+    sessionId: string,
+    input: UpdateSessionRequest,
+  ) => Promise<SessionSummary | null>;
   onToast: (kind: ToastKind, message: string) => void;
 }
 
@@ -467,6 +475,36 @@ export function WorkspaceProvider({
     [onToast],
   );
 
+  const regenerateMessage = useCallback(
+    async (sessionId: string, content: string) => {
+      if (sendingRef.current) return;
+      if (!selectedProviderId || !selectedModelId) {
+        setSettingsOpen(true);
+        return;
+      }
+
+      sendingRef.current = true;
+      setSending(true);
+      try {
+        await submitInbox(sessionId, {
+          content,
+          provider_id: selectedProviderId,
+          model: selectedModelId,
+        });
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      } finally {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    },
+    [selectedProviderId, selectedModelId, onToast],
+  );
+
+  const dismissStoppedRun = useCallback((sessionId: string) => {
+    dispatch({ type: "dismiss_stopped_run", sessionId });
+  }, []);
+
   const compactSession = useCallback(
     async (sessionId: string): Promise<boolean> => {
       if (compactingRef.current) return false;
@@ -536,6 +574,23 @@ export function WorkspaceProvider({
     [onToast],
   );
 
+  const updateSession = useCallback(
+    async (
+      sessionId: string,
+      input: UpdateSessionRequest,
+    ): Promise<SessionSummary | null> => {
+      try {
+        const updated = await updateSessionApi(sessionId, input);
+        dispatch({ type: "session_summary_updated", summary: updated });
+        return updated;
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [onToast],
+  );
+
   const orderedSessions = state.sessionOrder
     .map((id) => state.sessions[id]?.summary)
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
@@ -565,9 +620,12 @@ export function WorkspaceProvider({
         loadSessionDetail,
         refreshProviders,
         sendMessage,
+        regenerateMessage,
+        dismissStoppedRun,
         stopSession,
         compactSession,
         removeSession,
+        updateSession,
         onToast,
       }}
     >

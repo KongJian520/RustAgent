@@ -1,11 +1,22 @@
-import { useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
-import { Tooltip } from "@base-ui/react/tooltip";
-import { AnimatePresence, motion } from "motion/react";
-import { PanelLeftClose, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Input } from "@base-ui/react/input";
+import {
+  ChevronRight,
+  PanelLeftClose,
+  Plus,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react";
 import type { SessionSummary } from "../../api/types";
 import { ScrollPane } from "../../components/ui/ScrollPane";
+import { SessionListItem } from "./SessionListItem";
+import {
+  groupActiveSessions,
+  sortSessionsByRecency,
+  type SessionGroupKey,
+} from "./sessionGroups";
 
 interface SessionSidebarProps {
   sessions: SessionSummary[];
@@ -16,33 +27,34 @@ interface SessionSidebarProps {
   onOpenSettings: () => void;
   onSelectSession: (id: string) => void;
   onDeleteSession: (id: string) => Promise<void>;
+  onRenameSession: (id: string, title: string) => Promise<boolean>;
+  onArchiveSession: (id: string, archived: boolean) => Promise<boolean>;
 }
 
-const STATUS_DOT: Record<
-  SessionSummary["turn_status"],
-  { color: string; pulse: boolean }
+const GROUP_LABEL_KEY: Record<
+  SessionGroupKey,
+  "sessionGroupToday" | "sessionGroupYesterday" | "sessionGroupEarlier"
 > = {
-  idle: { color: "var(--text-muted)", pulse: false },
-  running: { color: "var(--status-run)", pulse: true },
-  completed: { color: "var(--status-run)", pulse: false },
-  cancelled: { color: "var(--status-wait)", pulse: false },
-  failed: { color: "#dc2626", pulse: false },
+  today: "sessionGroupToday",
+  yesterday: "sessionGroupYesterday",
+  earlier: "sessionGroupEarlier",
 };
 
-const STATUS_KEY: Record<
-  SessionSummary["turn_status"],
-  | "statusIdle"
-  | "statusRunning"
-  | "statusCompleted"
-  | "statusCancelled"
-  | "statusFailed"
-> = {
-  idle: "statusIdle",
-  running: "statusRunning",
-  completed: "statusCompleted",
-  cancelled: "statusCancelled",
-  failed: "statusFailed",
-};
+function SidebarSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" aria-label={label} className="flex flex-col gap-0.5">
+      {Array.from({ length: 5 }, (_, index) => (
+        <div
+          key={index}
+          aria-hidden="true"
+          className="flex h-8 items-center px-2.5"
+        >
+          <div className="h-3.5 w-full animate-pulse rounded-md bg-[var(--bg-hover)] motion-reduce:animate-none" />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function SessionSidebar({
   sessions,
@@ -53,100 +65,32 @@ export function SessionSidebar({
   onOpenSettings,
   onSelectSession,
   onDeleteSession,
+  onRenameSession,
+  onArchiveSession,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [search, setSearch] = useState("");
+  const [archivedOpen, setArchivedOpen] = useState(false);
 
-  const activeList = sessions.filter((s) => s.turn_status === "running");
-  const historyList = sessions.filter((s) => s.turn_status !== "running");
-
-  const renderGroup = (label: string, list: SessionSummary[]) => {
-    if (list.length === 0) return null;
-    return (
-      <div>
-        <div
-          className="px-2.5 pb-1 text-[11px] font-medium"
-          style={{ color: "var(--text-muted)" }}
-        >
-          {label}
-        </div>
-        <div className="space-y-0.5">
-          <AnimatePresence initial={false}>
-            {list.map((session) => {
-              const active = session.id === activeSessionId;
-              const dot = STATUS_DOT[session.turn_status];
-              return (
-                <motion.div
-                  key={session.id}
-                  layout
-                  initial={{ opacity: 0, x: -6 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -10, height: 0 }}
-                  transition={{ duration: 0.14 }}
-                  data-active={active}
-                  className="bui-nav-item group flex items-start gap-1 pr-1"
-                >
-                  <Button
-                    type="button"
-                    onClick={() => onSelectSession(session.id)}
-                    className="flex min-w-0 flex-1 items-start gap-2.5 px-2.5 py-2 text-left"
-                  >
-                    <Tooltip.Root>
-                      <Tooltip.Trigger
-                        render={
-                          <span
-                            tabIndex={0}
-                            aria-label={t(STATUS_KEY[session.turn_status])}
-                            className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
-                              dot.pulse ? "dot-pulse" : ""
-                            }`}
-                            style={{ background: dot.color }}
-                          />
-                        }
-                      />
-                      <Tooltip.Portal>
-                        <Tooltip.Positioner sideOffset={6} className="z-[80]">
-                          <Tooltip.Popup className="popover-surface rounded-md px-2 py-1 text-[11px]">
-                            {t(STATUS_KEY[session.turn_status])}
-                          </Tooltip.Popup>
-                        </Tooltip.Positioner>
-                      </Tooltip.Portal>
-                    </Tooltip.Root>
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className="truncate text-[13px]"
-                        style={{ color: "var(--text-primary)" }}
-                      >
-                        {session.title || session.id}
-                      </div>
-                      <div
-                        className="mt-0.5 truncate text-[11px]"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        {session.model}
-                      </div>
-                    </div>
-                  </Button>
-                  <Button
-                    type="button"
-                    aria-label={t("deleteSessionLabel", { id: session.id })}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void onDeleteSession(session.id);
-                    }}
-                    className="bui-icon-btn mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center opacity-0 transition-opacity focus:opacity-100 group-hover:opacity-100"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </motion.div>
-              );
-            })}
-          </AnimatePresence>
-        </div>
-      </div>
-    );
-  };
+  const regularSessions = useMemo(
+    () => sessions.filter((session) => session.status !== "archived"),
+    [sessions],
+  );
+  const archivedSessions = useMemo(
+    () =>
+      sortSessionsByRecency(
+        sessions.filter((session) => session.status === "archived"),
+      ),
+    [sessions],
+  );
+  const hasThreads = regularSessions.length > 0;
+  const searchQuery = hasThreads ? search : "";
+  const isSearching = searchQuery.trim().length > 0;
+  const groups = useMemo(
+    () => groupActiveSessions(sessions, searchQuery),
+    [sessions, searchQuery],
+  );
 
   return (
     <aside
@@ -163,7 +107,9 @@ export function SessionSidebar({
           type="button"
           onClick={() => setSidebarOpen((open) => !open)}
           className="bui-icon-btn flex h-9 w-9 shrink-0 items-center justify-center"
-          aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+          aria-label={
+            sidebarOpen ? t("collapseSidebar") : t("expandSidebar")
+          }
         >
           <PanelLeftClose
             className="h-[17px] w-[17px] transition-transform duration-200"
@@ -193,52 +139,117 @@ export function SessionSidebar({
         )}
       </div>
 
-      {/* Primary action: New Chat -> jump straight to Welcome stage */}
-      <div className="shrink-0 px-3 pb-2">
+      {/* New thread action, matching the assistant-ui ThreadList row
+      <div className="shrink-0 px-2.5 pb-1">
         <Button
           type="button"
           onClick={onNewChat}
-          data-active={activeSessionId === null}
-          className="bui-nav-item flex h-9 w-full items-center text-[13px] font-medium"
-          style={{ color: "var(--text-primary)" }}
+          aria-label={t("newSession")}
+          data-active={activeSessionId === null ? "true" : undefined}
+          className={`flex h-8 w-full items-center gap-2 rounded-md text-sm font-normal text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] data-[active=true]:bg-[var(--bg-active)] ${
+            sidebarOpen ? "justify-start px-2.5" : "justify-center px-0"
+          }`}
         >
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center">
-            <Plus className="h-4 w-4" />
-          </span>
+          <Plus className="h-4 w-4 shrink-0" />
           {sidebarOpen && (
-            <span className="truncate pr-2">
-              {t("newSession").replace(/^\+\s*/, "")}
-            </span>
+            <span className="truncate">{t("newSession")}</span>
           )}
         </Button>
-      </div>
+      </div> */}
 
-      {/* Session list */}
+      {/* Thread list: search, date groups, archived section */}
       <ScrollPane
         className="min-h-0 flex-1"
         viewportClassName="h-full overflow-y-auto px-2.5 py-1"
-        contentClassName="space-y-4"
+        contentClassName="flex flex-col gap-0.5"
       >
         {sidebarOpen && (
           <>
-            {loading && (
-              <div
-                className="px-3 py-6 text-center text-[12px]"
-                style={{ color: "var(--text-muted)" }}
-              >
-                {t("loadingSessions")}
+            {hasThreads && (
+              <div className="relative px-0.5 py-1">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  aria-label={t("searchSessions")}
+                  placeholder={t("searchSessions")}
+                  className="h-8 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-8 pr-2 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
+                />
               </div>
             )}
-            {!loading && sessions.length === 0 && (
-              <div
-                className="px-3 py-8 text-center text-[12px]"
-                style={{ color: "var(--text-muted)" }}
-              >
-                {t("noSessions")}
-              </div>
+
+            {loading ? (
+              <SidebarSkeleton label={t("loadingSessions")} />
+            ) : (
+              <>
+                {groups.map((group) => (
+                  <Fragment key={group.key}>
+                    <div className="px-2.5 pb-1 pt-3 text-xs font-medium text-[var(--text-muted)]">
+                      {t(GROUP_LABEL_KEY[group.key])}
+                    </div>
+                    {group.sessions.map((session) => (
+                      <SessionListItem
+                        key={session.id}
+                        session={session}
+                        active={session.id === activeSessionId}
+                        onSelect={onSelectSession}
+                        onRename={onRenameSession}
+                        onArchive={onArchiveSession}
+                        onDelete={onDeleteSession}
+                      />
+                    ))}
+                  </Fragment>
+                ))}
+
+                {isSearching && groups.length === 0 && (
+                  <div className="px-2.5 py-4 text-sm text-[var(--text-muted)]">
+                    {t("noMatchingSessions")}
+                  </div>
+                )}
+
+                {!isSearching && archivedSessions.length > 0 && (
+                  <div className="mt-2 flex flex-col gap-0.5">
+                    <Button
+                      type="button"
+                      aria-expanded={archivedOpen}
+                      onClick={() => setArchivedOpen((open) => !open)}
+                      className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-start text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <ChevronRight
+                        className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${
+                          archivedOpen ? "rotate-90" : ""
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {t("archivedSessions", {
+                          count: archivedSessions.length,
+                        })}
+                      </span>
+                    </Button>
+                    {archivedOpen && (
+                      <div className="flex flex-col gap-0.5">
+                        {archivedSessions.map((session) => (
+                          <SessionListItem
+                            key={session.id}
+                            session={session}
+                            active={session.id === activeSessionId}
+                            onSelect={onSelectSession}
+                            onRename={onRenameSession}
+                            onArchive={onArchiveSession}
+                            onDelete={onDeleteSession}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             )}
-            {!loading && renderGroup(t("statusRunning"), activeList)}
-            {!loading && renderGroup(t("sessionsHeading"), historyList)}
           </>
         )}
       </ScrollPane>
@@ -251,6 +262,7 @@ export function SessionSidebar({
         <Button
           type="button"
           onClick={onOpenSettings}
+          aria-label={t("settings")}
           className="bui-nav-item flex h-9 w-full items-center text-[12.5px]"
           style={{ color: "var(--text-secondary)" }}
         >

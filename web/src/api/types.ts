@@ -91,6 +91,14 @@ export interface CreateSessionRequest {
   preset_id?: string;
 }
 
+export interface UpdateSessionRequest {
+  title?: string;
+  status?: SessionStatus;
+  preset_id?: string;
+  provider_id?: string;
+  model?: string;
+}
+
 export interface SubmitInboxRequest {
   content: string;
   provider_id?: string;

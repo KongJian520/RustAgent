@@ -130,6 +130,10 @@ describe("chatReducer", () => {
     });
     expect(state.sessions.s1?.summary.turn_status).toBe("cancelled");
     expect(state.streams["turn-1"]).toBeUndefined();
+    expect(state.stoppedRuns.s1).toMatchObject({
+      turn_id: "turn-1",
+      reasoning: "thinking",
+    });
 
     state = chatReducer(state, {
       type: "stream_delta",
@@ -153,6 +157,7 @@ describe("chatReducer", () => {
     });
     expect(state.sessions.s1).toBeUndefined();
     expect(state.streams["turn-2"]).toBeUndefined();
+    expect(state.stoppedRuns.s1).toBeUndefined();
 
     state = chatReducer(state, {
       type: "resync_reset",
@@ -160,6 +165,102 @@ describe("chatReducer", () => {
       highWaterSeq: 10,
     });
     expect(state.lastDurableSeqBySession.s1).toBe(10);
+  });
+
+  it("keeps a cancelled partial reply until dismissed or a new turn starts", () => {
+    let state = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: {
+        seq: 1,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:00Z",
+        event: {
+          type: "session_created",
+          provider_id: "openai",
+          model: "gpt-4.1",
+          preset_id: "standard",
+        },
+      },
+    });
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "half-written ",
+      },
+    });
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 1,
+        step: 1,
+        kind: "text",
+        delta: "answer",
+      },
+    });
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: { type: "turn_cancelled", turn_id: "turn-1" },
+      },
+    });
+    expect(state.stoppedRuns.s1?.text).toBe("half-written answer");
+    expect(state.streams["turn-1"]).toBeUndefined();
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 3,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:02Z",
+        event: {
+          type: "turn_started",
+          turn_id: "turn-2",
+          user_message: {
+            role: "user",
+            parts: [{ type: "text", text: "next" }],
+          },
+        },
+      },
+    });
+    expect(state.stoppedRuns.s1).toBeUndefined();
+
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-2",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "second partial",
+      },
+    });
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 4,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:03Z",
+        event: { type: "turn_cancelled", turn_id: "turn-2" },
+      },
+    });
+    expect(state.stoppedRuns.s1?.text).toBe("second partial");
+
+    state = chatReducer(state, {
+      type: "dismiss_stopped_run",
+      sessionId: "s1",
+    });
+    expect(state.stoppedRuns.s1).toBeUndefined();
   });
 
   it("applies model changes and ignores late deltas for terminal turns", () => {
@@ -786,5 +887,55 @@ describe("chatReducer", () => {
     });
     expect(afterStaleSnapshot).toBe(state);
     expect(afterStaleSnapshot.sessions.s1?.messages).toHaveLength(2);
+  });
+
+  it("applies session metadata updates without dropping loaded messages", () => {
+    const state = chatReducer(initialChatState, {
+      type: "session_loaded",
+      record: {
+        summary: {
+          id: "s1",
+          title: "Original",
+          status: "active",
+          turn_status: "completed",
+          provider_id: "openai",
+          model: "model-a",
+          preset_id: "standard",
+          created_at: "2026-12-28T00:00:00Z",
+          updated_at: "2026-12-28T00:00:00Z",
+        },
+        messages: [
+          { role: "user", parts: [{ type: "text", text: "hello" }] },
+          {
+            role: "assistant",
+            parts: [{ type: "text", text: "hi" }],
+          },
+        ],
+        usage: EMPTY_SESSION_USAGE,
+        last_seq: 2,
+      },
+    });
+
+    const updated = chatReducer(state, {
+      type: "session_summary_updated",
+      summary: {
+        id: "s1",
+        title: "Renamed",
+        status: "archived",
+        turn_status: "completed",
+        provider_id: "openai",
+        model: "model-a",
+        preset_id: "standard",
+        created_at: "2026-12-28T00:00:00Z",
+        updated_at: "2026-12-28T00:01:00Z",
+      },
+    });
+
+    expect(updated.sessions.s1?.summary.title).toBe("Renamed");
+    expect(updated.sessions.s1?.summary.status).toBe("archived");
+    expect(updated.sessions.s1?.messages).toHaveLength(2);
+    expect(updated.sessionOrder).toEqual(["s1"]);
+    expect(updated.lastDurableSeqBySession.s1).toBe(2);
+    expect(updated).not.toBe(state);
   });
 });

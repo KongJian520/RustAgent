@@ -7,6 +7,7 @@ import {
   getSession,
   listSessions,
   submitInbox,
+  updateSession,
 } from "./sessions";
 import {
   createProvider,
@@ -76,6 +77,24 @@ describe("sessions API", () => {
     const getMock = stubJson({ last_seq: 1 });
     await getSession("a/b");
     expect(getMock).toHaveBeenCalledWith("/api/sessions/a%2Fb", expect.objectContaining({ method: "GET" }));
+
+    const updateMock = stubJson({ id: "s1", title: "Renamed", status: "archived" });
+    const updated = await updateSession("s1", {
+      title: "Renamed",
+      status: "archived",
+    });
+    expect(updateMock).toHaveBeenCalledWith(
+      "/api/sessions/s1",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({ title: "Renamed", status: "archived" }),
+      }),
+    );
+    expect(updated).toEqual({
+      id: "s1",
+      title: "Renamed",
+      status: "archived",
+    });
 
     const submitMock = stubJson({ session_id: "s1", turn_id: "turn-1" }, 202);
     await submitInbox("s1", { content: "hi" });

@@ -26,10 +26,20 @@ export interface StreamState {
   last_stream_index: number;
 }
 
+/** Client-only snapshot of an assistant reply interrupted by cancellation. */
+export interface StoppedRunState {
+  session_id: string;
+  turn_id: string;
+  text: string;
+  reasoning: string;
+}
+
 export interface ChatState {
   sessions: Record<string, SessionRecord>;
   sessionOrder: string[];
   streams: Record<string, StreamState>;
+  /** Latest cancelled reply per session; not persisted by the backend. */
+  stoppedRuns: Record<string, StoppedRunState>;
   /** Highest durable seq observed per session; sequences are session-local. */
   lastDurableSeqBySession: Record<string, number>;
   /** Turns that already reached a terminal event, per session. */
@@ -40,12 +50,14 @@ export interface ChatState {
 export type ChatAction =
   | { type: "sessions_loaded"; sessions: SessionSummary[] }
   | { type: "session_loaded"; record: SessionRecord }
+  | { type: "session_summary_updated"; summary: SessionSummary }
   | {
       type: "compaction_applied";
       sessionId: string;
       compaction: ContextCompaction;
     }
   | { type: "session_removed"; sessionId: string }
+  | { type: "dismiss_stopped_run"; sessionId: string }
   | { type: "durable_event"; envelope: DurableEventEnvelope }
   | { type: "stream_delta"; delta: StreamDeltaPayload }
   | { type: "resync_reset"; sessionId: string; highWaterSeq: number }
@@ -55,6 +67,7 @@ export const initialChatState: ChatState = {
   sessions: {},
   sessionOrder: [],
   streams: {},
+  stoppedRuns: {},
   lastDurableSeqBySession: {},
   closedTurnsBySession: {},
   connectionStatus: "connecting",
@@ -106,6 +119,16 @@ function removeStreamByTurn(
   return next;
 }
 
+function removeStoppedRun(
+  runs: Record<string, StoppedRunState>,
+  sessionId: string,
+): Record<string, StoppedRunState> {
+  if (!(sessionId in runs)) return runs;
+  const next = { ...runs };
+  delete next[sessionId];
+  return next;
+}
+
 function applyDurableEvent(
   state: ChatState,
   envelope: DurableEventEnvelope,
@@ -136,6 +159,7 @@ function applyDurableEvent(
       sessions: nextSessions,
       sessionOrder: state.sessionOrder.filter((item) => item !== id),
       streams: removeStreamForSession(state.streams, id),
+      stoppedRuns: removeStoppedRun(state.stoppedRuns, id),
       closedTurnsBySession: nextClosedTurns,
     };
   }
@@ -183,6 +207,7 @@ function applyDurableEvent(
   let usage = existing.usage ?? EMPTY_SESSION_USAGE;
   let turn_status = existing.summary.turn_status;
   let streams = state.streams;
+  let stoppedRuns = state.stoppedRuns;
   let compaction = existing.compaction ?? null;
   let closedTurnsBySession = state.closedTurnsBySession;
   const closeTurn = (turnId: string) => {
@@ -199,6 +224,7 @@ function applyDurableEvent(
     case "turn_started":
       turn_status = "running";
       messages = [...messages, event.user_message];
+      stoppedRuns = removeStoppedRun(stoppedRuns, id);
       break;
     case "message_added":
       messages = [...messages, event.message];
@@ -235,6 +261,21 @@ function applyDurableEvent(
       break;
     case "turn_cancelled":
       turn_status = "cancelled";
+      {
+        const partial = state.streams[event.turn_id];
+        stoppedRuns = removeStoppedRun(stoppedRuns, id);
+        if (partial) {
+          stoppedRuns = {
+            ...stoppedRuns,
+            [id]: {
+              session_id: id,
+              turn_id: event.turn_id,
+              text: partial.text,
+              reasoning: partial.reasoning,
+            },
+          };
+        }
+      }
       streams = removeStreamByTurn(streams, event.turn_id);
       closeTurn(event.turn_id);
       break;
@@ -289,6 +330,7 @@ function applyDurableEvent(
     lastDurableSeqBySession,
     sessions: { ...state.sessions, [id]: updated },
     streams,
+    stoppedRuns,
     closedTurnsBySession,
   };
 }
@@ -375,6 +417,20 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         },
       };
     }
+    case "session_summary_updated": {
+      const existing = state.sessions[action.summary.id];
+      if (!existing) return state;
+      return {
+        ...state,
+        sessions: {
+          ...state.sessions,
+          [action.summary.id]: {
+            ...existing,
+            summary: action.summary,
+          },
+        },
+      };
+    }
     case "compaction_applied": {
       const existing = state.sessions[action.sessionId];
       if (!existing) return state;
@@ -401,9 +457,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           (item) => item !== action.sessionId,
         ),
         streams: removeStreamForSession(state.streams, action.sessionId),
+        stoppedRuns: removeStoppedRun(state.stoppedRuns, action.sessionId),
         closedTurnsBySession: nextClosedTurns,
       };
     }
+    case "dismiss_stopped_run":
+      return {
+        ...state,
+        stoppedRuns: removeStoppedRun(state.stoppedRuns, action.sessionId),
+      };
     case "durable_event":
       return applyDurableEvent(state, action.envelope);
     case "stream_delta":
@@ -412,6 +474,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return {
         ...state,
         streams: removeStreamForSession(state.streams, action.sessionId),
+        stoppedRuns: removeStoppedRun(state.stoppedRuns, action.sessionId),
         lastDurableSeqBySession: {
           ...state.lastDurableSeqBySession,
           [action.sessionId]: Math.max(

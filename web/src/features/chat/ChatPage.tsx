@@ -49,6 +49,8 @@ export function ChatPage({
     selectPreset,
     loadSessionDetail,
     sendMessage,
+    regenerateMessage,
+    dismissStoppedRun,
     stopSession,
     compactSession,
   } = useWorkspace();
@@ -161,6 +163,9 @@ export function ChatPage({
 
   const activeRecord = sessionId ? (state.sessions[sessionId] ?? null) : null;
   const activeUsage = activeRecord?.usage ?? EMPTY_SESSION_USAGE;
+  const sessionProviderLabel = providers.find(
+    (provider) => provider.id === activeRecord?.summary.provider_id,
+  )?.name;
   const selectedModelMeta = providers
     .find((p) => p.id === selectedProviderId)
     ?.models.find((m) => m.id === selectedModelId);
@@ -303,6 +308,27 @@ export function ChatPage({
             streams={activeStreams}
             hasSession={true}
             loading={isLoadingDetail}
+            sessionUsage={activeUsage.total}
+            providerLabel={
+              sessionProviderLabel ?? activeRecord?.summary.provider_id
+            }
+            modelLabel={activeRecord?.summary.model}
+            regenerateDisabled={Boolean(
+              isRunning ||
+                sending ||
+                compacting ||
+                activeRecord?.summary.status === "archived",
+            )}
+            stoppedRun={
+              sessionId ? (state.stoppedRuns[sessionId] ?? null) : null
+            }
+            onRegenerate={async (prompt) => {
+              if (!sessionId) return;
+              await regenerateMessage(sessionId, prompt);
+            }}
+            onDismissStoppedRun={() => {
+              if (sessionId) dismissStoppedRun(sessionId);
+            }}
           />
         </>
       )}

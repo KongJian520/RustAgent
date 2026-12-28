@@ -1,19 +1,38 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Message } from "../../api/types";
+import type { Message, TokenUsage } from "../../api/types";
 import { ChatWidthResizeHandles } from "../../components/ChatWidthResizeHandles";
 import { ConversationMinimap } from "../../components/ConversationMinimap";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
 import { ScrollPane } from "../../components/ui/ScrollPane";
-import type { StreamState } from "./chatReducer";
+import type { StoppedRunState, StreamState } from "./chatReducer";
 import { groupMessages } from "./groupMessages";
 import { AssistantTurnItem, UserMessageItem } from "./MessageItem";
+import { StoppedRun } from "./StoppedRun";
 
 interface MessageListProps {
   messages: Message[];
   streams: StreamState[];
   hasSession: boolean;
   loading: boolean;
+  sessionUsage: TokenUsage;
+  providerLabel?: string;
+  modelLabel?: string;
+  regenerateDisabled: boolean;
+  stoppedRun: StoppedRunState | null;
+  onRegenerate: (prompt: string) => Promise<void> | void;
+  onDismissStoppedRun: () => void;
+}
+
+function messageText(message: Message): string {
+  return message.parts
+    .filter(
+      (part): part is { type: "text"; text: string } =>
+        part.type === "text",
+    )
+    .map((part) => part.text)
+    .join("\n")
+    .trim();
 }
 
 export function MessageList({
@@ -21,12 +40,41 @@ export function MessageList({
   streams,
   hasSession,
   loading,
+  sessionUsage,
+  providerLabel,
+  modelLabel,
+  regenerateDisabled,
+  stoppedRun,
+  onRegenerate,
+  onDismissStoppedRun,
 }: MessageListProps) {
   const { t } = useTranslation();
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const messagesColRef = useRef<HTMLDivElement | null>(null);
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
   const groups = useMemo(() => groupMessages(messages), [messages]);
+  const { promptsByGroup, lastUserPrompt, lastAssistantIndex } = useMemo(() => {
+    let lastPrompt = "";
+    let lastAssistant = -1;
+    const prompts = groups.map((group, index) => {
+      if (group.kind === "user") {
+        lastPrompt = messageText(group.message);
+        return null;
+      }
+      lastAssistant = index;
+      return lastPrompt;
+    });
+    return {
+      promptsByGroup: prompts,
+      lastUserPrompt: lastPrompt,
+      lastAssistantIndex: lastAssistant,
+    };
+  }, [groups]);
+  const stoppedWords = stoppedRun
+    ? (stoppedRun.text.trim() || stoppedRun.reasoning.trim())
+        .split(/\s+/)
+        .filter(Boolean)
+    : [];
   const groupTurnIds = useMemo(() => {
     let turnIndex = 0;
     return groups.map((group) =>
@@ -93,7 +141,20 @@ export function MessageList({
                   <UserMessageItem message={group.message} />
                 </div>
               ) : (
-                <AssistantTurnItem key={`a-${index}`} group={group} />
+                <AssistantTurnItem
+                  key={`a-${index}`}
+                  group={group}
+                  isLatest={index === lastAssistantIndex}
+                  sessionUsage={sessionUsage}
+                  providerLabel={providerLabel}
+                  modelLabel={modelLabel}
+                  regenerateDisabled={regenerateDisabled}
+                  onRegenerate={
+                    promptsByGroup[index]
+                      ? () => onRegenerate(promptsByGroup[index] as string)
+                      : undefined
+                  }
+                />
               ),
             )}
             {streams.map((stream) => (
@@ -115,6 +176,21 @@ export function MessageList({
                 {stream.text && <MarkdownRenderer content={stream.text} />}
               </div>
             ))}
+            {stoppedRun && (
+              <StoppedRun
+                words={stoppedWords}
+                reason={t("stoppedReason")}
+                onContinue={
+                  lastUserPrompt && !regenerateDisabled
+                    ? () => {
+                        onDismissStoppedRun();
+                        void onRegenerate(lastUserPrompt);
+                      }
+                    : undefined
+                }
+                onDiscard={onDismissStoppedRun}
+              />
+            )}
           </div>
           <div ref={bottomRef} />
         </div>

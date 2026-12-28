@@ -33,6 +33,7 @@ function RootChrome({
     syncModelFromSession,
     refreshProviders,
     removeSession,
+    updateSession,
     onToast,
   } = useWorkspace();
 
@@ -48,6 +49,20 @@ function RootChrome({
     }
   };
 
+  const handleRenameSession = async (id: string, title: string) => {
+    return (await updateSession(id, { title })) !== null;
+  };
+
+  const handleArchiveSession = async (id: string, archived: boolean) => {
+    const updated = await updateSession(id, {
+      status: archived ? "archived" : "active",
+    });
+    if (updated && archived && activeSessionId === id) {
+      void navigate({ to: "/", replace: true });
+    }
+    return updated !== null;
+  };
+
   return (
     <AppShell
       sidebar={
@@ -60,6 +75,8 @@ function RootChrome({
           onOpenSettings={() => setSettingsOpen(true)}
           onSelectSession={handleSelectSession}
           onDeleteSession={handleDeleteSession}
+          onRenameSession={handleRenameSession}
+          onArchiveSession={handleArchiveSession}
         />
       }
     >

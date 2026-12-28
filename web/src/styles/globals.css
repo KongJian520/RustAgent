@@ -405,3 +405,56 @@ body.chat-width-resizing .chat-drag-guide {
   opacity: 1;
   transform: translate3d(-50%, 0, 0);
 }
+
+/* Assistant-ui ToolCall-style running shimmer and settled-icon entrance */
+@keyframes tool-label-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.tool-label-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--text-muted) 20%,
+    var(--text-primary) 50%,
+    var(--text-muted) 80%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: tool-label-shimmer 1.6s linear infinite;
+}
+
+@keyframes tool-icon-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.tool-icon-in {
+  animation: tool-icon-in 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-label-shimmer {
+    animation: none;
+    background-image: none;
+    color: var(--text-muted);
+    -webkit-text-fill-color: currentColor;
+  }
+
+  .tool-icon-in {
+    animation: none;
+  }
+}
