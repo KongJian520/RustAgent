@@ -101,7 +101,7 @@ impl ReActExecutor {
                 self.prepare_step_request(&mut request, context_budget.as_ref(), step)?;
 
             let response =
-                collect_step_response(&context, &scope, events.as_ref(), step, step_request)
+                Self::collect_step_response(&context, &scope, events.as_ref(), step, step_request)
                     .await?;
 
             if let Some(step_usage) = response.usage {
@@ -111,7 +111,7 @@ impl ReActExecutor {
                     step_usage.prompt_tokens,
                 );
                 usage.accumulate(step_usage);
-                emit_event(
+                Self::emit_event(
                     events.as_ref(),
                     AgentEvent::ModelUsageRecorded {
                         step,
@@ -129,7 +129,7 @@ impl ReActExecutor {
             }
 
             let tool_calls = message.tool_calls();
-            emit_event(
+            Self::emit_event(
                 events.as_ref(),
                 AgentEvent::MessageProduced {
                     message: message.clone(),
@@ -145,7 +145,7 @@ impl ReActExecutor {
             }
 
             request.messages.push(message);
-            execute_tool_calls(
+            Self::execute_tool_calls(
                 &context,
                 &scope,
                 events.as_ref(),
@@ -164,110 +164,111 @@ impl ReActExecutor {
             },
         })
     }
-}
 
-async fn collect_step_response(
-    context: &AgentContext,
-    scope: &TurnScope,
-    events: Option<&AgentEventSender>,
-    step: usize,
-    step_request: ModelRequest,
-) -> Result<crate::model::ModelResponse, AgentError> {
-    let mut stream = tokio::select! {
-        biased;
-        error = scope.cancelled_or_expired() => return Err(error),
-        result = context.model.stream(step_request) => result?,
-    };
-    let mut response = None;
-    loop {
-        let event = tokio::select! {
+    async fn collect_step_response(
+        context: &AgentContext,
+        scope: &TurnScope,
+        events: Option<&AgentEventSender>,
+        step: usize,
+        step_request: ModelRequest,
+    ) -> Result<crate::model::ModelResponse, AgentError> {
+        let mut stream = tokio::select! {
             biased;
             error = scope.cancelled_or_expired() => return Err(error),
-            event = stream.next() => event,
+            result = context.model.stream(step_request) => result?,
         };
-        let Some(event) = event else {
-            break;
-        };
-        match event? {
-            ModelStreamEvent::TextDelta(delta) => {
-                emit_event(events, AgentEvent::TextDelta { step, delta }).await?;
+        let mut response = None;
+        loop {
+            let event = tokio::select! {
+                biased;
+                error = scope.cancelled_or_expired() => return Err(error),
+                event = stream.next() => event,
+            };
+            let Some(event) = event else {
+                break;
+            };
+            match event? {
+                ModelStreamEvent::TextDelta(delta) => {
+                    Self::emit_event(events, AgentEvent::TextDelta { step, delta }).await?;
+                }
+                ModelStreamEvent::ReasoningDelta(delta) => {
+                    Self::emit_event(events, AgentEvent::ReasoningDelta { step, delta }).await?;
+                }
+                ModelStreamEvent::End(model_response) => {
+                    response = Some(model_response);
+                }
+                ModelStreamEvent::Start
+                | ModelStreamEvent::ToolCallDelta(_)
+                | ModelStreamEvent::ProviderStateDelta(_)
+                | ModelStreamEvent::Heartbeat => {}
             }
-            ModelStreamEvent::ReasoningDelta(delta) => {
-                emit_event(events, AgentEvent::ReasoningDelta { step, delta }).await?;
-            }
-            ModelStreamEvent::End(model_response) => {
-                response = Some(model_response);
-            }
-            ModelStreamEvent::Start
-            | ModelStreamEvent::ToolCallDelta(_)
-            | ModelStreamEvent::ProviderStateDelta(_)
-            | ModelStreamEvent::Heartbeat => {}
         }
+        response.ok_or_else(|| {
+            AgentError::InvalidStream("stream ended without an End event".to_owned())
+        })
     }
-    response
-        .ok_or_else(|| AgentError::InvalidStream("stream ended without an End event".to_owned()))
-}
 
-async fn execute_tool_calls(
-    context: &AgentContext,
-    scope: &TurnScope,
-    events: Option<&AgentEventSender>,
-    step: usize,
-    tool_calls: &[crate::model::ToolCall],
-    messages: &mut Vec<Message>,
-) -> Result<(), AgentError> {
-    for call in tool_calls {
-        let tool = context
-            .tools
-            .get(&call.name)
-            .ok_or_else(|| AgentError::UnknownTool {
-                name: call.name.clone(),
-            })?;
-        emit_event(
-            events,
-            AgentEvent::ToolCallStarted {
-                step,
-                call: call.clone(),
-            },
-        )
-        .await?;
-        let output = tokio::select! {
-            biased;
-            error = scope.cancelled_or_expired() => return Err(error),
-            output = tool.call(call.arguments.clone()) => output,
-        };
-        let is_error = output.status == ToolStatus::Error;
-        emit_event(
-            events,
-            AgentEvent::ToolCallFinished {
-                step,
-                call_id: call.call_id.clone(),
-                content: output.content.clone(),
-                is_error,
-            },
-        )
-        .await?;
-        let tool_message = Message::tool_result(call, output.content, is_error);
-        emit_event(
-            events,
-            AgentEvent::MessageProduced {
-                message: tool_message.clone(),
-            },
-        )
-        .await?;
-        messages.push(tool_message);
+    async fn execute_tool_calls(
+        context: &AgentContext,
+        scope: &TurnScope,
+        events: Option<&AgentEventSender>,
+        step: usize,
+        tool_calls: &[crate::model::ToolCall],
+        messages: &mut Vec<Message>,
+    ) -> Result<(), AgentError> {
+        for call in tool_calls {
+            let tool = context
+                .tools
+                .get(&call.name)
+                .ok_or_else(|| AgentError::UnknownTool {
+                    name: call.name.clone(),
+                })?;
+            Self::emit_event(
+                events,
+                AgentEvent::ToolCallStarted {
+                    step,
+                    call: call.clone(),
+                },
+            )
+            .await?;
+            let output = tokio::select! {
+                biased;
+                error = scope.cancelled_or_expired() => return Err(error),
+                output = tool.call(call.arguments.clone()) => output,
+            };
+            let is_error = output.status == ToolStatus::Error;
+            Self::emit_event(
+                events,
+                AgentEvent::ToolCallFinished {
+                    step,
+                    call_id: call.call_id.clone(),
+                    content: output.content.clone(),
+                    is_error,
+                },
+            )
+            .await?;
+            let tool_message = Message::tool_result(call, output.content, is_error);
+            Self::emit_event(
+                events,
+                AgentEvent::MessageProduced {
+                    message: tool_message.clone(),
+                },
+            )
+            .await?;
+            messages.push(tool_message);
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-async fn emit_event(
-    sender: Option<&AgentEventSender>,
-    event: AgentEvent,
-) -> Result<(), AgentError> {
-    if let Some(sender) = sender {
-        sender.send(event).await?;
+    async fn emit_event(
+        sender: Option<&AgentEventSender>,
+        event: AgentEvent,
+    ) -> Result<(), AgentError> {
+        if let Some(sender) = sender {
+            sender.send(event).await?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 impl AgentExecutor for ReActExecutor {

@@ -25,7 +25,7 @@ impl SessionId {
     /// Returns [`IdError`] when the value does not match the required syntax.
     pub fn new(value: impl Into<String>) -> Result<Self, IdError> {
         let value = value.into();
-        if !is_safe_id(&value) {
+        if !Self::is_safe(&value) {
             return Err(IdError::from_message(
                 "session id must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
             ));
@@ -37,6 +37,16 @@ impl SessionId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    fn is_safe(value: &str) -> bool {
+        let bytes = value.as_bytes();
+        !bytes.is_empty()
+            && bytes.len() <= 64
+            && bytes[0].is_ascii_alphanumeric()
+            && bytes[1..]
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
     }
 }
 
@@ -66,7 +76,7 @@ impl TurnId {
     /// Returns [`IdError`] when the value does not match the required syntax.
     pub fn new(value: impl Into<String>) -> Result<Self, IdError> {
         let value = value.into();
-        if !is_safe_id(&value) {
+        if !SessionId::is_safe(&value) {
             return Err(IdError::from_message(
                 "turn id must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
             ));
@@ -95,16 +105,6 @@ impl FromStr for TurnId {
     }
 }
 
-fn is_safe_id(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes[1..]
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
 /// Lifecycle state of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionStatus {
@@ -112,6 +112,29 @@ pub enum SessionStatus {
     Active,
     /// Session is archived and read-only.
     Archived,
+}
+
+impl SessionStatus {
+    /// Returns the canonical snake-case string representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Archived => "archived",
+        }
+    }
+}
+
+impl FromStr for SessionStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "active" => Ok(Self::Active),
+            "archived" => Ok(Self::Archived),
+            other => Err(format!("unknown session status `{other}`")),
+        }
+    }
 }
 
 /// Execution state of the most recent turn in a session.
@@ -127,6 +150,35 @@ pub enum TurnStatus {
     Cancelled,
     /// The latest turn failed with an error.
     Failed,
+}
+
+impl TurnStatus {
+    /// Returns the canonical snake-case string representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl FromStr for TurnStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "idle" => Ok(Self::Idle),
+            "running" => Ok(Self::Running),
+            "completed" => Ok(Self::Completed),
+            "cancelled" => Ok(Self::Cancelled),
+            "failed" => Ok(Self::Failed),
+            other => Err(format!("unknown turn status `{other}`")),
+        }
+    }
 }
 
 /// Projected metadata summary for one session.

@@ -104,22 +104,18 @@ pub struct CurrentTimeTool;
 #[async_trait]
 impl Tool for CurrentTimeTool {
     fn spec(&self) -> ToolSpec {
+        let mut schema = Map::new();
+        schema.insert("type".to_owned(), Value::String("object".to_owned()));
+        schema.insert("properties".to_owned(), Value::Object(Map::new()));
+        schema.insert("additionalProperties".to_owned(), Value::Bool(false));
         ToolSpec {
             name: "current_time".to_owned(),
             description: "Get the current UTC time formatted as RFC 3339.".to_owned(),
-            schema: empty_object_schema(),
+            schema: Value::Object(schema),
         }
     }
 
     async fn call(&self, _arguments: Value) -> ToolOutput {
         ToolOutput::success(format!("{:.0}", Timestamp::now()))
     }
-}
-
-fn empty_object_schema() -> Value {
-    let mut schema = Map::new();
-    schema.insert("type".to_owned(), Value::String("object".to_owned()));
-    schema.insert("properties".to_owned(), Value::Object(Map::new()));
-    schema.insert("additionalProperties".to_owned(), Value::Bool(false));
-    Value::Object(schema)
 }
