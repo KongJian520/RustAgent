@@ -2,7 +2,7 @@
 
 use crate::{
     AgentError, AgentEvent, ContentPart, Message, Role, SessionEvent, SessionId, StreamDelta,
-    StreamDeltaKind, TurnId,
+    StreamDeltaKind, TurnId, TurnOutcome,
 };
 
 use super::super::active_run::ActiveRun;
@@ -130,6 +130,11 @@ impl ActorState {
         let turn_id = active.turn_id.clone();
         let outcome = active.join().await;
         let completed = outcome.is_ok();
+        let title_reply = match &outcome {
+            Ok(TurnOutcome::Completed(summary)) => Some(summary.final_text.clone()),
+            Ok(TurnOutcome::MaxStepsReached { partial }) => Some(partial.final_text.clone()),
+            Err(_) => None,
+        };
         let terminal_event = match outcome {
             Ok(outcome) => SessionEvent::TurnCompleted {
                 turn_id: turn_id.clone(),
@@ -159,6 +164,9 @@ impl ActorState {
             .append_event(&self.session_id, terminal_event)
             .await?;
         self.hub.publish_durable(envelope);
+        if let Some(assistant_reply) = title_reply {
+            self.maybe_generate_title(&assistant_reply).await;
+        }
         Ok(())
     }
 

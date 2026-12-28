@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::compaction::ConversationCompactor;
 use crate::provider::ProviderConfigStore;
+use crate::title::TitleGenerator;
 use crate::{
     Agent, AgentError, Message, ModelRef, PresetId, SessionEvent, SessionId, SessionRecord,
     SessionStatus, SessionStore, SessionStoreError, SessionSummary, TurnId, TurnStatus,
@@ -114,6 +115,7 @@ pub struct SessionRuntime {
     hub: EventHub,
     providers: Option<Arc<ProviderConfigStore>>,
     compactor: Option<Arc<dyn ConversationCompactor>>,
+    title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
     turn_timeout: Option<Duration>,
     actors: Mutex<BTreeMap<SessionId, ActorEntry>>,
@@ -147,6 +149,7 @@ impl SessionRuntime {
             hub,
             providers: None,
             compactor: None,
+            title_generator: None,
             compaction: CompactionConfig::default(),
             turn_timeout: None,
             actors: Mutex::new(BTreeMap::new()),
@@ -169,6 +172,17 @@ impl SessionRuntime {
     #[must_use]
     pub fn with_compactor(mut self, compactor: Arc<dyn ConversationCompactor>) -> Self {
         self.compactor = Some(compactor);
+        self
+    }
+
+    /// Attaches the generator used to title untitled sessions after their first
+    /// successful turn.
+    ///
+    /// Without a generator, or while no title is eligible, session titles are
+    /// left untouched.
+    #[must_use]
+    pub fn with_title_generator(mut self, generator: Arc<dyn TitleGenerator>) -> Self {
+        self.title_generator = Some(generator);
         self
     }
 
@@ -524,6 +538,7 @@ impl SessionRuntime {
             self.hub.clone(),
             self.providers.clone(),
             self.compactor.clone(),
+            self.title_generator.clone(),
             self.compaction,
             self.turn_timeout,
         );

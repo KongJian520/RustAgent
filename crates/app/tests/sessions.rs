@@ -5,8 +5,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::stream;
 use harness_core::sessions::{
-    EventHub, HubEvent, MemorySessionStore, SessionRuntime, SessionRuntimeError,
+    EventHub, HubEvent, MemorySessionStore, SessionRuntime, SessionRuntimeError, SessionUpdate,
 };
+use harness_core::title::{TitleError, TitleGenerator};
 use harness_core::{
     Agent, AgentContext, ChatModel, ContentPart, FinishReason, Message, ModelError, ModelId,
     ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, PresetId,
@@ -877,4 +878,189 @@ async fn wait_for_turn_event(
     })
     .await
     .expect("timed out waiting for expected session event");
+}
+
+async fn wait_for_title(runtime: &SessionRuntime, id: &SessionId, expected: &str) -> SessionRecord {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(record) = runtime.load_session(id).await.expect("load session")
+                && record.summary.title.as_deref() == Some(expected)
+            {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for generated title")
+}
+
+struct ScriptedTitleGenerator {
+    title: String,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl TitleGenerator for ScriptedTitleGenerator {
+    async fn generate(
+        &self,
+        _model: ModelRef,
+        _user_message: &str,
+        _assistant_reply: &str,
+    ) -> Result<String, TitleError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.title.clone())
+    }
+}
+
+fn plain_response(text: &str) -> ModelResponse {
+    ModelResponse {
+        message: Message::assistant(vec![ContentPart::Text(text.to_owned())]),
+        usage: Some(TokenUsage::default()),
+        finish_reason: Some(FinishReason::Completed),
+    }
+}
+
+#[tokio::test]
+async fn runtime_generates_title_after_first_completed_turn_once() {
+    let model = Arc::new(ScriptedUsageModel {
+        responses: std::sync::Mutex::new(std::collections::VecDeque::from([
+            Ok(plain_response("first reply")),
+            Ok(plain_response("second reply")),
+        ])),
+    });
+    let agent = make_agent(model);
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let hub = EventHub::default();
+    let mut rx = hub.subscribe();
+    let generator = Arc::new(ScriptedTitleGenerator {
+        title: "Generated title".to_owned(),
+        calls: AtomicUsize::new(0),
+    });
+    let runtime = SessionRuntime::new(agent, store, hub).with_title_generator(generator.clone());
+
+    let session_id = SessionId::new("title-auto").expect("id");
+    let mut session = summary("title-auto");
+    session.title = Some("hello".to_owned());
+    runtime
+        .create_session(session)
+        .await
+        .expect("create session");
+    runtime
+        .submit(&session_id, Message::user("hello"), None)
+        .await
+        .expect("submit first turn");
+
+    wait_for_turn_event(&mut rx, |event| {
+        matches!(
+            event,
+            SessionEvent::SessionUpdated { title: Some(title), .. }
+                if title == "Generated title"
+        )
+    })
+    .await;
+    let record = wait_for_title(&runtime, &session_id, "Generated title").await;
+    assert_eq!(record.summary.title.as_deref(), Some("Generated title"));
+    assert_eq!(generator.calls.load(Ordering::SeqCst), 1);
+
+    let second_turn = runtime
+        .submit(&session_id, Message::user("follow up"), None)
+        .await
+        .expect("submit second turn");
+    wait_for_turn_event(&mut rx, |event| {
+        matches!(
+            event,
+            SessionEvent::TurnCompleted { turn_id, .. } if *turn_id == second_turn
+        )
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let record = runtime
+        .load_session(&session_id)
+        .await
+        .expect("load session")
+        .expect("session exists");
+    assert_eq!(record.summary.title.as_deref(), Some("Generated title"));
+    assert_eq!(generator.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn runtime_generates_title_for_an_untitled_session() {
+    let model = Arc::new(ScriptedUsageModel {
+        responses: std::sync::Mutex::new(std::collections::VecDeque::from([Ok(plain_response(
+            "reply",
+        ))])),
+    });
+    let agent = make_agent(model);
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let generator = Arc::new(ScriptedTitleGenerator {
+        title: "Untitled no more".to_owned(),
+        calls: AtomicUsize::new(0),
+    });
+    let runtime = SessionRuntime::new(agent, store, EventHub::default())
+        .with_title_generator(generator.clone());
+
+    let session_id = SessionId::new("title-untitled").expect("id");
+    let mut session = summary("title-untitled");
+    session.title = None;
+    runtime
+        .create_session(session)
+        .await
+        .expect("create session");
+    runtime
+        .submit(&session_id, Message::user("hello"), None)
+        .await
+        .expect("submit");
+
+    let record = wait_for_title(&runtime, &session_id, "Untitled no more").await;
+    assert_eq!(record.summary.title.as_deref(), Some("Untitled no more"));
+    assert_eq!(generator.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn runtime_preserves_manual_title_and_skips_title_generation() {
+    let model = Arc::new(ScriptedUsageModel {
+        responses: std::sync::Mutex::new(std::collections::VecDeque::from([Ok(plain_response(
+            "reply",
+        ))])),
+    });
+    let agent = make_agent(model);
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let generator = Arc::new(ScriptedTitleGenerator {
+        title: "Generated title".to_owned(),
+        calls: AtomicUsize::new(0),
+    });
+    let runtime = SessionRuntime::new(agent, store, EventHub::default())
+        .with_title_generator(generator.clone());
+
+    let session_id = SessionId::new("title-manual").expect("id");
+    let mut session = summary("title-manual");
+    session.title = Some("hello".to_owned());
+    runtime
+        .create_session(session)
+        .await
+        .expect("create session");
+    runtime
+        .update_session(
+            &session_id,
+            SessionUpdate {
+                title: Some(Some("My manual title".to_owned())),
+                ..SessionUpdate::default()
+            },
+        )
+        .await
+        .expect("rename session");
+    runtime
+        .submit(&session_id, Message::user("hello"), None)
+        .await
+        .expect("submit");
+    let record = wait_for_turn_status(&runtime, &session_id, TurnStatus::Completed).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert_eq!(record.summary.title.as_deref(), Some("My manual title"));
+    assert_eq!(
+        generator.calls.load(Ordering::SeqCst),
+        0,
+        "manual titles must not be regenerated"
+    );
 }

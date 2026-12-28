@@ -3,6 +3,7 @@
 mod compaction;
 mod events;
 mod handle;
+mod title;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::compaction::{CompactionConfig, ConversationCompactor, build_effective_messages};
 use crate::provider::ProviderConfigStore;
+use crate::title::TitleGenerator;
 use crate::{AgentEvent, SessionEvent, SessionId, SessionStatus, SessionStore, ToolCall, TurnId};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -30,6 +32,7 @@ struct ActorState {
     hub: EventHub,
     providers: Option<Arc<ProviderConfigStore>>,
     compactor: Option<Arc<dyn ConversationCompactor>>,
+    title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
     turn_timeout: Option<Duration>,
     compaction_cancel: Arc<StdMutex<Option<CancellationToken>>>,

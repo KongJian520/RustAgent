@@ -19,6 +19,10 @@ system_prompt = "You are a helpful assistant. Use tools when needed."
 max_steps = 32
 # Optional per-turn timeout in seconds (default config uses 600).
 # turn_timeout_secs = 600
+# Generate a short structured-output title after the first successful turn.
+# Titles still equal to the legacy first-line fallback are replaced; custom and
+# user-renamed titles are preserved.
+# generate_titles = true
 
 # Every option below is optional. Omitted options stay unset so the selected
 # provider/model keeps its own default behavior.

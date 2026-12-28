@@ -1293,6 +1293,8 @@ database_path = "{database_path}"
 
 [agent]
 max_steps = 4
+# This fixture scripts exactly two streaming turns plus one compaction call.
+generate_titles = false
 
 [compaction]
 keep_recent_turns = 1

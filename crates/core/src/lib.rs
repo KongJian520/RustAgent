@@ -8,6 +8,7 @@ pub mod presets;
 pub mod provider;
 pub mod session;
 pub mod sessions;
+pub mod title;
 pub mod tools;
 
 pub use agent::{
@@ -31,4 +32,5 @@ pub use session::{
     SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary, SessionUsage,
     StreamDelta, StreamDeltaKind, TurnId, TurnStatus,
 };
+pub use title::{ModelTitleGenerator, TitleError, TitleGenerator};
 pub use tools::{CurrentTimeTool, Tool, ToolOutput, ToolRegistry, ToolSpec, ToolStatus};

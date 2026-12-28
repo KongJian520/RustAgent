@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::compaction::{CompactionConfig, ConversationCompactor};
 use crate::presets::PresetRegistry;
 use crate::provider::ProviderConfigStore;
+use crate::title::TitleGenerator;
 use crate::{Message, ModelRef, SessionId, SessionStore, TurnId};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -39,6 +40,7 @@ impl SessionHandle {
         hub: EventHub,
         providers: Option<Arc<ProviderConfigStore>>,
         compactor: Option<Arc<dyn ConversationCompactor>>,
+        title_generator: Option<Arc<dyn TitleGenerator>>,
         compaction: CompactionConfig,
         turn_timeout: Option<Duration>,
     ) -> Self {
@@ -51,6 +53,7 @@ impl SessionHandle {
             hub,
             providers,
             compactor,
+            title_generator,
             compaction,
             turn_timeout,
             compaction_cancel: Arc::clone(&compaction_cancel),

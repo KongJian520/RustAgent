@@ -8,6 +8,7 @@ use harness_core::credential::FileCredentialStore;
 use harness_core::presets::PresetRegistry;
 use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime, SqliteSessionStore};
+use harness_core::title::ModelTitleGenerator;
 use harness_core::{Agent, ChatModel, CredentialStore, PresetId, SessionStore};
 
 use crate::config::Config;
@@ -107,8 +108,9 @@ impl AppState {
             Arc::new(GenaiProvider::new(registry).context("failed to build provider client")?);
         let compactor: Arc<dyn harness_core::compaction::ConversationCompactor> =
             Arc::new(ModelCompactor::new(Arc::clone(&model)));
+        let generate_titles = agent_config.generate_titles;
         let presets = Arc::new(PresetRegistry::new(
-            model,
+            Arc::clone(&model),
             agent_config.workspace_root,
             agent_config.model_options,
             agent_config.system_prompt,
@@ -127,13 +129,16 @@ impl AppState {
                     )
                 })?,
         );
-        let sessions = Arc::new(
+        let mut sessions =
             SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
                 .with_providers(Arc::clone(&providers))
                 .with_compactor(compactor)
                 .with_compaction_config(compaction_config)
-                .with_turn_timeout(turn_timeout),
-        );
+                .with_turn_timeout(turn_timeout);
+        if generate_titles {
+            sessions = sessions.with_title_generator(Arc::new(ModelTitleGenerator::new(model)));
+        }
+        let sessions = Arc::new(sessions);
         Ok(Self::with_presets(
             agent,
             presets,

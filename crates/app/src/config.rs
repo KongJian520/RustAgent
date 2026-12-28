@@ -21,6 +21,7 @@ const APP_DIR_NAME: &str = "ai-harness";
 const CONFIG_FILE_NAME: &str = "harness.toml";
 const DEFAULT_MAX_STEPS: usize = 32;
 const DEFAULT_TURN_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_GENERATE_TITLES: bool = true;
 
 /// Validated application configuration loaded from TOML.
 #[derive(Debug, Clone)]
@@ -70,6 +71,8 @@ pub struct AgentConfig {
     pub max_steps: NonZeroUsize,
     /// Optional per-turn execution timeout.
     pub turn_timeout: Option<Duration>,
+    /// Whether a short model-generated title is generated after the first turn.
+    pub generate_titles: bool,
     /// Model request options.
     pub model_options: ModelOptions,
 }
@@ -126,6 +129,8 @@ struct FileAgentConfig {
     max_steps: usize,
     #[serde(default)]
     turn_timeout_secs: Option<u64>,
+    #[serde(default = "default_generate_titles")]
+    generate_titles: bool,
     #[serde(default)]
     model_options: FileModelOptions,
 }
@@ -165,6 +170,10 @@ const fn default_compaction_keep_recent_turns() -> usize {
 
 fn default_workspace_root() -> String {
     ".".to_owned()
+}
+
+const fn default_generate_titles() -> bool {
+    DEFAULT_GENERATE_TITLES
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -548,6 +557,7 @@ impl Default for Config {
                 workspace_root: PathBuf::from("."),
                 max_steps: NonZeroUsize::new(DEFAULT_MAX_STEPS).unwrap_or(NonZeroUsize::MIN),
                 turn_timeout: Some(Duration::from_secs(DEFAULT_TURN_TIMEOUT_SECS)),
+                generate_titles: DEFAULT_GENERATE_TITLES,
                 model_options: ModelOptions::default(),
             },
             compaction: CompactionConfig::default(),
@@ -660,6 +670,7 @@ impl Config {
             workspace_root,
             max_steps,
             turn_timeout,
+            generate_titles: file.agent.generate_titles,
             model_options,
         };
         if !(1..=100).contains(&file.compaction.threshold_percent) {
@@ -706,6 +717,7 @@ impl Config {
                 workspace_root: self.agent.workspace_root.to_string_lossy().into_owned(),
                 max_steps: self.agent.max_steps.get(),
                 turn_timeout_secs: self.agent.turn_timeout.map(|timeout| timeout.as_secs()),
+                generate_titles: self.agent.generate_titles,
                 model_options: FileModelOptions::from_model_options(&self.agent.model_options)?,
             },
             compaction: FileCompactionConfig {

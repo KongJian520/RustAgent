@@ -217,12 +217,14 @@ fn load_creates_default_config_when_missing() {
     assert_eq!(config.agent.workspace_root.to_string_lossy(), ".");
     assert_eq!(config.agent.max_steps.get(), 32);
     assert_eq!(config.agent.turn_timeout, Some(Duration::from_secs(600)));
+    assert!(config.agent.generate_titles);
     assert_eq!(config.compaction, CompactionConfig::default());
 
     let raw = fs::read_to_string(&path).expect("read generated config");
     let parsed = Config::from_toml(&raw).expect("generated config must parse");
     assert_eq!(parsed.port, config.port);
     assert_eq!(parsed.agent.max_steps, config.agent.max_steps);
+    assert_eq!(parsed.agent.generate_titles, config.agent.generate_titles);
     assert_eq!(parsed.compaction, config.compaction);
     let reloaded = Config::load_or_create_from_path(&path).expect("reload config");
     assert_eq!(reloaded.port, config.port);
@@ -507,8 +509,16 @@ fn documented_example_config_parses_with_defaults() {
     assert_eq!(config.port, 8080);
     assert_eq!(config.agent.max_steps.get(), 32);
     assert_eq!(config.agent.turn_timeout, None);
+    assert!(config.agent.generate_titles);
     assert_eq!(config.compaction, CompactionConfig::default());
     assert_eq!(config.agent.model_options.reasoning_effort, None);
     assert!(config.agent.model_options.extra_headers.is_empty());
     assert_eq!(config.agent.model_options.extra_body, None);
+}
+
+#[test]
+fn generate_titles_can_be_disabled() {
+    let raw = VALID_CONFIG.replace("max_steps = 8", "max_steps = 8\ngenerate_titles = false");
+    let config = Config::from_toml(&raw).expect("valid config");
+    assert!(!config.agent.generate_titles);
 }
