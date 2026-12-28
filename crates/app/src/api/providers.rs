@@ -1,9 +1,11 @@
 //! Provider management HTTP DTOs and handlers.
 
 use axum::Json;
+use axum::Router;
 use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::routing::{get, post};
 use harness_core::provider::{
     Modality, ModelDescriptor, Provider, ProviderDiagnostic, ProviderDiagnosticKind, ProviderError,
     ProviderProtocol, discover_models as provider_discover_models,
@@ -13,6 +15,18 @@ use serde::{Deserialize, Serialize};
 
 use super::ApiError;
 use crate::state::AppState;
+
+pub(super) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_providers).post(create_provider))
+        .route("/discover-models", post(discover_models))
+        .route(
+            "/{provider_id}",
+            get(get_provider)
+                .put(update_provider)
+                .delete(delete_provider),
+        )
+}
 
 /// Request body for creating a provider.
 #[derive(Debug, Deserialize)]

@@ -1,75 +1,41 @@
-//! Axum routes, handlers, and API error responses.
+//! Axum routes and API error responses.
 
+mod chat;
+mod credentials;
 mod events;
+mod presets;
 mod providers;
 mod sessions;
 
 use std::collections::BTreeMap;
 
 use axum::extract::rejection::{JsonRejection, PathRejection};
-use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use harness_core::provider::{ProviderError, ProviderStoreError};
-use harness_core::{
-    AgentError, AgentInput, CredentialError, CredentialId, CredentialInfo, ModelError, ModelId,
-    ModelRef, ProviderId, SecretString, TokenUsage, TurnOutcome, TurnScope, TurnSummary,
-};
-use serde::{Deserialize, Serialize};
+use harness_core::{AgentError, CredentialError, ModelError};
+use serde::Serialize;
 
 use crate::frontend;
-use crate::presets::PresetInfo;
 use crate::sessions::SessionRuntimeError;
 use crate::state::AppState;
 
 /// Builds the application router.
 pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/chat", post(chat::chat))
+        .route("/presets", get(presets::list_presets))
+        .route("/events", get(events::stream_events))
+        .nest("/sessions", sessions::router())
+        .nest("/providers", providers::router())
+        .nest("/credentials", credentials::router())
+        .fallback(api_not_found);
+
     Router::new()
         .route("/health", get(health))
-        .route("/api/chat", post(chat))
-        .route("/api/presets", get(list_presets))
-        .route("/api/events", get(events::stream_events))
-        .route(
-            "/api/sessions",
-            get(sessions::list_sessions).post(sessions::create_session),
-        )
-        .route(
-            "/api/sessions/{id}",
-            get(sessions::get_session).delete(sessions::delete_session),
-        )
-        .route("/api/sessions/{id}/inbox", post(sessions::submit_inbox))
-        .route(
-            "/api/sessions/{id}/compact",
-            post(sessions::compact_session),
-        )
-        .route(
-            "/api/sessions/{id}/control",
-            post(sessions::control_session),
-        )
-        .route(
-            "/api/providers",
-            get(providers::list_providers).post(providers::create_provider),
-        )
-        .route(
-            "/api/providers/discover-models",
-            post(providers::discover_models),
-        )
-        .route(
-            "/api/providers/{provider_id}",
-            get(providers::get_provider)
-                .put(providers::update_provider)
-                .delete(providers::delete_provider),
-        )
-        .route(
-            "/api/credentials/{id}",
-            get(describe_credential)
-                .put(set_credential)
-                .delete(unset_credential),
-        )
-        .route("/api", any(api_not_found))
-        .route("/api/{*rest}", any(api_not_found))
+        .nest("/api", api)
         .fallback(frontend::serve)
         .with_state(state)
 }
@@ -96,177 +62,6 @@ struct HealthResponse {
 
 async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
-}
-
-/// Response body for `GET /api/presets`.
-#[derive(Debug, Serialize)]
-struct PresetListResponse {
-    presets: Vec<PresetInfo>,
-}
-
-async fn list_presets(State(state): State<AppState>) -> Json<PresetListResponse> {
-    Json(PresetListResponse {
-        presets: state.presets.definitions(),
-    })
-}
-
-/// Request body for `POST /api/chat`.
-#[derive(Debug, Deserialize)]
-pub(crate) struct ChatRequest {
-    /// Selected provider identifier.
-    pub(crate) provider_id: String,
-    /// Selected model identifier within the provider.
-    pub(crate) model: String,
-    /// User message for the model.
-    pub(crate) message: String,
-}
-
-/// Response body for `POST /api/chat`.
-#[derive(Debug, Serialize)]
-pub(crate) struct ChatResponse {
-    /// `completed` or `max_steps_reached`.
-    pub(crate) outcome: &'static str,
-    /// Final assistant text, or best-effort partial text.
-    pub(crate) final_text: String,
-    /// Number of model calls made.
-    pub(crate) steps_executed: usize,
-    /// Accumulated token usage.
-    pub(crate) usage: UsageResponse,
-}
-
-/// Token usage serialized in API responses.
-#[derive(Debug, Serialize)]
-pub(crate) struct UsageResponse {
-    #[serde(rename = "prompt_tokens")]
-    pub(crate) prompt: u64,
-    #[serde(rename = "completion_tokens")]
-    pub(crate) completion: u64,
-    #[serde(rename = "total_tokens")]
-    pub(crate) total: u64,
-}
-
-impl From<TokenUsage> for UsageResponse {
-    fn from(usage: TokenUsage) -> Self {
-        Self {
-            prompt: usage.prompt_tokens,
-            completion: usage.completion_tokens,
-            total: usage.total_tokens,
-        }
-    }
-}
-
-impl ChatResponse {
-    fn from_summary(outcome: &'static str, summary: TurnSummary) -> Self {
-        Self {
-            outcome,
-            final_text: summary.final_text,
-            steps_executed: summary.steps_executed,
-            usage: UsageResponse::from(summary.usage),
-        }
-    }
-}
-
-async fn chat(
-    State(state): State<AppState>,
-    Json(request): Json<ChatRequest>,
-) -> Result<Json<ChatResponse>, ApiError> {
-    if request.message.trim().is_empty() {
-        return Err(ApiError::BadRequest(
-            "`message` must not be empty".to_owned(),
-        ));
-    }
-    let provider_id = ProviderId::new(request.provider_id)
-        .map_err(|error| ApiError::BadRequest(format!("invalid `provider_id`: {error}")))?;
-    let model_id = ModelId::new(request.model)
-        .map_err(|error| ApiError::BadRequest(format!("invalid `model`: {error}")))?;
-
-    let model_ref = ModelRef::new(provider_id, model_id);
-    let mut input = AgentInput::user(request.message, model_ref.clone());
-    if let Some(budget) = AppState::resolve_context_budget(&state.providers, &model_ref) {
-        input = input.with_context_budget(budget);
-    }
-
-    let outcome = state
-        .agent
-        .run(TurnScope::default(), input)
-        .await
-        .map_err(ApiError::from)?;
-    let (outcome_name, summary) = match outcome {
-        TurnOutcome::Completed(summary) => ("completed", summary),
-        TurnOutcome::MaxStepsReached { partial } => ("max_steps_reached", partial),
-    };
-    Ok(Json(ChatResponse::from_summary(outcome_name, summary)))
-}
-
-/// Request body for `PUT /api/credentials/{id}`.
-#[derive(Debug, Deserialize)]
-pub(crate) struct SetCredentialRequest {
-    /// Non-empty secret value.
-    pub(crate) value: String,
-}
-
-/// Safe credential description returned by the HTTP API.
-#[derive(Debug, Serialize)]
-pub(crate) struct CredentialInfoResponse {
-    pub(crate) configured: bool,
-    pub(crate) writable: bool,
-    pub(crate) source: Option<String>,
-    pub(crate) masked: Option<String>,
-}
-
-impl From<CredentialInfo> for CredentialInfoResponse {
-    fn from(info: CredentialInfo) -> Self {
-        Self {
-            configured: info.configured,
-            writable: info.writable,
-            source: info.source,
-            masked: info.masked,
-        }
-    }
-}
-
-async fn describe_credential(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<CredentialInfoResponse>, ApiError> {
-    let id = CredentialId::new(id).map_err(ApiError::from)?;
-    let info = state
-        .credentials
-        .describe(&id)
-        .await
-        .map_err(ApiError::from)?;
-    Ok(Json(info.into()))
-}
-
-async fn set_credential(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(request): Json<SetCredentialRequest>,
-) -> Result<Json<CredentialInfoResponse>, ApiError> {
-    let id = CredentialId::new(id).map_err(ApiError::from)?;
-    if request.value.is_empty() {
-        return Err(ApiError::BadRequest("`value` must not be empty".to_owned()));
-    }
-    state
-        .credentials
-        .set(&id, SecretString::from(request.value))
-        .await
-        .map_err(ApiError::from)?;
-    let info = state
-        .credentials
-        .describe(&id)
-        .await
-        .map_err(ApiError::from)?;
-    Ok(Json(info.into()))
-}
-
-async fn unset_credential(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    let id = CredentialId::new(id).map_err(ApiError::from)?;
-    state.credentials.unset(&id).await.map_err(ApiError::from)?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 /// API error mapped to a JSON error body.

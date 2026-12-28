@@ -1,8 +1,10 @@
 //! HTTP handlers for session CRUD, inbox submission, and turn control.
 
 use axum::Json;
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::routing::{get, post};
 use harness_core::{
     CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId,
     Role, SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage,
@@ -14,6 +16,15 @@ use serde::{Deserialize, Serialize};
 use crate::api::ApiError;
 use crate::sessions::CompactionOutcome;
 use crate::state::AppState;
+
+pub(super) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_sessions).post(create_session))
+        .route("/{id}", get(get_session).delete(delete_session))
+        .route("/{id}/inbox", post(submit_inbox))
+        .route("/{id}/compact", post(compact_session))
+        .route("/{id}/control", post(control_session))
+}
 
 /// Request body for `POST /api/sessions`.
 #[derive(Debug, Deserialize)]
