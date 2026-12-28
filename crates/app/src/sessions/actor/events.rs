@@ -1,0 +1,215 @@
+//! Durable persistence of active-turn agent events and incomplete tool-group repair.
+
+use harness_core::{
+    AgentError, AgentEvent, ContentPart, Message, Role, SessionEvent, StreamDelta, StreamDeltaKind,
+    TurnId,
+};
+
+use super::super::runtime::SessionRuntimeError;
+use super::ActorState;
+
+const SYNTHETIC_TOOL_RESULT_CONTENT: &str =
+    "Tool execution did not complete because the turn was cancelled or failed.";
+
+impl ActorState {
+    pub(super) async fn handle_agent_event(
+        &mut self,
+        event: AgentEvent,
+    ) -> Result<(), SessionRuntimeError> {
+        let Some(active) = self.active.as_mut() else {
+            return Ok(());
+        };
+        let turn_id = active.turn_id.clone();
+
+        match event {
+            AgentEvent::TextDelta { step, delta } => {
+                let stream_index = active.next_stream_index();
+                self.hub.publish_delta(StreamDelta {
+                    session_id: self.session_id.clone(),
+                    turn_id,
+                    stream_index,
+                    step,
+                    kind: StreamDeltaKind::Text(delta),
+                });
+            }
+            AgentEvent::ReasoningDelta { step, delta } => {
+                let stream_index = active.next_stream_index();
+                self.hub.publish_delta(StreamDelta {
+                    session_id: self.session_id.clone(),
+                    turn_id,
+                    stream_index,
+                    step,
+                    kind: StreamDeltaKind::Reasoning(delta),
+                });
+            }
+            AgentEvent::ToolCallStarted { step, call } => {
+                let envelope = self
+                    .store
+                    .append_event(
+                        &self.session_id,
+                        SessionEvent::ToolCallStarted {
+                            turn_id,
+                            step,
+                            call,
+                        },
+                    )
+                    .await?;
+                self.hub.publish_durable(envelope);
+            }
+            AgentEvent::ToolCallFinished {
+                step,
+                call_id,
+                content,
+                is_error,
+            } => {
+                let envelope = self
+                    .store
+                    .append_event(
+                        &self.session_id,
+                        SessionEvent::ToolCallFinished {
+                            turn_id,
+                            step,
+                            call_id,
+                            content,
+                            is_error,
+                        },
+                    )
+                    .await?;
+                self.hub.publish_durable(envelope);
+            }
+            AgentEvent::MessageProduced { message } => {
+                let envelope = self
+                    .store
+                    .append_event(
+                        &self.session_id,
+                        SessionEvent::MessageAdded {
+                            turn_id,
+                            message: message.clone(),
+                        },
+                    )
+                    .await?;
+                self.hub.publish_durable(envelope);
+                self.track_tool_calls(&message);
+            }
+            AgentEvent::ModelUsageRecorded { model, usage, .. } => {
+                let envelope = self
+                    .store
+                    .append_event(
+                        &self.session_id,
+                        SessionEvent::ModelUsageRecorded {
+                            turn_id,
+                            model,
+                            usage,
+                        },
+                    )
+                    .await?;
+                self.hub.publish_durable(envelope);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn finish_active(&mut self) -> Result<(), SessionRuntimeError> {
+        let Some(mut active) = self.active.take() else {
+            return Ok(());
+        };
+        let turn_id = active.turn_id.clone();
+        let outcome = active.join().await;
+        let completed = outcome.is_ok();
+        let terminal_event = match outcome {
+            Ok(outcome) => SessionEvent::TurnCompleted {
+                turn_id: turn_id.clone(),
+                outcome,
+            },
+            Err(AgentError::Cancelled) => SessionEvent::TurnCancelled {
+                turn_id: turn_id.clone(),
+            },
+            Err(error) => SessionEvent::TurnFailed {
+                turn_id: turn_id.clone(),
+                error: error.to_string(),
+            },
+        };
+        if !self.pending_tool_calls.is_empty() {
+            if completed {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    turn_id = %turn_id,
+                    pending = self.pending_tool_calls.len(),
+                    "turn completed with unresolved tool calls; synthesizing error results"
+                );
+            }
+            self.repair_pending_tool_calls(&turn_id).await;
+        }
+        let envelope = self
+            .store
+            .append_event(&self.session_id, terminal_event)
+            .await?;
+        self.hub.publish_durable(envelope);
+        Ok(())
+    }
+
+    /// Tracks durable assistant tool calls and removes them as matching tool
+    /// results are persisted, so incomplete groups can be repaired before a
+    /// non-completed turn ends.
+    fn track_tool_calls(&mut self, message: &Message) {
+        for part in &message.parts {
+            match part {
+                ContentPart::ToolCall(call) if message.role == Role::Assistant => {
+                    self.pending_tool_calls
+                        .insert(call.call_id.clone(), call.clone());
+                }
+                ContentPart::ToolResult { call_id, .. } => {
+                    self.pending_tool_calls.remove(call_id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Persists synthetic error tool results for every tool call still pending
+    /// in the closing turn. Persistence failures are logged so the terminal
+    /// event can still be attempted and the actor never panics here.
+    async fn repair_pending_tool_calls(&mut self, turn_id: &TurnId) {
+        let pending = std::mem::take(&mut self.pending_tool_calls);
+        for (call_id, call) in pending {
+            let message = Message::tool_result(&call, SYNTHETIC_TOOL_RESULT_CONTENT, true);
+            let result = self
+                .store
+                .append_event(
+                    &self.session_id,
+                    SessionEvent::MessageAdded {
+                        turn_id: turn_id.clone(),
+                        message,
+                    },
+                )
+                .await;
+            match result {
+                Ok(envelope) => self.hub.publish_durable(envelope),
+                Err(error) => {
+                    tracing::error!(
+                        session_id = %self.session_id,
+                        turn_id = %turn_id,
+                        call_id = %call_id,
+                        error = %error,
+                        "failed to persist synthetic tool result for incomplete tool call"
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) async fn cancel_active_and_drain(&mut self) {
+        if let Some(active) = &self.active {
+            active.cancel();
+        }
+        // Drop the receiver so the agent fails fast via AgentEventSender::send.
+        self.event_rx = None;
+        if let Err(error) = self.finish_active().await {
+            tracing::error!(
+                session_id = %self.session_id,
+                error = %error,
+                "failed to persist terminal event while cancelling active turn"
+            );
+        }
+    }
+}
