@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use super::actor::SessionHandle;
 use super::event_hub::EventHub;
+use crate::presets::PresetRegistry;
 
 /// Errors returned by [`SessionRuntime`] operations.
 #[derive(Debug, Error)]
@@ -51,7 +52,7 @@ struct ActorEntry {
 
 /// Manages the lifecycle of session actors decoupled from durable storage.
 pub struct SessionRuntime {
-    agent: Agent,
+    presets: Arc<PresetRegistry>,
     store: Arc<dyn SessionStore>,
     hub: EventHub,
     providers: Option<Arc<ProviderConfigStore>>,
@@ -61,11 +62,27 @@ pub struct SessionRuntime {
 }
 
 impl SessionRuntime {
-    /// Creates a new session runtime backed by the given agent, store, and event hub.
+    /// Creates a new session runtime backed by the given agent, store, and
+    /// event hub.
+    ///
+    /// The supplied agent is wrapped as the sole `standard` preset; sessions
+    /// using any other preset fail their turns. Use [`Self::with_presets`] to
+    /// serve multiple presets.
     #[must_use]
     pub fn new(agent: Agent, store: Arc<dyn SessionStore>, hub: EventHub) -> Self {
+        Self::with_presets(Arc::new(PresetRegistry::single_standard(agent)), store, hub)
+    }
+
+    /// Creates a new session runtime backed by a preset registry, store, and
+    /// event hub.
+    #[must_use]
+    pub fn with_presets(
+        presets: Arc<PresetRegistry>,
+        store: Arc<dyn SessionStore>,
+        hub: EventHub,
+    ) -> Self {
         Self {
-            agent,
+            presets,
             store,
             hub,
             providers: None,
@@ -228,7 +245,7 @@ impl SessionRuntime {
         let generation = self.next_actor_generation.fetch_add(1, Ordering::Relaxed);
         let handle = SessionHandle::spawn(
             id.clone(),
-            self.agent.clone(),
+            Arc::clone(&self.presets),
             Arc::clone(&self.store),
             self.hub.clone(),
             self.providers.clone(),

@@ -20,6 +20,7 @@ use harness_provider::{ProviderError, ProviderStoreError};
 use serde::{Deserialize, Serialize};
 
 use crate::frontend;
+use crate::presets::PresetInfo;
 use crate::sessions::SessionRuntimeError;
 use crate::state::AppState;
 
@@ -28,6 +29,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/chat", post(chat))
+        .route("/api/presets", get(list_presets))
         .route("/api/events", get(events::stream_events))
         .route(
             "/api/sessions",
@@ -90,6 +92,18 @@ struct HealthResponse {
 
 async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
+}
+
+/// Response body for `GET /api/presets`.
+#[derive(Debug, Serialize)]
+struct PresetListResponse {
+    presets: Vec<PresetInfo>,
+}
+
+async fn list_presets(State(state): State<AppState>) -> Json<PresetListResponse> {
+    Json(PresetListResponse {
+        presets: state.presets.definitions(),
+    })
 }
 
 /// Request body for `POST /api/chat`.
@@ -255,6 +269,7 @@ async fn unset_credential(
 #[derive(Debug)]
 pub(crate) enum ApiError {
     BadRequest(String),
+    InvalidPreset(String),
     Provider(ProviderError),
     ProviderStore(ProviderStoreError),
     RequestBody(JsonRejection),
@@ -324,6 +339,7 @@ impl ApiError {
     fn response_parts(self) -> (StatusCode, &'static str, String) {
         match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, "bad_request", message),
+            Self::InvalidPreset(message) => (StatusCode::BAD_REQUEST, "invalid_preset", message),
             Self::Provider(error) => Self::provider_error_parts(error),
             Self::ProviderStore(error) => {
                 tracing::error!(error = %error, "provider snapshot failed");

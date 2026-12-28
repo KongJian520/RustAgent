@@ -9,9 +9,9 @@ use std::thread;
 
 use async_trait::async_trait;
 use harness_core::{
-    ContextUsage, EventEnvelope, EventPage, Message, ModelId, ModelRef, ProviderId, SessionEvent,
-    SessionId, SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary,
-    SessionUsage, TurnId, TurnStatus,
+    ContextUsage, EventEnvelope, EventPage, Message, ModelId, ModelRef, PresetId, ProviderId,
+    SessionEvent, SessionId, SessionRecord, SessionStatus, SessionStore, SessionStoreError,
+    SessionSummary, SessionUsage, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use rusqlite::{
@@ -273,7 +273,7 @@ impl SqliteWorker {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, preset_id
                  FROM sessions
                  ORDER BY id ASC",
             )
@@ -289,16 +289,27 @@ impl SqliteWorker {
                     row.get::<_, String>(5)?,
                     row.get::<_, i64>(6)?,
                     row.get::<_, i64>(7)?,
+                    row.get::<_, String>(8)?,
                 ))
             })
             .map_err(backend_err)?;
 
         let mut sessions = Vec::new();
         for row in rows {
-            let (id, title, status, turn_status, provider_id, model_id, created_ms, updated_ms) =
-                row.map_err(backend_err)?;
+            let (
+                id,
+                title,
+                status,
+                turn_status,
+                provider_id,
+                model_id,
+                created_ms,
+                updated_ms,
+                preset_id,
+            ) = row.map_err(backend_err)?;
             sessions.push(SessionSummary {
                 id: SessionId::new(id).map_err(backend_err)?,
+                preset_id: PresetId::new(preset_id).map_err(backend_err)?,
                 title,
                 status: status
                     .parse::<SessionStatus>()
@@ -321,7 +332,7 @@ impl SqliteWorker {
         let row = self
             .conn
             .query_row(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id
                  FROM sessions
                  WHERE id = ?1",
                 params![id.as_str()],
@@ -338,6 +349,7 @@ impl SqliteWorker {
                         row.get::<_, i64>(8)?,
                         row.get::<_, String>(9)?,
                         row.get::<_, Option<String>>(10)?,
+                        row.get::<_, String>(11)?,
                     ))
                 },
             )
@@ -356,6 +368,7 @@ impl SqliteWorker {
             last_seq,
             messages_json,
             usage_json,
+            preset_id,
         )) = row
         else {
             return Ok(None);
@@ -364,6 +377,7 @@ impl SqliteWorker {
         Ok(Some(SessionRecord {
             summary: SessionSummary {
                 id: SessionId::new(id).map_err(backend_err)?,
+                preset_id: PresetId::new(preset_id).map_err(backend_err)?,
                 title,
                 status: status
                     .parse::<SessionStatus>()
@@ -394,6 +408,7 @@ impl SqliteWorker {
             .map_err(backend_err)?;
 
         let event = SessionEvent::SessionCreated {
+            preset_id: session.preset_id.clone(),
             model: session.model.clone(),
             title: session.title.clone(),
         };
@@ -403,8 +418,8 @@ impl SqliteWorker {
         let empty_usage = SqliteCodec::encode_usage(&SessionUsage::default())?;
 
         match tx.execute(
-            "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
+            "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11)",
             params![
                 session.id.as_str(),
                 session.title.as_deref(),
@@ -416,6 +431,7 @@ impl SqliteWorker {
                 updated_ms,
                 empty_messages,
                 empty_usage,
+                session.preset_id.as_str(),
             ],
         ) {
             Ok(_) => {}

@@ -9,10 +9,10 @@ use harness_app::sessions::{
 };
 use harness_core::{
     Agent, AgentContext, ChatModel, ContentPart, FinishReason, Message, ModelError, ModelId,
-    ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, ProviderId,
-    ReActExecutor, Role, SessionEvent, SessionId, SessionRecord, SessionStatus, SessionStore,
-    SessionStoreError, SessionSummary, StreamDelta, StreamDeltaKind, TokenUsage, ToolRegistry,
-    TurnId, TurnOutcome, TurnStatus, TurnSummary,
+    ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, PresetId,
+    ProviderId, ReActExecutor, Role, SessionEvent, SessionId, SessionRecord, SessionStatus,
+    SessionStore, SessionStoreError, SessionSummary, StreamDelta, StreamDeltaKind, TokenUsage,
+    ToolRegistry, TurnId, TurnOutcome, TurnStatus, TurnSummary,
 };
 use jiff::Timestamp;
 use tokio::sync::broadcast::error::RecvError;
@@ -29,6 +29,7 @@ fn summary(id: &str) -> SessionSummary {
     let now = Timestamp::now();
     SessionSummary {
         id: SessionId::new(id).expect("session id"),
+        preset_id: PresetId::default(),
         title: Some(format!("Session {id}")),
         status: SessionStatus::Active,
         turn_status: TurnStatus::Idle,

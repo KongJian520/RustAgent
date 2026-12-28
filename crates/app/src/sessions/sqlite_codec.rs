@@ -4,8 +4,8 @@
 //! `serde` and storage dependencies.
 
 use harness_core::{
-    ContentPart, ContextUsage, Message, ModelId, ModelRef, ProviderId, ProviderMeta, Role,
-    SessionEvent, SessionStoreError, SessionUsage, TokenUsage, ToolCall, TurnId, TurnOutcome,
+    ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId, ProviderMeta,
+    Role, SessionEvent, SessionStoreError, SessionUsage, TokenUsage, ToolCall, TurnId, TurnOutcome,
     TurnSummary,
 };
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,8 @@ enum SessionEventDto {
     SessionCreated {
         provider_id: String,
         model_id: String,
+        #[serde(default = "default_preset_id")]
+        preset_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
@@ -105,6 +107,10 @@ enum SessionEventDto {
         turn_id: String,
         error: String,
     },
+}
+
+fn default_preset_id() -> String {
+    PresetId::default().to_string()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -368,9 +374,14 @@ impl SqliteCodec {
 
     pub(super) fn encode_event(event: &SessionEvent) -> Result<String, SessionStoreError> {
         let dto = match event {
-            SessionEvent::SessionCreated { model, title } => SessionEventDto::SessionCreated {
+            SessionEvent::SessionCreated {
+                preset_id,
+                model,
+                title,
+            } => SessionEventDto::SessionCreated {
                 provider_id: model.provider_id.as_str().to_owned(),
                 model_id: model.model_id.as_str().to_owned(),
+                preset_id: preset_id.as_str().to_owned(),
                 title: title.clone(),
             },
             SessionEvent::SessionDeleted => SessionEventDto::SessionDeleted,
@@ -460,8 +471,10 @@ impl SqliteCodec {
             SessionEventDto::SessionCreated {
                 provider_id,
                 model_id,
+                preset_id,
                 title,
             } => Ok(SessionEvent::SessionCreated {
+                preset_id: PresetId::new(preset_id).map_err(backend_err)?,
                 model: ModelRef::new(
                     ProviderId::new(provider_id).map_err(backend_err)?,
                     ModelId::new(model_id).map_err(backend_err)?,

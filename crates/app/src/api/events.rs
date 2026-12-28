@@ -5,14 +5,18 @@
 //! treat a live delta as a durable recovery cursor.
 
 use std::convert::Infallible;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::stream::{self, Stream};
-use harness_core::{EventEnvelope, SessionEvent, StreamDelta, StreamDeltaKind, TurnOutcome};
+use harness_core::{
+    EventEnvelope, SessionEvent, SessionStore, StreamDelta, StreamDeltaKind, TurnOutcome,
+};
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
@@ -62,6 +66,7 @@ enum SessionEventPayload {
     SessionCreated {
         provider_id: String,
         model: String,
+        preset_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
@@ -117,9 +122,14 @@ enum SessionEventPayload {
 impl From<&SessionEvent> for SessionEventPayload {
     fn from(event: &SessionEvent) -> Self {
         match event {
-            SessionEvent::SessionCreated { model, title } => Self::SessionCreated {
+            SessionEvent::SessionCreated {
+                model,
+                preset_id,
+                title,
+            } => Self::SessionCreated {
                 provider_id: model.provider_id.as_str().to_owned(),
                 model: model.model_id.as_str().to_owned(),
+                preset_id: preset_id.as_str().to_owned(),
                 title: title.clone(),
             },
             SessionEvent::SessionDeleted => Self::SessionDeleted,
@@ -255,58 +265,85 @@ pub(crate) async fn stream_events(
     let initial_after_seq = query.after_seq.or(last_event_id).unwrap_or(0);
 
     // Subscribe BEFORE reading historical events so concurrent commits are not lost.
-    let mut rx = state.sessions.hub().subscribe();
+    let rx = state.sessions.hub().subscribe();
     let store = state.sessions.store().clone();
     let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(SSE_CHANNEL_CAPACITY);
 
-    tokio::spawn(async move {
-        let mut last_sent_seq = initial_after_seq;
-        let mut cursor = initial_after_seq;
-        let mut replay_target: Option<u64> = None;
+    tokio::spawn(pump_events(store, rx, tx, initial_after_seq));
 
-        loop {
-            let Ok(page) = store.list_events(None, cursor, REPLAY_PAGE_SIZE).await else {
-                let _ = tx
-                    .send(Ok(ResyncPayload::into_sse("store_error", last_sent_seq)))
-                    .await;
-                return;
-            };
-            if page.resync_required {
-                let _ = tx
-                    .send(Ok(ResyncPayload::into_sse(
-                        "cursor_expired",
-                        page.high_water_seq,
-                    )))
-                    .await;
-                return;
-            }
-            let target = *replay_target.get_or_insert(page.high_water_seq);
-            let mut reached_target = false;
-            for envelope in page.events {
-                if envelope.seq > target {
-                    reached_target = true;
-                    break;
-                }
-                if envelope.seq <= last_sent_seq {
-                    continue;
-                }
-                last_sent_seq = envelope.seq;
-                cursor = envelope.seq;
-                if tx
-                    .send(Ok(DurableEventPayload::into_sse(&envelope)))
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            if !page.has_more || reached_target || cursor >= target {
+    let body = stream::unfold(stream_rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    Sse::new(body).keep_alive(KeepAlive::new().interval(KEEPALIVE_INTERVAL))
+}
+
+/// Replays durable events from `initial_after_seq`, then forwards live hub events.
+///
+/// The task is tied to the SSE response body: when the client disconnects and
+/// drops the receiver, `tx.closed()` resolves and aborts both the replay query
+/// and the otherwise idle live loop so the task cannot leak.
+async fn pump_events(
+    store: Arc<dyn SessionStore>,
+    mut rx: broadcast::Receiver<HubEvent>,
+    tx: mpsc::Sender<Result<Event, Infallible>>,
+    initial_after_seq: u64,
+) {
+    let mut last_sent_seq = initial_after_seq;
+    let mut cursor = initial_after_seq;
+    let mut replay_target: Option<u64> = None;
+
+    loop {
+        let page = tokio::select! {
+            biased;
+            () = tx.closed() => return,
+            page = store.list_events(None, cursor, REPLAY_PAGE_SIZE) => page,
+        };
+        let Ok(page) = page else {
+            let _ = tx
+                .send(Ok(ResyncPayload::into_sse("store_error", last_sent_seq)))
+                .await;
+            return;
+        };
+        if page.resync_required {
+            let _ = tx
+                .send(Ok(ResyncPayload::into_sse(
+                    "cursor_expired",
+                    page.high_water_seq,
+                )))
+                .await;
+            return;
+        }
+        let target = *replay_target.get_or_insert(page.high_water_seq);
+        let mut reached_target = false;
+        for envelope in page.events {
+            if envelope.seq > target {
+                reached_target = true;
                 break;
             }
+            if envelope.seq <= last_sent_seq {
+                continue;
+            }
+            last_sent_seq = envelope.seq;
+            cursor = envelope.seq;
+            if tx
+                .send(Ok(DurableEventPayload::into_sse(&envelope)))
+                .await
+                .is_err()
+            {
+                return;
+            }
         }
+        if !page.has_more || reached_target || cursor >= target {
+            break;
+        }
+    }
 
-        loop {
-            match rx.recv().await {
+    loop {
+        tokio::select! {
+            biased;
+            // The receiver is dropped when the HTTP response body is dropped.
+            () = tx.closed() => return,
+            event = rx.recv() => match event {
                 Ok(HubEvent::Durable(envelope)) => {
                     if envelope.seq <= last_sent_seq {
                         continue;
@@ -336,12 +373,127 @@ pub(crate) async fn stream_events(
                     return;
                 }
                 Err(RecvError::Closed) => return,
-            }
+            },
         }
-    });
+    }
+}
 
-    let body = stream::unfold(stream_rx, |mut rx| async move {
-        rx.recv().await.map(|item| (item, rx))
-    });
-    Sse::new(body).keep_alive(KeepAlive::new().interval(KEEPALIVE_INTERVAL))
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use axum::response::sse::Event;
+    use harness_core::{
+        EventEnvelope, EventPage, SessionEvent, SessionId, SessionRecord, SessionStore,
+        SessionStoreError, SessionSummary, StreamDelta, StreamDeltaKind, TurnId,
+    };
+    use tokio::sync::{Notify, mpsc};
+
+    use super::pump_events;
+    use crate::sessions::{EventHub, MemorySessionStore};
+
+    /// Store whose `list_events` blocks until the caller (or a dropped SSE task)
+    /// cancels it, signalling when the replay query has begun.
+    struct GatedListEventsStore {
+        inner: MemorySessionStore,
+        list_started: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl SessionStore for GatedListEventsStore {
+        async fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionStoreError> {
+            self.inner.list_sessions().await
+        }
+
+        async fn load_session(
+            &self,
+            id: &SessionId,
+        ) -> Result<Option<SessionRecord>, SessionStoreError> {
+            self.inner.load_session(id).await
+        }
+
+        async fn create_session(
+            &self,
+            session: SessionSummary,
+        ) -> Result<EventEnvelope, SessionStoreError> {
+            self.inner.create_session(session).await
+        }
+
+        async fn delete_session(&self, id: &SessionId) -> Result<EventEnvelope, SessionStoreError> {
+            self.inner.delete_session(id).await
+        }
+
+        async fn append_event(
+            &self,
+            id: &SessionId,
+            event: SessionEvent,
+        ) -> Result<EventEnvelope, SessionStoreError> {
+            self.inner.append_event(id, event).await
+        }
+
+        async fn list_events(
+            &self,
+            session_id: Option<&SessionId>,
+            after_seq: u64,
+            limit: usize,
+        ) -> Result<EventPage, SessionStoreError> {
+            self.list_started.notify_one();
+            std::future::pending::<()>().await;
+            self.inner.list_events(session_id, after_seq, limit).await
+        }
+    }
+
+    #[tokio::test]
+    async fn pump_events_exits_live_loop_when_client_disconnects() {
+        let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+        let hub = EventHub::new(16);
+        let rx = hub.subscribe();
+        let (tx, mut stream_rx) = mpsc::channel::<Result<Event, Infallible>>(8);
+        let handle = tokio::spawn(pump_events(store, rx, tx, 0));
+
+        hub.publish_delta(StreamDelta {
+            session_id: SessionId::new("sse-test").expect("session id"),
+            turn_id: TurnId::new("turn-1").expect("turn id"),
+            stream_index: 0,
+            step: 1,
+            kind: StreamDeltaKind::Text("tok".to_owned()),
+        });
+        let forwarded = tokio::time::timeout(Duration::from_secs(1), stream_rx.recv())
+            .await
+            .expect("delta should be forwarded");
+        assert!(forwarded.is_some(), "delta should reach the SSE body");
+
+        // The task is now parked on an idle hub; dropping the body receiver must end it.
+        drop(stream_rx);
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("SSE task should exit after client disconnect")
+            .expect("SSE task should not panic");
+    }
+
+    #[tokio::test]
+    async fn pump_events_exits_replay_when_client_disconnects_while_store_pending() {
+        let list_started = Arc::new(Notify::new());
+        let store: Arc<dyn SessionStore> = Arc::new(GatedListEventsStore {
+            inner: MemorySessionStore::new(),
+            list_started: Arc::clone(&list_started),
+        });
+        let hub = EventHub::new(16);
+        let rx = hub.subscribe();
+        let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(8);
+        let handle = tokio::spawn(pump_events(store, rx, tx, 0));
+
+        tokio::time::timeout(Duration::from_secs(1), list_started.notified())
+            .await
+            .expect("replay should start with a store query");
+        drop(stream_rx);
+
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("SSE task should stop waiting on the store after client disconnect")
+            .expect("SSE task should not panic");
+    }
 }

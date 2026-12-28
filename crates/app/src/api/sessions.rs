@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use harness_core::{
-    ContentPart, ContextUsage, Message, ModelId, ModelRef, ProviderId, Role, SessionId,
+    ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId, Role, SessionId,
     SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage, TurnStatus,
 };
 use jiff::Timestamp;
@@ -21,6 +21,9 @@ pub(crate) struct CreateSessionRequest {
     /// Optional human-readable title.
     #[serde(default)]
     pub(crate) title: Option<String>,
+    /// Optional agent preset identifier (defaults to `standard`).
+    #[serde(default)]
+    pub(crate) preset_id: Option<String>,
     /// Default provider identifier for this session.
     pub(crate) provider_id: String,
     /// Default model identifier within the provider.
@@ -58,6 +61,7 @@ pub(crate) struct ControlSessionRequest {
 #[derive(Debug, Serialize)]
 pub(crate) struct SessionSummaryResponse {
     pub(crate) id: String,
+    pub(crate) preset_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) title: Option<String>,
     pub(crate) status: &'static str,
@@ -72,6 +76,7 @@ impl From<SessionSummary> for SessionSummaryResponse {
     fn from(summary: SessionSummary) -> Self {
         Self {
             id: summary.id.as_str().to_owned(),
+            preset_id: summary.preset_id.as_str().to_owned(),
             title: summary.title,
             status: summary.status.as_str(),
             turn_status: summary.turn_status.as_str(),
@@ -274,6 +279,16 @@ pub(crate) async fn create_session(
 ) -> Result<(StatusCode, Json<SessionSummaryResponse>), ApiError> {
     let id = ApiError::parse_session_id(&request.id)?;
     let model = ApiError::parse_model_ref(request.provider_id, request.model)?;
+    let preset_id = match request.preset_id {
+        Some(raw) => PresetId::new(raw)
+            .map_err(|error| ApiError::InvalidPreset(format!("invalid `preset_id`: {error}")))?,
+        None => PresetId::default(),
+    };
+    if !state.presets.contains(&preset_id) {
+        return Err(ApiError::InvalidPreset(format!(
+            "unknown preset `{preset_id}`"
+        )));
+    }
     let now = Timestamp::now();
     let title = request
         .title
@@ -281,6 +296,7 @@ pub(crate) async fn create_session(
         .filter(|value| !value.is_empty());
     let summary = SessionSummary {
         id,
+        preset_id,
         title,
         status: SessionStatus::Active,
         turn_status: TurnStatus::Idle,

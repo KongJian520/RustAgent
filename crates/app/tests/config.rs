@@ -44,6 +44,7 @@ fn parses_valid_config() {
         "data/sessions.sqlite3"
     );
     assert_eq!(config.agent.system_prompt.as_deref(), Some("be concise"));
+    assert_eq!(config.agent.workspace_root.to_string_lossy(), ".");
     assert_eq!(config.agent.max_steps.get(), 8);
     assert_eq!(config.agent.model_options.max_tokens, Some(256));
     assert_eq!(config.agent.model_options.temperature, Some(0.5));
@@ -51,6 +52,26 @@ fn parses_valid_config() {
     assert_eq!(
         config.agent.model_options.stop_sequences.as_deref(),
         Some(["END".to_owned(), "STOP".to_owned()].as_slice())
+    );
+}
+
+#[test]
+fn parses_configured_workspace_root_and_rejects_empty_value() {
+    let raw = VALID_CONFIG.replace(
+        "max_steps = 8",
+        "workspace_root = \"  /tmp/workspace  \"\nmax_steps = 8",
+    );
+    let config = Config::from_toml(&raw).expect("valid config");
+    assert_eq!(
+        config.agent.workspace_root.to_string_lossy(),
+        "/tmp/workspace"
+    );
+
+    let raw = VALID_CONFIG.replace("max_steps = 8", "workspace_root = \"   \"\nmax_steps = 8");
+    let error = Config::from_toml(&raw).expect_err("empty workspace root must fail");
+    assert!(
+        format!("{error:#}").contains("`agent.workspace_root` must not be empty"),
+        "unexpected error: {error:#}"
     );
 }
 

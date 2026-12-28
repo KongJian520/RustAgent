@@ -13,9 +13,9 @@ use harness_app::state::AppState;
 use harness_core::{
     Agent, AgentContext, ChatModel, ContentPart, CredentialStore, FinishReason,
     MemoryCredentialStore, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
-    ModelResponse, ModelStream, ModelStreamEvent, ProviderId, ReActExecutor, Role, SessionId,
-    SessionStatus, SessionStore, SessionSummary, StreamDelta, StreamDeltaKind, TokenUsage,
-    ToolRegistry, TurnStatus,
+    ModelResponse, ModelStream, ModelStreamEvent, PresetId, ProviderId, ReActExecutor, Role,
+    SessionId, SessionStatus, SessionStore, SessionSummary, StreamDelta, StreamDeltaKind,
+    TokenUsage, ToolRegistry, TurnStatus,
 };
 use harness_provider::ProviderConfigStore;
 use jiff::Timestamp;
@@ -278,6 +278,7 @@ async fn submit_error_mappings_for_missing_and_archived_sessions() {
     app.runtime
         .create_session(SessionSummary {
             id: SessionId::new("archived-1").expect("id"),
+            preset_id: PresetId::default(),
             title: None,
             status: SessionStatus::Archived,
             turn_status: TurnStatus::Idle,

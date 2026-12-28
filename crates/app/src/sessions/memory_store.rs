@@ -147,6 +147,7 @@ impl SessionStore for MemorySessionStore {
             return Err(SessionStoreError::AlreadyExists(session.id));
         }
         let event = SessionEvent::SessionCreated {
+            preset_id: session.preset_id.clone(),
             model: session.model.clone(),
             title: session.title.clone(),
         };

@@ -105,6 +105,63 @@ impl FromStr for TurnId {
     }
 }
 
+/// Validated identifier of an agent preset bound to a session.
+///
+/// The accepted form is `[A-Za-z0-9][A-Za-z0-9_-]{0,31}`. The default preset
+/// identifier is `standard`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PresetId(String);
+
+impl PresetId {
+    /// Validates and constructs a preset identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdError`] when the value does not match the required syntax.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdError> {
+        let value = value.into();
+        let bytes = value.as_bytes();
+        let valid = !bytes.is_empty()
+            && bytes.len() <= 32
+            && bytes[0].is_ascii_alphanumeric()
+            && bytes[1..]
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+        if !valid {
+            return Err(IdError::from_message(
+                "preset id must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the identifier as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for PresetId {
+    fn default() -> Self {
+        Self("standard".to_owned())
+    }
+}
+
+impl fmt::Display for PresetId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl FromStr for PresetId {
+    type Err = IdError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
 /// Lifecycle state of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionStatus {
@@ -186,6 +243,8 @@ impl FromStr for TurnStatus {
 pub struct SessionSummary {
     /// Session identifier.
     pub id: SessionId,
+    /// Agent preset bound to the session.
+    pub preset_id: PresetId,
     /// Optional human-readable title.
     pub title: Option<String>,
     /// Session lifecycle state.
@@ -253,6 +312,8 @@ pub struct EventEnvelope {
 pub enum SessionEvent {
     /// A new session was created.
     SessionCreated {
+        /// Agent preset bound to the session.
+        preset_id: PresetId,
         /// Default model for the session.
         model: ModelRef,
         /// Optional title.

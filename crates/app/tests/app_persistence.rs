@@ -13,8 +13,8 @@ use harness_app::config::Config;
 use harness_app::sessions::SqliteSessionStore;
 use harness_app::state::AppState;
 use harness_core::{
-    Message, ModelId, ModelRef, ProviderId, SessionEvent, SessionId, SessionStatus, SessionStore,
-    SessionSummary, TurnId, TurnStatus,
+    Message, ModelId, ModelRef, PresetId, ProviderId, SessionEvent, SessionId, SessionStatus,
+    SessionStore, SessionSummary, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -195,11 +195,14 @@ async fn app_state_uses_configured_sqlite_store_and_survives_restart() {
             &app,
             Method::POST,
             "/api/sessions",
-            Some(r#"{"id":"persist-http","title":"Saved","provider_id":"mock-openai","model":"test-model"}"#),
+            Some(
+                r#"{"id":"persist-http","title":"Saved","preset_id":"minimal","provider_id":"mock-openai","model":"test-model"}"#,
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(created["id"], "persist-http");
+        assert_eq!(created["preset_id"], "minimal");
 
         let (status, _) = send_json(
             &app,
@@ -236,6 +239,7 @@ async fn app_state_uses_configured_sqlite_store_and_survives_restart() {
     let (status, detail) = send_json(&app, Method::GET, "/api/sessions/persist-http", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(detail["summary"]["title"], "Saved");
+    assert_eq!(detail["summary"]["preset_id"], "minimal");
     assert_eq!(detail["summary"]["turn_status"], "completed");
     assert_eq!(detail["last_seq"], 5);
     assert_eq!(detail["messages"][0]["parts"][0]["text"], "hello sqlite");
@@ -245,6 +249,13 @@ async fn app_state_uses_configured_sqlite_store_and_survives_restart() {
     assert_eq!(detail["usage"]["total"]["total_tokens"], 7);
     assert_eq!(detail["usage"]["last_context"]["model_id"], "test-model");
     assert_eq!(detail["usage"]["last_context"]["usage"]["total_tokens"], 7);
+
+    let (status, presets) = send_json(&app, Method::GET, "/api/presets", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let presets = presets["presets"].as_array().expect("presets array");
+    assert_eq!(presets.len(), 2);
+    assert_eq!(presets[0]["id"], "standard");
+    assert_eq!(presets[1]["id"], "minimal");
 
     let request = Request::builder()
         .uri("/api/events?after_seq=0")
@@ -308,6 +319,7 @@ async fn app_start_recovers_interrupted_turn_via_durable_event_idempotently() {
         store
             .create_session(SessionSummary {
                 id: session_id.clone(),
+                preset_id: PresetId::default(),
                 title: Some("Interrupted".to_owned()),
                 status: SessionStatus::Active,
                 turn_status: TurnStatus::Idle,

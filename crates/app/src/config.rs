@@ -53,6 +53,8 @@ pub struct CredentialsConfig {
 pub struct AgentConfig {
     /// Optional system prompt.
     pub system_prompt: Option<String>,
+    /// Workspace root directory for file tools.
+    pub workspace_root: PathBuf,
     /// Maximum model calls in one turn.
     pub max_steps: NonZeroUsize,
     /// Model request options.
@@ -99,9 +101,15 @@ struct FileProvidersConfig {
 #[serde(deny_unknown_fields)]
 struct FileAgentConfig {
     system_prompt: Option<String>,
+    #[serde(default = "default_workspace_root")]
+    workspace_root: String,
     max_steps: usize,
     #[serde(default)]
     model_options: FileModelOptions,
+}
+
+fn default_workspace_root() -> String {
+    ".".to_owned()
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -179,8 +187,13 @@ impl Config {
             .system_prompt
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
+        let workspace_root = PathBuf::from(Self::required_string(
+            &file.agent.workspace_root,
+            "`agent.workspace_root`",
+        )?);
         let agent = AgentConfig {
             system_prompt,
+            workspace_root,
             max_steps,
             model_options: ModelOptions {
                 max_tokens: file.agent.model_options.max_tokens,

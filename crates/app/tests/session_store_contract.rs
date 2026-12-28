@@ -2,17 +2,22 @@ use std::sync::Arc;
 
 use harness_app::sessions::{MemorySessionStore, SqliteSessionStore};
 use harness_core::{
-    ContentPart, Message, ModelId, ModelRef, ProviderId, SessionEvent, SessionId, SessionStatus,
-    SessionStore, SessionStoreError, SessionSummary, TokenUsage, TurnId, TurnOutcome, TurnStatus,
-    TurnSummary,
+    ContentPart, Message, ModelId, ModelRef, PresetId, ProviderId, SessionEvent, SessionId,
+    SessionStatus, SessionStore, SessionStoreError, SessionSummary, TokenUsage, TurnId,
+    TurnOutcome, TurnStatus, TurnSummary,
 };
 use jiff::Timestamp;
 use tempfile::tempdir;
 
 fn make_summary(id: &str) -> SessionSummary {
+    make_summary_with_preset(id, PresetId::default())
+}
+
+fn make_summary_with_preset(id: &str, preset_id: PresetId) -> SessionSummary {
     let now = Timestamp::from_millisecond(1_700_000_000_000).expect("timestamp");
     SessionSummary {
         id: SessionId::new(id).expect("session id"),
+        preset_id,
         title: Some(format!("Title {id}")),
         status: SessionStatus::Active,
         turn_status: TurnStatus::Idle,
@@ -24,6 +29,74 @@ fn make_summary(id: &str) -> SessionSummary {
         updated_at: now,
     }
 }
+
+const LEGACY_V1_SEED: &str = "
+PRAGMA user_version = 1;
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT,
+    status TEXT NOT NULL,
+    turn_status TEXT NOT NULL,
+    active_turn_id TEXT,
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    messages_json TEXT NOT NULL
+);
+CREATE TABLE session_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    turn_id TEXT,
+    created_at_ms INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    event_json TEXT NOT NULL
+);
+INSERT INTO sessions VALUES (
+    'legacy-1', 'Old', 'active', 'completed', NULL, 'openai', 'gpt-4.1', 1000, 1000, 1, '[]'
+);
+";
+
+const LEGACY_V2_SEED: &str = r#"
+PRAGMA user_version = 2;
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT,
+    status TEXT NOT NULL,
+    turn_status TEXT NOT NULL,
+    active_turn_id TEXT,
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    messages_json TEXT NOT NULL,
+    usage_json TEXT
+);
+CREATE TABLE session_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    turn_id TEXT,
+    created_at_ms INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    event_json TEXT NOT NULL
+);
+CREATE INDEX idx_session_events_session_seq ON session_events(session_id, seq);
+INSERT INTO sessions (
+    id, title, status, turn_status, active_turn_id, provider_id, model_id,
+    created_at_ms, updated_at_ms, last_seq, messages_json, usage_json
+) VALUES (
+    'legacy-v2', 'Old', 'active', 'completed', NULL, 'openai', 'gpt-4.1',
+    1000, 1000, 1, '[]', NULL
+);
+INSERT INTO session_events (
+    seq, session_id, turn_id, created_at_ms, event_type, event_json
+) VALUES (
+    1, 'legacy-v2', NULL, 1000, 'session_created',
+    '{"type":"session_created","provider_id":"openai","model_id":"gpt-4.1","title":"Old"}'
+);
+"#;
 
 async fn assert_store_contract<S: SessionStore>(store: S) {
     let s1 = SessionId::new("contract-1").expect("s1");
@@ -61,7 +134,10 @@ async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId)
         .await
         .expect("create s1");
     let e2 = store
-        .create_session(make_summary("contract-2"))
+        .create_session(make_summary_with_preset(
+            "contract-2",
+            PresetId::new("minimal").expect("preset id"),
+        ))
         .await
         .expect("create s2");
     assert_eq!(e1.seq, 1);
@@ -71,8 +147,7 @@ async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId)
         Err(SessionStoreError::AlreadyExists(_))
     ));
 
-    let list = store.list_sessions().await.expect("list");
-    assert_eq!(list.len(), 2);
+    assert_preset_projections(store).await;
 
     // Atomic append + projection updates across turns.
     let e3 = store
@@ -121,6 +196,34 @@ async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId)
     assert_eq!(record.messages.len(), 2);
     assert_eq!(record.messages[0].text(), "hello");
     assert_eq!(record.messages[1].text(), "hi");
+}
+
+async fn assert_preset_projections<S: SessionStore>(store: &S) {
+    let list = store.list_sessions().await.expect("list");
+    assert_eq!(list.len(), 2);
+    let mut presets: Vec<(String, String)> = list
+        .iter()
+        .map(|summary| {
+            (
+                summary.id.as_str().to_owned(),
+                summary.preset_id.as_str().to_owned(),
+            )
+        })
+        .collect();
+    presets.sort();
+    assert_eq!(
+        presets,
+        vec![
+            ("contract-1".to_owned(), "standard".to_owned()),
+            ("contract-2".to_owned(), "minimal".to_owned()),
+        ]
+    );
+    let s2_record = store
+        .load_session(&SessionId::new("contract-2").expect("s2 id"))
+        .await
+        .expect("load s2")
+        .expect("s2 exists");
+    assert_eq!(s2_record.summary.preset_id.as_str(), "minimal");
 }
 
 async fn assert_terminal_statuses<S: SessionStore>(store: &S, s2: &SessionId) {
@@ -401,34 +504,7 @@ async fn sqlite_migrates_v1_schema_and_persists_usage_across_restart() {
     // Seed an authentic v1 database without `usage_json`.
     {
         let conn = rusqlite::Connection::open(&path).expect("open raw v1");
-        conn.execute_batch(
-            "PRAGMA user_version = 1;
-             CREATE TABLE sessions (
-                id TEXT PRIMARY KEY NOT NULL,
-                title TEXT,
-                status TEXT NOT NULL,
-                turn_status TEXT NOT NULL,
-                active_turn_id TEXT,
-                provider_id TEXT NOT NULL,
-                model_id TEXT NOT NULL,
-                created_at_ms INTEGER NOT NULL,
-                updated_at_ms INTEGER NOT NULL,
-                last_seq INTEGER NOT NULL DEFAULT 0,
-                messages_json TEXT NOT NULL
-             );
-             CREATE TABLE session_events (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                turn_id TEXT,
-                created_at_ms INTEGER NOT NULL,
-                event_type TEXT NOT NULL,
-                event_json TEXT NOT NULL
-             );
-             INSERT INTO sessions VALUES (
-                'legacy-1', 'Old', 'active', 'completed', NULL, 'openai', 'gpt-4.1', 1000, 1000, 1, '[]'
-             );",
-        )
-        .expect("seed v1");
+        conn.execute_batch(LEGACY_V1_SEED).expect("seed v1");
     }
 
     {
@@ -438,6 +514,7 @@ async fn sqlite_migrates_v1_schema_and_persists_usage_across_restart() {
             .await
             .expect("load migrated")
             .expect("exists");
+        assert_eq!(loaded.summary.preset_id, PresetId::default());
         assert_eq!(loaded.usage.total, TokenUsage::default());
         assert!(loaded.usage.last_context.is_none());
 
@@ -500,4 +577,83 @@ async fn sqlite_migrates_v1_schema_and_persists_usage_across_restart() {
     let last = record.usage.last_context.expect("last context");
     assert_eq!(last.model.model_id.as_str(), "model-b");
     assert_eq!(last.usage.total_tokens, 8_400);
+}
+
+#[tokio::test]
+async fn sqlite_migrates_v2_schema_and_preserves_preset_ids_across_restart() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("legacy-v2.db");
+    let legacy = SessionId::new("legacy-v2").expect("legacy id");
+    let modern = SessionId::new("modern-v3").expect("modern id");
+
+    // Seed an authentic v2 database: usage_json exists but preset_id does not,
+    // and the stored session_created event predates preset_id.
+    {
+        let conn = rusqlite::Connection::open(&path).expect("open raw v2");
+        conn.execute_batch(LEGACY_V2_SEED).expect("seed v2");
+    }
+
+    {
+        let store = SqliteSessionStore::open(&path).await.expect("migrate v2");
+        let loaded = store
+            .load_session(&legacy)
+            .await
+            .expect("load migrated")
+            .expect("legacy exists");
+        assert_eq!(loaded.summary.preset_id, PresetId::default());
+        assert_eq!(loaded.summary.title.as_deref(), Some("Old"));
+
+        let legacy_events = store
+            .list_events(Some(&legacy), 0, 10)
+            .await
+            .expect("legacy events");
+        assert_eq!(legacy_events.events.len(), 1);
+        assert!(matches!(
+            &legacy_events.events[0].event,
+            SessionEvent::SessionCreated { preset_id, .. } if preset_id == &PresetId::default()
+        ));
+
+        let listed = store.list_sessions().await.expect("list migrated");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].preset_id, PresetId::default());
+
+        store
+            .create_session(make_summary_with_preset(
+                "modern-v3",
+                PresetId::new("minimal").expect("preset id"),
+            ))
+            .await
+            .expect("create minimal session");
+    }
+
+    // Reopen to verify migrated data and new preset ids persist.
+    let reopened = SqliteSessionStore::open(&path).await.expect("reopen v3");
+    let legacy_record = reopened
+        .load_session(&legacy)
+        .await
+        .expect("load legacy")
+        .expect("legacy exists");
+    assert_eq!(legacy_record.summary.preset_id, PresetId::default());
+    let modern_record = reopened
+        .load_session(&modern)
+        .await
+        .expect("load modern")
+        .expect("modern exists");
+    assert_eq!(modern_record.summary.preset_id.as_str(), "minimal");
+
+    let modern_events = reopened
+        .list_events(Some(&modern), 0, 10)
+        .await
+        .expect("modern events");
+    assert_eq!(modern_events.events.len(), 1);
+    assert!(matches!(
+        &modern_events.events[0].event,
+        SessionEvent::SessionCreated { preset_id, .. } if preset_id.as_str() == "minimal"
+    ));
+
+    let conn = rusqlite::Connection::open(&path).expect("open raw migrated");
+    let version: i64 = conn
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(version, 3);
 }

@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use harness_core::{
-    Agent, AgentError, AgentEvent, Message, ModelRef, SessionEvent, SessionId, SessionStore,
-    StreamDelta, StreamDeltaKind, TurnId,
+    AgentError, AgentEvent, Message, ModelRef, SessionEvent, SessionId, SessionStore, StreamDelta,
+    StreamDeltaKind, TurnId,
 };
 use harness_provider::ProviderConfigStore;
 use tokio::sync::{mpsc, oneshot};
@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::active_run::ActiveRun;
 use super::event_hub::EventHub;
 use super::runtime::SessionRuntimeError;
+use crate::presets::PresetRegistry;
 use crate::state::AppState;
 
 const COMMAND_BUFFER: usize = 64;
@@ -28,7 +29,7 @@ impl SessionHandle {
     /// Spawns a dedicated actor task for one session.
     pub(super) fn spawn(
         session_id: SessionId,
-        agent: Agent,
+        presets: Arc<PresetRegistry>,
         store: Arc<dyn SessionStore>,
         hub: EventHub,
         providers: Option<Arc<ProviderConfigStore>>,
@@ -36,7 +37,7 @@ impl SessionHandle {
         let (tx, rx) = mpsc::channel(COMMAND_BUFFER);
         let actor = ActorState {
             session_id,
-            agent,
+            presets,
             store,
             hub,
             providers,
@@ -120,7 +121,7 @@ struct QueuedTurn {
 
 struct ActorState {
     session_id: SessionId,
-    agent: Agent,
+    presets: Arc<PresetRegistry>,
     store: Arc<dyn SessionStore>,
     hub: EventHub,
     providers: Option<Arc<ProviderConfigStore>>,
@@ -223,6 +224,7 @@ impl ActorState {
             .load_session(&self.session_id)
             .await?
             .ok_or_else(|| SessionRuntimeError::NotFound(self.session_id.clone()))?;
+        let preset_id = record.summary.preset_id.clone();
 
         let started = self
             .store
@@ -236,6 +238,21 @@ impl ActorState {
             .await?;
         self.hub.publish_durable(started);
 
+        let Some(agent) = self.presets.agent_for(&preset_id) else {
+            let envelope = self
+                .store
+                .append_event(
+                    &self.session_id,
+                    SessionEvent::TurnFailed {
+                        turn_id: queued.turn_id,
+                        error: format!("preset `{preset_id}` is not available"),
+                    },
+                )
+                .await?;
+            self.hub.publish_durable(envelope);
+            return Ok(());
+        };
+
         let mut messages = record.messages;
         messages.push(queued.user_message);
         let context_budget = self
@@ -243,7 +260,7 @@ impl ActorState {
             .as_deref()
             .and_then(|providers| AppState::resolve_context_budget(providers, &queued.model));
         let (run, rx) = ActiveRun::spawn(
-            self.agent.clone(),
+            agent,
             queued.turn_id,
             queued.model,
             messages,
