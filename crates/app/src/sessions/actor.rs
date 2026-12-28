@@ -1,6 +1,6 @@
 //! Single-session serial actor owning inbox queuing and at most one [`ActiveRun`].
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use harness_core::agent::compute_usable_input_budget;
@@ -8,8 +8,9 @@ use harness_core::compaction::{
     build_effective_messages, choose_compaction_cutoff, estimate_messages_tokens,
 };
 use harness_core::{
-    AgentError, AgentEvent, Message, ModelOptions, ModelRef, PresetId, SessionEvent, SessionId,
-    SessionRecord, SessionStore, StreamDelta, StreamDeltaKind, TurnId,
+    AgentError, AgentEvent, ContentPart, Message, ModelOptions, ModelRef, PresetId, Role,
+    SessionEvent, SessionId, SessionRecord, SessionStore, StreamDelta, StreamDeltaKind, ToolCall,
+    TurnId,
 };
 use harness_provider::ProviderConfigStore;
 use tokio::sync::{mpsc, oneshot};
@@ -23,6 +24,8 @@ use crate::presets::PresetRegistry;
 use crate::state::AppState;
 
 const COMMAND_BUFFER: usize = 64;
+const SYNTHETIC_TOOL_RESULT_CONTENT: &str =
+    "Tool execution did not complete because the turn was cancelled or failed.";
 
 /// Cloneable handle used by [`SessionRuntime`](super::runtime::SessionRuntime)
 /// to talk to one session actor.
@@ -54,6 +57,7 @@ impl SessionHandle {
             inbox: VecDeque::new(),
             active: None,
             event_rx: None,
+            pending_tool_calls: BTreeMap::new(),
         };
         tokio::spawn(actor.run(rx));
         Self { tx }
@@ -154,17 +158,36 @@ struct ActorState {
     inbox: VecDeque<QueuedTurn>,
     active: Option<ActiveRun>,
     event_rx: Option<mpsc::Receiver<AgentEvent>>,
+    /// Tool calls produced by the current turn that have no durable tool result yet.
+    pending_tool_calls: BTreeMap<String, ToolCall>,
 }
 
 impl ActorState {
+    /// Runs the actor command/event loop until shutdown, channel closure, or a
+    /// missing-session start failure.
+    ///
+    /// A recoverable `start_turn` failure (for example a transient store error)
+    /// is logged and does not stop the actor, so already-accepted inbox turns
+    /// and later commands are still processed. Only a missing session exits the
+    /// actor cleanly.
     async fn run(mut self, mut commands: mpsc::Receiver<ActorCommand>) {
         loop {
             if self.active.is_none()
                 && let Some(next) = self.inbox.pop_front()
             {
                 if let Err(error) = self.start_turn(next).await {
-                    tracing::error!(session_id = %self.session_id, error = %error, "failed to start turn");
-                    return;
+                    if matches!(error, SessionRuntimeError::NotFound(_)) {
+                        tracing::debug!(
+                            session_id = %self.session_id,
+                            "session no longer exists; stopping actor"
+                        );
+                        return;
+                    }
+                    tracing::error!(
+                        session_id = %self.session_id,
+                        error = %error,
+                        "failed to start queued turn; keeping actor alive"
+                    );
                 }
                 continue;
             }
@@ -199,7 +222,16 @@ impl ActorState {
                         } else {
                             // Channel closed: finish draining the task and commit terminal event.
                             self.event_rx = None;
-                            self.finish_active().await.is_err()
+                            if let Err(error) = self.finish_active().await {
+                                tracing::error!(
+                                    session_id = %self.session_id,
+                                    error = %error,
+                                    "failed to persist terminal event; stopping actor"
+                                );
+                                true
+                            } else {
+                                false
+                            }
                         }
                     }
                 };
@@ -253,7 +285,15 @@ impl ActorState {
         }
     }
 
+    /// Starts one queued turn.
+    ///
+    /// Errors before `TurnStarted` is durable (loading the session or appending
+    /// the start event) mean the turn never entered session history; the caller
+    /// treats `NotFound` as terminal for the actor and other errors as
+    /// recoverable. After `TurnStarted`, a missing preset closes the turn with a
+    /// durable `TurnFailed` terminal event.
     async fn start_turn(&mut self, queued: QueuedTurn) -> Result<(), SessionRuntimeError> {
+        self.pending_tool_calls.clear();
         let record = self
             .store
             .load_session(&self.session_id)
@@ -509,10 +549,14 @@ impl ActorState {
                     .store
                     .append_event(
                         &self.session_id,
-                        SessionEvent::MessageAdded { turn_id, message },
+                        SessionEvent::MessageAdded {
+                            turn_id,
+                            message: message.clone(),
+                        },
                     )
                     .await?;
                 self.hub.publish_durable(envelope);
+                self.track_tool_calls(&message);
             }
             AgentEvent::ModelUsageRecorded { model, usage, .. } => {
                 let envelope = self
@@ -538,14 +582,31 @@ impl ActorState {
         };
         let turn_id = active.turn_id.clone();
         let outcome = active.join().await;
+        let completed = outcome.is_ok();
         let terminal_event = match outcome {
-            Ok(outcome) => SessionEvent::TurnCompleted { turn_id, outcome },
-            Err(AgentError::Cancelled) => SessionEvent::TurnCancelled { turn_id },
+            Ok(outcome) => SessionEvent::TurnCompleted {
+                turn_id: turn_id.clone(),
+                outcome,
+            },
+            Err(AgentError::Cancelled) => SessionEvent::TurnCancelled {
+                turn_id: turn_id.clone(),
+            },
             Err(error) => SessionEvent::TurnFailed {
-                turn_id,
+                turn_id: turn_id.clone(),
                 error: error.to_string(),
             },
         };
+        if !self.pending_tool_calls.is_empty() {
+            if completed {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    turn_id = %turn_id,
+                    pending = self.pending_tool_calls.len(),
+                    "turn completed with unresolved tool calls; synthesizing error results"
+                );
+            }
+            self.repair_pending_tool_calls(&turn_id).await;
+        }
         let envelope = self
             .store
             .append_event(&self.session_id, terminal_event)
@@ -554,14 +615,68 @@ impl ActorState {
         Ok(())
     }
 
+    /// Tracks durable assistant tool calls and removes them as matching tool
+    /// results are persisted, so incomplete groups can be repaired before a
+    /// non-completed turn ends.
+    fn track_tool_calls(&mut self, message: &Message) {
+        for part in &message.parts {
+            match part {
+                ContentPart::ToolCall(call) if message.role == Role::Assistant => {
+                    self.pending_tool_calls
+                        .insert(call.call_id.clone(), call.clone());
+                }
+                ContentPart::ToolResult { call_id, .. } => {
+                    self.pending_tool_calls.remove(call_id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Persists synthetic error tool results for every tool call still pending
+    /// in the closing turn. Persistence failures are logged so the terminal
+    /// event can still be attempted and the actor never panics here.
+    async fn repair_pending_tool_calls(&mut self, turn_id: &TurnId) {
+        let pending = std::mem::take(&mut self.pending_tool_calls);
+        for (call_id, call) in pending {
+            let message = Message::tool_result(&call, SYNTHETIC_TOOL_RESULT_CONTENT, true);
+            let result = self
+                .store
+                .append_event(
+                    &self.session_id,
+                    SessionEvent::MessageAdded {
+                        turn_id: turn_id.clone(),
+                        message,
+                    },
+                )
+                .await;
+            match result {
+                Ok(envelope) => self.hub.publish_durable(envelope),
+                Err(error) => {
+                    tracing::error!(
+                        session_id = %self.session_id,
+                        turn_id = %turn_id,
+                        call_id = %call_id,
+                        error = %error,
+                        "failed to persist synthetic tool result for incomplete tool call"
+                    );
+                }
+            }
+        }
+    }
+
     async fn cancel_active_and_drain(&mut self) {
         if let Some(active) = &self.active {
             active.cancel();
         }
         // Drop the receiver so the agent fails fast via AgentEventSender::send.
         self.event_rx = None;
-        if let Some(mut active) = self.active.take() {
-            let _ = active.join().await;
+        if let Err(error) = self.finish_active().await {
+            tracing::error!(
+                session_id = %self.session_id,
+                error = %error,
+                "failed to persist terminal event while cancelling active turn"
+            );
         }
     }
 

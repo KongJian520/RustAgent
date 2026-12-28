@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use harness_core::{
     Agent, AgentError, Message, ModelRef, SessionId, SessionRecord, SessionStatus, SessionStore,
@@ -16,6 +17,10 @@ use super::compactor::ConversationCompactor;
 use super::event_hub::EventHub;
 use crate::config::CompactionConfig;
 use crate::presets::PresetRegistry;
+
+/// Process-wide suffix keeping turn IDs distinct when two allocations happen
+/// within the same clock tick, including across runtime instances.
+static NEXT_TURN_SUFFIX: AtomicU64 = AtomicU64::new(1);
 
 /// Errors returned by [`SessionRuntime`] operations.
 #[derive(Debug, Error)]
@@ -95,7 +100,6 @@ pub struct SessionRuntime {
     compaction: CompactionConfig,
     actors: Mutex<BTreeMap<SessionId, ActorEntry>>,
     next_actor_generation: AtomicU64,
-    next_turn_seq: AtomicU64,
 }
 
 impl SessionRuntime {
@@ -127,7 +131,6 @@ impl SessionRuntime {
             compaction: CompactionConfig::default(),
             actors: Mutex::new(BTreeMap::new()),
             next_actor_generation: AtomicU64::new(1),
-            next_turn_seq: AtomicU64::new(1),
         }
     }
 
@@ -242,7 +245,7 @@ impl SessionRuntime {
         }
 
         let model = model_override.unwrap_or(record.summary.model);
-        let turn_id = self.allocate_turn_id()?;
+        let turn_id = allocate_turn_id()?;
 
         // Retry once if the cached actor exited between lookup and send.
         for attempt in 0..2 {
@@ -318,13 +321,6 @@ impl SessionRuntime {
         Err(SessionRuntimeError::ActorStopped)
     }
 
-    fn allocate_turn_id(&self) -> Result<TurnId, SessionRuntimeError> {
-        let seq = self.next_turn_seq.fetch_add(1, Ordering::Relaxed);
-        TurnId::new(format!("turn-{seq}")).map_err(|error| {
-            SessionRuntimeError::Store(SessionStoreError::Backend(error.to_string()))
-        })
-    }
-
     fn ensure_actor(&self, id: &SessionId) -> (u64, SessionHandle) {
         let mut actors = self
             .actors
@@ -385,5 +381,58 @@ impl SessionRuntime {
         {
             actors.remove(id);
         }
+    }
+}
+
+/// Allocates a turn ID that remains unique across runtime restarts, where the
+/// store still retains events from previous `turn-N` numbering.
+///
+/// The format is `turn-{unix_nanos:x}-{suffix:x}`: at most 54 ASCII characters,
+/// within the 64-character [`TurnId`] limit. The process-wide monotonic suffix
+/// separates allocations that observe the same timestamp.
+fn allocate_turn_id() -> Result<TurnId, SessionRuntimeError> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| {
+            SessionRuntimeError::Store(SessionStoreError::Backend(format!(
+                "system clock is before the unix epoch: {error}"
+            )))
+        })?
+        .as_nanos();
+    let suffix = NEXT_TURN_SUFFIX.fetch_add(1, Ordering::Relaxed);
+    TurnId::new(format!("turn-{nanos:x}-{suffix:x}"))
+        .map_err(|error| SessionRuntimeError::Store(SessionStoreError::Backend(error.to_string())))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::allocate_turn_id;
+
+    #[test]
+    fn turn_ids_use_time_prefixed_format_and_are_unique() {
+        let ids = (0..64)
+            .map(|_| allocate_turn_id().expect("turn id"))
+            .collect::<Vec<_>>();
+        for id in &ids {
+            let raw = id.as_str();
+            assert!(raw.len() <= 64, "turn id too long: {raw}");
+            let mut segments = raw.split('-');
+            assert_eq!(segments.next(), Some("turn"));
+            let nanos = segments.next().expect("timestamp segment");
+            let suffix = segments.next().expect("suffix segment");
+            assert!(segments.next().is_none(), "unexpected segment in {raw}");
+            assert!(
+                !nanos.is_empty() && nanos.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "nanos segment is not hex: {raw}"
+            );
+            assert!(
+                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "suffix segment is not hex: {raw}"
+            );
+        }
+        let unique = ids.iter().cloned().collect::<BTreeSet<_>>();
+        assert_eq!(unique.len(), ids.len());
     }
 }
