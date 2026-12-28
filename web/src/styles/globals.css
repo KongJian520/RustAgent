@@ -226,7 +226,7 @@ body,
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 12.5px;
   line-height: 1.6;
-  overflow-x: auto;
+  overflow-x: visible;
 }
 
 .shiki-wrap pre.shiki::-webkit-scrollbar {
@@ -295,4 +295,113 @@ body,
 .timeline-step:has(+ .timeline-step) > .timeline-rail-bottom,
 .timeline-step[data-open="true"] > .timeline-rail-bottom {
   display: block;
+}
+
+/* Resizable centered chat column and invisible edge handles (ported from V1) */
+.chat-width-col {
+  width: 100%;
+  max-width: min(100%, var(--chat-max-width, 680px));
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.chat-width-col-reset {
+  transition: max-width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.chat-width-resizing {
+  user-select: none;
+  cursor: col-resize !important;
+}
+
+body.chat-width-resizing .chat-width-content {
+  pointer-events: none;
+}
+
+.chat-edge-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  cursor: col-resize;
+  z-index: 20;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.chat-edge-handle-left {
+  left: -14px;
+}
+
+.chat-edge-handle-right {
+  right: -14px;
+}
+
+.chat-edge-bar {
+  width: 3px;
+  height: 100%;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+
+.chat-edge-pill {
+  position: sticky;
+  top: 46%;
+  width: 4px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0;
+  transform: scaleY(0.8);
+  transition:
+    opacity 140ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms ease;
+}
+
+.chat-edge-handle:hover .chat-edge-bar,
+.chat-edge-handle[data-active="true"] .chat-edge-bar {
+  background: color-mix(in srgb, var(--accent-warm) 16%, transparent);
+}
+
+.chat-edge-handle:hover .chat-edge-pill,
+.chat-edge-handle[data-active="true"] .chat-edge-pill {
+  opacity: 1;
+  transform: scaleY(1);
+  background: var(--accent-warm);
+}
+
+.chat-drag-guide {
+  position: absolute;
+  inset: 0 -2px;
+  border-left: 1px dashed color-mix(in srgb, var(--accent-warm) 45%, transparent);
+  border-right: 1px dashed color-mix(in srgb, var(--accent-warm) 45%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+body.chat-width-resizing .chat-drag-guide {
+  opacity: 1;
+}
+
+.chat-width-hud {
+  position: fixed;
+  top: 68px;
+  left: 50%;
+  transform: translate3d(-50%, -6px, 0);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 60;
+  transition:
+    opacity 120ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.chat-width-hud[data-visible="true"] {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0);
 }

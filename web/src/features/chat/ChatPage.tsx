@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@base-ui/react/button";
 import { motion } from "motion/react";
 import { Plus, RefreshCw } from "lucide-react";
+import { useInitChatWidth } from "../../components/ChatWidthResizeHandles";
 import { ChatHeader } from "./ChatHeader";
 import { EMPTY_SESSION_USAGE } from "./chatReducer";
 import { Composer } from "./Composer";
@@ -50,6 +52,8 @@ export function ChatPage({
     stopSession,
     compactSession,
   } = useWorkspace();
+
+  useInitChatWidth();
 
   const isWelcome = sessionId === null;
 
@@ -175,8 +179,10 @@ export function ChatPage({
   const isRunning = activeRecord?.summary.turn_status === "running";
   const isNotFound =
     !isWelcome &&
-    loadState.status === "not_found" &&
-    loadState.sessionId === sessionId;
+    ((loadState.status === "not_found" && loadState.sessionId === sessionId) ||
+      (loadState.status === "ready" &&
+        loadState.sessionId === sessionId &&
+        activeRecord === null));
   const isLoadError =
     !isWelcome &&
     loadState.status === "error" &&
@@ -203,7 +209,7 @@ export function ChatPage({
         >
           {t("sessionNotFoundDesc")}
         </p>
-        <button
+        <Button
           type="button"
           onClick={onNavigateHome}
           className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-[12.5px] font-medium"
@@ -214,7 +220,7 @@ export function ChatPage({
         >
           <Plus className="h-3.5 w-3.5" />
           <span>{t("backToHome")}</span>
-        </button>
+        </Button>
       </section>
     );
   }
@@ -239,7 +245,7 @@ export function ChatPage({
               "opacity 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
         >
-          <h1 className="editorial-title text-[34px] text-[var(--text-primary)]">
+          <h1 className="editorial-title chat-width-col text-[34px] text-[var(--text-primary)]">
             {t("welcomeGreeting")}
           </h1>
         </div>
@@ -253,7 +259,7 @@ export function ChatPage({
             initial={prefersReducedMotion() ? false : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            className="mb-6 px-4 text-center"
+            className="chat-width-col mb-6 px-4 text-center"
           >
             <h1 className="editorial-title text-[34px] text-[var(--text-primary)]">
               {t("welcomeGreeting")}
@@ -274,7 +280,7 @@ export function ChatPage({
           >
             {loadState.message}
           </p>
-          <button
+          <Button
             type="button"
             onClick={() => void loadSessionDetail(sessionId)}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
@@ -282,7 +288,7 @@ export function ChatPage({
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>{t("retry")}</span>
-          </button>
+          </Button>
         </div>
       ) : (
         <>

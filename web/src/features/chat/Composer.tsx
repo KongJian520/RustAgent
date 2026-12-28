@@ -1,5 +1,7 @@
 import { useEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@base-ui/react/button";
+import { Form } from "@base-ui/react/form";
 import { ArrowUp, Loader2, Square } from "lucide-react";
 import type {
   PresetInfo,
@@ -110,9 +112,9 @@ export function Composer({
 
   return (
     <div className="w-full shrink-0 px-5 pb-5 pt-2">
-      <form
+      <Form
         onSubmit={handleSubmit}
-        className="v1-composer mx-auto flex w-full max-w-[680px] flex-col gap-2 px-3.5 pb-2.5 pt-3"
+        className="v1-composer chat-width-col flex flex-col gap-2 px-3.5 pb-2.5 pt-3"
       >
         <textarea
           ref={textareaRef}
@@ -161,7 +163,7 @@ export function Composer({
             />
 
             {isRunning && (
-              <button
+              <Button
                 type="button"
                 onClick={onStop}
                 disabled={stopping}
@@ -170,10 +172,10 @@ export function Composer({
                 style={{ background: "#dc2626" }}
               >
                 <Square className="h-3 w-3 fill-current" />
-              </button>
+              </Button>
             )}
 
-            <button
+            <Button
               type="submit"
               disabled={!canSend}
               aria-label={
@@ -190,10 +192,10 @@ export function Composer({
               ) : (
                 <ArrowUp className="h-4 w-4" />
               )}
-            </button>
+            </Button>
           </div>
         </div>
-      </form>
+      </Form>
     </div>
   );
 }
