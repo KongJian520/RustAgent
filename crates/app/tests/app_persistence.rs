@@ -22,6 +22,15 @@ use tempfile::tempdir;
 use tower::ServiceExt as _;
 
 fn config_for_dir(dir: &Path, db_path: &Path) -> Config {
+    let credential_path = dir
+        .join("credentials.toml")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let providers_dir = dir
+        .join("providers.d")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let database_path = db_path.to_string_lossy().replace('\\', "\\\\");
     let raw = format!(
         r#"
 ip = "127.0.0.1"
@@ -31,20 +40,17 @@ port = 18080
 filter = "info"
 
 [credentials]
-path = "{}"
+path = "{credential_path}"
 
 [providers]
-dir = "{}"
+dir = "{providers_dir}"
 
 [session]
-database_path = "{}"
+database_path = "{database_path}"
 
 [agent]
 max_steps = 4
 "#,
-        dir.join("credentials.toml").display(),
-        dir.join("providers.d").display(),
-        db_path.display()
     );
     Config::from_toml(&raw).expect("valid config")
 }

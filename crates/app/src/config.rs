@@ -5,6 +5,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use harness_core::ModelOptions;
@@ -15,6 +16,7 @@ const CONFIG_PATH_ENV: &str = "HARNESS_CONFIG";
 const APP_DIR_NAME: &str = "ai-harness";
 const CONFIG_FILE_NAME: &str = "harness.toml";
 const DEFAULT_MAX_STEPS: usize = 32;
+const DEFAULT_TURN_TIMEOUT_SECS: u64 = 600;
 
 /// Validated application configuration loaded from TOML.
 #[derive(Debug, Clone)]
@@ -62,6 +64,8 @@ pub struct AgentConfig {
     pub workspace_root: PathBuf,
     /// Maximum model calls in one turn.
     pub max_steps: NonZeroUsize,
+    /// Optional per-turn execution timeout.
+    pub turn_timeout: Option<Duration>,
     /// Model request options.
     pub model_options: ModelOptions,
 }
@@ -116,6 +120,8 @@ struct FileAgentConfig {
     #[serde(default = "default_workspace_root")]
     workspace_root: String,
     max_steps: usize,
+    #[serde(default)]
+    turn_timeout_secs: Option<u64>,
     #[serde(default)]
     model_options: FileModelOptions,
 }
@@ -191,6 +197,7 @@ impl Default for Config {
                 ),
                 workspace_root: PathBuf::from("."),
                 max_steps: NonZeroUsize::new(DEFAULT_MAX_STEPS).unwrap_or(NonZeroUsize::MIN),
+                turn_timeout: Some(Duration::from_secs(DEFAULT_TURN_TIMEOUT_SECS)),
                 model_options: ModelOptions::default(),
             },
             compaction: CompactionConfig::default(),
@@ -284,6 +291,10 @@ impl Config {
         };
         let max_steps = NonZeroUsize::new(file.agent.max_steps)
             .context("`agent.max_steps` must be greater than 0")?;
+        if file.agent.turn_timeout_secs == Some(0) {
+            bail!("`agent.turn_timeout_secs` must be greater than 0");
+        }
+        let turn_timeout = file.agent.turn_timeout_secs.map(Duration::from_secs);
         let system_prompt = file
             .agent
             .system_prompt
@@ -297,6 +308,7 @@ impl Config {
             system_prompt,
             workspace_root,
             max_steps,
+            turn_timeout,
             model_options: ModelOptions {
                 max_tokens: file.agent.model_options.max_tokens,
                 temperature: file.agent.model_options.temperature,
@@ -347,6 +359,7 @@ impl Config {
                 system_prompt: self.agent.system_prompt.clone(),
                 workspace_root: self.agent.workspace_root.to_string_lossy().into_owned(),
                 max_steps: self.agent.max_steps.get(),
+                turn_timeout_secs: self.agent.turn_timeout.map(|timeout| timeout.as_secs()),
                 model_options: FileModelOptions {
                     max_tokens: self.agent.model_options.max_tokens,
                     temperature: self.agent.model_options.temperature,

@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::Router;
+use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -49,8 +50,9 @@ impl From<CredentialInfo> for CredentialInfoResponse {
 
 async fn describe_credential(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    path: Result<Path<String>, PathRejection>,
 ) -> Result<Json<CredentialInfoResponse>, ApiError> {
+    let Path(id) = path.map_err(ApiError::from)?;
     let id = CredentialId::new(id).map_err(ApiError::from)?;
     let info = state
         .credentials
@@ -62,9 +64,11 @@ async fn describe_credential(
 
 async fn set_credential(
     State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(request): Json<SetCredentialRequest>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<SetCredentialRequest>, JsonRejection>,
 ) -> Result<Json<CredentialInfoResponse>, ApiError> {
+    let Path(id) = path.map_err(ApiError::from)?;
+    let Json(request) = payload.map_err(ApiError::from)?;
     let id = CredentialId::new(id).map_err(ApiError::from)?;
     if request.value.is_empty() {
         return Err(ApiError::BadRequest("`value` must not be empty".to_owned()));
@@ -84,8 +88,9 @@ async fn set_credential(
 
 async fn unset_credential(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    path: Result<Path<String>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
+    let Path(id) = path.map_err(ApiError::from)?;
     let id = CredentialId::new(id).map_err(ApiError::from)?;
     state.credentials.unset(&id).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)

@@ -23,6 +23,12 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Stops all live session actors, cancelling active turns and failing
+    /// queued turns.
+    pub async fn shutdown(&self) {
+        self.sessions.shutdown().await;
+    }
+
     /// Creates application state from a configured agent, provider store, and
     /// credential store, backed by a default in-memory [`SessionRuntime`].
     #[must_use]
@@ -87,6 +93,7 @@ impl AppState {
         let session_config = config.session;
         let agent_config = config.agent;
         let compaction_config = config.compaction;
+        let turn_timeout = agent_config.turn_timeout;
         let credentials: Arc<dyn CredentialStore> = Arc::new(
             FileCredentialStore::open(credentials_config.path)
                 .context("failed to open credential store")?,
@@ -124,7 +131,8 @@ impl AppState {
             SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
                 .with_providers(Arc::clone(&providers))
                 .with_compactor(compactor)
-                .with_compaction_config(compaction_config),
+                .with_compaction_config(compaction_config)
+                .with_turn_timeout(turn_timeout),
         );
         Ok(Self::with_presets(
             agent,

@@ -2,10 +2,11 @@
 
 use axum::Json;
 use axum::Router;
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use harness_core::sessions::CompactionOutcome;
+use harness_core::sessions::{CompactionOutcome, SessionUpdate};
 use harness_core::{
     CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId,
     SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage, TurnStatus,
@@ -20,11 +21,27 @@ use crate::state::AppState;
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_sessions).post(create_session))
-        .route("/{id}", get(get_session).delete(delete_session))
+        .route(
+            "/{id}",
+            get(get_session)
+                .patch(update_session)
+                .delete(delete_session),
+        )
         .route("/{id}/inbox", post(submit_inbox))
         .route("/{id}/events", get(events::stream_events))
         .route("/{id}/compact", post(compact_session))
         .route("/{id}/control", post(control_session))
+}
+
+/// Query parameters for `GET /api/sessions`.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ListSessionsQuery {
+    /// Maximum number of sessions to return.
+    #[serde(default)]
+    pub(crate) limit: Option<usize>,
+    /// Number of sessions to skip.
+    #[serde(default)]
+    pub(crate) offset: Option<usize>,
 }
 
 /// Request body for `POST /api/sessions`.
@@ -69,6 +86,30 @@ pub(crate) struct SubmitInboxResponse {
 pub(crate) struct ControlSessionRequest {
     /// Control action (`stop`).
     pub(crate) action: String,
+}
+
+/// Request body for `PATCH /api/sessions/{id}`.
+///
+/// Omitted fields stay unchanged. For `title`, an empty or whitespace-only
+/// string clears the title.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateSessionRequest {
+    /// New human-readable title; empty string clears it.
+    #[serde(default)]
+    pub(crate) title: Option<String>,
+    /// New lifecycle status (`active` or `archived`).
+    #[serde(default)]
+    pub(crate) status: Option<String>,
+    /// New agent preset identifier.
+    #[serde(default)]
+    pub(crate) preset_id: Option<String>,
+    /// New default provider identifier; must be paired with `model`.
+    #[serde(default)]
+    pub(crate) provider_id: Option<String>,
+    /// New default model identifier; must be paired with `provider_id`.
+    #[serde(default)]
+    pub(crate) model: Option<String>,
 }
 
 /// Serialized session summary.
@@ -304,6 +345,11 @@ impl ApiError {
             .map_err(|error| Self::BadRequest(format!("invalid `session_id`: {error}")))
     }
 
+    fn parse_session_path(path: Result<Path<String>, PathRejection>) -> Result<SessionId, Self> {
+        let Path(value) = path.map_err(Self::from)?;
+        Self::parse_session_id(&value)
+    }
+
     fn parse_model_ref(provider_id: String, model: String) -> Result<ModelRef, Self> {
         let provider_id = ProviderId::new(provider_id)
             .map_err(|error| Self::BadRequest(format!("invalid `provider_id`: {error}")))?;
@@ -315,8 +361,18 @@ impl ApiError {
 
 pub(crate) async fn list_sessions(
     State(state): State<AppState>,
+    query: Result<axum::extract::Query<ListSessionsQuery>, QueryRejection>,
 ) -> Result<Json<Vec<SessionSummaryResponse>>, ApiError> {
-    let sessions = state.sessions.list_sessions().await?;
+    let axum::extract::Query(query) = query.map_err(ApiError::from)?;
+    if query.limit == Some(0) {
+        return Err(ApiError::BadRequest(
+            "`limit` must be greater than 0".to_owned(),
+        ));
+    }
+    let sessions = state
+        .sessions
+        .list_sessions_page(query.offset.unwrap_or(0), query.limit)
+        .await?;
     Ok(Json(
         sessions
             .into_iter()
@@ -327,8 +383,9 @@ pub(crate) async fn list_sessions(
 
 pub(crate) async fn create_session(
     State(state): State<AppState>,
-    Json(request): Json<CreateSessionRequest>,
+    payload: Result<Json<CreateSessionRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<SessionSummaryResponse>), ApiError> {
+    let Json(request) = payload.map_err(ApiError::from)?;
     let id = ApiError::parse_session_id(&request.id)?;
     let model = ApiError::parse_model_ref(request.provider_id, request.model)?;
     let preset_id = match request.preset_id {
@@ -365,9 +422,9 @@ pub(crate) async fn create_session(
 
 pub(crate) async fn get_session(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    path: Result<Path<String>, PathRejection>,
 ) -> Result<Json<SessionRecordResponse>, ApiError> {
-    let id = ApiError::parse_session_id(&id)?;
+    let id = ApiError::parse_session_path(path)?;
     let record = state
         .sessions
         .load_session(&id)
@@ -378,19 +435,64 @@ pub(crate) async fn get_session(
 
 pub(crate) async fn delete_session(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    path: Result<Path<String>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
-    let id = ApiError::parse_session_id(&id)?;
+    let id = ApiError::parse_session_path(path)?;
     state.sessions.delete_session(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub(crate) async fn update_session(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<UpdateSessionRequest>, JsonRejection>,
+) -> Result<Json<SessionSummaryResponse>, ApiError> {
+    let id = ApiError::parse_session_path(path)?;
+    let Json(request) = payload.map_err(ApiError::from)?;
+    let mut update = SessionUpdate::default();
+    if let Some(title) = request.title {
+        let trimmed = title.trim();
+        update.title = Some((!trimmed.is_empty()).then(|| trimmed.to_owned()));
+    }
+    if let Some(status) = request.status {
+        update.status = Some(
+            status
+                .parse::<SessionStatus>()
+                .map_err(ApiError::BadRequest)?,
+        );
+    }
+    if let Some(preset_id) = request.preset_id {
+        let preset_id = PresetId::new(preset_id)
+            .map_err(|error| ApiError::InvalidPreset(format!("invalid `preset_id`: {error}")))?;
+        if !state.presets.contains(&preset_id) {
+            return Err(ApiError::InvalidPreset(format!(
+                "unknown preset `{preset_id}`"
+            )));
+        }
+        update.preset_id = Some(preset_id);
+    }
+    match (request.provider_id, request.model) {
+        (Some(provider_id), Some(model)) => {
+            update.model = Some(ApiError::parse_model_ref(provider_id, model)?);
+        }
+        (None, None) => {}
+        _ => {
+            return Err(ApiError::BadRequest(
+                "`provider_id` and `model` must be provided together".to_owned(),
+            ));
+        }
+    }
+    let summary = state.sessions.update_session(&id, update).await?;
+    Ok(Json(SessionSummaryResponse::from(summary)))
+}
+
 pub(crate) async fn submit_inbox(
     State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(request): Json<SubmitInboxRequest>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<SubmitInboxRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<SubmitInboxResponse>), ApiError> {
-    let id = ApiError::parse_session_id(&id)?;
+    let id = ApiError::parse_session_path(path)?;
+    let Json(request) = payload.map_err(ApiError::from)?;
     if request.content.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "`content` must not be empty".to_owned(),
@@ -420,19 +522,20 @@ pub(crate) async fn submit_inbox(
 
 pub(crate) async fn compact_session(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    path: Result<Path<String>, PathRejection>,
 ) -> Result<Json<CompactSessionResponse>, ApiError> {
-    let id = ApiError::parse_session_id(&id)?;
+    let id = ApiError::parse_session_path(path)?;
     let outcome = state.sessions.compact(&id).await?;
     Ok(Json(CompactSessionResponse::from(outcome)))
 }
 
 pub(crate) async fn control_session(
     State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(request): Json<ControlSessionRequest>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<ControlSessionRequest>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
-    let id = ApiError::parse_session_id(&id)?;
+    let id = ApiError::parse_session_path(path)?;
+    let Json(request) = payload.map_err(ApiError::from)?;
     match request.action.as_str() {
         "stop" => {
             state.sessions.stop(&id).await?;

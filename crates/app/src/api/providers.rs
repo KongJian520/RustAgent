@@ -239,7 +239,11 @@ impl From<&ProviderDiagnostic> for ProviderDiagnosticDto {
 
 impl ApiError {
     fn parse_provider_id(path: Result<Path<String>, PathRejection>) -> Result<ProviderId, Self> {
-        let Path(value) = path.map_err(Self::from)?;
+        let Path(value) = path.map_err(|_| {
+            Self::from(ProviderError::InvalidId(
+                "invalid provider id path".to_owned(),
+            ))
+        })?;
         ProviderId::new(value)
             .map_err(|error| Self::from(ProviderError::InvalidId(error.to_string())))
     }

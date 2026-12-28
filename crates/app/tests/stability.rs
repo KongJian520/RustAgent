@@ -298,6 +298,15 @@ impl Tool for HangingTool {
     }
 }
 
+struct PendingModel;
+
+#[async_trait]
+impl ChatModel for PendingModel {
+    async fn stream(&self, _request: ModelRequest) -> Result<ModelStream, ModelError> {
+        Ok(Box::pin(stream::pending()))
+    }
+}
+
 /// Wraps a memory store and fails the first `TurnStarted` for one message.
 struct FailTurnStartStore {
     inner: MemorySessionStore,
@@ -434,13 +443,14 @@ async fn turn_ids_are_unique_across_fresh_runtime_on_same_store() {
 }
 
 #[tokio::test]
-async fn unknown_tool_failure_repairs_history_before_next_turn() {
+async fn unknown_tool_returns_error_result_and_model_recovers_in_same_turn() {
     let model = Arc::new(ScriptedModel::new(vec![
         ScriptedStep::ToolCall {
             call_id: "unknown-1",
             name: "missing_tool",
         },
         ScriptedStep::Text("after-repair"),
+        ScriptedStep::Text("next-reply"),
     ]));
     let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
     let runtime = SessionRuntime::new(make_agent(model.clone()), store, EventHub::default());
@@ -454,54 +464,36 @@ async fn unknown_tool_failure_repairs_history_before_next_turn() {
         .submit(&session_id, Message::user("run unknown"), None)
         .await
         .expect("submit unknown-tool turn");
-    let failed = wait_for_turn_status(&runtime, &session_id, TurnStatus::Failed).await;
-    assert_eq!(failed.messages.len(), 3);
-    assert_eq!(failed.messages[0].text(), "run unknown");
-    assert_eq!(failed.messages[1].role, Role::Assistant);
-    assert_eq!(failed.messages[1].tool_calls()[0].call_id, "unknown-1");
-    assert_synthetic_tool_result(&failed.messages[2], "unknown-1", "missing_tool");
-    assert!(validate_sequence(&failed.messages).is_ok());
-
-    let events = runtime
-        .store()
-        .list_events(&session_id, 0, 100)
-        .await
-        .expect("list events")
-        .events;
-    let synthetic_index = event_index(&events, |event| {
-        matches!(
-            event,
-            SessionEvent::MessageAdded { message, .. }
-                if has_synthetic_tool_result(message, "unknown-1", "missing_tool")
-        )
-    });
-    let failed_index = event_index(&events, |event| {
-        matches!(event, SessionEvent::TurnFailed { .. })
-    });
-    assert!(
-        synthetic_index < failed_index,
-        "synthetic tool result must precede TurnFailed"
-    );
+    let completed = wait_for_completed_messages(&runtime, &session_id, 4).await;
+    assert_eq!(completed.messages[0].text(), "run unknown");
+    assert_eq!(completed.messages[1].role, Role::Assistant);
+    assert_eq!(completed.messages[1].tool_calls()[0].call_id, "unknown-1");
+    assert_eq!(completed.messages[2].role, Role::Tool);
+    assert!(completed.messages[2].parts.iter().any(|part| matches!(
+        part,
+        ContentPart::ToolResult {
+            call_id,
+            is_error: true,
+            content,
+            ..
+        } if call_id == "unknown-1" && content == "unknown tool `missing_tool`"
+    )));
+    assert_eq!(completed.messages[3].text(), "after-repair");
+    assert!(validate_sequence(&completed.messages).is_ok());
 
     runtime
         .submit(&session_id, Message::user("next"), None)
         .await
         .expect("submit next turn");
-    let completed = wait_for_completed_messages(&runtime, &session_id, 5).await;
-    assert_eq!(completed.messages[4].text(), "after-repair");
-    assert!(validate_sequence(&completed.messages).is_ok());
+    let next_completed = wait_for_completed_messages(&runtime, &session_id, 6).await;
+    assert_eq!(next_completed.messages[5].text(), "next-reply");
+    assert!(validate_sequence(&next_completed.messages).is_ok());
 
     let requests = model.requests();
-    assert_eq!(requests.len(), 2);
-    let next_request = &requests[1];
+    assert_eq!(requests.len(), 3);
+    let next_request = &requests[2];
     assert!(validate_sequence(&next_request.messages).is_ok());
-    assert_eq!(next_request.messages.len(), 4);
-    assert!(
-        next_request
-            .messages
-            .iter()
-            .any(|message| has_synthetic_tool_result(message, "unknown-1", "missing_tool"))
-    );
+    assert_eq!(next_request.messages.len(), 5);
     assert_eq!(
         next_request.messages.last().map(Message::text),
         Some("next".to_owned())
@@ -668,4 +660,142 @@ async fn actor_survives_recoverable_start_failure_and_processes_queued_turns() {
             .collect::<Vec<_>>(),
         vec!["first", "keep-me"]
     );
+    assert!(
+        events.iter().any(|envelope| matches!(
+            &envelope.event,
+            SessionEvent::TurnFailed { error, .. }
+                if error.contains("injected turn start failure")
+        )),
+        "accepted turn with a failed start must still get a durable failure event"
+    );
+}
+
+#[tokio::test]
+async fn turn_timeout_records_failed_turn() {
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(
+        make_agent(Arc::new(PendingModel)),
+        store,
+        EventHub::default(),
+    )
+    .with_turn_timeout(Some(Duration::from_millis(50)));
+    let session_id = SessionId::new("timeout-1").expect("session id");
+    runtime
+        .create_session(summary("timeout-1"))
+        .await
+        .expect("create session");
+    runtime
+        .submit(&session_id, Message::user("slow"), None)
+        .await
+        .expect("submit turn");
+
+    let record = wait_for_turn_status(&runtime, &session_id, TurnStatus::Failed).await;
+    assert_eq!(record.messages.len(), 1);
+    let events = runtime
+        .store()
+        .list_events(&session_id, 0, 20)
+        .await
+        .expect("list events")
+        .events;
+    assert!(
+        matches!(
+            &events.last().expect("terminal event").event,
+            SessionEvent::TurnFailed { error, .. } if error.contains("deadline exceeded")
+        ),
+        "unexpected events: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn shutdown_cancels_active_turn_and_fails_queued_turns() {
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(
+        make_agent(Arc::new(PendingModel)),
+        store,
+        EventHub::default(),
+    );
+    let session_id = SessionId::new("shutdown-1").expect("session id");
+    runtime
+        .create_session(summary("shutdown-1"))
+        .await
+        .expect("create session");
+    runtime
+        .submit(&session_id, Message::user("first"), None)
+        .await
+        .expect("submit first turn");
+    wait_for_turn_status(&runtime, &session_id, TurnStatus::Running).await;
+    runtime
+        .submit(&session_id, Message::user("second"), None)
+        .await
+        .expect("submit second turn");
+
+    tokio::time::timeout(Duration::from_secs(2), runtime.shutdown())
+        .await
+        .expect("shutdown must not hang");
+    let record = runtime
+        .load_session(&session_id)
+        .await
+        .expect("load session")
+        .expect("session exists");
+    assert_eq!(
+        record.messages.len(),
+        1,
+        "queued turn must not run after shutdown"
+    );
+
+    let events = runtime
+        .store()
+        .list_events(&session_id, 0, 20)
+        .await
+        .expect("list events")
+        .events;
+    assert!(
+        events
+            .iter()
+            .any(|envelope| matches!(&envelope.event, SessionEvent::TurnCancelled { .. })),
+        "active turn must be cancelled"
+    );
+    assert!(
+        events.iter().any(|envelope| matches!(
+            &envelope.event,
+            SessionEvent::TurnFailed { error, .. } if error == "runtime shutting down"
+        )),
+        "queued turn must be failed"
+    );
+}
+
+#[tokio::test]
+async fn model_override_persists_model_changed_event_and_updates_summary() {
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(make_agent(Arc::new(EchoModel)), store, EventHub::default());
+    let session_id = SessionId::new("model-change").expect("session id");
+    runtime
+        .create_session(summary("model-change"))
+        .await
+        .expect("create session");
+    let new_model = ModelRef::new(
+        ProviderId::new("openai").expect("provider id"),
+        ModelId::new("gpt-other").expect("model id"),
+    );
+    runtime
+        .submit(&session_id, Message::user("hi"), Some(new_model.clone()))
+        .await
+        .expect("submit turn");
+
+    let completed = wait_for_completed_messages(&runtime, &session_id, 2).await;
+    assert_eq!(completed.summary.model, new_model);
+    let events = runtime
+        .store()
+        .list_events(&session_id, 0, 20)
+        .await
+        .expect("list events")
+        .events;
+    let changed = events.iter().position(|envelope| {
+        matches!(&envelope.event, SessionEvent::ModelChanged { model } if model == &new_model)
+    });
+    let started = events
+        .iter()
+        .position(|envelope| matches!(&envelope.event, SessionEvent::TurnStarted { .. }));
+    assert!(changed.is_some(), "model_changed event must be persisted");
+    assert!(changed < started, "model_changed must precede turn_started");
 }

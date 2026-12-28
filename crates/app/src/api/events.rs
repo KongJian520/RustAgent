@@ -4,22 +4,26 @@
 //! Ephemeral streaming deltas intentionally omit SSE `id` so clients never
 //! treat a live delta as a durable recovery cursor.
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::stream::{self, Stream};
 use harness_core::sessions::{HubEvent, SessionRuntimeError};
 use harness_core::{
-    EventEnvelope, SessionEvent, SessionId, SessionStore, StreamDelta, StreamDeltaKind, TurnOutcome,
+    EventEnvelope, SessionEvent, SessionId, SessionStore, StreamDelta, StreamDeltaKind, TurnId,
+    TurnOutcome,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use super::ApiError;
 use crate::api::sessions::MessageResponse;
@@ -124,9 +128,24 @@ enum SessionEventPayload {
         tokens_before: u64,
         tokens_after: u64,
     },
+    ModelChanged {
+        provider_id: String,
+        model: String,
+    },
+    SessionUpdated {
+        title: Option<String>,
+        status: &'static str,
+        provider_id: String,
+        model: String,
+        preset_id: String,
+    },
 }
 
 impl From<&SessionEvent> for SessionEventPayload {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive mapping from every durable session event to its SSE payload"
+    )]
     fn from(event: &SessionEvent) -> Self {
         match event {
             SessionEvent::SessionCreated {
@@ -220,6 +239,22 @@ impl From<&SessionEvent> for SessionEventPayload {
                 tokens_before: *tokens_before,
                 tokens_after: *tokens_after,
             },
+            SessionEvent::ModelChanged { model } => Self::ModelChanged {
+                provider_id: model.provider_id.as_str().to_owned(),
+                model: model.model_id.as_str().to_owned(),
+            },
+            SessionEvent::SessionUpdated {
+                title,
+                status,
+                model,
+                preset_id,
+            } => Self::SessionUpdated {
+                title: title.clone(),
+                status: status.as_str(),
+                provider_id: model.provider_id.as_str().to_owned(),
+                model: model.model_id.as_str().to_owned(),
+                preset_id: preset_id.as_str().to_owned(),
+            },
         }
     }
 }
@@ -273,10 +308,12 @@ impl ResyncPayload {
 
 pub(crate) async fn stream_events(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    path: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
-    Query(query): Query<EventsQuery>,
+    query: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let Path(id) = path.map_err(ApiError::from)?;
+    let Query(query) = query.map_err(ApiError::from)?;
     let session_id = SessionId::new(id)
         .map_err(|error| ApiError::BadRequest(format!("invalid `session_id`: {error}")))?;
     if state.sessions.load_session(&session_id).await?.is_none() {
@@ -286,14 +323,25 @@ pub(crate) async fn stream_events(
         .get("last-event-id")
         .and_then(|value| value.to_str().ok())
         .and_then(|text| text.trim().parse::<u64>().ok());
-    let initial_after_seq = query.after_seq.or(last_event_id).unwrap_or(0);
+    // On EventSource reconnects the browser sends the latest durable seq as
+    // `Last-Event-ID`; it must win over the initial `after_seq` baked into the
+    // URL, otherwise every reconnect replays history from the first snapshot.
+    let initial_after_seq = last_event_id.or(query.after_seq).unwrap_or(0);
 
     // Subscribe BEFORE reading historical events so concurrent commits are not lost.
     let rx = state.sessions.hub().subscribe();
+    let shutdown = state.sessions.hub().shutdown_token();
     let store = state.sessions.store().clone();
     let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(SSE_CHANNEL_CAPACITY);
 
-    tokio::spawn(pump_events(store, rx, tx, session_id, initial_after_seq));
+    tokio::spawn(pump_events(
+        store,
+        rx,
+        tx,
+        session_id,
+        initial_after_seq,
+        shutdown,
+    ));
 
     let body = stream::unfold(stream_rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
@@ -306,21 +354,28 @@ pub(crate) async fn stream_events(
 /// The task is tied to the SSE response body: when the client disconnects and
 /// drops the receiver, `tx.closed()` resolves and aborts both the replay query
 /// and the otherwise idle live loop so the task cannot leak.
+#[expect(
+    clippy::too_many_lines,
+    reason = "SSE pump keeps replay, buffered drain, and live forwarding in one task"
+)]
 async fn pump_events(
     store: Arc<dyn SessionStore>,
     mut rx: broadcast::Receiver<HubEvent>,
     tx: mpsc::Sender<Result<Event, Infallible>>,
     session_id: SessionId,
     initial_after_seq: u64,
+    shutdown: CancellationToken,
 ) {
     let mut last_sent_seq = initial_after_seq;
     let mut cursor = initial_after_seq;
     let mut replay_target: Option<u64> = None;
+    let mut closed_turns: BTreeSet<TurnId> = BTreeSet::new();
 
     loop {
         let page = tokio::select! {
             biased;
             () = tx.closed() => return,
+            () = shutdown.cancelled() => return,
             page = store.list_events(&session_id, cursor, REPLAY_PAGE_SIZE) => page,
         };
         let Ok(page) = page else {
@@ -350,6 +405,7 @@ async fn pump_events(
             }
             last_sent_seq = envelope.seq;
             cursor = envelope.seq;
+            record_closed_turn(&mut closed_turns, &envelope.event);
             if tx
                 .send(Ok(DurableEventPayload::into_sse(&envelope)))
                 .await
@@ -363,11 +419,63 @@ async fn pump_events(
         }
     }
 
+    // Deltas buffered while replaying may belong to turns whose terminal event
+    // was already replayed. Drop only those; live deltas for active turns stay.
+    loop {
+        match rx.try_recv() {
+            Ok(HubEvent::Durable(envelope)) => {
+                if envelope.session_id != session_id {
+                    continue;
+                }
+                if envelope.seq <= last_sent_seq {
+                    continue;
+                }
+                let deleted = matches!(envelope.event, SessionEvent::SessionDeleted);
+                last_sent_seq = envelope.seq;
+                record_closed_turn(&mut closed_turns, &envelope.event);
+                if tx
+                    .send(Ok(DurableEventPayload::into_sse(&envelope)))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if deleted {
+                    return;
+                }
+            }
+            Ok(HubEvent::Delta(delta)) => {
+                if delta.session_id == session_id
+                    && !closed_turns.contains(&delta.turn_id)
+                    && tx
+                        .send(Ok(StreamDeltaPayload::into_sse(delta)))
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                let _ = tx
+                    .send(Ok(ResyncPayload::into_sse("lagged", last_sent_seq)))
+                    .await;
+                return;
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return,
+        }
+    }
+
+    if shutdown.is_cancelled() {
+        return;
+    }
+
     loop {
         tokio::select! {
             biased;
             // The receiver is dropped when the HTTP response body is dropped.
             () = tx.closed() => return,
+            () = shutdown.cancelled() => return,
             event = rx.recv() => match event {
                 Ok(HubEvent::Durable(envelope)) => {
                     if envelope.session_id != session_id {
@@ -378,6 +486,7 @@ async fn pump_events(
                     }
                     let deleted = matches!(envelope.event, SessionEvent::SessionDeleted);
                     last_sent_seq = envelope.seq;
+                    record_closed_turn(&mut closed_turns, &envelope.event);
                     if tx
                         .send(Ok(DurableEventPayload::into_sse(&envelope)))
                         .await
@@ -391,6 +500,9 @@ async fn pump_events(
                 }
                 Ok(HubEvent::Delta(delta)) => {
                     if delta.session_id != session_id {
+                        continue;
+                    }
+                    if closed_turns.contains(&delta.turn_id) {
                         continue;
                     }
                     if tx
@@ -410,6 +522,17 @@ async fn pump_events(
                 Err(RecvError::Closed) => return,
             },
         }
+    }
+}
+
+fn record_closed_turn(closed_turns: &mut BTreeSet<TurnId>, event: &SessionEvent) {
+    match event {
+        SessionEvent::TurnCompleted { turn_id, .. }
+        | SessionEvent::TurnCancelled { turn_id }
+        | SessionEvent::TurnFailed { turn_id, .. } => {
+            closed_turns.insert(turn_id.clone());
+        }
+        _ => {}
     }
 }
 
@@ -486,9 +609,10 @@ mod tests {
         let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
         let hub = EventHub::new(16);
         let rx = hub.subscribe();
+        let shutdown = hub.shutdown_token();
         let (tx, mut stream_rx) = mpsc::channel::<Result<Event, Infallible>>(8);
         let session_id = SessionId::new("sse-test").expect("session id");
-        let handle = tokio::spawn(pump_events(store, rx, tx, session_id.clone(), 0));
+        let handle = tokio::spawn(pump_events(store, rx, tx, session_id.clone(), 0, shutdown));
 
         hub.publish_delta(StreamDelta {
             session_id,
@@ -519,9 +643,10 @@ mod tests {
         });
         let hub = EventHub::new(16);
         let rx = hub.subscribe();
+        let shutdown = hub.shutdown_token();
         let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(8);
         let session_id = SessionId::new("sse-test").expect("session id");
-        let handle = tokio::spawn(pump_events(store, rx, tx, session_id, 0));
+        let handle = tokio::spawn(pump_events(store, rx, tx, session_id, 0, shutdown));
 
         tokio::time::timeout(Duration::from_secs(1), list_started.notified())
             .await

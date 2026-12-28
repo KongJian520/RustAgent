@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header::CONTENT_TYPE};
@@ -7,8 +8,8 @@ use harness_app::api::router;
 use harness_app::state::AppState;
 use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use harness_core::{
-    Agent, AgentContext, ChatModel, CredentialStore, MemoryCredentialStore, ModelOptions,
-    ReActExecutor, ToolRegistry,
+    Agent, AgentContext, ChatModel, CredentialError, CredentialId, CredentialInfo, CredentialStore,
+    MemoryCredentialStore, ModelOptions, ReActExecutor, SecretString, ToolRegistry,
 };
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -18,8 +19,7 @@ struct TestApp {
     _providers_dir: tempfile::TempDir,
 }
 
-fn test_app() -> TestApp {
-    let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+fn test_app_with_credentials(credentials: Arc<dyn CredentialStore>) -> TestApp {
     let directory = tempfile::tempdir().expect("provider directory");
     let providers = Arc::new(ProviderConfigStore::new(directory.path()));
     let registry = Arc::new(ProviderRegistry::new(
@@ -39,6 +39,140 @@ fn test_app() -> TestApp {
         router: router(AppState::new(agent, providers, credentials)),
         _providers_dir: directory,
     }
+}
+
+fn test_app() -> TestApp {
+    test_app_with_credentials(Arc::new(MemoryCredentialStore::new()))
+}
+
+async fn send_raw(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    content_type: Option<&str>,
+    body: &str,
+) -> (StatusCode, String, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(content_type) = content_type {
+        builder = builder.header(CONTENT_TYPE, content_type);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(body.to_owned())).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, text, json)
+}
+
+struct FailingCredentialStore;
+
+const CREDENTIAL_FAILURE: &str = "internal credential detail must not leak";
+
+#[async_trait]
+impl CredentialStore for FailingCredentialStore {
+    async fn resolve(&self, _id: &CredentialId) -> Result<Option<SecretString>, CredentialError> {
+        Err(CredentialError::Store(CREDENTIAL_FAILURE.to_owned()))
+    }
+
+    async fn set(&self, _id: &CredentialId, _value: SecretString) -> Result<(), CredentialError> {
+        Err(CredentialError::Store(CREDENTIAL_FAILURE.to_owned()))
+    }
+
+    async fn unset(&self, _id: &CredentialId) -> Result<(), CredentialError> {
+        Err(CredentialError::Store(CREDENTIAL_FAILURE.to_owned()))
+    }
+
+    async fn describe(&self, _id: &CredentialId) -> Result<CredentialInfo, CredentialError> {
+        Err(CredentialError::Store(CREDENTIAL_FAILURE.to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn invalid_bodies_paths_and_queries_return_unified_error_envelope() {
+    let app = test_app();
+    let router = &app.router;
+
+    for (method, uri) in [
+        ("POST", "/api/chat"),
+        ("POST", "/api/sessions"),
+        ("POST", "/api/sessions/s1/inbox"),
+        ("POST", "/api/sessions/s1/control"),
+        ("PUT", "/api/credentials/c1"),
+    ] {
+        let (status, _, body) =
+            send_raw(router, method, uri, Some("application/json"), "{not-json").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}");
+        assert_eq!(body["error"]["code"], "invalid_json", "{method} {uri}");
+    }
+
+    let (status, _, body) = send_raw(
+        router,
+        "POST",
+        "/api/sessions",
+        Some("application/json"),
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["code"], "invalid_request_body");
+
+    let (status, _, body) = send_raw(router, "POST", "/api/sessions", None, "{}").await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(body["error"]["code"], "unsupported_media_type");
+
+    for uri in ["/api/sessions/%FF", "/api/credentials/%FF"] {
+        let (status, _, body) = send_raw(router, "GET", uri, None, "").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(body["error"]["code"], "invalid_path_parameter", "{uri}");
+    }
+
+    let (status, _, body) = send_raw(
+        router,
+        "GET",
+        "/api/sessions/s1/events?after_seq=not-a-number",
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_query");
+
+    let (status, _, body) = send_raw(router, "GET", "/api/chat", None, "").await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(body["error"]["code"], "method_not_allowed");
+
+    let (status, _, body) = send_raw(router, "GET", "/api/sessions?limit=0", None, "").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "bad_request");
+}
+
+#[tokio::test]
+async fn credential_store_errors_are_sanitized() {
+    let app = test_app_with_credentials(Arc::new(FailingCredentialStore));
+
+    let (status, text, body) = send_raw(
+        &app.router,
+        "PUT",
+        "/api/credentials/c1",
+        Some("application/json"),
+        r#"{"value":"secret"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["error"]["code"], "credential_store_error");
+    assert!(!text.contains(CREDENTIAL_FAILURE), "leaked: {text}");
+    assert!(!text.contains("secret"), "leaked secret: {text}");
+
+    let (status, text, body) = send_raw(&app.router, "GET", "/api/credentials/c1", None, "").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["error"]["code"], "credential_store_error");
+    assert!(!text.contains(CREDENTIAL_FAILURE), "leaked: {text}");
 }
 
 #[tokio::test]

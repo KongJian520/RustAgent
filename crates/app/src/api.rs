@@ -26,12 +26,14 @@ pub fn router(state: AppState) -> Router {
         .nest("/sessions", sessions::router())
         .nest("/providers", providers::router())
         .nest("/credentials", credentials::router())
-        .fallback(error::api_not_found);
+        .fallback(error::api_not_found)
+        .method_not_allowed_fallback(error::method_not_allowed);
 
     Router::new()
         .route("/health", get(health))
         .nest("/api", api)
         .fallback(frontend::serve)
+        .method_not_allowed_fallback(error::method_not_allowed)
         .with_state(state)
 }
 

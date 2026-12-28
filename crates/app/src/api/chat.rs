@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
 use harness_core::{
     AgentInput, ModelId, ModelRef, ProviderId, TokenUsage, TurnOutcome, TurnScope, TurnSummary,
 };
@@ -68,8 +69,9 @@ impl ChatResponse {
 
 pub(super) async fn chat(
     State(state): State<AppState>,
-    Json(request): Json<ChatRequest>,
+    payload: Result<Json<ChatRequest>, JsonRejection>,
 ) -> Result<Json<ChatResponse>, ApiError> {
+    let Json(request) = payload.map_err(ApiError::from)?;
     if request.message.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "`message` must not be empty".to_owned(),

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use harness_core::sessions::{MemorySessionStore, SqliteSessionStore};
 use harness_core::{
     CompactionRecord, ContentPart, Message, ModelId, ModelRef, PresetId, ProviderId, SessionEvent,
-    SessionId, SessionStatus, SessionStore, SessionStoreError, SessionSummary, TokenUsage, TurnId,
-    TurnOutcome, TurnStatus, TurnSummary,
+    SessionId, SessionStatus, SessionStore, SessionStoreError, SessionSummary, TokenUsage,
+    ToolCall, TurnId, TurnOutcome, TurnStatus, TurnSummary,
 };
 use jiff::Timestamp;
 use tempfile::tempdir;
@@ -425,6 +425,118 @@ async fn sqlite_store_satisfies_contract() {
     assert_store_contract(store).await;
 }
 
+async fn assert_session_update_projection<S: SessionStore>(store: &S) {
+    let id = SessionId::new("update-1").expect("session id");
+    store
+        .create_session(make_summary("update-1"))
+        .await
+        .expect("create session");
+    let new_model = ModelRef::new(
+        ProviderId::new("openai").expect("provider"),
+        ModelId::new("gpt-other").expect("model"),
+    );
+    let preset = PresetId::new("minimal").expect("preset");
+    let event = SessionEvent::SessionUpdated {
+        title: Some("Updated title".to_owned()),
+        status: SessionStatus::Archived,
+        model: new_model.clone(),
+        preset_id: preset.clone(),
+    };
+    let envelope = store
+        .append_event(&id, event.clone())
+        .await
+        .expect("append session update");
+    assert_eq!(envelope.seq, 2);
+
+    let record = store
+        .load_session(&id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(record.summary.title.as_deref(), Some("Updated title"));
+    assert_eq!(record.summary.status, SessionStatus::Archived);
+    assert_eq!(record.summary.model, new_model);
+    assert_eq!(record.summary.preset_id, preset);
+    let events = store.list_events(&id, 0, 10).await.expect("events");
+    assert_eq!(events.events.last().map(|item| &item.event), Some(&event));
+
+    let cleared = SessionEvent::SessionUpdated {
+        title: None,
+        status: SessionStatus::Active,
+        model: new_model.clone(),
+        preset_id: PresetId::default(),
+    };
+    store.append_event(&id, cleared).await.expect("clear title");
+    let record = store
+        .load_session(&id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(record.summary.title, None);
+    assert_eq!(record.summary.status, SessionStatus::Active);
+}
+
+#[tokio::test]
+async fn memory_store_persists_session_updates() {
+    let store = MemorySessionStore::new();
+    assert_session_update_projection(&store).await;
+}
+
+#[tokio::test]
+async fn sqlite_store_persists_session_updates() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("updates.db");
+    let store = SqliteSessionStore::open(&path).await.expect("open sqlite");
+    assert_session_update_projection(&store).await;
+}
+
+async fn assert_list_ordering_and_pagination<S: SessionStore>(store: &S) {
+    for (id, updated_ms) in [("a", 1_000_i64), ("b", 3_000), ("c", 2_000)] {
+        let mut summary = make_summary(id);
+        summary.created_at = Timestamp::from_millisecond(updated_ms).expect("timestamp");
+        summary.updated_at = Timestamp::from_millisecond(updated_ms).expect("timestamp");
+        store.create_session(summary).await.expect("create session");
+    }
+    let ordered: Vec<String> = store
+        .list_sessions()
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|summary| summary.id.as_str().to_owned())
+        .collect();
+    assert_eq!(ordered, vec!["b", "c", "a"]);
+    let page: Vec<String> = store
+        .list_sessions_page(1, Some(2))
+        .await
+        .expect("page")
+        .into_iter()
+        .map(|summary| summary.id.as_str().to_owned())
+        .collect();
+    assert_eq!(page, vec!["c", "a"]);
+    assert_eq!(
+        store
+            .list_sessions_page(10, Some(2))
+            .await
+            .expect("out of range page")
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn memory_store_lists_sessions_by_updated_at_and_paginates() {
+    let store = MemorySessionStore::new();
+    assert_list_ordering_and_pagination(&store).await;
+}
+
+#[tokio::test]
+async fn sqlite_store_lists_sessions_by_updated_at_and_paginates() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("ordering.db");
+    let store = SqliteSessionStore::open(&path).await.expect("open sqlite");
+    assert_list_ordering_and_pagination(&store).await;
+}
+
 #[tokio::test]
 async fn sqlite_persists_across_restart_and_continues_seq() {
     let dir = tempdir().expect("tempdir");
@@ -582,6 +694,84 @@ async fn sqlite_concurrent_appends_produce_unique_monotonic_seqs() {
     seqs.sort_unstable();
     let expected: Vec<u64> = (2..=17).collect();
     assert_eq!(seqs, expected);
+}
+
+#[tokio::test]
+async fn sqlite_recovery_repairs_incomplete_tool_calls_before_turn_failed() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("recover-tool.db");
+    let session_id = SessionId::new("crash-tool").expect("session id");
+    let turn_id = TurnId::new("turn-crash-tool").expect("turn id");
+
+    {
+        let store = SqliteSessionStore::open(&path).await.expect("open first");
+        store
+            .create_session(make_summary("crash-tool"))
+            .await
+            .expect("create");
+        store
+            .append_event(
+                &session_id,
+                SessionEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    user_message: Message::user("read something"),
+                },
+            )
+            .await
+            .expect("start");
+        store
+            .append_event(
+                &session_id,
+                SessionEvent::MessageAdded {
+                    turn_id: turn_id.clone(),
+                    message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                        call_id: "call-1".to_owned(),
+                        name: "read".to_owned(),
+                        arguments: serde_json::json!({"file_path": "README.md"}),
+                    })]),
+                },
+            )
+            .await
+            .expect("assistant tool call");
+    }
+
+    let reopened = SqliteSessionStore::open(&path).await.expect("reopen");
+    let record = reopened
+        .load_session(&session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(record.summary.turn_status, TurnStatus::Failed);
+    assert_eq!(record.messages.len(), 3);
+    assert!(matches!(
+        &record.messages[2].parts[0],
+        ContentPart::ToolResult {
+            call_id,
+            name,
+            content,
+            is_error: true,
+        } if call_id == "call-1"
+            && name == "read"
+            && content == "Tool execution did not complete because the turn was cancelled or failed."
+    ));
+    assert!(
+        harness_core::validate_sequence(&record.messages).is_ok(),
+        "recovered history must be structurally valid"
+    );
+
+    let events = reopened
+        .list_events(&session_id, 0, 10)
+        .await
+        .expect("events")
+        .events;
+    assert!(matches!(
+        &events[events.len() - 2].event,
+        SessionEvent::MessageAdded { .. }
+    ));
+    assert!(matches!(
+        &events[events.len() - 1].event,
+        SessionEvent::TurnFailed { turn_id: failed_id, .. } if failed_id == &turn_id
+    ));
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 use harness_app::config::{CompactionConfig, Config};
 use std::fs;
+use std::time::Duration;
 
 const VALID_CONFIG: &str = r#"
 ip = "127.0.0.1"
@@ -141,6 +142,20 @@ fn rejects_zero_max_steps() {
 }
 
 #[test]
+fn parses_turn_timeout_and_rejects_zero() {
+    let raw = VALID_CONFIG.replace("max_steps = 8", "max_steps = 8\nturn_timeout_secs = 42");
+    let config = Config::from_toml(&raw).expect("valid turn timeout config");
+    assert_eq!(config.agent.turn_timeout, Some(Duration::from_secs(42)));
+
+    let raw = VALID_CONFIG.replace("max_steps = 8", "max_steps = 8\nturn_timeout_secs = 0");
+    let error = Config::from_toml(&raw).expect_err("zero turn timeout must fail");
+    assert!(
+        format!("{error:#}").contains("`agent.turn_timeout_secs` must be greater than 0"),
+        "unexpected error: {error:#}"
+    );
+}
+
+#[test]
 fn rejects_empty_required_strings() {
     let raw = VALID_CONFIG.replace("dir = \"providers.d\"", "dir = \"   \"");
     let error = Config::from_toml(&raw).expect_err("empty providers dir must fail");
@@ -182,6 +197,7 @@ fn load_creates_default_config_when_missing() {
     assert_eq!(config.port, 8080);
     assert_eq!(config.agent.workspace_root.to_string_lossy(), ".");
     assert_eq!(config.agent.max_steps.get(), 32);
+    assert_eq!(config.agent.turn_timeout, Some(Duration::from_secs(600)));
     assert_eq!(config.compaction, CompactionConfig::default());
 
     let raw = fs::read_to_string(&path).expect("read generated config");

@@ -18,7 +18,7 @@ use futures::{StreamExt as _, stream};
 use harness_app::api::router;
 use harness_app::config::{CompactionConfig, Config};
 use harness_app::state::AppState;
-use harness_core::agent::compute_usable_input_budget;
+use harness_core::agent::{compute_usable_input_budget, trim_messages_for_budget};
 use harness_core::compaction::{
     COMPACTION_SYSTEM_PROMPT, ConversationCompactor, ModelCompactor, SUMMARY_PREFIX,
     build_effective_messages, estimate_messages_tokens,
@@ -371,6 +371,59 @@ async fn manual_compact_records_event_and_tokens() {
         fixture.runtime.compact(&id).await,
         Err(SessionRuntimeError::NothingToCompact(_))
     ));
+}
+
+#[tokio::test]
+async fn manual_compaction_chunks_transcript_to_fit_context_budget() {
+    let model = Arc::new(TestModel::new(&["chunked summary"]));
+    let providers_dir = tempfile::tempdir().expect("providers dir");
+    let providers = providers_with_budget(&providers_dir, 3000, 100);
+    let fixture = build_fixture(&model, Some(providers), compaction_config(false, 85, 1));
+    let id = SessionId::new("chunk-1").expect("session id");
+    fixture
+        .runtime
+        .create_session(session_summary("chunk-1"))
+        .await
+        .expect("create session");
+    let long = "x".repeat(3000);
+    for turn in 0..4 {
+        run_turn(
+            &fixture.runtime,
+            &id,
+            &format!("turn-{turn}:{long}"),
+            (turn + 1) * 2,
+        )
+        .await;
+    }
+
+    let outcome = fixture.runtime.compact(&id).await.expect("compact");
+    assert_eq!(outcome.compacted_messages, 6);
+    let requests = model.compaction_requests();
+    assert!(
+        requests.len() > 1,
+        "large transcript must be split into multiple compaction requests, got {}",
+        requests.len()
+    );
+    let usable = compute_usable_input_budget(
+        &ContextBudget::new(3000, Some(100)),
+        &ModelOptions::default(),
+    );
+    for (index, request) in requests.iter().enumerate() {
+        let (_, estimate) = trim_messages_for_budget(
+            &request.messages,
+            request.system.as_deref(),
+            &request.tools,
+            &request.options,
+            None,
+            1.0,
+        )
+        .expect("estimate compaction request");
+        assert!(
+            estimate.raw_estimated_input_tokens <= usable,
+            "compaction request {index} estimated {} tokens > usable budget {usable}",
+            estimate.raw_estimated_input_tokens
+        );
+    }
 }
 
 #[tokio::test]
@@ -733,6 +786,98 @@ async fn automatic_compaction_failure_logs_and_turn_continues_uncompacted() {
     assert_eq!(request.messages.len(), 5);
     assert_eq!(request.messages[0].text(), "turn-0");
     assert!(request.messages.iter().all(|m| m.role != Role::System));
+}
+
+#[tokio::test]
+async fn stop_cancels_hanging_manual_compaction() {
+    let started = Arc::new(Notify::new());
+    let model: Arc<dyn ChatModel> = Arc::new(HangingModel {
+        started: Arc::clone(&started),
+    });
+    let workspace = tempfile::tempdir().expect("workspace");
+    let presets = Arc::new(PresetRegistry::new(
+        Arc::clone(&model),
+        workspace.path(),
+        ModelOptions::default(),
+        Some("preset system prompt".to_owned()),
+        NonZeroUsize::new(4).expect("max steps"),
+    ));
+    let store = Arc::new(MemorySessionStore::new());
+    let compactor: Arc<dyn ConversationCompactor> = Arc::new(ModelCompactor::new(model));
+    let runtime = Arc::new(
+        SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
+            .with_compactor(compactor)
+            .with_compaction_config(compaction_config(false, 85, 1)),
+    );
+    let id = SessionId::new("hang-compact").expect("session id");
+    runtime
+        .create_session(session_summary("hang-compact"))
+        .await
+        .expect("create session");
+    for turn in 0..2 {
+        let turn_id = harness_core::TurnId::new(format!("turn-{turn}")).expect("turn id");
+        runtime
+            .store()
+            .append_event(
+                &id,
+                SessionEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    user_message: Message::user(format!("turn-{turn}")),
+                },
+            )
+            .await
+            .expect("turn started");
+        runtime
+            .store()
+            .append_event(
+                &id,
+                SessionEvent::MessageAdded {
+                    turn_id: turn_id.clone(),
+                    message: Message::assistant(vec![ContentPart::Text(format!("reply-{turn}"))]),
+                },
+            )
+            .await
+            .expect("assistant message");
+        runtime
+            .store()
+            .append_event(
+                &id,
+                SessionEvent::TurnCompleted {
+                    turn_id,
+                    outcome: harness_core::TurnOutcome::Completed(harness_core::TurnSummary {
+                        final_text: format!("reply-{turn}"),
+                        steps_executed: 1,
+                        usage: TokenUsage::default(),
+                    }),
+                },
+            )
+            .await
+            .expect("turn completed");
+    }
+
+    let compact_runtime = Arc::clone(&runtime);
+    let compact_id = id.clone();
+    let compact_task = tokio::spawn(async move { compact_runtime.compact(&compact_id).await });
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("compaction model should start");
+    tokio::time::timeout(Duration::from_secs(2), runtime.stop(&id))
+        .await
+        .expect("stop must not be blocked by compaction")
+        .expect("stop succeeds");
+    let result = tokio::time::timeout(Duration::from_secs(2), compact_task)
+        .await
+        .expect("compact task should finish")
+        .expect("join compact task");
+    assert!(
+        matches!(
+            result,
+            Err(SessionRuntimeError::Compaction(
+                harness_core::AgentError::Cancelled
+            ))
+        ),
+        "unexpected compact result: {result:?}"
+    );
 }
 
 #[tokio::test]
@@ -1119,6 +1264,15 @@ async fn http_compact_error_mappings() {
 }
 
 fn config_with_compaction(dir: &Path, db_path: &Path) -> Config {
+    let credential_path = dir
+        .join("credentials.toml")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let providers_dir = dir
+        .join("providers.d")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let database_path = db_path.to_string_lossy().replace('\\', "\\\\");
     let raw = format!(
         r#"
 ip = "127.0.0.1"
@@ -1128,13 +1282,13 @@ port = 18080
 filter = "info"
 
 [credentials]
-path = "{}"
+path = "{credential_path}"
 
 [providers]
-dir = "{}"
+dir = "{providers_dir}"
 
 [session]
-database_path = "{}"
+database_path = "{database_path}"
 
 [agent]
 max_steps = 4
@@ -1142,9 +1296,6 @@ max_steps = 4
 [compaction]
 keep_recent_turns = 1
 "#,
-        dir.join("credentials.toml").display(),
-        dir.join("providers.d").display(),
-        db_path.display()
     );
     Config::from_toml(&raw).expect("valid config")
 }

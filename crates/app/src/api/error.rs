@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use axum::Json;
-use axum::extract::rejection::{JsonRejection, PathRejection};
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use harness_core::provider::{ProviderError, ProviderStoreError};
@@ -26,6 +26,20 @@ pub(super) async fn api_not_found() -> Response {
         .into_response()
 }
 
+pub(super) async fn method_not_allowed() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(ErrorResponse {
+            error: ErrorDetail {
+                code: "method_not_allowed",
+                message: "method not allowed".to_owned(),
+                details: BTreeMap::new(),
+            },
+        }),
+    )
+        .into_response()
+}
+
 /// API error mapped to a JSON error body.
 #[derive(Debug)]
 pub(crate) enum ApiError {
@@ -35,6 +49,7 @@ pub(crate) enum ApiError {
     ProviderStore(ProviderStoreError),
     RequestBody(JsonRejection),
     Path(PathRejection),
+    Query(QueryRejection),
     Agent(AgentError),
     Credential(CredentialError),
     Session(SessionRuntimeError),
@@ -96,6 +111,12 @@ impl From<PathRejection> for ApiError {
     }
 }
 
+impl From<QueryRejection> for ApiError {
+    fn from(rejection: QueryRejection) -> Self {
+        Self::Query(rejection)
+    }
+}
+
 impl ApiError {
     fn response_parts(self) -> (StatusCode, &'static str, String) {
         match self {
@@ -112,6 +133,7 @@ impl ApiError {
             }
             Self::RequestBody(rejection) => Self::request_body_error_parts(&rejection),
             Self::Path(rejection) => Self::path_error_parts(&rejection),
+            Self::Query(rejection) => Self::query_error_parts(&rejection),
             Self::Agent(error) => Self::agent_error_parts(error),
             Self::Credential(error) => Self::credential_error_parts(error),
             Self::Session(error) => Self::session_error_parts(error),
@@ -156,6 +178,9 @@ impl ApiError {
                 "compaction is unavailable".to_owned(),
             ),
             SessionRuntimeError::Compaction(error) => Self::agent_error_parts(error),
+            SessionRuntimeError::InvalidUpdate(message) => {
+                (StatusCode::BAD_REQUEST, "invalid_session_update", message)
+            }
             SessionRuntimeError::Store(error) => {
                 tracing::error!(error = %error, "session store operation failed");
                 (
@@ -233,8 +258,8 @@ impl ApiError {
         if status == StatusCode::BAD_REQUEST {
             (
                 status,
-                "invalid_provider_id",
-                "provider id is invalid".to_owned(),
+                "invalid_path_parameter",
+                "request path parameter is invalid".to_owned(),
             )
         } else {
             tracing::error!(status = %status, "request path extraction failed");
@@ -242,6 +267,24 @@ impl ApiError {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
                 "request path could not be parsed".to_owned(),
+            )
+        }
+    }
+
+    fn query_error_parts(rejection: &QueryRejection) -> (StatusCode, &'static str, String) {
+        let status = rejection.status();
+        if status == StatusCode::BAD_REQUEST {
+            (
+                status,
+                "invalid_query",
+                "query parameters are invalid".to_owned(),
+            )
+        } else {
+            tracing::error!(status = %status, "request query extraction failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "request query could not be parsed".to_owned(),
             )
         }
     }
@@ -308,6 +351,11 @@ impl ApiError {
             AgentError::InvalidStream(message) => {
                 (StatusCode::BAD_GATEWAY, "invalid_stream", message)
             }
+            AgentError::IncompleteResponse(reason) => (
+                StatusCode::BAD_GATEWAY,
+                "incomplete_model_response",
+                format!("model response did not complete: {reason}"),
+            ),
             error @ AgentError::ContextBudgetExceeded { .. } => (
                 StatusCode::BAD_REQUEST,
                 "context_budget_exceeded",
@@ -339,7 +387,7 @@ impl ApiError {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "credential_store_error",
-                    message,
+                    "credential store operation failed".to_owned(),
                 )
             }
         }

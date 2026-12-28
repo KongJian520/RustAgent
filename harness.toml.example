@@ -17,6 +17,8 @@ database_path = "data/sessions.sqlite3"
 [agent]
 system_prompt = "You are a helpful assistant. Use tools when needed."
 max_steps = 32
+# Optional per-turn timeout in seconds (default config uses 600).
+# turn_timeout_secs = 600
 
 [agent.model_options]
 # max_tokens = 2048

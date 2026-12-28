@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -9,14 +10,14 @@ use axum::http::{Method, Request, StatusCode, header::CONTENT_TYPE};
 use futures::{StreamExt as _, stream};
 use harness_app::api::router;
 use harness_app::state::AppState;
+use harness_core::presets::PresetRegistry;
 use harness_core::provider::ProviderConfigStore;
 use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime};
 use harness_core::{
-    Agent, AgentContext, ChatModel, ContentPart, CredentialStore, FinishReason,
-    MemoryCredentialStore, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
-    ModelResponse, ModelStream, ModelStreamEvent, PresetId, ProviderId, ReActExecutor, Role,
-    SessionEvent, SessionId, SessionStatus, SessionStore, SessionSummary, StreamDelta,
-    StreamDeltaKind, TokenUsage, ToolRegistry, TurnId, TurnStatus,
+    ChatModel, ContentPart, CredentialStore, FinishReason, MemoryCredentialStore, Message,
+    ModelError, ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream,
+    ModelStreamEvent, PresetId, ProviderId, Role, SessionEvent, SessionId, SessionStatus,
+    SessionStore, SessionSummary, StreamDelta, StreamDeltaKind, TokenUsage, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -29,28 +30,39 @@ struct TestApp {
     runtime: Arc<SessionRuntime>,
     hub: EventHub,
     _providers_dir: TempDir,
+    _workspace: TempDir,
 }
 
 fn make_app(model: Arc<dyn ChatModel>, hub_capacity: usize) -> TestApp {
     let dir = tempfile::tempdir().expect("tempdir");
     let providers = Arc::new(ProviderConfigStore::new(dir.path()));
     let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
-    let context = Arc::new(AgentContext {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let presets = Arc::new(PresetRegistry::new(
         model,
-        tools: Arc::new(ToolRegistry::new()),
-        system_prompt: None,
-        model_options: ModelOptions::default(),
-    });
-    let agent = Agent::new(context, Arc::new(ReActExecutor::default()));
+        workspace.path(),
+        ModelOptions::default(),
+        Some("test system prompt".to_owned()),
+        NonZeroUsize::new(4).expect("max steps"),
+    ));
+    let agent = presets
+        .agent_for(&PresetId::default())
+        .expect("standard agent");
     let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
     let hub = EventHub::new(hub_capacity);
-    let runtime = Arc::new(SessionRuntime::new(agent.clone(), store, hub.clone()));
-    let state = AppState::with_sessions(agent, providers, credentials, Arc::clone(&runtime));
+    let runtime = Arc::new(SessionRuntime::with_presets(
+        Arc::clone(&presets),
+        store,
+        hub.clone(),
+    ));
+    let state =
+        AppState::with_presets(agent, presets, providers, credentials, Arc::clone(&runtime));
     TestApp {
         router: router(state),
         runtime,
         hub,
         _providers_dir: dir,
+        _workspace: workspace,
     }
 }
 
@@ -258,6 +270,263 @@ async fn create_session_submit_and_detail_recover_messages() {
 
     let (status, _) = send_json(&app.router, Method::DELETE, "/api/sessions/sess-1", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end regression test covering every session metadata field and error path"
+)]
+async fn patch_session_updates_title_status_preset_and_model() {
+    let app = make_app(Arc::new(EchoModel), 64);
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions",
+        Some(r#"{"id":"manage-1","title":"Old title","provider_id":"openai","model":"gpt-test"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, updated) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/manage-1",
+        Some(
+            r#"{"title":"  New title  ","status":"archived","preset_id":"minimal","provider_id":"openai","model":"gpt-other"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["title"], "New title");
+    assert_eq!(updated["status"], "archived");
+    assert_eq!(updated["preset_id"], "minimal");
+    assert_eq!(updated["provider_id"], "openai");
+    assert_eq!(updated["model"], "gpt-other");
+
+    let (status, detail) =
+        send_json(&app.router, Method::GET, "/api/sessions/manage-1", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["summary"]["title"], "New title");
+    assert_eq!(detail["summary"]["status"], "archived");
+    assert_eq!(detail["summary"]["preset_id"], "minimal");
+    assert_eq!(detail["summary"]["model"], "gpt-other");
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions/manage-1/inbox",
+        Some(r#"{"content":"hi"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["code"], "session_archived");
+
+    let (status, reactivated) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/manage-1",
+        Some(r#"{"status":"active","title":""}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reactivated["status"], "active");
+    assert!(reactivated.get("title").is_none());
+
+    let request = Request::builder()
+        .uri("/api/sessions/manage-1/events?after_seq=2")
+        .body(Body::empty())
+        .expect("sse request");
+    let response = app
+        .router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("sse response");
+    let frames = read_sse_frames(response.into_body(), 1).await;
+    assert!(frames[0].contains("\"type\":\"session_updated\""));
+    assert!(frames[0].contains("\"status\":\"active\""));
+    assert!(frames[0].contains("\"preset_id\":\"minimal\""));
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/manage-1",
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "invalid_session_update");
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/manage-1",
+        Some(r#"{"preset_id":"missing"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "invalid_preset");
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/manage-1",
+        Some(r#"{"provider_id":"openai"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "bad_request");
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/manage-1",
+        Some(r#"{"status":"bogus"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "bad_request");
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/missing",
+        Some(r#"{"title":"x"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["error"]["code"], "session_not_found");
+}
+
+#[tokio::test]
+async fn archiving_running_session_returns_busy() {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let app = make_app(
+        Arc::new(DelayedFinishModel {
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        }),
+        64,
+    );
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions",
+        Some(r#"{"id":"archive-run","provider_id":"openai","model":"gpt-test"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions/archive-run/inbox",
+        Some(r#"{"content":"go"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    started.notified().await;
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/archive-run",
+        Some(r#"{"status":"archived"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["code"], "session_busy");
+
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let (_, detail) =
+                send_json(&app.router, Method::GET, "/api/sessions/archive-run", None).await;
+            if detail["summary"]["turn_status"] == "completed" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("turn should complete");
+
+    let (status, updated) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/archive-run",
+        Some(r#"{"status":"archived"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["status"], "archived");
+}
+
+#[tokio::test]
+async fn list_sessions_orders_by_updated_at_desc_and_paginates() {
+    let app = make_app(Arc::new(EchoModel), 64);
+    for (id, title) in [("s-a", "A"), ("s-b", "B"), ("s-c", "C")] {
+        let body = format!(
+            r#"{{"id":"{id}","title":"{title}","provider_id":"openai","model":"gpt-test"}}"#
+        );
+        let (status, _) = send_json(&app.router, Method::POST, "/api/sessions", Some(&body)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let (status, list) = send_json(&app.router, Method::GET, "/api/sessions", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = list
+        .as_array()
+        .expect("list array")
+        .iter()
+        .map(|item| item["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(ids, vec!["s-c", "s-b", "s-a"]);
+
+    let (status, _) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/s-a",
+        Some(r#"{"title":"A2"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, list) = send_json(&app.router, Method::GET, "/api/sessions", None).await;
+    let ids: Vec<&str> = list
+        .as_array()
+        .expect("list array")
+        .iter()
+        .map(|item| item["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(ids, vec!["s-a", "s-c", "s-b"]);
+
+    let (status, page) = send_json(
+        &app.router,
+        Method::GET,
+        "/api/sessions?limit=1&offset=1",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page.as_array().expect("page array").len(), 1);
+    assert_eq!(page[0]["id"], "s-c");
+
+    let (status, empty) = send_json(
+        &app.router,
+        Method::GET,
+        "/api/sessions?limit=10&offset=99",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty.as_array().expect("empty array").len(), 0);
+
+    let (status, error) = send_json(&app.router, Method::GET, "/api/sessions?limit=0", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "bad_request");
 }
 
 #[tokio::test]
@@ -564,7 +833,7 @@ async fn sse_disconnect_does_not_cancel_turn() {
 }
 
 #[tokio::test]
-async fn sse_supports_last_event_id_and_query_precedence() {
+async fn sse_prefers_last_event_id_and_falls_back_to_after_seq() {
     let app = make_app(Arc::new(EchoModel), 64);
 
     let (status, _) = send_json(
@@ -606,10 +875,26 @@ async fn sse_supports_last_event_id_and_query_precedence() {
     assert!(frames[0].contains("id: 2") || frames[0].contains("id:2"));
     assert!(frames[1].contains("id: 3") || frames[1].contains("id:3"));
 
-    // Explicit after_seq overrides Last-Event-ID.
+    // A reconnect's Last-Event-ID wins over the initial after_seq query.
     let request = Request::builder()
         .uri("/api/sessions/leid-1/events?after_seq=2")
         .header("last-event-id", "0")
+        .body(Body::empty())
+        .expect("sse request");
+    let response = app
+        .router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("sse response");
+    let frames = read_sse_frames(response.into_body(), 3).await;
+    assert!(frames[0].contains("id: 1") || frames[0].contains("id:1"));
+    assert!(frames[1].contains("id: 2") || frames[1].contains("id:2"));
+    assert!(frames[2].contains("id: 3") || frames[2].contains("id:3"));
+
+    // Without Last-Event-ID, after_seq is used as the initial cursor.
+    let request = Request::builder()
+        .uri("/api/sessions/leid-1/events?after_seq=2")
         .body(Body::empty())
         .expect("sse request");
     let response = app
