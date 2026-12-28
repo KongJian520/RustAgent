@@ -5,6 +5,8 @@
 .harness/
 .credentials.toml
 /harness.toml
+/data/
+/providers.d/
 
 # IDE / OS noise
 /.idea/
