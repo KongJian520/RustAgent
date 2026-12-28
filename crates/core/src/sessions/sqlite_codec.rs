@@ -113,6 +113,18 @@ enum SessionEventDto {
         tokens_before: u64,
         tokens_after: u64,
     },
+    ModelChanged {
+        provider_id: String,
+        model_id: String,
+    },
+    SessionUpdated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        status: String,
+        provider_id: String,
+        model_id: String,
+        preset_id: String,
+    },
 }
 
 fn default_preset_id() -> String {
@@ -356,6 +368,8 @@ impl SqliteCodec {
             SessionEvent::TurnCancelled { .. } => "turn_cancelled",
             SessionEvent::TurnFailed { .. } => "turn_failed",
             SessionEvent::ContextCompacted { .. } => "context_compacted",
+            SessionEvent::ModelChanged { .. } => "model_changed",
+            SessionEvent::SessionUpdated { .. } => "session_updated",
         }
     }
 
@@ -363,7 +377,9 @@ impl SqliteCodec {
         match event {
             SessionEvent::SessionCreated { .. }
             | SessionEvent::SessionDeleted
-            | SessionEvent::ContextCompacted { .. } => None,
+            | SessionEvent::ContextCompacted { .. }
+            | SessionEvent::ModelChanged { .. }
+            | SessionEvent::SessionUpdated { .. } => None,
             SessionEvent::TurnStarted { turn_id, .. }
             | SessionEvent::ToolCallStarted { turn_id, .. }
             | SessionEvent::ToolCallFinished { turn_id, .. }
@@ -457,10 +473,30 @@ impl SqliteCodec {
                 tokens_before: *tokens_before,
                 tokens_after: *tokens_after,
             },
+            SessionEvent::ModelChanged { model } => SessionEventDto::ModelChanged {
+                provider_id: model.provider_id.as_str().to_owned(),
+                model_id: model.model_id.as_str().to_owned(),
+            },
+            SessionEvent::SessionUpdated {
+                title,
+                status,
+                model,
+                preset_id,
+            } => SessionEventDto::SessionUpdated {
+                title: title.clone(),
+                status: status.as_str().to_owned(),
+                provider_id: model.provider_id.as_str().to_owned(),
+                model_id: model.model_id.as_str().to_owned(),
+                preset_id: preset_id.as_str().to_owned(),
+            },
         };
         serde_json::to_string(&dto).map_err(backend_err)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive DTO-to-domain mapping for every session event"
+    )]
     pub(super) fn decode_event(json: &str) -> Result<SessionEvent, SessionStoreError> {
         let dto: SessionEventDto = serde_json::from_str(json).map_err(backend_err)?;
         match dto {
@@ -559,6 +595,32 @@ impl SqliteCodec {
                 compacted_messages,
                 tokens_before,
                 tokens_after,
+            }),
+            SessionEventDto::ModelChanged {
+                provider_id,
+                model_id,
+            } => Ok(SessionEvent::ModelChanged {
+                model: ModelRef::new(
+                    ProviderId::new(provider_id).map_err(backend_err)?,
+                    ModelId::new(model_id).map_err(backend_err)?,
+                ),
+            }),
+            SessionEventDto::SessionUpdated {
+                title,
+                status,
+                provider_id,
+                model_id,
+                preset_id,
+            } => Ok(SessionEvent::SessionUpdated {
+                title,
+                status: status
+                    .parse::<crate::SessionStatus>()
+                    .map_err(SessionStoreError::Backend)?,
+                model: ModelRef::new(
+                    ProviderId::new(provider_id).map_err(backend_err)?,
+                    ModelId::new(model_id).map_err(backend_err)?,
+                ),
+                preset_id: PresetId::new(preset_id).map_err(backend_err)?,
             }),
         }
     }

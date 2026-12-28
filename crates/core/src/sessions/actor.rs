@@ -6,11 +6,14 @@ mod handle;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
+use std::time::{Duration, Instant};
 
 use crate::compaction::{CompactionConfig, ConversationCompactor, build_effective_messages};
 use crate::provider::ProviderConfigStore;
-use crate::{AgentEvent, SessionEvent, SessionId, SessionStore, ToolCall};
+use crate::{AgentEvent, SessionEvent, SessionId, SessionStatus, SessionStore, ToolCall, TurnId};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use self::handle::{ActorCommand, QueuedTurn};
 use super::active_run::ActiveRun;
@@ -28,6 +31,8 @@ struct ActorState {
     providers: Option<Arc<ProviderConfigStore>>,
     compactor: Option<Arc<dyn ConversationCompactor>>,
     compaction: CompactionConfig,
+    turn_timeout: Option<Duration>,
+    compaction_cancel: Arc<StdMutex<Option<CancellationToken>>>,
     inbox: VecDeque<QueuedTurn>,
     active: Option<ActiveRun>,
     event_rx: Option<mpsc::Receiver<AgentEvent>>,
@@ -48,6 +53,7 @@ impl ActorState {
             if self.active.is_none()
                 && let Some(next) = self.inbox.pop_front()
             {
+                let turn_id = next.turn_id.clone();
                 if let Err(error) = self.start_turn(next).await {
                     if matches!(error, SessionRuntimeError::NotFound(_)) {
                         tracing::debug!(
@@ -59,8 +65,10 @@ impl ActorState {
                     tracing::error!(
                         session_id = %self.session_id,
                         error = %error,
-                        "failed to start queued turn; keeping actor alive"
+                        "failed to start queued turn; recording failure and keeping actor alive"
                     );
+                    self.fail_turn(&turn_id, &format!("failed to start turn: {error}"))
+                        .await;
                 }
                 continue;
             }
@@ -75,6 +83,7 @@ impl ActorState {
                             self.handle_command(command).await
                         } else {
                             self.cancel_active_and_drain().await;
+                            self.fail_queued_turns("runtime shutting down").await;
                             true
                         }
                     }
@@ -150,11 +159,45 @@ impl ActorState {
                 false
             }
             ActorCommand::Shutdown { reply } => {
-                self.inbox.clear();
                 self.cancel_active_and_drain().await;
+                self.fail_queued_turns("runtime shutting down").await;
                 let _ = reply.send(());
                 true
             }
+        }
+    }
+
+    /// Records a durable failure terminal event for a turn that was accepted
+    /// but could not start, so callers never lose an accepted turn silently.
+    async fn fail_turn(&self, turn_id: &TurnId, reason: &str) {
+        match self
+            .store
+            .append_event(
+                &self.session_id,
+                SessionEvent::TurnFailed {
+                    turn_id: turn_id.clone(),
+                    error: reason.to_owned(),
+                },
+            )
+            .await
+        {
+            Ok(envelope) => self.hub.publish_durable(envelope),
+            Err(error) => {
+                tracing::error!(
+                    session_id = %self.session_id,
+                    turn_id = %turn_id,
+                    error = %error,
+                    "failed to persist TurnFailed for accepted turn"
+                );
+            }
+        }
+    }
+
+    /// Records a durable failure terminal event for every queued turn that
+    /// will never run because the actor is shutting down.
+    async fn fail_queued_turns(&mut self, reason: &str) {
+        while let Some(queued) = self.inbox.pop_front() {
+            self.fail_turn(&queued.turn_id, reason).await;
         }
     }
 
@@ -175,12 +218,40 @@ impl ActorState {
         let preset_id = record.summary.preset_id.clone();
         let agent = self.presets.agent_for(&preset_id);
 
+        if record.summary.status == SessionStatus::Archived {
+            let envelope = self
+                .store
+                .append_event(
+                    &self.session_id,
+                    SessionEvent::TurnFailed {
+                        turn_id: queued.turn_id,
+                        error: format!("session is archived: {}", self.session_id),
+                    },
+                )
+                .await?;
+            self.hub.publish_durable(envelope);
+            return Ok(());
+        }
+
         let auto_plan = if agent.is_some() {
             self.maybe_compact_for_turn(&record, &queued, &preset_id)
-                .await
+                .await?
         } else {
             None
         };
+
+        if record.summary.model != queued.model {
+            let envelope = self
+                .store
+                .append_event(
+                    &self.session_id,
+                    SessionEvent::ModelChanged {
+                        model: queued.model.clone(),
+                    },
+                )
+                .await?;
+            self.hub.publish_durable(envelope);
+        }
 
         let started = self
             .store
@@ -230,7 +301,7 @@ impl ActorState {
             queued.model,
             messages,
             context_budget,
-            None,
+            self.turn_timeout.map(|timeout| Instant::now() + timeout),
         );
         self.active = Some(run);
         self.event_rx = Some(rx);

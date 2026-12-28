@@ -5,6 +5,7 @@
 
 use crate::{EventEnvelope, StreamDelta};
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 
 /// Default bounded capacity for live broadcast subscribers.
 pub const DEFAULT_BROADCAST_CAPACITY: usize = 512;
@@ -22,6 +23,7 @@ pub enum HubEvent {
 #[derive(Clone)]
 pub struct EventHub {
     tx: broadcast::Sender<HubEvent>,
+    shutdown: CancellationToken,
 }
 
 impl Default for EventHub {
@@ -35,7 +37,10 @@ impl EventHub {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity.max(1));
-        Self { tx }
+        Self {
+            tx,
+            shutdown: CancellationToken::new(),
+        }
     }
 
     /// Subscribes to live events published after this call.
@@ -46,6 +51,20 @@ impl EventHub {
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<HubEvent> {
         self.tx.subscribe()
+    }
+
+    /// Returns a token that resolves when the hub is shutting down.
+    ///
+    /// SSE pumps select on this token so a graceful server shutdown does not
+    /// wait forever for long-lived event streams to disconnect.
+    #[must_use]
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown.clone()
+    }
+
+    /// Resolves every shutdown token, asking live subscribers to stop.
+    pub fn shutdown(&self) {
+        self.shutdown.cancel();
     }
 
     /// Publishes an already-committed durable event to active subscribers.

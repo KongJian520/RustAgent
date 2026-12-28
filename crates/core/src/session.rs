@@ -354,6 +354,22 @@ pub enum SessionEvent {
         /// Estimated effective request tokens after compaction.
         tokens_after: u64,
     },
+    /// The session's default model changed.
+    ModelChanged {
+        /// New default model for the session.
+        model: ModelRef,
+    },
+    /// Session metadata (title, status, preset, default model) was updated.
+    SessionUpdated {
+        /// Human-readable title, or `None` when cleared.
+        title: Option<String>,
+        /// Session lifecycle status.
+        status: SessionStatus,
+        /// Default model for the session.
+        model: ModelRef,
+        /// Agent preset bound to the session.
+        preset_id: PresetId,
+    },
     /// A new turn began with the supplied user message.
     TurnStarted {
         /// Turn identifier.
@@ -482,6 +498,21 @@ pub enum SessionStoreError {
 pub trait SessionStore: Send + Sync {
     /// Lists projected summaries for all active sessions.
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionStoreError>;
+
+    /// Lists projected summaries ordered by most recently updated first,
+    /// starting at `offset` and taking at most `limit` rows.
+    async fn list_sessions_page(
+        &self,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<Vec<SessionSummary>, SessionStoreError> {
+        let sessions = self.list_sessions().await?;
+        let iter = sessions.into_iter().skip(offset);
+        Ok(match limit {
+            Some(limit) => iter.take(limit).collect(),
+            None => iter.collect(),
+        })
+    }
 
     /// Loads one session's projected state and message history.
     async fn load_session(

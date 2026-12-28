@@ -1,15 +1,15 @@
 //! Session runtime coordinating [`SessionStore`], [`EventHub`], and per-session actors.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::compaction::ConversationCompactor;
 use crate::provider::ProviderConfigStore;
 use crate::{
-    Agent, AgentError, Message, ModelRef, SessionId, SessionRecord, SessionStatus, SessionStore,
-    SessionStoreError, SessionSummary, TurnId,
+    Agent, AgentError, Message, ModelRef, PresetId, SessionEvent, SessionId, SessionRecord,
+    SessionStatus, SessionStore, SessionStoreError, SessionSummary, TurnId, TurnStatus,
 };
 use thiserror::Error;
 
@@ -49,6 +49,9 @@ pub enum SessionRuntimeError {
     /// The compaction model call failed.
     #[error(transparent)]
     Compaction(AgentError),
+    /// The requested session metadata update is invalid.
+    #[error("invalid session update: {0}")]
+    InvalidUpdate(String),
     /// Storage backend error.
     #[error(transparent)]
     Store(SessionStoreError),
@@ -90,6 +93,20 @@ struct ActorEntry {
     handle: SessionHandle,
 }
 
+/// Partial update to a session's metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionUpdate {
+    /// `None` leaves the title unchanged, `Some(None)` clears it, and
+    /// `Some(Some(title))` sets it.
+    pub title: Option<Option<String>>,
+    /// New lifecycle status.
+    pub status: Option<SessionStatus>,
+    /// New bound preset.
+    pub preset_id: Option<PresetId>,
+    /// New default model.
+    pub model: Option<ModelRef>,
+}
+
 /// Manages the lifecycle of session actors decoupled from durable storage.
 pub struct SessionRuntime {
     presets: Arc<PresetRegistry>,
@@ -98,7 +115,9 @@ pub struct SessionRuntime {
     providers: Option<Arc<ProviderConfigStore>>,
     compactor: Option<Arc<dyn ConversationCompactor>>,
     compaction: CompactionConfig,
+    turn_timeout: Option<Duration>,
     actors: Mutex<BTreeMap<SessionId, ActorEntry>>,
+    deleting: Mutex<BTreeSet<SessionId>>,
     next_actor_generation: AtomicU64,
 }
 
@@ -129,7 +148,9 @@ impl SessionRuntime {
             providers: None,
             compactor: None,
             compaction: CompactionConfig::default(),
+            turn_timeout: None,
             actors: Mutex::new(BTreeMap::new()),
+            deleting: Mutex::new(BTreeSet::new()),
             next_actor_generation: AtomicU64::new(1),
         }
     }
@@ -158,6 +179,16 @@ impl SessionRuntime {
         self
     }
 
+    /// Overrides the per-turn execution deadline.
+    ///
+    /// When `None`, turns have no deadline and run until completion or
+    /// cancellation.
+    #[must_use]
+    pub const fn with_turn_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.turn_timeout = timeout;
+        self
+    }
+
     /// Returns the underlying durable session store.
     #[must_use]
     pub fn store(&self) -> &Arc<dyn SessionStore> {
@@ -179,6 +210,20 @@ impl SessionRuntime {
         Ok(self.store.list_sessions().await?)
     }
 
+    /// Lists projected summaries ordered by most recently updated first with
+    /// optional offset/limit pagination.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] if reading from the store fails.
+    pub async fn list_sessions_page(
+        &self,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<Vec<SessionSummary>, SessionRuntimeError> {
+        Ok(self.store.list_sessions_page(offset, limit).await?)
+    }
+
     /// Loads one session's projected state and message history.
     ///
     /// # Errors
@@ -189,6 +234,94 @@ impl SessionRuntime {
         id: &SessionId,
     ) -> Result<Option<SessionRecord>, SessionRuntimeError> {
         Ok(self.store.load_session(id).await?)
+    }
+
+    /// Applies a partial metadata update to an existing session.
+    ///
+    /// Archiving a session with an active turn is rejected with
+    /// [`SessionRuntimeError::Busy`]. Unknown presets are rejected with
+    /// [`SessionRuntimeError::InvalidUpdate`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session is missing, the update
+    /// is empty or invalid, the session is busy, or persistence fails.
+    pub async fn update_session(
+        &self,
+        id: &SessionId,
+        update: SessionUpdate,
+    ) -> Result<SessionSummary, SessionRuntimeError> {
+        if update.title.is_none()
+            && update.status.is_none()
+            && update.preset_id.is_none()
+            && update.model.is_none()
+        {
+            return Err(SessionRuntimeError::InvalidUpdate(
+                "at least one field must be provided".to_owned(),
+            ));
+        }
+        let record = self
+            .store
+            .load_session(id)
+            .await?
+            .ok_or_else(|| SessionRuntimeError::NotFound(id.clone()))?;
+
+        let mut summary = record.summary.clone();
+        let mut changed = false;
+        if let Some(title) = update.title
+            && summary.title != title
+        {
+            summary.title = title;
+            changed = true;
+        }
+        if let Some(status) = update.status {
+            if status == SessionStatus::Archived
+                && record.summary.turn_status == TurnStatus::Running
+            {
+                return Err(SessionRuntimeError::Busy(id.clone()));
+            }
+            if summary.status != status {
+                summary.status = status;
+                changed = true;
+            }
+        }
+        if let Some(preset_id) = update.preset_id {
+            if !self.presets.contains(&preset_id) {
+                return Err(SessionRuntimeError::InvalidUpdate(format!(
+                    "unknown preset `{preset_id}`"
+                )));
+            }
+            if summary.preset_id != preset_id {
+                summary.preset_id = preset_id;
+                changed = true;
+            }
+        }
+        if let Some(model) = update.model
+            && summary.model != model
+        {
+            summary.model = model;
+            changed = true;
+        }
+
+        if !changed {
+            return Ok(summary);
+        }
+
+        let envelope = self
+            .store
+            .append_event(
+                id,
+                SessionEvent::SessionUpdated {
+                    title: summary.title.clone(),
+                    status: summary.status,
+                    model: summary.model.clone(),
+                    preset_id: summary.preset_id.clone(),
+                },
+            )
+            .await?;
+        self.hub.publish_durable(envelope.clone());
+        summary.updated_at = envelope.timestamp;
+        Ok(summary)
     }
 
     /// Creates a new session in the store and publishes its creation event.
@@ -211,13 +344,55 @@ impl SessionRuntime {
     ///
     /// Returns [`SessionRuntimeError`] if the session does not exist or deletion fails.
     pub async fn delete_session(&self, id: &SessionId) -> Result<(), SessionRuntimeError> {
-        let handle = self.remove_actor(id);
-        if let Some(handle) = handle {
+        {
+            let mut deleting = self
+                .deleting
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !deleting.insert(id.clone()) {
+                return Err(SessionRuntimeError::NotFound(id.clone()));
+            }
+        }
+        let result = async {
+            let handle = self.remove_actor(id);
+            if let Some(handle) = handle {
+                handle.cancel_compaction();
+                handle.shutdown().await;
+            }
+            let envelope = self.store.delete_session(id).await?;
+            self.hub.publish_durable(envelope);
+            Ok(())
+        }
+        .await;
+        let mut deleting = self
+            .deleting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        deleting.remove(id);
+        result
+    }
+
+    /// Stops every live session actor, cancelling active turns and failing
+    /// queued turns.
+    ///
+    /// Actors are spawned lazily, so sessions without a live actor need no
+    /// shutdown work; their durable state is already consistent.
+    pub async fn shutdown(&self) {
+        let handles: Vec<SessionHandle> = {
+            let mut actors = self
+                .actors
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *actors)
+                .into_values()
+                .map(|entry| entry.handle)
+                .collect()
+        };
+        for handle in handles {
+            handle.cancel_compaction();
             handle.shutdown().await;
         }
-        let envelope = self.store.delete_session(id).await?;
-        self.hub.publish_durable(envelope);
-        Ok(())
+        self.hub.shutdown();
     }
 
     /// Submits a user message to a session's FIFO inbox.
@@ -235,11 +410,17 @@ impl SessionRuntime {
         user_message: Message,
         model_override: Option<ModelRef>,
     ) -> Result<TurnId, SessionRuntimeError> {
+        if self.is_deleting(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
         let record = self
             .store
             .load_session(id)
             .await?
             .ok_or_else(|| SessionRuntimeError::NotFound(id.clone()))?;
+        if self.is_deleting(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
         if record.summary.status == SessionStatus::Archived {
             return Err(SessionRuntimeError::Archived(id.clone()));
         }
@@ -249,6 +430,9 @@ impl SessionRuntime {
 
         // Retry once if the cached actor exited between lookup and send.
         for attempt in 0..2 {
+            if self.is_deleting(id) {
+                return Err(SessionRuntimeError::NotFound(id.clone()));
+            }
             let (generation, handle) = self.ensure_actor(id);
             match handle
                 .submit(turn_id.clone(), user_message.clone(), model.clone())
@@ -276,10 +460,11 @@ impl SessionRuntime {
         if self.store.load_session(id).await?.is_none() {
             return Err(SessionRuntimeError::NotFound(id.clone()));
         }
-        if let Some((generation, handle)) = self.get_actor(id)
-            && handle.stop().await.is_err()
-        {
-            self.remove_actor_if_matches(id, generation);
+        if let Some((generation, handle)) = self.get_actor(id) {
+            handle.cancel_compaction();
+            if handle.stop().await.is_err() {
+                self.remove_actor_if_matches(id, generation);
+            }
         }
         Ok(())
     }
@@ -340,6 +525,7 @@ impl SessionRuntime {
             self.providers.clone(),
             self.compactor.clone(),
             self.compaction,
+            self.turn_timeout,
         );
         actors.insert(
             id.clone(),
@@ -381,6 +567,14 @@ impl SessionRuntime {
         {
             actors.remove(id);
         }
+    }
+
+    fn is_deleting(&self, id: &SessionId) -> bool {
+        let deleting = self
+            .deleting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        deleting.contains(id)
     }
 }
 

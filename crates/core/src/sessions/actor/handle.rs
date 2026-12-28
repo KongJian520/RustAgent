@@ -2,12 +2,15 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
+use std::time::Duration;
 
 use crate::compaction::{CompactionConfig, ConversationCompactor};
 use crate::presets::PresetRegistry;
 use crate::provider::ProviderConfigStore;
 use crate::{Message, ModelRef, SessionId, SessionStore, TurnId};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use super::super::event_hub::EventHub;
 use super::super::runtime::{CompactionOutcome, SessionRuntimeError};
@@ -20,10 +23,15 @@ const COMMAND_BUFFER: usize = 64;
 #[derive(Clone)]
 pub(in crate::sessions) struct SessionHandle {
     tx: mpsc::Sender<ActorCommand>,
+    compaction_cancel: Arc<StdMutex<Option<CancellationToken>>>,
 }
 
 impl SessionHandle {
     /// Spawns a dedicated actor task for one session.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor spawn wires one session's shared runtime dependencies"
+    )]
     pub(in crate::sessions) fn spawn(
         session_id: SessionId,
         presets: Arc<PresetRegistry>,
@@ -32,8 +40,10 @@ impl SessionHandle {
         providers: Option<Arc<ProviderConfigStore>>,
         compactor: Option<Arc<dyn ConversationCompactor>>,
         compaction: CompactionConfig,
+        turn_timeout: Option<Duration>,
     ) -> Self {
         let (tx, rx) = mpsc::channel(COMMAND_BUFFER);
+        let compaction_cancel = Arc::new(StdMutex::new(None));
         let actor = ActorState {
             session_id,
             presets,
@@ -42,17 +52,33 @@ impl SessionHandle {
             providers,
             compactor,
             compaction,
+            turn_timeout,
+            compaction_cancel: Arc::clone(&compaction_cancel),
             inbox: VecDeque::new(),
             active: None,
             event_rx: None,
             pending_tool_calls: BTreeMap::new(),
         };
         tokio::spawn(actor.run(rx));
-        Self { tx }
+        Self {
+            tx,
+            compaction_cancel,
+        }
     }
 
     pub(in crate::sessions) fn is_closed(&self) -> bool {
         self.tx.is_closed()
+    }
+
+    /// Cancels a compaction currently running in this session's actor, if any.
+    pub(in crate::sessions) fn cancel_compaction(&self) {
+        let guard = self
+            .compaction_cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(token) = guard.as_ref() {
+            token.cancel();
+        }
     }
 
     pub(in crate::sessions) async fn submit(

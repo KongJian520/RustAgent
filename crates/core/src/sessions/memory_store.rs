@@ -119,6 +119,20 @@ impl MemoryState {
                     tokens_after: *tokens_after,
                 });
             }
+            SessionEvent::ModelChanged { model } => {
+                record.summary.model = model.clone();
+            }
+            SessionEvent::SessionUpdated {
+                title,
+                status,
+                model,
+                preset_id,
+            } => {
+                record.summary.title.clone_from(title);
+                record.summary.status = *status;
+                record.summary.model = model.clone();
+                record.summary.preset_id = preset_id.clone();
+            }
             SessionEvent::SessionCreated { .. }
             | SessionEvent::SessionDeleted
             | SessionEvent::ToolCallStarted { .. }
@@ -131,11 +145,18 @@ impl MemoryState {
 impl SessionStore for MemorySessionStore {
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionStoreError> {
         let state = self.lock_state()?;
-        Ok(state
+        let mut sessions: Vec<SessionSummary> = state
             .sessions
             .values()
             .map(|record| record.summary.clone())
-            .collect())
+            .collect();
+        sessions.sort_by(|left, right| {
+            right
+                .updated_at
+                .cmp(&left.updated_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(sessions)
     }
 
     async fn load_session(

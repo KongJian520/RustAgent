@@ -20,6 +20,7 @@ use rusqlite::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+use super::repair::{synthetic_tool_result, unresolved_tool_calls};
 use super::sqlite_codec::SqliteCodec;
 use super::sqlite_schema::{backend_err, configure_connection, migrate};
 
@@ -34,6 +35,8 @@ pub struct SqliteSessionStore {
 
 enum DbCommand {
     ListSessions {
+        offset: usize,
+        limit: Option<usize>,
         reply: oneshot::Sender<Result<Vec<SessionSummary>, SessionStoreError>>,
     },
     LoadSession {
@@ -117,7 +120,20 @@ impl SqliteSessionStore {
 #[async_trait]
 impl SessionStore for SqliteSessionStore {
     async fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionStoreError> {
-        self.call(|reply| DbCommand::ListSessions { reply }).await
+        self.list_sessions_page(0, None).await
+    }
+
+    async fn list_sessions_page(
+        &self,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<Vec<SessionSummary>, SessionStoreError> {
+        self.call(|reply| DbCommand::ListSessions {
+            offset,
+            limit,
+            reply,
+        })
+        .await
     }
 
     async fn load_session(
@@ -181,6 +197,32 @@ struct SqliteWorker {
     conn: Connection,
 }
 
+struct StoredSessionRow {
+    title: Option<String>,
+    status: String,
+    turn_status: String,
+    active_turn_id: Option<String>,
+    messages_json: String,
+    usage_json: Option<String>,
+    compaction_json: Option<String>,
+    provider_id: String,
+    model_id: String,
+    preset_id: String,
+}
+
+struct SessionProjection {
+    title: Option<String>,
+    status: SessionStatus,
+    turn_status: TurnStatus,
+    active_turn_id: Option<String>,
+    messages: Vec<Message>,
+    usage: SessionUsage,
+    compaction: Option<CompactionRecord>,
+    provider_id: String,
+    model_id: String,
+    preset_id: PresetId,
+}
+
 impl SqliteWorker {
     fn open(path: &Path) -> Result<Self, SessionStoreError> {
         if let Some(parent) = path.parent()
@@ -199,8 +241,12 @@ impl SqliteWorker {
     fn run(mut self, mut rx: mpsc::Receiver<DbCommand>) {
         while let Some(command) = rx.blocking_recv() {
             match command {
-                DbCommand::ListSessions { reply } => {
-                    let _ = reply.send(self.list_sessions());
+                DbCommand::ListSessions {
+                    offset,
+                    limit,
+                    reply,
+                } => {
+                    let _ = reply.send(self.list_sessions(offset, limit));
                 }
                 DbCommand::LoadSession { id, reply } => {
                     let _ = reply.send(self.load_session(&id));
@@ -231,32 +277,48 @@ impl SqliteWorker {
     ///
     /// Idempotent: subsequent startups see no `Running` rows and append nothing.
     fn recover_interrupted_turns(&mut self) -> Result<usize, SessionStoreError> {
-        let running: Vec<(SessionId, String)> = {
+        let running: Vec<(SessionId, String, String)> = {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id, active_turn_id FROM sessions WHERE turn_status = 'running'")
+                .prepare(
+                    "SELECT id, active_turn_id, messages_json FROM sessions WHERE turn_status = 'running'",
+                )
                 .map_err(backend_err)?;
             let rows = stmt
                 .query_map([], |row| {
                     let id: String = row.get(0)?;
                     let turn_id: Option<String> = row.get(1)?;
-                    Ok((id, turn_id))
+                    let messages_json: String = row.get(2)?;
+                    Ok((id, turn_id, messages_json))
                 })
                 .map_err(backend_err)?;
 
             let mut list = Vec::new();
             for row in rows {
-                let (id, turn_id) = row.map_err(backend_err)?;
+                let (id, turn_id, messages_json) = row.map_err(backend_err)?;
                 let id = SessionId::new(id).map_err(backend_err)?;
                 let turn_id = turn_id.unwrap_or_else(|| "turn-unknown".to_owned());
-                list.push((id, turn_id));
+                list.push((id, turn_id, messages_json));
             }
             list
         };
 
         let mut recovered = 0;
-        for (session_id, turn_id) in running {
+        for (session_id, turn_id, messages_json) in running {
             let turn_id = TurnId::new(turn_id).map_err(backend_err)?;
+            let messages = SqliteCodec::decode_messages(&messages_json)?;
+            // A crash can leave an assistant tool call without its result. Record
+            // the synthetic error results before closing the turn so the next
+            // model request has a structurally valid history.
+            for call in unresolved_tool_calls(&messages) {
+                self.append_event(
+                    &session_id,
+                    SessionEvent::MessageAdded {
+                        turn_id: turn_id.clone(),
+                        message: synthetic_tool_result(&call),
+                    },
+                )?;
+            }
             self.append_event(
                 &session_id,
                 SessionEvent::TurnFailed {
@@ -269,17 +331,27 @@ impl SqliteWorker {
         Ok(recovered)
     }
 
-    fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionStoreError> {
+    fn list_sessions(
+        &self,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<Vec<SessionSummary>, SessionStoreError> {
+        let limit_i64 = match limit {
+            Some(limit) => i64::try_from(limit).map_err(backend_err)?,
+            None => -1,
+        };
+        let offset_i64 = i64::try_from(offset).map_err(backend_err)?;
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, preset_id
                  FROM sessions
-                 ORDER BY id ASC",
+                 ORDER BY updated_at_ms DESC, id ASC
+                 LIMIT ?1 OFFSET ?2",
             )
             .map_err(backend_err)?;
         let rows = stmt
-            .query_map([], |row| {
+            .query_map(params![limit_i64, offset_i64], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
@@ -504,65 +576,81 @@ impl SqliteWorker {
 
         let row = tx
             .query_row(
-                "SELECT turn_status, active_turn_id, messages_json, usage_json, compaction_json FROM sessions WHERE id = ?1",
+                "SELECT title, status, turn_status, active_turn_id, messages_json, usage_json, compaction_json, provider_id, model_id, preset_id
+                 FROM sessions
+                 WHERE id = ?1",
                 params![id.as_str()],
                 |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                    ))
+                    Ok(StoredSessionRow {
+                        title: row.get(0)?,
+                        status: row.get(1)?,
+                        turn_status: row.get(2)?,
+                        active_turn_id: row.get(3)?,
+                        messages_json: row.get(4)?,
+                        usage_json: row.get(5)?,
+                        compaction_json: row.get(6)?,
+                        provider_id: row.get(7)?,
+                        model_id: row.get(8)?,
+                        preset_id: row.get(9)?,
+                    })
                 },
             )
             .optional()
             .map_err(backend_err)?;
 
-        let Some((turn_status_str, mut active_turn_id, messages_json, usage_json, compaction_json)) =
-            row
-        else {
+        let Some(row) = row else {
             return Err(SessionStoreError::NotFound(id.clone()));
         };
 
-        let mut turn_status = turn_status_str
-            .parse::<TurnStatus>()
-            .map_err(SessionStoreError::Backend)?;
-        let mut messages = SqliteCodec::decode_messages(&messages_json)?;
-        let mut usage = SqliteCodec::decode_usage(usage_json.as_deref())?;
-        let mut compaction = SqliteCodec::decode_compaction(compaction_json.as_deref())?;
+        let mut projection = SessionProjection {
+            title: row.title,
+            status: row
+                .status
+                .parse::<SessionStatus>()
+                .map_err(SessionStoreError::Backend)?,
+            turn_status: row
+                .turn_status
+                .parse::<TurnStatus>()
+                .map_err(SessionStoreError::Backend)?,
+            active_turn_id: row.active_turn_id,
+            messages: SqliteCodec::decode_messages(&row.messages_json)?,
+            usage: SqliteCodec::decode_usage(row.usage_json.as_deref())?,
+            compaction: SqliteCodec::decode_compaction(row.compaction_json.as_deref())?,
+            provider_id: row.provider_id,
+            model_id: row.model_id,
+            preset_id: PresetId::new(row.preset_id).map_err(backend_err)?,
+        };
 
         let timestamp = Timestamp::now();
         let ts_ms = timestamp.as_millisecond();
         let seq = Self::insert_event(&tx, id, &event, ts_ms)?;
 
-        Self::apply_event(
-            &event,
-            &mut turn_status,
-            &mut active_turn_id,
-            &mut messages,
-            &mut usage,
-            &mut compaction,
-        );
+        Self::apply_event(&event, &mut projection);
 
-        let updated_messages = SqliteCodec::encode_messages(&messages)?;
-        let updated_usage = SqliteCodec::encode_usage(&usage)?;
-        let updated_compaction = compaction
+        let updated_messages = SqliteCodec::encode_messages(&projection.messages)?;
+        let updated_usage = SqliteCodec::encode_usage(&projection.usage)?;
+        let updated_compaction = projection
+            .compaction
             .as_ref()
             .map(SqliteCodec::encode_compaction)
             .transpose()?;
         tx.execute(
             "UPDATE sessions
-             SET turn_status = ?1, active_turn_id = ?2, updated_at_ms = ?3, last_seq = ?4, messages_json = ?5, usage_json = ?6, compaction_json = ?7
-             WHERE id = ?8",
+             SET title = ?1, status = ?2, turn_status = ?3, active_turn_id = ?4, updated_at_ms = ?5, last_seq = ?6, messages_json = ?7, usage_json = ?8, compaction_json = ?9, provider_id = ?10, model_id = ?11, preset_id = ?12
+             WHERE id = ?13",
             params![
-                turn_status.as_str(),
-                active_turn_id.as_deref(),
+                projection.title.as_deref(),
+                projection.status.as_str(),
+                projection.turn_status.as_str(),
+                projection.active_turn_id.as_deref(),
                 ts_ms,
                 i64::try_from(seq).map_err(backend_err)?,
                 updated_messages,
                 updated_usage,
                 updated_compaction,
+                projection.provider_id,
+                projection.model_id,
+                projection.preset_id.as_str(),
                 id.as_str(),
             ],
         )
@@ -578,49 +666,42 @@ impl SqliteWorker {
         })
     }
 
-    fn apply_event(
-        event: &SessionEvent,
-        turn_status: &mut TurnStatus,
-        active_turn_id: &mut Option<String>,
-        messages: &mut Vec<Message>,
-        usage: &mut SessionUsage,
-        compaction: &mut Option<CompactionRecord>,
-    ) {
+    fn apply_event(event: &SessionEvent, projection: &mut SessionProjection) {
         match event {
             SessionEvent::TurnStarted {
                 turn_id,
                 user_message,
             } => {
-                *turn_status = TurnStatus::Running;
-                *active_turn_id = Some(turn_id.as_str().to_owned());
-                messages.push(user_message.clone());
+                projection.turn_status = TurnStatus::Running;
+                projection.active_turn_id = Some(turn_id.as_str().to_owned());
+                projection.messages.push(user_message.clone());
             }
             SessionEvent::MessageAdded { message, .. } => {
-                messages.push(message.clone());
+                projection.messages.push(message.clone());
             }
             SessionEvent::ModelUsageRecorded {
                 turn_id,
                 model,
                 usage: call_usage,
             } => {
-                usage.total.accumulate(*call_usage);
-                usage.last_context = Some(ContextUsage {
+                projection.usage.total.accumulate(*call_usage);
+                projection.usage.last_context = Some(ContextUsage {
                     turn_id: turn_id.clone(),
                     model: model.clone(),
                     usage: *call_usage,
                 });
             }
             SessionEvent::TurnCompleted { .. } => {
-                *turn_status = TurnStatus::Completed;
-                *active_turn_id = None;
+                projection.turn_status = TurnStatus::Completed;
+                projection.active_turn_id = None;
             }
             SessionEvent::TurnCancelled { .. } => {
-                *turn_status = TurnStatus::Cancelled;
-                *active_turn_id = None;
+                projection.turn_status = TurnStatus::Cancelled;
+                projection.active_turn_id = None;
             }
             SessionEvent::TurnFailed { .. } => {
-                *turn_status = TurnStatus::Failed;
-                *active_turn_id = None;
+                projection.turn_status = TurnStatus::Failed;
+                projection.active_turn_id = None;
             }
             SessionEvent::ContextCompacted {
                 summary,
@@ -628,12 +709,32 @@ impl SqliteWorker {
                 tokens_before,
                 tokens_after,
             } => {
-                *compaction = Some(CompactionRecord {
+                projection.compaction = Some(CompactionRecord {
                     summary: summary.clone(),
                     compacted_messages: *compacted_messages,
                     tokens_before: *tokens_before,
                     tokens_after: *tokens_after,
                 });
+            }
+            SessionEvent::ModelChanged { model } => {
+                projection.provider_id.clear();
+                projection.provider_id.push_str(model.provider_id.as_str());
+                projection.model_id.clear();
+                projection.model_id.push_str(model.model_id.as_str());
+            }
+            SessionEvent::SessionUpdated {
+                title,
+                status,
+                model,
+                preset_id,
+            } => {
+                projection.title.clone_from(title);
+                projection.status = *status;
+                projection.provider_id.clear();
+                projection.provider_id.push_str(model.provider_id.as_str());
+                projection.model_id.clear();
+                projection.model_id.push_str(model.model_id.as_str());
+                projection.preset_id = preset_id.clone();
             }
             SessionEvent::SessionCreated { .. }
             | SessionEvent::SessionDeleted

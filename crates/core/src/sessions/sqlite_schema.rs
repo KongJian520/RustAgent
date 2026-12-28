@@ -96,7 +96,9 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionStoreError> {
             .map_err(backend_err)?;
         tx.execute_batch("ALTER TABLE sessions ADD COLUMN compaction_json TEXT;")
             .map_err(backend_err)?;
-        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        // v4 must not claim the final schema version: if the process stops
+        // before the v5 table rebuild commits, the next open must still run v5.
+        tx.pragma_update(None, "user_version", 4_i64)
             .map_err(backend_err)?;
         tx.commit().map_err(backend_err)?;
     }

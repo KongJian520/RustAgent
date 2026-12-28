@@ -5,11 +5,9 @@ use crate::{
     TurnId,
 };
 
+use super::super::repair::synthetic_tool_result;
 use super::super::runtime::SessionRuntimeError;
 use super::ActorState;
-
-const SYNTHETIC_TOOL_RESULT_CONTENT: &str =
-    "Tool execution did not complete because the turn was cancelled or failed.";
 
 impl ActorState {
     pub(super) async fn handle_agent_event(
@@ -138,7 +136,7 @@ impl ActorState {
                     "turn completed with unresolved tool calls; synthesizing error results"
                 );
             }
-            self.repair_pending_tool_calls(&turn_id).await;
+            self.repair_pending_tool_calls(&turn_id).await?;
         }
         let envelope = self
             .store
@@ -167,13 +165,19 @@ impl ActorState {
     }
 
     /// Persists synthetic error tool results for every tool call still pending
-    /// in the closing turn. Persistence failures are logged so the terminal
-    /// event can still be attempted and the actor never panics here.
-    async fn repair_pending_tool_calls(&mut self, turn_id: &TurnId) {
+    /// in the closing turn.
+    ///
+    /// Persistence failures abort the terminal event so the turn stays
+    /// `running` and startup recovery can retry the repair instead of
+    /// committing an incomplete history.
+    async fn repair_pending_tool_calls(
+        &mut self,
+        turn_id: &TurnId,
+    ) -> Result<(), SessionRuntimeError> {
         let pending = std::mem::take(&mut self.pending_tool_calls);
         for (call_id, call) in pending {
-            let message = Message::tool_result(&call, SYNTHETIC_TOOL_RESULT_CONTENT, true);
-            let result = self
+            let message = synthetic_tool_result(&call);
+            let envelope = self
                 .store
                 .append_event(
                     &self.session_id,
@@ -182,10 +186,8 @@ impl ActorState {
                         message,
                     },
                 )
-                .await;
-            match result {
-                Ok(envelope) => self.hub.publish_durable(envelope),
-                Err(error) => {
+                .await
+                .inspect_err(|error| {
                     tracing::error!(
                         session_id = %self.session_id,
                         turn_id = %turn_id,
@@ -193,9 +195,10 @@ impl ActorState {
                         error = %error,
                         "failed to persist synthetic tool result for incomplete tool call"
                     );
-                }
-            }
+                })?;
+            self.hub.publish_durable(envelope);
         }
+        Ok(())
     }
 
     pub(super) async fn cancel_active_and_drain(&mut self) {
