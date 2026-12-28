@@ -12,3 +12,4 @@
 # Frontend dependencies & builds
 node_modules/
 /web/dist/
+/.pnpm-store/

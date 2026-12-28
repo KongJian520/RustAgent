@@ -16,6 +16,36 @@ const NO_CACHE: &str = "no-cache";
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 const DEFAULT_CACHE: &str = "public, max-age=3600";
 
+impl FrontendAssets {
+    fn serve_asset(path: &str, head_only: bool, cache_control: &'static str) -> Response {
+        let Some(asset) = Self::get(path) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        let content_type = HeaderValue::from_str(mime.as_ref())
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+        let body = if head_only {
+            Body::empty()
+        } else {
+            Body::from(asset.data.into_owned())
+        };
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, content_type)
+            .header(CACHE_CONTROL, cache_control)
+            .body(body)
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    }
+
+    fn looks_like_static_asset(path: &str) -> bool {
+        if path.starts_with("assets/") {
+            return true;
+        }
+        let file_name = path.rsplit('/').next().unwrap_or(path);
+        file_name.contains('.')
+    }
+}
+
 pub(super) fn serve(request: Request) -> Response {
     let method = request.method().clone();
     if method != Method::GET && method != Method::HEAD {
@@ -25,7 +55,7 @@ pub(super) fn serve(request: Request) -> Response {
     let trimmed = raw_path.trim_start_matches('/');
 
     if trimmed.is_empty() {
-        return serve_asset(INDEX_HTML_PATH, method == Method::HEAD, NO_CACHE);
+        return FrontendAssets::serve_asset(INDEX_HTML_PATH, method == Method::HEAD, NO_CACHE);
     }
 
     if FrontendAssets::get(trimmed).is_some() {
@@ -36,40 +66,12 @@ pub(super) fn serve(request: Request) -> Response {
         } else {
             DEFAULT_CACHE
         };
-        return serve_asset(trimmed, method == Method::HEAD, cache);
+        return FrontendAssets::serve_asset(trimmed, method == Method::HEAD, cache);
     }
 
-    if looks_like_static_asset(trimmed) {
+    if FrontendAssets::looks_like_static_asset(trimmed) {
         return StatusCode::NOT_FOUND.into_response();
     }
 
-    serve_asset(INDEX_HTML_PATH, method == Method::HEAD, NO_CACHE)
-}
-
-fn serve_asset(path: &str, head_only: bool, cache_control: &'static str) -> Response {
-    let Some(asset) = FrontendAssets::get(path) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let mime = mime_guess::from_path(path).first_or_octet_stream();
-    let content_type = HeaderValue::from_str(mime.as_ref())
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    let body = if head_only {
-        Body::empty()
-    } else {
-        Body::from(asset.data.into_owned())
-    };
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_TYPE, content_type)
-        .header(CACHE_CONTROL, cache_control)
-        .body(body)
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-}
-
-fn looks_like_static_asset(path: &str) -> bool {
-    if path.starts_with("assets/") {
-        return true;
-    }
-    let file_name = path.rsplit('/').next().unwrap_or(path);
-    file_name.contains('.')
+    FrontendAssets::serve_asset(INDEX_HTML_PATH, method == Method::HEAD, NO_CACHE)
 }

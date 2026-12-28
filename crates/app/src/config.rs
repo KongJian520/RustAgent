@@ -155,16 +155,19 @@ impl Config {
         if file.port == 0 {
             bail!("`port` must be greater than 0");
         }
-        let log_filter = required_string(&file.log.filter, "`log.filter`")?;
+        let log_filter = Self::required_string(&file.log.filter, "`log.filter`")?;
         let credentials = CredentialsConfig {
-            path: PathBuf::from(required_string(
+            path: PathBuf::from(Self::required_string(
                 &file.credentials.path,
                 "`credentials.path`",
             )?),
         };
-        let providers_dir = PathBuf::from(required_string(&file.providers.dir, "`providers.dir`")?);
+        let providers_dir = PathBuf::from(Self::required_string(
+            &file.providers.dir,
+            "`providers.dir`",
+        )?);
         let session = SessionConfig {
-            database_path: PathBuf::from(required_string(
+            database_path: PathBuf::from(Self::required_string(
                 &file.session.database_path,
                 "`session.database_path`",
             )?),
@@ -196,12 +199,12 @@ impl Config {
             agent,
         })
     }
-}
 
-fn required_string(value: &str, field: &str) -> Result<String> {
-    let value = value.trim().to_owned();
-    if value.is_empty() {
-        bail!("{field} must not be empty");
+    fn required_string(value: &str, field: &str) -> Result<String> {
+        let value = value.trim().to_owned();
+        if value.is_empty() {
+            bail!("{field} must not be empty");
+        }
+        Ok(value)
     }
-    Ok(value)
 }

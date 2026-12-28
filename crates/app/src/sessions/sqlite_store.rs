@@ -9,9 +9,9 @@ use std::thread;
 
 use async_trait::async_trait;
 use harness_core::{
-    ContextUsage, EventEnvelope, EventPage, ModelId, ModelRef, ProviderId, SessionEvent, SessionId,
-    SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary, SessionUsage,
-    TurnId, TurnStatus,
+    ContextUsage, EventEnvelope, EventPage, Message, ModelId, ModelRef, ProviderId, SessionEvent,
+    SessionId, SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary,
+    SessionUsage, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use rusqlite::{
@@ -20,10 +20,7 @@ use rusqlite::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-use super::sqlite_codec::{
-    decode_event, decode_messages, decode_usage, encode_event, encode_messages, encode_usage,
-    event_turn_id, event_type,
-};
+use super::sqlite_codec::SqliteCodec;
 use super::sqlite_schema::{backend_err, configure_connection, migrate};
 
 const DB_COMMAND_BUFFER: usize = 128;
@@ -80,18 +77,15 @@ impl SqliteSessionStore {
 
         thread::Builder::new()
             .name("sqlite-session-store".to_owned())
-            .spawn(move || {
-                let init_result = init_connection(&path);
-                match init_result {
-                    Ok(conn) => {
-                        if ready_tx.send(Ok(())).is_err() {
-                            return;
-                        }
-                        run_db_thread(conn, rx);
+            .spawn(move || match SqliteWorker::open(&path) {
+                Ok(worker) => {
+                    if ready_tx.send(Ok(())).is_err() {
+                        return;
                     }
-                    Err(error) => {
-                        let _ = ready_tx.send(Err(error));
-                    }
+                    worker.run(rx);
+                }
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
                 }
             })
             .map_err(backend_err)?;
@@ -183,146 +177,109 @@ impl SessionStore for SqliteSessionStore {
     }
 }
 
-fn init_connection(path: &Path) -> Result<Connection, SessionStoreError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(backend_err)?;
-    }
-    let mut conn = Connection::open(path).map_err(backend_err)?;
-    configure_connection(&conn)?;
-    migrate(&mut conn)?;
-    recover_interrupted_turns(&mut conn)?;
-    Ok(conn)
+struct SqliteWorker {
+    conn: Connection,
 }
 
-fn run_db_thread(mut conn: Connection, mut rx: mpsc::Receiver<DbCommand>) {
-    while let Some(command) = rx.blocking_recv() {
-        match command {
-            DbCommand::ListSessions { reply } => {
-                let _ = reply.send(db_list_sessions(&conn));
-            }
-            DbCommand::LoadSession { id, reply } => {
-                let _ = reply.send(db_load_session(&conn, &id));
-            }
-            DbCommand::CreateSession { session, reply } => {
-                let _ = reply.send(db_create_session(&mut conn, *session));
-            }
-            DbCommand::DeleteSession { id, reply } => {
-                let _ = reply.send(db_delete_session(&mut conn, &id));
-            }
-            DbCommand::AppendEvent { id, event, reply } => {
-                let _ = reply.send(db_append_event(&mut conn, &id, *event));
-            }
-            DbCommand::ListEvents {
-                session_id,
-                after_seq,
-                limit,
-                reply,
-            } => {
-                let _ = reply.send(db_list_events(&conn, session_id.as_ref(), after_seq, limit));
+impl SqliteWorker {
+    fn open(path: &Path) -> Result<Self, SessionStoreError> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(backend_err)?;
+        }
+        let mut conn = Connection::open(path).map_err(backend_err)?;
+        configure_connection(&conn)?;
+        migrate(&mut conn)?;
+        let mut worker = Self { conn };
+        worker.recover_interrupted_turns()?;
+        Ok(worker)
+    }
+
+    fn run(mut self, mut rx: mpsc::Receiver<DbCommand>) {
+        while let Some(command) = rx.blocking_recv() {
+            match command {
+                DbCommand::ListSessions { reply } => {
+                    let _ = reply.send(self.list_sessions());
+                }
+                DbCommand::LoadSession { id, reply } => {
+                    let _ = reply.send(self.load_session(&id));
+                }
+                DbCommand::CreateSession { session, reply } => {
+                    let _ = reply.send(self.create_session(*session));
+                }
+                DbCommand::DeleteSession { id, reply } => {
+                    let _ = reply.send(self.delete_session(&id));
+                }
+                DbCommand::AppendEvent { id, event, reply } => {
+                    let _ = reply.send(self.append_event(&id, *event));
+                }
+                DbCommand::ListEvents {
+                    session_id,
+                    after_seq,
+                    limit,
+                    reply,
+                } => {
+                    let _ = reply.send(self.list_events(session_id.as_ref(), after_seq, limit));
+                }
             }
         }
     }
-}
 
-/// Converts any session left in `Running` status after an ungraceful restart
-/// into `Failed` by appending a normal durable `TurnFailed` event.
-///
-/// Idempotent: subsequent startups see no `Running` rows and append nothing.
-fn recover_interrupted_turns(conn: &mut Connection) -> Result<usize, SessionStoreError> {
-    let running: Vec<(SessionId, String)> = {
-        let mut stmt = conn
-            .prepare("SELECT id, active_turn_id FROM sessions WHERE turn_status = 'running'")
+    /// Converts any session left in `Running` status after an ungraceful restart
+    /// into `Failed` by appending a normal durable `TurnFailed` event.
+    ///
+    /// Idempotent: subsequent startups see no `Running` rows and append nothing.
+    fn recover_interrupted_turns(&mut self) -> Result<usize, SessionStoreError> {
+        let running: Vec<(SessionId, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, active_turn_id FROM sessions WHERE turn_status = 'running'")
+                .map_err(backend_err)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let id: String = row.get(0)?;
+                    let turn_id: Option<String> = row.get(1)?;
+                    Ok((id, turn_id))
+                })
+                .map_err(backend_err)?;
+
+            let mut list = Vec::new();
+            for row in rows {
+                let (id, turn_id) = row.map_err(backend_err)?;
+                let id = SessionId::new(id).map_err(backend_err)?;
+                let turn_id = turn_id.unwrap_or_else(|| "turn-unknown".to_owned());
+                list.push((id, turn_id));
+            }
+            list
+        };
+
+        let mut recovered = 0;
+        for (session_id, turn_id) in running {
+            let turn_id = TurnId::new(turn_id).map_err(backend_err)?;
+            self.append_event(
+                &session_id,
+                SessionEvent::TurnFailed {
+                    turn_id,
+                    error: RESTART_ERROR_MESSAGE.to_owned(),
+                },
+            )?;
+            recovered += 1;
+        }
+        Ok(recovered)
+    }
+
+    fn list_sessions(&self) -> Result<Vec<SessionSummary>, SessionStoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms
+                 FROM sessions
+                 ORDER BY id ASC",
+            )
             .map_err(backend_err)?;
         let rows = stmt
             .query_map([], |row| {
-                let id: String = row.get(0)?;
-                let turn_id: Option<String> = row.get(1)?;
-                Ok((id, turn_id))
-            })
-            .map_err(backend_err)?;
-
-        let mut list = Vec::new();
-        for row in rows {
-            let (id, turn_id) = row.map_err(backend_err)?;
-            let id = SessionId::new(id).map_err(backend_err)?;
-            let turn_id = turn_id.unwrap_or_else(|| "turn-unknown".to_owned());
-            list.push((id, turn_id));
-        }
-        list
-    };
-
-    let mut recovered = 0;
-    for (session_id, turn_id) in running {
-        let turn_id = TurnId::new(turn_id).map_err(backend_err)?;
-        db_append_event(
-            conn,
-            &session_id,
-            SessionEvent::TurnFailed {
-                turn_id,
-                error: RESTART_ERROR_MESSAGE.to_owned(),
-            },
-        )?;
-        recovered += 1;
-    }
-    Ok(recovered)
-}
-
-fn db_list_sessions(conn: &Connection) -> Result<Vec<SessionSummary>, SessionStoreError> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms
-             FROM sessions
-             ORDER BY id ASC",
-        )
-        .map_err(backend_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, i64>(7)?,
-            ))
-        })
-        .map_err(backend_err)?;
-
-    let mut sessions = Vec::new();
-    for row in rows {
-        let (id, title, status, turn_status, provider_id, model_id, created_ms, updated_ms) =
-            row.map_err(backend_err)?;
-        sessions.push(SessionSummary {
-            id: SessionId::new(id).map_err(backend_err)?,
-            title,
-            status: decode_session_status(&status)?,
-            turn_status: decode_turn_status(&turn_status)?,
-            model: ModelRef::new(
-                ProviderId::new(provider_id).map_err(backend_err)?,
-                ModelId::new(model_id).map_err(backend_err)?,
-            ),
-            created_at: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
-            updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
-        });
-    }
-    Ok(sessions)
-}
-
-fn db_load_session(
-    conn: &Connection,
-    id: &SessionId,
-) -> Result<Option<SessionRecord>, SessionStoreError> {
-    let row = conn
-        .query_row(
-            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json
-             FROM sessions
-             WHERE id = ?1",
-            params![id.as_str()],
-            |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
@@ -332,396 +289,428 @@ fn db_load_session(
                     row.get::<_, String>(5)?,
                     row.get::<_, i64>(6)?,
                     row.get::<_, i64>(7)?,
-                    row.get::<_, i64>(8)?,
-                    row.get::<_, String>(9)?,
-                    row.get::<_, Option<String>>(10)?,
                 ))
-            },
-        )
-        .optional()
-        .map_err(backend_err)?;
+            })
+            .map_err(backend_err)?;
 
-    let Some((
-        id,
-        title,
-        status,
-        turn_status,
-        provider_id,
-        model_id,
-        created_ms,
-        updated_ms,
-        last_seq,
-        messages_json,
-        usage_json,
-    )) = row
-    else {
-        return Ok(None);
-    };
-
-    Ok(Some(SessionRecord {
-        summary: SessionSummary {
-            id: SessionId::new(id).map_err(backend_err)?,
-            title,
-            status: decode_session_status(&status)?,
-            turn_status: decode_turn_status(&turn_status)?,
-            model: ModelRef::new(
-                ProviderId::new(provider_id).map_err(backend_err)?,
-                ModelId::new(model_id).map_err(backend_err)?,
-            ),
-            created_at: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
-            updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
-        },
-        messages: decode_messages(&messages_json)?,
-        usage: decode_usage(usage_json.as_deref())?,
-        last_seq: u64::try_from(last_seq).map_err(backend_err)?,
-    }))
-}
-
-fn db_create_session(
-    conn: &mut Connection,
-    session: SessionSummary,
-) -> Result<EventEnvelope, SessionStoreError> {
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend_err)?;
-
-    let event = SessionEvent::SessionCreated {
-        model: session.model.clone(),
-        title: session.title.clone(),
-    };
-    let created_ms = session.created_at.as_millisecond();
-    let updated_ms = session.updated_at.as_millisecond();
-    let empty_messages = encode_messages(&[])?;
-    let empty_usage = encode_usage(&SessionUsage::default())?;
-
-    match tx.execute(
-        "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json)
-         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
-        params![
-            session.id.as_str(),
-            session.title.as_deref(),
-            encode_session_status(session.status),
-            encode_turn_status(session.turn_status),
-            session.model.provider_id.as_str(),
-            session.model.model_id.as_str(),
-            created_ms,
-            updated_ms,
-            empty_messages,
-            empty_usage,
-        ],
-    ) {
-        Ok(_) => {}
-        Err(SqliteError::SqliteFailure(err, _))
-            if err.code == ErrorCode::ConstraintViolation =>
-        {
-            return Err(SessionStoreError::AlreadyExists(session.id));
-        }
-        Err(error) => return Err(backend_err(error)),
-    }
-
-    let seq = insert_event(&tx, &session.id, &event, created_ms)?;
-    tx.execute(
-        "UPDATE sessions SET last_seq = ?1 WHERE id = ?2",
-        params![
-            i64::try_from(seq).map_err(backend_err)?,
-            session.id.as_str()
-        ],
-    )
-    .map_err(backend_err)?;
-    tx.commit().map_err(backend_err)?;
-
-    Ok(EventEnvelope {
-        seq,
-        session_id: session.id,
-        timestamp: session.created_at,
-        event,
-    })
-}
-
-fn db_delete_session(
-    conn: &mut Connection,
-    id: &SessionId,
-) -> Result<EventEnvelope, SessionStoreError> {
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend_err)?;
-
-    let deleted = tx
-        .execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])
-        .map_err(backend_err)?;
-    if deleted == 0 {
-        return Err(SessionStoreError::NotFound(id.clone()));
-    }
-
-    // Retain historical events in session_events and record the deletion event.
-    let timestamp = Timestamp::now();
-    let event = SessionEvent::SessionDeleted;
-    let seq = insert_event(&tx, id, &event, timestamp.as_millisecond())?;
-    tx.commit().map_err(backend_err)?;
-
-    Ok(EventEnvelope {
-        seq,
-        session_id: id.clone(),
-        timestamp,
-        event,
-    })
-}
-
-fn db_append_event(
-    conn: &mut Connection,
-    id: &SessionId,
-    event: SessionEvent,
-) -> Result<EventEnvelope, SessionStoreError> {
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(backend_err)?;
-
-    let row = tx
-        .query_row(
-            "SELECT turn_status, active_turn_id, messages_json, usage_json FROM sessions WHERE id = ?1",
-            params![id.as_str()],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(backend_err)?;
-
-    let Some((turn_status_str, mut active_turn_id, messages_json, usage_json)) = row else {
-        return Err(SessionStoreError::NotFound(id.clone()));
-    };
-
-    let mut turn_status = decode_turn_status(&turn_status_str)?;
-    let mut messages = decode_messages(&messages_json)?;
-    let mut usage = decode_usage(usage_json.as_deref())?;
-
-    let timestamp = Timestamp::now();
-    let ts_ms = timestamp.as_millisecond();
-    let seq = insert_event(&tx, id, &event, ts_ms)?;
-
-    match &event {
-        SessionEvent::TurnStarted {
-            turn_id,
-            user_message,
-        } => {
-            turn_status = TurnStatus::Running;
-            active_turn_id = Some(turn_id.as_str().to_owned());
-            messages.push(user_message.clone());
-        }
-        SessionEvent::MessageAdded { message, .. } => {
-            messages.push(message.clone());
-        }
-        SessionEvent::ModelUsageRecorded {
-            turn_id,
-            model,
-            usage: call_usage,
-        } => {
-            usage.total.accumulate(*call_usage);
-            usage.last_context = Some(ContextUsage {
-                turn_id: turn_id.clone(),
-                model: model.clone(),
-                usage: *call_usage,
+        let mut sessions = Vec::new();
+        for row in rows {
+            let (id, title, status, turn_status, provider_id, model_id, created_ms, updated_ms) =
+                row.map_err(backend_err)?;
+            sessions.push(SessionSummary {
+                id: SessionId::new(id).map_err(backend_err)?,
+                title,
+                status: status
+                    .parse::<SessionStatus>()
+                    .map_err(SessionStoreError::Backend)?,
+                turn_status: turn_status
+                    .parse::<TurnStatus>()
+                    .map_err(SessionStoreError::Backend)?,
+                model: ModelRef::new(
+                    ProviderId::new(provider_id).map_err(backend_err)?,
+                    ModelId::new(model_id).map_err(backend_err)?,
+                ),
+                created_at: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
+                updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
             });
         }
-        SessionEvent::TurnCompleted { .. } => {
-            turn_status = TurnStatus::Completed;
-            active_turn_id = None;
-        }
-        SessionEvent::TurnCancelled { .. } => {
-            turn_status = TurnStatus::Cancelled;
-            active_turn_id = None;
-        }
-        SessionEvent::TurnFailed { .. } => {
-            turn_status = TurnStatus::Failed;
-            active_turn_id = None;
-        }
-        SessionEvent::SessionCreated { .. }
-        | SessionEvent::SessionDeleted
-        | SessionEvent::ToolCallStarted { .. }
-        | SessionEvent::ToolCallFinished { .. } => {}
+        Ok(sessions)
     }
 
-    let updated_messages = encode_messages(&messages)?;
-    let updated_usage = encode_usage(&usage)?;
-    tx.execute(
-        "UPDATE sessions
-         SET turn_status = ?1, active_turn_id = ?2, updated_at_ms = ?3, last_seq = ?4, messages_json = ?5, usage_json = ?6
-         WHERE id = ?7",
-        params![
-            encode_turn_status(turn_status),
-            active_turn_id.as_deref(),
-            ts_ms,
-            i64::try_from(seq).map_err(backend_err)?,
-            updated_messages,
-            updated_usage,
-            id.as_str(),
-        ],
-    )
-    .map_err(backend_err)?;
+    fn load_session(&self, id: &SessionId) -> Result<Option<SessionRecord>, SessionStoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json
+                 FROM sessions
+                 WHERE id = ?1",
+                params![id.as_str()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, i64>(7)?,
+                        row.get::<_, i64>(8)?,
+                        row.get::<_, String>(9)?,
+                        row.get::<_, Option<String>>(10)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(backend_err)?;
 
-    tx.commit().map_err(backend_err)?;
+        let Some((
+            id,
+            title,
+            status,
+            turn_status,
+            provider_id,
+            model_id,
+            created_ms,
+            updated_ms,
+            last_seq,
+            messages_json,
+            usage_json,
+        )) = row
+        else {
+            return Ok(None);
+        };
 
-    Ok(EventEnvelope {
-        seq,
-        session_id: id.clone(),
-        timestamp,
-        event,
-    })
-}
+        Ok(Some(SessionRecord {
+            summary: SessionSummary {
+                id: SessionId::new(id).map_err(backend_err)?,
+                title,
+                status: status
+                    .parse::<SessionStatus>()
+                    .map_err(SessionStoreError::Backend)?,
+                turn_status: turn_status
+                    .parse::<TurnStatus>()
+                    .map_err(SessionStoreError::Backend)?,
+                model: ModelRef::new(
+                    ProviderId::new(provider_id).map_err(backend_err)?,
+                    ModelId::new(model_id).map_err(backend_err)?,
+                ),
+                created_at: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
+                updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
+            },
+            messages: SqliteCodec::decode_messages(&messages_json)?,
+            usage: SqliteCodec::decode_usage(usage_json.as_deref())?,
+            last_seq: u64::try_from(last_seq).map_err(backend_err)?,
+        }))
+    }
 
-fn db_list_events(
-    conn: &Connection,
-    session_id: Option<&SessionId>,
-    after_seq: u64,
-    limit: usize,
-) -> Result<EventPage, SessionStoreError> {
-    let high_water_i64: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM session_events",
-            [],
-            |row| row.get(0),
+    fn create_session(
+        &mut self,
+        session: SessionSummary,
+    ) -> Result<EventEnvelope, SessionStoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backend_err)?;
+
+        let event = SessionEvent::SessionCreated {
+            model: session.model.clone(),
+            title: session.title.clone(),
+        };
+        let created_ms = session.created_at.as_millisecond();
+        let updated_ms = session.updated_at.as_millisecond();
+        let empty_messages = SqliteCodec::encode_messages(&[])?;
+        let empty_usage = SqliteCodec::encode_usage(&SessionUsage::default())?;
+
+        match tx.execute(
+            "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
+            params![
+                session.id.as_str(),
+                session.title.as_deref(),
+                session.status.as_str(),
+                session.turn_status.as_str(),
+                session.model.provider_id.as_str(),
+                session.model.model_id.as_str(),
+                created_ms,
+                updated_ms,
+                empty_messages,
+                empty_usage,
+            ],
+        ) {
+            Ok(_) => {}
+            Err(SqliteError::SqliteFailure(err, _))
+                if err.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(SessionStoreError::AlreadyExists(session.id));
+            }
+            Err(error) => return Err(backend_err(error)),
+        }
+
+        let seq = Self::insert_event(&tx, &session.id, &event, created_ms)?;
+        tx.execute(
+            "UPDATE sessions SET last_seq = ?1 WHERE id = ?2",
+            params![
+                i64::try_from(seq).map_err(backend_err)?,
+                session.id.as_str()
+            ],
         )
         .map_err(backend_err)?;
-    let high_water_seq = u64::try_from(high_water_i64).map_err(backend_err)?;
-    let after_i64 = i64::try_from(after_seq).map_err(backend_err)?;
-    let fetch_limit = i64::try_from(limit.max(1).saturating_add(1)).map_err(backend_err)?;
+        tx.commit().map_err(backend_err)?;
 
-    let mut events = Vec::new();
-    let mut has_more = false;
-
-    if let Some(session_id) = session_id {
-        let mut stmt = conn
-            .prepare(
-                "SELECT seq, session_id, created_at_ms, event_json
-                 FROM session_events
-                 WHERE session_id = ?1 AND seq > ?2
-                 ORDER BY seq ASC
-                 LIMIT ?3",
-            )
-            .map_err(backend_err)?;
-        let rows = stmt
-            .query_map(
-                params![session_id.as_str(), after_i64, fetch_limit],
-                row_to_event,
-            )
-            .map_err(backend_err)?;
-        for row in rows {
-            if events.len() == limit.max(1) {
-                has_more = true;
-                break;
-            }
-            events.push(row.map_err(backend_err)??);
-        }
-    } else {
-        let mut stmt = conn
-            .prepare(
-                "SELECT seq, session_id, created_at_ms, event_json
-                 FROM session_events
-                 WHERE seq > ?1
-                 ORDER BY seq ASC
-                 LIMIT ?2",
-            )
-            .map_err(backend_err)?;
-        let rows = stmt
-            .query_map(params![after_i64, fetch_limit], row_to_event)
-            .map_err(backend_err)?;
-        for row in rows {
-            if events.len() == limit.max(1) {
-                has_more = true;
-                break;
-            }
-            events.push(row.map_err(backend_err)??);
-        }
-    }
-
-    Ok(EventPage {
-        events,
-        high_water_seq,
-        has_more,
-        resync_required: false,
-    })
-}
-
-fn insert_event(
-    tx: &Transaction<'_>,
-    session_id: &SessionId,
-    event: &SessionEvent,
-    created_at_ms: i64,
-) -> Result<u64, SessionStoreError> {
-    let payload = encode_event(event)?;
-    tx.execute(
-        "INSERT INTO session_events (session_id, turn_id, created_at_ms, event_type, event_json)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            session_id.as_str(),
-            event_turn_id(event),
-            created_at_ms,
-            event_type(event),
-            payload,
-        ],
-    )
-    .map_err(backend_err)?;
-    u64::try_from(tx.last_insert_rowid()).map_err(backend_err)
-}
-
-fn row_to_event(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<Result<EventEnvelope, SessionStoreError>> {
-    let seq: i64 = row.get(0)?;
-    let session_id: String = row.get(1)?;
-    let created_ms: i64 = row.get(2)?;
-    let event_json: String = row.get(3)?;
-    Ok((|| {
         Ok(EventEnvelope {
-            seq: u64::try_from(seq).map_err(backend_err)?,
-            session_id: SessionId::new(session_id).map_err(backend_err)?,
-            timestamp: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
-            event: decode_event(&event_json)?,
+            seq,
+            session_id: session.id,
+            timestamp: session.created_at,
+            event,
         })
-    })())
-}
-
-const fn encode_session_status(status: SessionStatus) -> &'static str {
-    match status {
-        SessionStatus::Active => "active",
-        SessionStatus::Archived => "archived",
     }
-}
 
-fn decode_session_status(value: &str) -> Result<SessionStatus, SessionStoreError> {
-    match value {
-        "active" => Ok(SessionStatus::Active),
-        "archived" => Ok(SessionStatus::Archived),
-        other => Err(SessionStoreError::Backend(format!(
-            "unknown session status `{other}`"
-        ))),
+    fn delete_session(&mut self, id: &SessionId) -> Result<EventEnvelope, SessionStoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backend_err)?;
+
+        let deleted = tx
+            .execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])
+            .map_err(backend_err)?;
+        if deleted == 0 {
+            return Err(SessionStoreError::NotFound(id.clone()));
+        }
+
+        // Retain historical events in session_events and record the deletion event.
+        let timestamp = Timestamp::now();
+        let event = SessionEvent::SessionDeleted;
+        let seq = Self::insert_event(&tx, id, &event, timestamp.as_millisecond())?;
+        tx.commit().map_err(backend_err)?;
+
+        Ok(EventEnvelope {
+            seq,
+            session_id: id.clone(),
+            timestamp,
+            event,
+        })
     }
-}
 
-const fn encode_turn_status(status: TurnStatus) -> &'static str {
-    match status {
-        TurnStatus::Idle => "idle",
-        TurnStatus::Running => "running",
-        TurnStatus::Completed => "completed",
-        TurnStatus::Cancelled => "cancelled",
-        TurnStatus::Failed => "failed",
+    fn append_event(
+        &mut self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<EventEnvelope, SessionStoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backend_err)?;
+
+        let row = tx
+            .query_row(
+                "SELECT turn_status, active_turn_id, messages_json, usage_json FROM sessions WHERE id = ?1",
+                params![id.as_str()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(backend_err)?;
+
+        let Some((turn_status_str, mut active_turn_id, messages_json, usage_json)) = row else {
+            return Err(SessionStoreError::NotFound(id.clone()));
+        };
+
+        let mut turn_status = turn_status_str
+            .parse::<TurnStatus>()
+            .map_err(SessionStoreError::Backend)?;
+        let mut messages = SqliteCodec::decode_messages(&messages_json)?;
+        let mut usage = SqliteCodec::decode_usage(usage_json.as_deref())?;
+
+        let timestamp = Timestamp::now();
+        let ts_ms = timestamp.as_millisecond();
+        let seq = Self::insert_event(&tx, id, &event, ts_ms)?;
+
+        Self::apply_event(
+            &event,
+            &mut turn_status,
+            &mut active_turn_id,
+            &mut messages,
+            &mut usage,
+        );
+
+        let updated_messages = SqliteCodec::encode_messages(&messages)?;
+        let updated_usage = SqliteCodec::encode_usage(&usage)?;
+        tx.execute(
+            "UPDATE sessions
+             SET turn_status = ?1, active_turn_id = ?2, updated_at_ms = ?3, last_seq = ?4, messages_json = ?5, usage_json = ?6
+             WHERE id = ?7",
+            params![
+                turn_status.as_str(),
+                active_turn_id.as_deref(),
+                ts_ms,
+                i64::try_from(seq).map_err(backend_err)?,
+                updated_messages,
+                updated_usage,
+                id.as_str(),
+            ],
+        )
+        .map_err(backend_err)?;
+
+        tx.commit().map_err(backend_err)?;
+
+        Ok(EventEnvelope {
+            seq,
+            session_id: id.clone(),
+            timestamp,
+            event,
+        })
     }
-}
 
-fn decode_turn_status(value: &str) -> Result<TurnStatus, SessionStoreError> {
-    match value {
-        "idle" => Ok(TurnStatus::Idle),
-        "running" => Ok(TurnStatus::Running),
-        "completed" => Ok(TurnStatus::Completed),
-        "cancelled" => Ok(TurnStatus::Cancelled),
-        "failed" => Ok(TurnStatus::Failed),
-        other => Err(SessionStoreError::Backend(format!(
-            "unknown turn status `{other}`"
-        ))),
+    fn apply_event(
+        event: &SessionEvent,
+        turn_status: &mut TurnStatus,
+        active_turn_id: &mut Option<String>,
+        messages: &mut Vec<Message>,
+        usage: &mut SessionUsage,
+    ) {
+        match event {
+            SessionEvent::TurnStarted {
+                turn_id,
+                user_message,
+            } => {
+                *turn_status = TurnStatus::Running;
+                *active_turn_id = Some(turn_id.as_str().to_owned());
+                messages.push(user_message.clone());
+            }
+            SessionEvent::MessageAdded { message, .. } => {
+                messages.push(message.clone());
+            }
+            SessionEvent::ModelUsageRecorded {
+                turn_id,
+                model,
+                usage: call_usage,
+            } => {
+                usage.total.accumulate(*call_usage);
+                usage.last_context = Some(ContextUsage {
+                    turn_id: turn_id.clone(),
+                    model: model.clone(),
+                    usage: *call_usage,
+                });
+            }
+            SessionEvent::TurnCompleted { .. } => {
+                *turn_status = TurnStatus::Completed;
+                *active_turn_id = None;
+            }
+            SessionEvent::TurnCancelled { .. } => {
+                *turn_status = TurnStatus::Cancelled;
+                *active_turn_id = None;
+            }
+            SessionEvent::TurnFailed { .. } => {
+                *turn_status = TurnStatus::Failed;
+                *active_turn_id = None;
+            }
+            SessionEvent::SessionCreated { .. }
+            | SessionEvent::SessionDeleted
+            | SessionEvent::ToolCallStarted { .. }
+            | SessionEvent::ToolCallFinished { .. } => {}
+        }
+    }
+
+    fn list_events(
+        &self,
+        session_id: Option<&SessionId>,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<EventPage, SessionStoreError> {
+        let high_water_i64: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM session_events",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(backend_err)?;
+        let high_water_seq = u64::try_from(high_water_i64).map_err(backend_err)?;
+        let after_i64 = i64::try_from(after_seq).map_err(backend_err)?;
+        let fetch_limit = i64::try_from(limit.max(1).saturating_add(1)).map_err(backend_err)?;
+
+        let mut events = Vec::new();
+        let mut has_more = false;
+
+        if let Some(session_id) = session_id {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT seq, session_id, created_at_ms, event_json
+                     FROM session_events
+                     WHERE session_id = ?1 AND seq > ?2
+                     ORDER BY seq ASC
+                     LIMIT ?3",
+                )
+                .map_err(backend_err)?;
+            let rows = stmt
+                .query_map(
+                    params![session_id.as_str(), after_i64, fetch_limit],
+                    Self::row_to_event,
+                )
+                .map_err(backend_err)?;
+            for row in rows {
+                if events.len() == limit.max(1) {
+                    has_more = true;
+                    break;
+                }
+                events.push(row.map_err(backend_err)??);
+            }
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT seq, session_id, created_at_ms, event_json
+                     FROM session_events
+                     WHERE seq > ?1
+                     ORDER BY seq ASC
+                     LIMIT ?2",
+                )
+                .map_err(backend_err)?;
+            let rows = stmt
+                .query_map(params![after_i64, fetch_limit], Self::row_to_event)
+                .map_err(backend_err)?;
+            for row in rows {
+                if events.len() == limit.max(1) {
+                    has_more = true;
+                    break;
+                }
+                events.push(row.map_err(backend_err)??);
+            }
+        }
+
+        Ok(EventPage {
+            events,
+            high_water_seq,
+            has_more,
+            resync_required: false,
+        })
+    }
+
+    fn insert_event(
+        tx: &Transaction<'_>,
+        session_id: &SessionId,
+        event: &SessionEvent,
+        created_at_ms: i64,
+    ) -> Result<u64, SessionStoreError> {
+        let payload = SqliteCodec::encode_event(event)?;
+        tx.execute(
+            "INSERT INTO session_events (session_id, turn_id, created_at_ms, event_type, event_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                session_id.as_str(),
+                SqliteCodec::event_turn_id(event),
+                created_at_ms,
+                SqliteCodec::event_type(event),
+                payload,
+            ],
+        )
+        .map_err(backend_err)?;
+        u64::try_from(tx.last_insert_rowid()).map_err(backend_err)
+    }
+
+    fn row_to_event(
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<Result<EventEnvelope, SessionStoreError>> {
+        let seq: i64 = row.get(0)?;
+        let session_id: String = row.get(1)?;
+        let created_ms: i64 = row.get(2)?;
+        let event_json: String = row.get(3)?;
+        Ok((|| {
+            Ok(EventEnvelope {
+                seq: u64::try_from(seq).map_err(backend_err)?,
+                session_id: SessionId::new(session_id).map_err(backend_err)?,
+                timestamp: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
+                event: SqliteCodec::decode_event(&event_json)?,
+            })
+        })())
     }
 }

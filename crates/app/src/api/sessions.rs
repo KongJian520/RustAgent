@@ -73,8 +73,8 @@ impl From<SessionSummary> for SessionSummaryResponse {
         Self {
             id: summary.id.as_str().to_owned(),
             title: summary.title,
-            status: session_status_str(summary.status),
-            turn_status: turn_status_str(summary.turn_status),
+            status: summary.status.as_str(),
+            turn_status: summary.turn_status.as_str(),
             provider_id: summary.model.provider_id.as_str().to_owned(),
             model: summary.model.model_id.as_str().to_owned(),
             created_at: summary.created_at.to_string(),
@@ -241,6 +241,21 @@ impl From<SessionRecord> for SessionRecordResponse {
     }
 }
 
+impl ApiError {
+    fn parse_session_id(value: &str) -> Result<SessionId, Self> {
+        SessionId::new(value)
+            .map_err(|error| Self::BadRequest(format!("invalid `session_id`: {error}")))
+    }
+
+    fn parse_model_ref(provider_id: String, model: String) -> Result<ModelRef, Self> {
+        let provider_id = ProviderId::new(provider_id)
+            .map_err(|error| Self::BadRequest(format!("invalid `provider_id`: {error}")))?;
+        let model_id = ModelId::new(model)
+            .map_err(|error| Self::BadRequest(format!("invalid `model`: {error}")))?;
+        Ok(ModelRef::new(provider_id, model_id))
+    }
+}
+
 pub(crate) async fn list_sessions(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<SessionSummaryResponse>>, ApiError> {
@@ -257,8 +272,8 @@ pub(crate) async fn create_session(
     State(state): State<AppState>,
     Json(request): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<SessionSummaryResponse>), ApiError> {
-    let id = parse_session_id(&request.id)?;
-    let model = parse_model_ref(request.provider_id, request.model)?;
+    let id = ApiError::parse_session_id(&request.id)?;
+    let model = ApiError::parse_model_ref(request.provider_id, request.model)?;
     let now = Timestamp::now();
     let title = request
         .title
@@ -284,7 +299,7 @@ pub(crate) async fn get_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<SessionRecordResponse>, ApiError> {
-    let id = parse_session_id(&id)?;
+    let id = ApiError::parse_session_id(&id)?;
     let record = state
         .sessions
         .load_session(&id)
@@ -297,7 +312,7 @@ pub(crate) async fn delete_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let id = parse_session_id(&id)?;
+    let id = ApiError::parse_session_id(&id)?;
     state.sessions.delete_session(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -307,14 +322,14 @@ pub(crate) async fn submit_inbox(
     Path(id): Path<String>,
     Json(request): Json<SubmitInboxRequest>,
 ) -> Result<(StatusCode, Json<SubmitInboxResponse>), ApiError> {
-    let id = parse_session_id(&id)?;
+    let id = ApiError::parse_session_id(&id)?;
     if request.content.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "`content` must not be empty".to_owned(),
         ));
     }
     let model_override = match (request.provider_id, request.model) {
-        (Some(provider_id), Some(model)) => Some(parse_model_ref(provider_id, model)?),
+        (Some(provider_id), Some(model)) => Some(ApiError::parse_model_ref(provider_id, model)?),
         (None, None) => None,
         _ => {
             return Err(ApiError::BadRequest(
@@ -340,7 +355,7 @@ pub(crate) async fn control_session(
     Path(id): Path<String>,
     Json(request): Json<ControlSessionRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let id = parse_session_id(&id)?;
+    let id = ApiError::parse_session_id(&id)?;
     match request.action.as_str() {
         "stop" => {
             state.sessions.stop(&id).await?;
@@ -349,35 +364,5 @@ pub(crate) async fn control_session(
         other => Err(ApiError::BadRequest(format!(
             "unsupported control action `{other}`"
         ))),
-    }
-}
-
-fn parse_session_id(value: &str) -> Result<SessionId, ApiError> {
-    SessionId::new(value)
-        .map_err(|error| ApiError::BadRequest(format!("invalid `session_id`: {error}")))
-}
-
-fn parse_model_ref(provider_id: String, model: String) -> Result<ModelRef, ApiError> {
-    let provider_id = ProviderId::new(provider_id)
-        .map_err(|error| ApiError::BadRequest(format!("invalid `provider_id`: {error}")))?;
-    let model_id = ModelId::new(model)
-        .map_err(|error| ApiError::BadRequest(format!("invalid `model`: {error}")))?;
-    Ok(ModelRef::new(provider_id, model_id))
-}
-
-const fn session_status_str(status: SessionStatus) -> &'static str {
-    match status {
-        SessionStatus::Active => "active",
-        SessionStatus::Archived => "archived",
-    }
-}
-
-const fn turn_status_str(status: TurnStatus) -> &'static str {
-    match status {
-        TurnStatus::Idle => "idle",
-        TurnStatus::Running => "running",
-        TurnStatus::Completed => "completed",
-        TurnStatus::Cancelled => "cancelled",
-        TurnStatus::Failed => "failed",
     }
 }

@@ -11,7 +11,7 @@ use harness_core::{
 use harness_provider::ProviderConfigStore;
 use thiserror::Error;
 
-use super::actor::{SessionHandle, spawn_session_actor};
+use super::actor::SessionHandle;
 use super::event_hub::EventHub;
 
 /// Errors returned by [`SessionRuntime`] operations.
@@ -226,7 +226,7 @@ impl SessionRuntime {
             return (existing.generation, existing.handle.clone());
         }
         let generation = self.next_actor_generation.fetch_add(1, Ordering::Relaxed);
-        let handle = spawn_session_actor(
+        let handle = SessionHandle::spawn(
             id.clone(),
             self.agent.clone(),
             Arc::clone(&self.store),

@@ -40,6 +40,22 @@ struct DurableEventPayload {
     event: SessionEventPayload,
 }
 
+impl DurableEventPayload {
+    fn into_sse(envelope: &EventEnvelope) -> Event {
+        let payload = Self {
+            seq: envelope.seq,
+            session_id: envelope.session_id.as_str().to_owned(),
+            timestamp: envelope.timestamp.to_string(),
+            event: SessionEventPayload::from(&envelope.event),
+        };
+        let data = serde_json::to_string(&payload).unwrap_or_default();
+        Event::default()
+            .id(envelope.seq.to_string())
+            .event("session_event")
+            .data(data)
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum SessionEventPayload {
@@ -98,6 +114,88 @@ enum SessionEventPayload {
     },
 }
 
+impl From<&SessionEvent> for SessionEventPayload {
+    fn from(event: &SessionEvent) -> Self {
+        match event {
+            SessionEvent::SessionCreated { model, title } => Self::SessionCreated {
+                provider_id: model.provider_id.as_str().to_owned(),
+                model: model.model_id.as_str().to_owned(),
+                title: title.clone(),
+            },
+            SessionEvent::SessionDeleted => Self::SessionDeleted,
+            SessionEvent::TurnStarted {
+                turn_id,
+                user_message,
+            } => Self::TurnStarted {
+                turn_id: turn_id.as_str().to_owned(),
+                user_message: MessageResponse::from(user_message.clone()),
+            },
+            SessionEvent::ToolCallStarted {
+                turn_id,
+                step,
+                call,
+            } => Self::ToolCallStarted {
+                turn_id: turn_id.as_str().to_owned(),
+                step: *step,
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            },
+            SessionEvent::ToolCallFinished {
+                turn_id,
+                step,
+                call_id,
+                content,
+                is_error,
+            } => Self::ToolCallFinished {
+                turn_id: turn_id.as_str().to_owned(),
+                step: *step,
+                call_id: call_id.clone(),
+                content: content.clone(),
+                is_error: *is_error,
+            },
+            SessionEvent::MessageAdded { turn_id, message } => Self::MessageAdded {
+                turn_id: turn_id.as_str().to_owned(),
+                message: MessageResponse::from(message.clone()),
+            },
+            SessionEvent::ModelUsageRecorded {
+                turn_id,
+                model,
+                usage,
+            } => Self::ModelUsageRecorded {
+                turn_id: turn_id.as_str().to_owned(),
+                provider_id: model.provider_id.as_str().to_owned(),
+                model_id: model.model_id.as_str().to_owned(),
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                total_tokens: usage.total_tokens,
+            },
+            SessionEvent::TurnCompleted { turn_id, outcome } => {
+                let (outcome_name, summary) = match outcome {
+                    TurnOutcome::Completed(summary) => ("completed", summary),
+                    TurnOutcome::MaxStepsReached { partial } => ("max_steps_reached", partial),
+                };
+                Self::TurnCompleted {
+                    turn_id: turn_id.as_str().to_owned(),
+                    outcome: outcome_name,
+                    final_text: summary.final_text.clone(),
+                    steps_executed: summary.steps_executed,
+                    prompt_tokens: summary.usage.prompt_tokens,
+                    completion_tokens: summary.usage.completion_tokens,
+                    total_tokens: summary.usage.total_tokens,
+                }
+            }
+            SessionEvent::TurnCancelled { turn_id } => Self::TurnCancelled {
+                turn_id: turn_id.as_str().to_owned(),
+            },
+            SessionEvent::TurnFailed { turn_id, error } => Self::TurnFailed {
+                turn_id: turn_id.as_str().to_owned(),
+                error: error.clone(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct StreamDeltaPayload {
     session_id: String,
@@ -108,10 +206,41 @@ struct StreamDeltaPayload {
     delta: String,
 }
 
+impl StreamDeltaPayload {
+    fn into_sse(delta: StreamDelta) -> Event {
+        let (kind, text) = match delta.kind {
+            StreamDeltaKind::Text(text) => ("text", text),
+            StreamDeltaKind::Reasoning(text) => ("reasoning", text),
+        };
+        let payload = Self {
+            session_id: delta.session_id.as_str().to_owned(),
+            turn_id: delta.turn_id.as_str().to_owned(),
+            stream_index: delta.stream_index,
+            step: delta.step,
+            kind,
+            delta: text,
+        };
+        let data = serde_json::to_string(&payload).unwrap_or_default();
+        // Intentionally omit `.id(...)` so live deltas never overwrite the durable cursor.
+        Event::default().event("stream_delta").data(data)
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct ResyncPayload {
     reason: &'static str,
     high_water_seq: u64,
+}
+
+impl ResyncPayload {
+    fn into_sse(reason: &'static str, high_water_seq: u64) -> Event {
+        let payload = Self {
+            reason,
+            high_water_seq,
+        };
+        let data = serde_json::to_string(&payload).unwrap_or_default();
+        Event::default().event("resync").data(data)
+    }
 }
 
 pub(crate) async fn stream_events(
@@ -138,13 +267,16 @@ pub(crate) async fn stream_events(
         loop {
             let Ok(page) = store.list_events(None, cursor, REPLAY_PAGE_SIZE).await else {
                 let _ = tx
-                    .send(Ok(resync_event("store_error", last_sent_seq)))
+                    .send(Ok(ResyncPayload::into_sse("store_error", last_sent_seq)))
                     .await;
                 return;
             };
             if page.resync_required {
                 let _ = tx
-                    .send(Ok(resync_event("cursor_expired", page.high_water_seq)))
+                    .send(Ok(ResyncPayload::into_sse(
+                        "cursor_expired",
+                        page.high_water_seq,
+                    )))
                     .await;
                 return;
             }
@@ -160,7 +292,11 @@ pub(crate) async fn stream_events(
                 }
                 last_sent_seq = envelope.seq;
                 cursor = envelope.seq;
-                if tx.send(Ok(durable_event(&envelope))).await.is_err() {
+                if tx
+                    .send(Ok(DurableEventPayload::into_sse(&envelope)))
+                    .await
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -176,17 +312,27 @@ pub(crate) async fn stream_events(
                         continue;
                     }
                     last_sent_seq = envelope.seq;
-                    if tx.send(Ok(durable_event(&envelope))).await.is_err() {
+                    if tx
+                        .send(Ok(DurableEventPayload::into_sse(&envelope)))
+                        .await
+                        .is_err()
+                    {
                         return;
                     }
                 }
                 Ok(HubEvent::Delta(delta)) => {
-                    if tx.send(Ok(delta_event(delta))).await.is_err() {
+                    if tx
+                        .send(Ok(StreamDeltaPayload::into_sse(delta)))
+                        .await
+                        .is_err()
+                    {
                         return;
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
-                    let _ = tx.send(Ok(resync_event("lagged", last_sent_seq))).await;
+                    let _ = tx
+                        .send(Ok(ResyncPayload::into_sse("lagged", last_sent_seq)))
+                        .await;
                     return;
                 }
                 Err(RecvError::Closed) => return,
@@ -198,125 +344,4 @@ pub(crate) async fn stream_events(
         rx.recv().await.map(|item| (item, rx))
     });
     Sse::new(body).keep_alive(KeepAlive::new().interval(KEEPALIVE_INTERVAL))
-}
-
-fn durable_event(envelope: &EventEnvelope) -> Event {
-    let payload = DurableEventPayload {
-        seq: envelope.seq,
-        session_id: envelope.session_id.as_str().to_owned(),
-        timestamp: envelope.timestamp.to_string(),
-        event: session_event_payload(&envelope.event),
-    };
-    let data = serde_json::to_string(&payload).unwrap_or_default();
-    Event::default()
-        .id(envelope.seq.to_string())
-        .event("session_event")
-        .data(data)
-}
-
-fn delta_event(delta: StreamDelta) -> Event {
-    let (kind, text) = match delta.kind {
-        StreamDeltaKind::Text(text) => ("text", text),
-        StreamDeltaKind::Reasoning(text) => ("reasoning", text),
-    };
-    let payload = StreamDeltaPayload {
-        session_id: delta.session_id.as_str().to_owned(),
-        turn_id: delta.turn_id.as_str().to_owned(),
-        stream_index: delta.stream_index,
-        step: delta.step,
-        kind,
-        delta: text,
-    };
-    let data = serde_json::to_string(&payload).unwrap_or_default();
-    // Intentionally omit `.id(...)` so live deltas never overwrite the durable cursor.
-    Event::default().event("stream_delta").data(data)
-}
-
-fn resync_event(reason: &'static str, high_water_seq: u64) -> Event {
-    let payload = ResyncPayload {
-        reason,
-        high_water_seq,
-    };
-    let data = serde_json::to_string(&payload).unwrap_or_default();
-    Event::default().event("resync").data(data)
-}
-
-fn session_event_payload(event: &SessionEvent) -> SessionEventPayload {
-    match event {
-        SessionEvent::SessionCreated { model, title } => SessionEventPayload::SessionCreated {
-            provider_id: model.provider_id.as_str().to_owned(),
-            model: model.model_id.as_str().to_owned(),
-            title: title.clone(),
-        },
-        SessionEvent::SessionDeleted => SessionEventPayload::SessionDeleted,
-        SessionEvent::TurnStarted {
-            turn_id,
-            user_message,
-        } => SessionEventPayload::TurnStarted {
-            turn_id: turn_id.as_str().to_owned(),
-            user_message: MessageResponse::from(user_message.clone()),
-        },
-        SessionEvent::ToolCallStarted {
-            turn_id,
-            step,
-            call,
-        } => SessionEventPayload::ToolCallStarted {
-            turn_id: turn_id.as_str().to_owned(),
-            step: *step,
-            call_id: call.call_id.clone(),
-            name: call.name.clone(),
-            arguments: call.arguments.clone(),
-        },
-        SessionEvent::ToolCallFinished {
-            turn_id,
-            step,
-            call_id,
-            content,
-            is_error,
-        } => SessionEventPayload::ToolCallFinished {
-            turn_id: turn_id.as_str().to_owned(),
-            step: *step,
-            call_id: call_id.clone(),
-            content: content.clone(),
-            is_error: *is_error,
-        },
-        SessionEvent::MessageAdded { turn_id, message } => SessionEventPayload::MessageAdded {
-            turn_id: turn_id.as_str().to_owned(),
-            message: MessageResponse::from(message.clone()),
-        },
-        SessionEvent::ModelUsageRecorded {
-            turn_id,
-            model,
-            usage,
-        } => SessionEventPayload::ModelUsageRecorded {
-            turn_id: turn_id.as_str().to_owned(),
-            provider_id: model.provider_id.as_str().to_owned(),
-            model_id: model.model_id.as_str().to_owned(),
-            prompt_tokens: usage.prompt_tokens,
-            completion_tokens: usage.completion_tokens,
-            total_tokens: usage.total_tokens,
-        },
-        SessionEvent::TurnCompleted { turn_id, outcome } => {
-            let (outcome_name, summary) = match outcome {
-                TurnOutcome::Completed(summary) => ("completed", summary),
-                TurnOutcome::MaxStepsReached { partial } => ("max_steps_reached", partial),
-            };
-            SessionEventPayload::TurnCompleted {
-                turn_id: turn_id.as_str().to_owned(),
-                outcome: outcome_name,
-                final_text: summary.final_text.clone(),
-                steps_executed: summary.steps_executed,
-                prompt_tokens: summary.usage.prompt_tokens,
-                completion_tokens: summary.usage.completion_tokens,
-                total_tokens: summary.usage.total_tokens,
-            }
-        }
-        SessionEvent::TurnCancelled { turn_id } => SessionEventPayload::TurnCancelled {
-            turn_id: turn_id.as_str().to_owned(),
-        },
-        SessionEvent::TurnFailed { turn_id, error } => SessionEventPayload::TurnFailed {
-            turn_id: turn_id.as_str().to_owned(),
-            error: error.clone(),
-        },
-    }
 }

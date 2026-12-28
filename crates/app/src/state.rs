@@ -105,23 +105,23 @@ impl AppState {
         );
         Ok(Self::with_sessions(agent, providers, credentials, sessions))
     }
-}
 
-/// Resolves the configured [`ContextBudget`] for `model` from the provider
-/// snapshot, returning `None` when the model has no configured `context_window`.
-pub(crate) fn resolve_context_budget(
-    providers: &ProviderConfigStore,
-    model: &ModelRef,
-) -> Option<ContextBudget> {
-    let snapshot = providers.snapshot().ok()?;
-    let provider = snapshot.providers.get(&model.provider_id)?;
-    let descriptor = provider
-        .models
-        .iter()
-        .find(|candidate| candidate.id == model.model_id)?;
-    let context_window = descriptor.context_window?;
-    Some(ContextBudget::new(
-        context_window,
-        descriptor.max_output_tokens,
-    ))
+    /// Resolves the configured [`ContextBudget`] for `model` from the provider
+    /// snapshot, returning `None` when the model has no configured `context_window`.
+    pub(crate) fn resolve_context_budget(
+        providers: &ProviderConfigStore,
+        model: &ModelRef,
+    ) -> Option<ContextBudget> {
+        let snapshot = providers.snapshot().ok()?;
+        let provider = snapshot.providers.get(&model.provider_id)?;
+        let descriptor = provider
+            .models
+            .iter()
+            .find(|candidate| candidate.id == model.model_id)?;
+        let context_window = descriptor.context_window?;
+        Some(ContextBudget::new(
+            context_window,
+            descriptor.max_output_tokens,
+        ))
+    }
 }

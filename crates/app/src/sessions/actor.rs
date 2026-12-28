@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::active_run::ActiveRun;
 use super::event_hub::EventHub;
 use super::runtime::SessionRuntimeError;
-use crate::state::resolve_context_budget;
+use crate::state::AppState;
 
 const COMMAND_BUFFER: usize = 64;
 
@@ -25,6 +25,29 @@ pub(super) struct SessionHandle {
 }
 
 impl SessionHandle {
+    /// Spawns a dedicated actor task for one session.
+    pub(super) fn spawn(
+        session_id: SessionId,
+        agent: Agent,
+        store: Arc<dyn SessionStore>,
+        hub: EventHub,
+        providers: Option<Arc<ProviderConfigStore>>,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel(COMMAND_BUFFER);
+        let actor = ActorState {
+            session_id,
+            agent,
+            store,
+            hub,
+            providers,
+            inbox: VecDeque::new(),
+            active: None,
+            event_rx: None,
+        };
+        tokio::spawn(actor.run(rx));
+        Self { tx }
+    }
+
     pub(super) fn is_closed(&self) -> bool {
         self.tx.is_closed()
     }
@@ -106,29 +129,6 @@ struct ActorState {
     event_rx: Option<mpsc::Receiver<AgentEvent>>,
 }
 
-/// Spawns a dedicated actor task for one session.
-pub(super) fn spawn_session_actor(
-    session_id: SessionId,
-    agent: Agent,
-    store: Arc<dyn SessionStore>,
-    hub: EventHub,
-    providers: Option<Arc<ProviderConfigStore>>,
-) -> SessionHandle {
-    let (tx, rx) = mpsc::channel(COMMAND_BUFFER);
-    let actor = ActorState {
-        session_id,
-        agent,
-        store,
-        hub,
-        providers,
-        inbox: VecDeque::new(),
-        active: None,
-        event_rx: None,
-    };
-    tokio::spawn(actor.run(rx));
-    SessionHandle { tx }
-}
-
 impl ActorState {
     async fn run(mut self, mut commands: mpsc::Receiver<ActorCommand>) {
         loop {
@@ -155,7 +155,7 @@ impl ActorState {
                             true
                         }
                     }
-                    event = recv_agent_event(event_rx.as_mut()) => {
+                    event = Self::recv_agent_event(event_rx.as_mut()) => {
                         self.event_rx = event_rx;
                         if let Some(agent_event) = event {
                             if let Err(error) = self.handle_agent_event(agent_event).await {
@@ -241,7 +241,7 @@ impl ActorState {
         let context_budget = self
             .providers
             .as_deref()
-            .and_then(|providers| resolve_context_budget(providers, &queued.model));
+            .and_then(|providers| AppState::resolve_context_budget(providers, &queued.model));
         let (run, rx) = ActiveRun::spawn(
             self.agent.clone(),
             queued.turn_id,
@@ -377,11 +377,11 @@ impl ActorState {
             let _ = active.join().await;
         }
     }
-}
 
-async fn recv_agent_event(rx: Option<&mut mpsc::Receiver<AgentEvent>>) -> Option<AgentEvent> {
-    match rx {
-        Some(rx) => rx.recv().await,
-        None => std::future::pending().await,
+    async fn recv_agent_event(rx: Option<&mut mpsc::Receiver<AgentEvent>>) -> Option<AgentEvent> {
+        match rx {
+            Some(rx) => rx.recv().await,
+            None => std::future::pending().await,
+        }
     }
 }

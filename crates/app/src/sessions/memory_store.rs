@@ -78,6 +78,45 @@ impl MemoryState {
         self.events.push(envelope.clone());
         envelope
     }
+
+    fn apply_event(record: &mut SessionRecord, envelope: &EventEnvelope) {
+        record.last_seq = envelope.seq;
+        record.summary.updated_at = envelope.timestamp;
+        match &envelope.event {
+            SessionEvent::TurnStarted { user_message, .. } => {
+                record.summary.turn_status = TurnStatus::Running;
+                record.messages.push(user_message.clone());
+            }
+            SessionEvent::MessageAdded { message, .. } => {
+                record.messages.push(message.clone());
+            }
+            SessionEvent::ModelUsageRecorded {
+                turn_id,
+                model,
+                usage,
+            } => {
+                record.usage.total.accumulate(*usage);
+                record.usage.last_context = Some(ContextUsage {
+                    turn_id: turn_id.clone(),
+                    model: model.clone(),
+                    usage: *usage,
+                });
+            }
+            SessionEvent::TurnCompleted { .. } => {
+                record.summary.turn_status = TurnStatus::Completed;
+            }
+            SessionEvent::TurnCancelled { .. } => {
+                record.summary.turn_status = TurnStatus::Cancelled;
+            }
+            SessionEvent::TurnFailed { .. } => {
+                record.summary.turn_status = TurnStatus::Failed;
+            }
+            SessionEvent::SessionCreated { .. }
+            | SessionEvent::SessionDeleted
+            | SessionEvent::ToolCallStarted { .. }
+            | SessionEvent::ToolCallFinished { .. } => {}
+        }
+    }
 }
 
 #[async_trait]
@@ -146,7 +185,7 @@ impl SessionStore for MemorySessionStore {
         let timestamp = Timestamp::now();
         let envelope = state.commit_event(id.clone(), event, timestamp);
         if let Some(record) = state.sessions.get_mut(id) {
-            apply_event_to_record(record, &envelope);
+            MemoryState::apply_event(record, &envelope);
         }
         Ok(envelope)
     }
@@ -181,44 +220,5 @@ impl SessionStore for MemorySessionStore {
             // MemorySessionStore retains full history in V1 without eviction.
             resync_required: false,
         })
-    }
-}
-
-fn apply_event_to_record(record: &mut SessionRecord, envelope: &EventEnvelope) {
-    record.last_seq = envelope.seq;
-    record.summary.updated_at = envelope.timestamp;
-    match &envelope.event {
-        SessionEvent::TurnStarted { user_message, .. } => {
-            record.summary.turn_status = TurnStatus::Running;
-            record.messages.push(user_message.clone());
-        }
-        SessionEvent::MessageAdded { message, .. } => {
-            record.messages.push(message.clone());
-        }
-        SessionEvent::ModelUsageRecorded {
-            turn_id,
-            model,
-            usage,
-        } => {
-            record.usage.total.accumulate(*usage);
-            record.usage.last_context = Some(ContextUsage {
-                turn_id: turn_id.clone(),
-                model: model.clone(),
-                usage: *usage,
-            });
-        }
-        SessionEvent::TurnCompleted { .. } => {
-            record.summary.turn_status = TurnStatus::Completed;
-        }
-        SessionEvent::TurnCancelled { .. } => {
-            record.summary.turn_status = TurnStatus::Cancelled;
-        }
-        SessionEvent::TurnFailed { .. } => {
-            record.summary.turn_status = TurnStatus::Failed;
-        }
-        SessionEvent::SessionCreated { .. }
-        | SessionEvent::SessionDeleted
-        | SessionEvent::ToolCallStarted { .. }
-        | SessionEvent::ToolCallFinished { .. } => {}
     }
 }

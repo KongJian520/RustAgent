@@ -244,14 +244,18 @@ impl From<ContentPartDto> for ContentPart {
     }
 }
 
-pub(super) fn encode_messages(messages: &[Message]) -> Result<String, SessionStoreError> {
-    let dtos: Vec<MessageDto> = messages.iter().map(MessageDto::from).collect();
-    serde_json::to_string(&dtos).map_err(backend_err)
-}
+pub(super) struct SqliteCodec;
 
-pub(super) fn decode_messages(json: &str) -> Result<Vec<Message>, SessionStoreError> {
-    let dtos: Vec<MessageDto> = serde_json::from_str(json).map_err(backend_err)?;
-    dtos.into_iter().map(Message::try_from).collect()
+impl SqliteCodec {
+    pub(super) fn encode_messages(messages: &[Message]) -> Result<String, SessionStoreError> {
+        let dtos: Vec<MessageDto> = messages.iter().map(MessageDto::from).collect();
+        serde_json::to_string(&dtos).map_err(backend_err)
+    }
+
+    pub(super) fn decode_messages(json: &str) -> Result<Vec<Message>, SessionStoreError> {
+        let dtos: Vec<MessageDto> = serde_json::from_str(json).map_err(backend_err)?;
+        dtos.into_iter().map(Message::try_from).collect()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -279,174 +283,265 @@ struct SessionUsageDto {
     last_context: Option<ContextUsageDto>,
 }
 
-pub(super) fn encode_usage(usage: &SessionUsage) -> Result<String, SessionStoreError> {
-    let dto = SessionUsageDto {
-        total: TokenUsageDto {
-            prompt: usage.total.prompt_tokens,
-            completion: usage.total.completion_tokens,
-            total: usage.total.total_tokens,
-        },
-        last_context: usage.last_context.as_ref().map(|ctx| ContextUsageDto {
-            turn_id: ctx.turn_id.as_str().to_owned(),
-            provider_id: ctx.model.provider_id.as_str().to_owned(),
-            model_id: ctx.model.model_id.as_str().to_owned(),
-            usage: TokenUsageDto {
-                prompt: ctx.usage.prompt_tokens,
-                completion: ctx.usage.completion_tokens,
-                total: ctx.usage.total_tokens,
+impl SqliteCodec {
+    pub(super) fn encode_usage(usage: &SessionUsage) -> Result<String, SessionStoreError> {
+        let dto = SessionUsageDto {
+            total: TokenUsageDto {
+                prompt: usage.total.prompt_tokens,
+                completion: usage.total.completion_tokens,
+                total: usage.total.total_tokens,
             },
-        }),
-    };
-    serde_json::to_string(&dto).map_err(backend_err)
-}
+            last_context: usage.last_context.as_ref().map(|ctx| ContextUsageDto {
+                turn_id: ctx.turn_id.as_str().to_owned(),
+                provider_id: ctx.model.provider_id.as_str().to_owned(),
+                model_id: ctx.model.model_id.as_str().to_owned(),
+                usage: TokenUsageDto {
+                    prompt: ctx.usage.prompt_tokens,
+                    completion: ctx.usage.completion_tokens,
+                    total: ctx.usage.total_tokens,
+                },
+            }),
+        };
+        serde_json::to_string(&dto).map_err(backend_err)
+    }
 
-pub(super) fn decode_usage(json: Option<&str>) -> Result<SessionUsage, SessionStoreError> {
-    let Some(raw) = json.filter(|s| !s.trim().is_empty()) else {
-        return Ok(SessionUsage::default());
-    };
-    let dto: SessionUsageDto = serde_json::from_str(raw).map_err(backend_err)?;
-    let last_context = dto
-        .last_context
-        .map(|ctx| {
-            Ok::<_, SessionStoreError>(ContextUsage {
-                turn_id: TurnId::new(ctx.turn_id).map_err(backend_err)?,
+    pub(super) fn decode_usage(json: Option<&str>) -> Result<SessionUsage, SessionStoreError> {
+        let Some(raw) = json.filter(|s| !s.trim().is_empty()) else {
+            return Ok(SessionUsage::default());
+        };
+        let dto: SessionUsageDto = serde_json::from_str(raw).map_err(backend_err)?;
+        let last_context = dto
+            .last_context
+            .map(|ctx| {
+                Ok::<_, SessionStoreError>(ContextUsage {
+                    turn_id: TurnId::new(ctx.turn_id).map_err(backend_err)?,
+                    model: ModelRef::new(
+                        ProviderId::new(ctx.provider_id).map_err(backend_err)?,
+                        ModelId::new(ctx.model_id).map_err(backend_err)?,
+                    ),
+                    usage: TokenUsage {
+                        prompt_tokens: ctx.usage.prompt,
+                        completion_tokens: ctx.usage.completion,
+                        total_tokens: ctx.usage.total,
+                    },
+                })
+            })
+            .transpose()?;
+        Ok(SessionUsage {
+            total: TokenUsage {
+                prompt_tokens: dto.total.prompt,
+                completion_tokens: dto.total.completion,
+                total_tokens: dto.total.total,
+            },
+            last_context,
+        })
+    }
+
+    pub(super) const fn event_type(event: &SessionEvent) -> &'static str {
+        match event {
+            SessionEvent::SessionCreated { .. } => "session_created",
+            SessionEvent::SessionDeleted => "session_deleted",
+            SessionEvent::TurnStarted { .. } => "turn_started",
+            SessionEvent::ToolCallStarted { .. } => "tool_call_started",
+            SessionEvent::ToolCallFinished { .. } => "tool_call_finished",
+            SessionEvent::MessageAdded { .. } => "message_added",
+            SessionEvent::ModelUsageRecorded { .. } => "model_usage_recorded",
+            SessionEvent::TurnCompleted { .. } => "turn_completed",
+            SessionEvent::TurnCancelled { .. } => "turn_cancelled",
+            SessionEvent::TurnFailed { .. } => "turn_failed",
+        }
+    }
+
+    pub(super) fn event_turn_id(event: &SessionEvent) -> Option<&str> {
+        match event {
+            SessionEvent::SessionCreated { .. } | SessionEvent::SessionDeleted => None,
+            SessionEvent::TurnStarted { turn_id, .. }
+            | SessionEvent::ToolCallStarted { turn_id, .. }
+            | SessionEvent::ToolCallFinished { turn_id, .. }
+            | SessionEvent::MessageAdded { turn_id, .. }
+            | SessionEvent::ModelUsageRecorded { turn_id, .. }
+            | SessionEvent::TurnCompleted { turn_id, .. }
+            | SessionEvent::TurnCancelled { turn_id }
+            | SessionEvent::TurnFailed { turn_id, .. } => Some(turn_id.as_str()),
+        }
+    }
+
+    pub(super) fn encode_event(event: &SessionEvent) -> Result<String, SessionStoreError> {
+        let dto = match event {
+            SessionEvent::SessionCreated { model, title } => SessionEventDto::SessionCreated {
+                provider_id: model.provider_id.as_str().to_owned(),
+                model_id: model.model_id.as_str().to_owned(),
+                title: title.clone(),
+            },
+            SessionEvent::SessionDeleted => SessionEventDto::SessionDeleted,
+            SessionEvent::TurnStarted {
+                turn_id,
+                user_message,
+            } => SessionEventDto::TurnStarted {
+                turn_id: turn_id.as_str().to_owned(),
+                user_message: MessageDto::from(user_message),
+            },
+            SessionEvent::ToolCallStarted {
+                turn_id,
+                step,
+                call,
+            } => SessionEventDto::ToolCallStarted {
+                turn_id: turn_id.as_str().to_owned(),
+                step: *step,
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            },
+            SessionEvent::ToolCallFinished {
+                turn_id,
+                step,
+                call_id,
+                content,
+                is_error,
+            } => SessionEventDto::ToolCallFinished {
+                turn_id: turn_id.as_str().to_owned(),
+                step: *step,
+                call_id: call_id.clone(),
+                content: content.clone(),
+                is_error: *is_error,
+            },
+            SessionEvent::MessageAdded { turn_id, message } => SessionEventDto::MessageAdded {
+                turn_id: turn_id.as_str().to_owned(),
+                message: MessageDto::from(message),
+            },
+            SessionEvent::ModelUsageRecorded {
+                turn_id,
+                model,
+                usage,
+            } => SessionEventDto::ModelUsageRecorded {
+                turn_id: turn_id.as_str().to_owned(),
+                provider_id: model.provider_id.as_str().to_owned(),
+                model_id: model.model_id.as_str().to_owned(),
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                total_tokens: usage.total_tokens,
+            },
+            SessionEvent::TurnCompleted { turn_id, outcome } => {
+                let outcome = match outcome {
+                    TurnOutcome::Completed(summary) => TurnOutcomeDto::Completed {
+                        final_text: summary.final_text.clone(),
+                        steps_executed: summary.steps_executed,
+                        prompt_tokens: summary.usage.prompt_tokens,
+                        completion_tokens: summary.usage.completion_tokens,
+                        total_tokens: summary.usage.total_tokens,
+                    },
+                    TurnOutcome::MaxStepsReached { partial } => TurnOutcomeDto::MaxStepsReached {
+                        final_text: partial.final_text.clone(),
+                        steps_executed: partial.steps_executed,
+                        prompt_tokens: partial.usage.prompt_tokens,
+                        completion_tokens: partial.usage.completion_tokens,
+                        total_tokens: partial.usage.total_tokens,
+                    },
+                };
+                SessionEventDto::TurnCompleted {
+                    turn_id: turn_id.as_str().to_owned(),
+                    outcome,
+                }
+            }
+            SessionEvent::TurnCancelled { turn_id } => SessionEventDto::TurnCancelled {
+                turn_id: turn_id.as_str().to_owned(),
+            },
+            SessionEvent::TurnFailed { turn_id, error } => SessionEventDto::TurnFailed {
+                turn_id: turn_id.as_str().to_owned(),
+                error: error.clone(),
+            },
+        };
+        serde_json::to_string(&dto).map_err(backend_err)
+    }
+
+    pub(super) fn decode_event(json: &str) -> Result<SessionEvent, SessionStoreError> {
+        let dto: SessionEventDto = serde_json::from_str(json).map_err(backend_err)?;
+        match dto {
+            SessionEventDto::SessionCreated {
+                provider_id,
+                model_id,
+                title,
+            } => Ok(SessionEvent::SessionCreated {
                 model: ModelRef::new(
-                    ProviderId::new(ctx.provider_id).map_err(backend_err)?,
-                    ModelId::new(ctx.model_id).map_err(backend_err)?,
+                    ProviderId::new(provider_id).map_err(backend_err)?,
+                    ModelId::new(model_id).map_err(backend_err)?,
+                ),
+                title,
+            }),
+            SessionEventDto::SessionDeleted => Ok(SessionEvent::SessionDeleted),
+            SessionEventDto::TurnStarted {
+                turn_id,
+                user_message,
+            } => Ok(SessionEvent::TurnStarted {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+                user_message: Message::try_from(user_message)?,
+            }),
+            SessionEventDto::ToolCallStarted {
+                turn_id,
+                step,
+                call_id,
+                name,
+                arguments,
+            } => Ok(SessionEvent::ToolCallStarted {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+                step,
+                call: ToolCall {
+                    call_id,
+                    name,
+                    arguments,
+                },
+            }),
+            SessionEventDto::ToolCallFinished {
+                turn_id,
+                step,
+                call_id,
+                content,
+                is_error,
+            } => Ok(SessionEvent::ToolCallFinished {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+                step,
+                call_id,
+                content,
+                is_error,
+            }),
+            SessionEventDto::MessageAdded { turn_id, message } => Ok(SessionEvent::MessageAdded {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+                message: Message::try_from(message)?,
+            }),
+            SessionEventDto::ModelUsageRecorded {
+                turn_id,
+                provider_id,
+                model_id,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+            } => Ok(SessionEvent::ModelUsageRecorded {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+                model: ModelRef::new(
+                    ProviderId::new(provider_id).map_err(backend_err)?,
+                    ModelId::new(model_id).map_err(backend_err)?,
                 ),
                 usage: TokenUsage {
-                    prompt_tokens: ctx.usage.prompt,
-                    completion_tokens: ctx.usage.completion,
-                    total_tokens: ctx.usage.total,
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens,
                 },
-            })
-        })
-        .transpose()?;
-    Ok(SessionUsage {
-        total: TokenUsage {
-            prompt_tokens: dto.total.prompt,
-            completion_tokens: dto.total.completion,
-            total_tokens: dto.total.total,
-        },
-        last_context,
-    })
-}
-
-pub(super) const fn event_type(event: &SessionEvent) -> &'static str {
-    match event {
-        SessionEvent::SessionCreated { .. } => "session_created",
-        SessionEvent::SessionDeleted => "session_deleted",
-        SessionEvent::TurnStarted { .. } => "turn_started",
-        SessionEvent::ToolCallStarted { .. } => "tool_call_started",
-        SessionEvent::ToolCallFinished { .. } => "tool_call_finished",
-        SessionEvent::MessageAdded { .. } => "message_added",
-        SessionEvent::ModelUsageRecorded { .. } => "model_usage_recorded",
-        SessionEvent::TurnCompleted { .. } => "turn_completed",
-        SessionEvent::TurnCancelled { .. } => "turn_cancelled",
-        SessionEvent::TurnFailed { .. } => "turn_failed",
-    }
-}
-
-pub(super) fn event_turn_id(event: &SessionEvent) -> Option<&str> {
-    match event {
-        SessionEvent::SessionCreated { .. } | SessionEvent::SessionDeleted => None,
-        SessionEvent::TurnStarted { turn_id, .. }
-        | SessionEvent::ToolCallStarted { turn_id, .. }
-        | SessionEvent::ToolCallFinished { turn_id, .. }
-        | SessionEvent::MessageAdded { turn_id, .. }
-        | SessionEvent::ModelUsageRecorded { turn_id, .. }
-        | SessionEvent::TurnCompleted { turn_id, .. }
-        | SessionEvent::TurnCancelled { turn_id }
-        | SessionEvent::TurnFailed { turn_id, .. } => Some(turn_id.as_str()),
-    }
-}
-
-pub(super) fn encode_event(event: &SessionEvent) -> Result<String, SessionStoreError> {
-    let dto = match event {
-        SessionEvent::SessionCreated { model, title } => SessionEventDto::SessionCreated {
-            provider_id: model.provider_id.as_str().to_owned(),
-            model_id: model.model_id.as_str().to_owned(),
-            title: title.clone(),
-        },
-        SessionEvent::SessionDeleted => SessionEventDto::SessionDeleted,
-        SessionEvent::TurnStarted {
-            turn_id,
-            user_message,
-        } => SessionEventDto::TurnStarted {
-            turn_id: turn_id.as_str().to_owned(),
-            user_message: MessageDto::from(user_message),
-        },
-        SessionEvent::ToolCallStarted {
-            turn_id,
-            step,
-            call,
-        } => SessionEventDto::ToolCallStarted {
-            turn_id: turn_id.as_str().to_owned(),
-            step: *step,
-            call_id: call.call_id.clone(),
-            name: call.name.clone(),
-            arguments: call.arguments.clone(),
-        },
-        SessionEvent::ToolCallFinished {
-            turn_id,
-            step,
-            call_id,
-            content,
-            is_error,
-        } => SessionEventDto::ToolCallFinished {
-            turn_id: turn_id.as_str().to_owned(),
-            step: *step,
-            call_id: call_id.clone(),
-            content: content.clone(),
-            is_error: *is_error,
-        },
-        SessionEvent::MessageAdded { turn_id, message } => SessionEventDto::MessageAdded {
-            turn_id: turn_id.as_str().to_owned(),
-            message: MessageDto::from(message),
-        },
-        SessionEvent::ModelUsageRecorded {
-            turn_id,
-            model,
-            usage,
-        } => SessionEventDto::ModelUsageRecorded {
-            turn_id: turn_id.as_str().to_owned(),
-            provider_id: model.provider_id.as_str().to_owned(),
-            model_id: model.model_id.as_str().to_owned(),
-            prompt_tokens: usage.prompt_tokens,
-            completion_tokens: usage.completion_tokens,
-            total_tokens: usage.total_tokens,
-        },
-        SessionEvent::TurnCompleted { turn_id, outcome } => {
-            let outcome = match outcome {
-                TurnOutcome::Completed(summary) => TurnOutcomeDto::Completed {
-                    final_text: summary.final_text.clone(),
-                    steps_executed: summary.steps_executed,
-                    prompt_tokens: summary.usage.prompt_tokens,
-                    completion_tokens: summary.usage.completion_tokens,
-                    total_tokens: summary.usage.total_tokens,
-                },
-                TurnOutcome::MaxStepsReached { partial } => TurnOutcomeDto::MaxStepsReached {
-                    final_text: partial.final_text.clone(),
-                    steps_executed: partial.steps_executed,
-                    prompt_tokens: partial.usage.prompt_tokens,
-                    completion_tokens: partial.usage.completion_tokens,
-                    total_tokens: partial.usage.total_tokens,
-                },
-            };
-            SessionEventDto::TurnCompleted {
-                turn_id: turn_id.as_str().to_owned(),
-                outcome,
+            }),
+            SessionEventDto::TurnCompleted { turn_id, outcome } => {
+                Ok(SessionEvent::TurnCompleted {
+                    turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+                    outcome: outcome.into_domain(),
+                })
             }
+            SessionEventDto::TurnCancelled { turn_id } => Ok(SessionEvent::TurnCancelled {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+            }),
+            SessionEventDto::TurnFailed { turn_id, error } => Ok(SessionEvent::TurnFailed {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+                error,
+            }),
         }
-        SessionEvent::TurnCancelled { turn_id } => SessionEventDto::TurnCancelled {
-            turn_id: turn_id.as_str().to_owned(),
-        },
-        SessionEvent::TurnFailed { turn_id, error } => SessionEventDto::TurnFailed {
-            turn_id: turn_id.as_str().to_owned(),
-            error: error.clone(),
-        },
-    };
-    serde_json::to_string(&dto).map_err(backend_err)
+    }
 }
 
 impl TurnOutcomeDto {
@@ -485,92 +580,5 @@ impl TurnOutcomeDto {
                 },
             },
         }
-    }
-}
-
-pub(super) fn decode_event(json: &str) -> Result<SessionEvent, SessionStoreError> {
-    let dto: SessionEventDto = serde_json::from_str(json).map_err(backend_err)?;
-    match dto {
-        SessionEventDto::SessionCreated {
-            provider_id,
-            model_id,
-            title,
-        } => Ok(SessionEvent::SessionCreated {
-            model: ModelRef::new(
-                ProviderId::new(provider_id).map_err(backend_err)?,
-                ModelId::new(model_id).map_err(backend_err)?,
-            ),
-            title,
-        }),
-        SessionEventDto::SessionDeleted => Ok(SessionEvent::SessionDeleted),
-        SessionEventDto::TurnStarted {
-            turn_id,
-            user_message,
-        } => Ok(SessionEvent::TurnStarted {
-            turn_id: TurnId::new(turn_id).map_err(backend_err)?,
-            user_message: Message::try_from(user_message)?,
-        }),
-        SessionEventDto::ToolCallStarted {
-            turn_id,
-            step,
-            call_id,
-            name,
-            arguments,
-        } => Ok(SessionEvent::ToolCallStarted {
-            turn_id: TurnId::new(turn_id).map_err(backend_err)?,
-            step,
-            call: ToolCall {
-                call_id,
-                name,
-                arguments,
-            },
-        }),
-        SessionEventDto::ToolCallFinished {
-            turn_id,
-            step,
-            call_id,
-            content,
-            is_error,
-        } => Ok(SessionEvent::ToolCallFinished {
-            turn_id: TurnId::new(turn_id).map_err(backend_err)?,
-            step,
-            call_id,
-            content,
-            is_error,
-        }),
-        SessionEventDto::MessageAdded { turn_id, message } => Ok(SessionEvent::MessageAdded {
-            turn_id: TurnId::new(turn_id).map_err(backend_err)?,
-            message: Message::try_from(message)?,
-        }),
-        SessionEventDto::ModelUsageRecorded {
-            turn_id,
-            provider_id,
-            model_id,
-            prompt_tokens,
-            completion_tokens,
-            total_tokens,
-        } => Ok(SessionEvent::ModelUsageRecorded {
-            turn_id: TurnId::new(turn_id).map_err(backend_err)?,
-            model: ModelRef::new(
-                ProviderId::new(provider_id).map_err(backend_err)?,
-                ModelId::new(model_id).map_err(backend_err)?,
-            ),
-            usage: TokenUsage {
-                prompt_tokens,
-                completion_tokens,
-                total_tokens,
-            },
-        }),
-        SessionEventDto::TurnCompleted { turn_id, outcome } => Ok(SessionEvent::TurnCompleted {
-            turn_id: TurnId::new(turn_id).map_err(backend_err)?,
-            outcome: outcome.into_domain(),
-        }),
-        SessionEventDto::TurnCancelled { turn_id } => Ok(SessionEvent::TurnCancelled {
-            turn_id: TurnId::new(turn_id).map_err(backend_err)?,
-        }),
-        SessionEventDto::TurnFailed { turn_id, error } => Ok(SessionEvent::TurnFailed {
-            turn_id: TurnId::new(turn_id).map_err(backend_err)?,
-            error,
-        }),
     }
 }

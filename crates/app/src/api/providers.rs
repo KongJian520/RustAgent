@@ -82,7 +82,7 @@ impl CreateProviderRequest {
     fn into_provider(self) -> Result<Provider, ApiError> {
         let id = ProviderId::new(self.id)
             .map_err(|error| ProviderError::InvalidId(error.to_string()))?;
-        provider_from_parts(
+        Self::build_provider(
             id,
             &self.name,
             &self.protocol,
@@ -92,12 +92,47 @@ impl CreateProviderRequest {
             self.models,
         )
         .map_err(ApiError::from)
+    }
+
+    fn build_provider(
+        id: ProviderId,
+        name: &str,
+        protocol: &str,
+        base_url: String,
+        credential_id: Option<String>,
+        default_model: Option<String>,
+        models: Vec<ModelDescriptorDto>,
+    ) -> Result<Provider, ProviderError> {
+        let protocol = protocol
+            .parse::<ProviderProtocol>()
+            .map_err(ProviderError::InvalidConfiguration)?;
+        let credential_id = credential_id
+            .map(CredentialId::new)
+            .transpose()
+            .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
+        let default_model = default_model
+            .map(ModelId::new)
+            .transpose()
+            .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
+        let mut descriptors = Vec::with_capacity(models.len());
+        for model in models {
+            descriptors.push(model.into_descriptor()?);
+        }
+        Ok(Provider {
+            id,
+            name: name.trim().to_owned(),
+            protocol,
+            base_url,
+            credential_id,
+            default_model,
+            models: descriptors,
+        })
     }
 }
 
 impl UpdateProviderRequest {
     fn into_provider(self, id: ProviderId) -> Result<Provider, ApiError> {
-        provider_from_parts(
+        CreateProviderRequest::build_provider(
             id,
             &self.name,
             &self.protocol,
@@ -108,39 +143,6 @@ impl UpdateProviderRequest {
         )
         .map_err(ApiError::from)
     }
-}
-
-fn provider_from_parts(
-    id: ProviderId,
-    name: &str,
-    protocol: &str,
-    base_url: String,
-    credential_id: Option<String>,
-    default_model: Option<String>,
-    models: Vec<ModelDescriptorDto>,
-) -> Result<Provider, ProviderError> {
-    let protocol = parse_protocol(protocol)?;
-    let credential_id = credential_id
-        .map(CredentialId::new)
-        .transpose()
-        .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
-    let default_model = default_model
-        .map(ModelId::new)
-        .transpose()
-        .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
-    let mut descriptors = Vec::with_capacity(models.len());
-    for model in models {
-        descriptors.push(model.into_descriptor()?);
-    }
-    Ok(Provider {
-        id,
-        name: name.trim().to_owned(),
-        protocol,
-        base_url,
-        credential_id,
-        default_model,
-        models: descriptors,
-    })
 }
 
 impl ModelDescriptorDto {
@@ -152,7 +154,11 @@ impl ModelDescriptorDto {
             .map(|modalities| {
                 modalities
                     .into_iter()
-                    .map(|modality| parse_modality(&modality))
+                    .map(|modality| {
+                        modality
+                            .parse::<Modality>()
+                            .map_err(ProviderError::InvalidConfiguration)
+                    })
                     .collect::<Result<Vec<_>, _>>()
             })
             .transpose()?;
@@ -192,7 +198,7 @@ impl From<&ModelDescriptor> for ModelDescriptorDto {
             input_modalities: model.input_modalities.as_ref().map(|modalities| {
                 modalities
                     .iter()
-                    .map(|modality| modality_name(*modality).to_owned())
+                    .map(|modality| modality.as_str().to_owned())
                     .collect()
             }),
         }
@@ -201,58 +207,28 @@ impl From<&ModelDescriptor> for ModelDescriptorDto {
 
 impl From<&ProviderDiagnostic> for ProviderDiagnosticDto {
     fn from(diagnostic: &ProviderDiagnostic) -> Self {
+        let kind = match diagnostic.kind {
+            ProviderDiagnosticKind::InvalidProviderId => "invalid_provider_id",
+            ProviderDiagnosticKind::InvalidToml => "invalid_toml",
+            ProviderDiagnosticKind::UnsupportedVersion(_) => "unsupported_version",
+            ProviderDiagnosticKind::InvalidConfiguration(_) => "invalid_configuration",
+            ProviderDiagnosticKind::ReadFailed(_) => "read_failed",
+            ProviderDiagnosticKind::CredentialConflict { .. } => "credential_conflict",
+        };
         Self {
             provider_id: diagnostic.provider_id.as_ref().map(ToString::to_string),
-            kind: diagnostic_kind(&diagnostic.kind),
+            kind,
             using_last_good: diagnostic.using_last_good,
         }
     }
 }
 
-fn parse_protocol(value: &str) -> Result<ProviderProtocol, ProviderError> {
-    [
-        ProviderProtocol::OpenAiChat,
-        ProviderProtocol::OpenAiResponses,
-        ProviderProtocol::AnthropicMessages,
-        ProviderProtocol::GeminiGenerateContent,
-    ]
-    .into_iter()
-    .find(|protocol| protocol.as_str() == value)
-    .ok_or_else(|| ProviderError::InvalidConfiguration(format!("unsupported protocol `{value}`")))
-}
-
-fn parse_modality(value: &str) -> Result<Modality, ProviderError> {
-    match value {
-        "text" => Ok(Modality::Text),
-        "image" => Ok(Modality::Image),
-        other => Err(ProviderError::InvalidConfiguration(format!(
-            "unsupported input modality `{other}`"
-        ))),
+impl ApiError {
+    fn parse_provider_id(path: Result<Path<String>, PathRejection>) -> Result<ProviderId, Self> {
+        let Path(value) = path.map_err(Self::from)?;
+        ProviderId::new(value)
+            .map_err(|error| Self::from(ProviderError::InvalidId(error.to_string())))
     }
-}
-
-const fn modality_name(modality: Modality) -> &'static str {
-    match modality {
-        Modality::Text => "text",
-        Modality::Image => "image",
-    }
-}
-
-const fn diagnostic_kind(kind: &ProviderDiagnosticKind) -> &'static str {
-    match kind {
-        ProviderDiagnosticKind::InvalidProviderId => "invalid_provider_id",
-        ProviderDiagnosticKind::InvalidToml => "invalid_toml",
-        ProviderDiagnosticKind::UnsupportedVersion(_) => "unsupported_version",
-        ProviderDiagnosticKind::InvalidConfiguration(_) => "invalid_configuration",
-        ProviderDiagnosticKind::ReadFailed(_) => "read_failed",
-        ProviderDiagnosticKind::CredentialConflict { .. } => "credential_conflict",
-    }
-}
-
-fn path_provider_id(path: Result<Path<String>, PathRejection>) -> Result<ProviderId, ApiError> {
-    let Path(value) = path.map_err(ApiError::from)?;
-    ProviderId::new(value)
-        .map_err(|error| ApiError::from(ProviderError::InvalidId(error.to_string())))
 }
 
 pub(super) async fn list_providers(
@@ -269,7 +245,7 @@ pub(super) async fn get_provider(
     State(state): State<AppState>,
     provider_id: Result<Path<String>, PathRejection>,
 ) -> Result<Json<ProviderResponse>, ApiError> {
-    let provider_id = path_provider_id(provider_id)?;
+    let provider_id = ApiError::parse_provider_id(provider_id)?;
     let snapshot = state.providers.snapshot().map_err(ApiError::from)?;
     let provider = snapshot
         .providers
@@ -296,7 +272,7 @@ pub(super) async fn update_provider(
     provider_id: Result<Path<String>, PathRejection>,
     payload: Result<Json<UpdateProviderRequest>, JsonRejection>,
 ) -> Result<Json<ProviderResponse>, ApiError> {
-    let provider_id = path_provider_id(provider_id)?;
+    let provider_id = ApiError::parse_provider_id(provider_id)?;
     let Json(request) = payload.map_err(ApiError::from)?;
     let provider = request.into_provider(provider_id)?;
     let persisted = state.providers.update(provider).map_err(ApiError::from)?;
@@ -341,7 +317,10 @@ pub(super) async fn discover_models(
     payload: Result<Json<DiscoverModelsRequest>, JsonRejection>,
 ) -> Result<Json<DiscoverModelsResponse>, ApiError> {
     let Json(request) = payload.map_err(ApiError::from)?;
-    let protocol = parse_protocol(&request.protocol)?;
+    let protocol = request
+        .protocol
+        .parse::<ProviderProtocol>()
+        .map_err(ProviderError::InvalidConfiguration)?;
     let url = url::Url::parse(request.base_url.trim()).map_err(|error| {
         ProviderError::InvalidConfiguration(format!("`base_url` is invalid: {error}"))
     })?;
@@ -388,7 +367,7 @@ pub(super) async fn discover_models(
             max_output_tokens: item.max_output_tokens,
             input_modalities: item
                 .input_modalities
-                .map(|list| list.into_iter().map(modality_name).collect()),
+                .map(|list| list.into_iter().map(Modality::as_str).collect()),
         })
         .collect();
     Ok(Json(DiscoverModelsResponse { models, details }))
@@ -398,7 +377,7 @@ pub(super) async fn delete_provider(
     State(state): State<AppState>,
     provider_id: Result<Path<String>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
-    let provider_id = path_provider_id(provider_id)?;
+    let provider_id = ApiError::parse_provider_id(provider_id)?;
     state
         .providers
         .delete(&provider_id)
