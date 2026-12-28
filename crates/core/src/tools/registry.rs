@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::tool::{Tool, ToolSpec};
+use crate::tools::{Tool, ToolSpec};
 
 /// Registry of tools indexed by their model-facing name.
 #[derive(Default)]

@@ -8,7 +8,7 @@ use super::shared::{
     Access, atomic_write, optional_bool, parse_arguments, read_utf8, reject_unknown_keys,
     required_string, resolve_workspace_path,
 };
-use crate::tool::{Tool, ToolOutput, ToolSpec};
+use crate::tools::{Tool, ToolOutput, ToolSpec};
 
 /// Edit an existing UTF-8 text file by replacing literal text.
 ///

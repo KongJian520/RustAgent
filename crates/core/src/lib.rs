@@ -5,7 +5,6 @@ pub mod compaction;
 pub mod credential;
 pub mod model;
 pub mod session;
-pub mod tool;
 pub mod tools;
 
 pub use agent::{
@@ -28,5 +27,4 @@ pub use session::{
     SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary, SessionUsage,
     StreamDelta, StreamDeltaKind, TurnId, TurnStatus,
 };
-pub use tool::{Tool, ToolOutput, ToolSpec, ToolStatus};
-pub use tools::{CurrentTimeTool, ToolRegistry};
+pub use tools::{CurrentTimeTool, Tool, ToolOutput, ToolRegistry, ToolSpec, ToolStatus};

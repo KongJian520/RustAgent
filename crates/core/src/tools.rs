@@ -1,4 +1,66 @@
-//! Built-in tools and shared workspace filesystem support.
+//! Tool contracts, registry, and built-in tool implementations.
+
+use async_trait::async_trait;
+use serde_json::Value;
+
+/// Provider-neutral description of a tool exposed to a model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolSpec {
+    /// Tool name.
+    pub name: String,
+    /// Human-readable description.
+    pub description: String,
+    /// JSON Schema for tool arguments.
+    pub schema: Value,
+}
+
+/// Outcome status of a tool execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolStatus {
+    /// The tool completed normally.
+    Success,
+    /// The tool failed in a way that can be reported back to the model.
+    Error,
+}
+
+/// Result returned from a tool to the model loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutput {
+    /// Whether the tool succeeded or failed.
+    pub status: ToolStatus,
+    /// Text content sent back to the model as the tool result.
+    pub content: String,
+}
+
+impl ToolOutput {
+    /// Creates a successful tool output.
+    #[must_use]
+    pub fn success(content: impl Into<String>) -> Self {
+        Self {
+            status: ToolStatus::Success,
+            content: content.into(),
+        }
+    }
+
+    /// Creates an error output that is still returned to the model.
+    #[must_use]
+    pub fn error(content: impl Into<String>) -> Self {
+        Self {
+            status: ToolStatus::Error,
+            content: content.into(),
+        }
+    }
+}
+
+/// A tool that can be advertised to and invoked by the model.
+#[async_trait]
+pub trait Tool: Send + Sync {
+    /// Returns the model-facing tool specification.
+    fn spec(&self) -> ToolSpec;
+
+    /// Executes the tool with JSON arguments supplied by the model.
+    async fn call(&self, arguments: Value) -> ToolOutput;
+}
 
 mod current_time;
 mod edit;

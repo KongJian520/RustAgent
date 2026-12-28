@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 use crate::agent::AgentError;
 use crate::model::{ContentPart, Message, ModelOptions, ModelRef, ModelRequest, Role};
-use crate::tool::ToolSpec;
+use crate::tools::ToolSpec;
 
 /// Default maximum output tokens reserved when neither request options nor
 /// model metadata specify an explicit output limit.

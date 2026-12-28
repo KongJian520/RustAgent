@@ -12,7 +12,7 @@ use crate::agent::{
     prepare_model_request,
 };
 use crate::model::{Message, ModelRequest, ModelStreamEvent, TokenUsage};
-use crate::tool::ToolStatus;
+use crate::tools::ToolStatus;
 
 /// Default maximum number of model calls in a `ReAct` turn.
 pub const DEFAULT_MAX_STEPS: usize = 32;

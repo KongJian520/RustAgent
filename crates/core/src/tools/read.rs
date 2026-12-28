@@ -8,7 +8,7 @@ use super::shared::{
     Access, optional_positive_usize, parse_arguments, read_utf8, reject_unknown_keys,
     required_string, resolve_workspace_path,
 };
-use crate::tool::{Tool, ToolOutput, ToolSpec};
+use crate::tools::{Tool, ToolOutput, ToolSpec};
 
 /// Default and maximum number of lines returned by a single `read` call.
 pub const READ_LIMIT: usize = 2000;

@@ -7,7 +7,7 @@ use futures::Stream;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::tool::ToolSpec;
+use crate::tools::ToolSpec;
 
 mod id;
 

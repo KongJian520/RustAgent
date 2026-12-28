@@ -8,7 +8,7 @@ use super::shared::{
     Access, atomic_write, parse_arguments, reject_unknown_keys, required_string,
     resolve_workspace_path,
 };
-use crate::tool::{Tool, ToolOutput, ToolSpec};
+use crate::tools::{Tool, ToolOutput, ToolSpec};
 
 /// Workspace-scoped file writing tool with atomic replacement.
 ///
