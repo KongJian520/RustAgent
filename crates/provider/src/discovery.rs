@@ -7,7 +7,7 @@ use std::time::Duration;
 use harness_core::{ExposeSecret, ModelError, SecretString};
 use serde_json::Value;
 
-use crate::genai_bridge;
+use crate::genai_bridge::GenaiBridge;
 use crate::provider::{Modality, ProviderProtocol};
 
 /// Metadata extracted for one model advertised by an upstream `/models` endpoint.
@@ -25,14 +25,101 @@ pub struct DiscoveredModel {
     pub input_modalities: Option<Vec<Modality>>,
 }
 
-fn discovery_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(12))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
+impl DiscoveredModel {
+    pub(crate) fn parse_models_json(body: &str) -> Result<Vec<Self>, ModelError> {
+        let parsed: Value = serde_json::from_str(body).map_err(|_| ModelError::Upstream)?;
+        let mut by_id: BTreeMap<String, Self> = BTreeMap::new();
+
+        if let Some(items) = parsed.get("data").and_then(Value::as_array) {
+            for item in items {
+                if let Some(model) = Self::from_json(item) {
+                    by_id.entry(model.id.clone()).or_insert(model);
+                }
+            }
+        }
+
+        Ok(by_id.into_values().collect())
+    }
+
+    fn from_json(item: &Value) -> Option<Self> {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())?
+            .to_owned();
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        Some(Self {
+            id,
+            name,
+            context_window: Self::extract_context_window(item),
+            max_output_tokens: Self::extract_max_output_tokens(item),
+            input_modalities: Self::extract_input_modalities(item),
+        })
+    }
+
+    fn positive_u64(value: Option<&Value>) -> Option<u64> {
+        value.and_then(Value::as_u64).filter(|&n| n > 0)
+    }
+
+    fn extract_context_window(item: &Value) -> Option<u64> {
+        Self::positive_u64(item.get("context_window"))
+            .or_else(|| Self::positive_u64(item.get("context_length")))
+            .or_else(|| Self::positive_u64(item.get("max_model_len")))
+            .or_else(|| Self::positive_u64(item.get("max_context_length")))
+            .or_else(|| Self::positive_u64(item.get("input_token_limit")))
+            .or_else(|| Self::positive_u64(item.pointer("/top_provider/context_length")))
+            .or_else(|| Self::positive_u64(item.pointer("/limits/context")))
+            .or_else(|| Self::positive_u64(item.get("max_allowed_size")))
+    }
+
+    fn extract_max_output_tokens(item: &Value) -> Option<u64> {
+        Self::positive_u64(item.get("max_output_tokens"))
+            .or_else(|| Self::positive_u64(item.get("max_completion_tokens")))
+            .or_else(|| Self::positive_u64(item.get("output_token_limit")))
+            .or_else(|| Self::positive_u64(item.pointer("/top_provider/max_completion_tokens")))
+            .or_else(|| Self::positive_u64(item.pointer("/limits/output")))
+            .or_else(|| Self::positive_u64(item.get("max_tokens")))
+    }
+
+    fn extract_input_modalities(item: &Value) -> Option<Vec<Modality>> {
+        let raw = item
+            .get("input_modalities")
+            .or_else(|| item.pointer("/modalities/input"))
+            .or_else(|| item.pointer("/architecture/input_modalities"))
+            .and_then(Value::as_array);
+        if let Some(arr) = raw {
+            let mut out = vec![Modality::Text];
+            if arr
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|m| m.trim().eq_ignore_ascii_case("image"))
+            {
+                out.push(Modality::Image);
+            }
+            return Some(out);
+        }
+
+        let vision_flag = item
+            .get("supports_images")
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                item.pointer("/capabilities/vision")
+                    .and_then(Value::as_bool)
+            });
+        vision_flag.map(|has_vision| {
+            if has_vision {
+                vec![Modality::Text, Modality::Image]
+            } else {
+                vec![Modality::Text]
+            }
+        })
+    }
 }
 
 /// Lists models and any advertised metadata from an upstream OpenAI-compatible
@@ -47,9 +134,17 @@ pub async fn discover_models(
     base_url: &str,
     api_key: Option<&SecretString>,
 ) -> Result<Vec<DiscoveredModel>, ModelError> {
-    let _ = genai_bridge::protocol_to_adapter_kind(protocol)?;
-    let endpoint = format!("{}models", genai_bridge::normalize_endpoint(base_url));
-    let mut request = discovery_client().get(&endpoint);
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+
+    let _ = GenaiBridge::protocol_to_adapter_kind(protocol)?;
+    let endpoint = format!("{}models", GenaiBridge::normalize_endpoint(base_url));
+    let mut request = client.get(&endpoint);
     if let Some(secret) = api_key {
         request = request.bearer_auth(secret.expose_secret());
     }
@@ -73,107 +168,12 @@ pub async fn discover_models(
     }
 
     let body = response.text().await.map_err(|_| ModelError::Transport)?;
-    parse_models_json(&body)
-}
-
-pub(crate) fn parse_models_json(body: &str) -> Result<Vec<DiscoveredModel>, ModelError> {
-    let parsed: Value = serde_json::from_str(body).map_err(|_| ModelError::Upstream)?;
-    let mut by_id: BTreeMap<String, DiscoveredModel> = BTreeMap::new();
-
-    if let Some(items) = parsed.get("data").and_then(Value::as_array) {
-        for item in items {
-            let Some(id) = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            else {
-                continue;
-            };
-            let name = item
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned);
-            let context_window = extract_context_window(item);
-            let max_output_tokens = extract_max_output_tokens(item);
-            let input_modalities = extract_input_modalities(item);
-
-            by_id.entry(id.to_owned()).or_insert(DiscoveredModel {
-                id: id.to_owned(),
-                name,
-                context_window,
-                max_output_tokens,
-                input_modalities,
-            });
-        }
-    }
-
-    Ok(by_id.into_values().collect())
-}
-
-fn extract_positive_u64(value: Option<&Value>) -> Option<u64> {
-    value.and_then(Value::as_u64).filter(|&n| n > 0)
-}
-
-fn extract_context_window(item: &Value) -> Option<u64> {
-    extract_positive_u64(item.get("context_window"))
-        .or_else(|| extract_positive_u64(item.get("context_length")))
-        .or_else(|| extract_positive_u64(item.get("max_model_len")))
-        .or_else(|| extract_positive_u64(item.get("max_context_length")))
-        .or_else(|| extract_positive_u64(item.get("input_token_limit")))
-        .or_else(|| extract_positive_u64(item.pointer("/top_provider/context_length")))
-        .or_else(|| extract_positive_u64(item.pointer("/limits/context")))
-        .or_else(|| extract_positive_u64(item.get("max_allowed_size")))
-}
-
-fn extract_max_output_tokens(item: &Value) -> Option<u64> {
-    extract_positive_u64(item.get("max_output_tokens"))
-        .or_else(|| extract_positive_u64(item.get("max_completion_tokens")))
-        .or_else(|| extract_positive_u64(item.get("output_token_limit")))
-        .or_else(|| extract_positive_u64(item.pointer("/top_provider/max_completion_tokens")))
-        .or_else(|| extract_positive_u64(item.pointer("/limits/output")))
-        .or_else(|| extract_positive_u64(item.get("max_tokens")))
-}
-
-fn extract_input_modalities(item: &Value) -> Option<Vec<Modality>> {
-    let raw = item
-        .get("input_modalities")
-        .or_else(|| item.pointer("/modalities/input"))
-        .or_else(|| item.pointer("/architecture/input_modalities"))
-        .and_then(Value::as_array);
-    if let Some(arr) = raw {
-        let mut out = vec![Modality::Text];
-        if arr
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|m| m.trim().eq_ignore_ascii_case("image"))
-        {
-            out.push(Modality::Image);
-        }
-        return Some(out);
-    }
-
-    let vision_flag = item
-        .get("supports_images")
-        .and_then(Value::as_bool)
-        .or_else(|| {
-            item.pointer("/capabilities/vision")
-                .and_then(Value::as_bool)
-        });
-    vision_flag.map(|has_vision| {
-        if has_vision {
-            vec![Modality::Text, Modality::Image]
-        } else {
-            vec![Modality::Text]
-        }
-    })
+    DiscoveredModel::parse_models_json(&body)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_models_json;
+    use super::DiscoveredModel;
     use crate::provider::Modality;
 
     #[test]
@@ -201,7 +201,7 @@ mod tests {
             ]
         }"#;
 
-        let models = parse_models_json(body).expect("parse models");
+        let models = DiscoveredModel::parse_models_json(body).expect("parse models");
         assert_eq!(models.len(), 3);
 
         assert_eq!(models[0].id, "model-a");

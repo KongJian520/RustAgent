@@ -1,9 +1,12 @@
 //! Provider domain model.
 
 use std::fmt;
+use std::str::FromStr;
 
 use harness_core::{CredentialId, ModelId, ProviderId};
 use serde::{Deserialize, Serialize};
+
+use crate::error::ProviderError;
 
 /// Protocol spoken by a provider endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +44,20 @@ impl fmt::Display for ProviderProtocol {
     }
 }
 
+impl FromStr for ProviderProtocol {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "openai_chat" => Ok(Self::OpenAiChat),
+            "openai_responses" => Ok(Self::OpenAiResponses),
+            "anthropic_messages" => Ok(Self::AnthropicMessages),
+            "gemini_generate_content" => Ok(Self::GeminiGenerateContent),
+            other => Err(format!("unsupported protocol `{other}`")),
+        }
+    }
+}
+
 /// Input modality supported by a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +66,29 @@ pub enum Modality {
     Text,
     /// Image input.
     Image,
+}
+
+impl Modality {
+    /// Returns the canonical snake-case modality name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Image => "image",
+        }
+    }
+}
+
+impl FromStr for Modality {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "text" => Ok(Self::Text),
+            "image" => Ok(Self::Image),
+            other => Err(format!("unsupported input modality `{other}`")),
+        }
+    }
 }
 
 /// A model configured under a provider.
@@ -85,4 +125,71 @@ pub struct Provider {
     pub default_model: Option<ModelId>,
     /// Models configured for this provider.
     pub models: Vec<ModelDescriptor>,
+}
+
+impl Provider {
+    /// Normalizes user-facing provider fields before validation or persistence.
+    #[must_use]
+    pub(crate) fn normalize(mut self) -> Self {
+        self.name = self.name.trim().to_owned();
+        for model in &mut self.models {
+            model.name = model.name.trim().to_owned();
+        }
+        self
+    }
+
+    /// Validates provider fields, endpoint URL, model uniqueness, and default model.
+    pub(crate) fn validate(&self) -> Result<(), ProviderError> {
+        if self.name.trim().is_empty() {
+            return Err(ProviderError::InvalidConfiguration(
+                "`name` must not be empty".to_owned(),
+            ));
+        }
+        let url = url::Url::parse(&self.base_url).map_err(|error| {
+            ProviderError::InvalidConfiguration(format!("`base_url` is invalid: {error}"))
+        })?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err(ProviderError::InvalidConfiguration(
+                "`base_url` must use http or https and include a host".to_owned(),
+            ));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(ProviderError::InvalidConfiguration(
+                "`base_url` must not contain embedded credentials".to_owned(),
+            ));
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err(ProviderError::InvalidConfiguration(
+                "`base_url` must not contain a query string or fragment".to_owned(),
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for model in &self.models {
+            if !seen.insert(model.id.clone()) {
+                return Err(ProviderError::InvalidConfiguration(format!(
+                    "duplicate model id `{}`",
+                    model.id
+                )));
+            }
+            if model.name.trim().is_empty() {
+                return Err(ProviderError::InvalidConfiguration(format!(
+                    "model `{}` name must not be empty",
+                    model.id
+                )));
+            }
+        }
+        if let Some(default_model) = &self.default_model {
+            let Some(model) = self.models.iter().find(|model| &model.id == default_model) else {
+                return Err(ProviderError::InvalidConfiguration(format!(
+                    "default model `{default_model}` is not configured"
+                )));
+            };
+            if !model.enabled {
+                return Err(ProviderError::InvalidConfiguration(format!(
+                    "default model `{default_model}` must be enabled"
+                )));
+            }
+        }
+        Ok(())
+    }
 }

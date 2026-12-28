@@ -8,7 +8,7 @@ use genai::Client;
 use harness_core::{ChatModel, ModelError, ModelRequest, ModelStream};
 
 use crate::error::ProviderInitError;
-use crate::genai_bridge;
+use crate::genai_bridge::{GenaiBridge, StreamPartAccumulator};
 use crate::registry::ProviderRegistry;
 
 /// Executes model calls through a single shared [`genai::Client`].
@@ -42,9 +42,9 @@ impl GenaiProvider {
 impl ChatModel for GenaiProvider {
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
         let resolved = self.registry.resolve(&request.model).await?;
-        let target = genai_bridge::build_service_target(&resolved)?;
-        let chat_request = genai_bridge::build_chat_request(&resolved, &request)?;
-        let options = genai_bridge::build_options(&request.options);
+        let target = GenaiBridge::build_service_target(&resolved)?;
+        let chat_request = GenaiBridge::build_chat_request(&resolved, &request)?;
+        let options = GenaiBridge::build_options(&request.options);
         let provider_id = resolved.provider_id;
         let model_id = resolved.model_id;
 
@@ -52,9 +52,9 @@ impl ChatModel for GenaiProvider {
             .client
             .exec_chat_stream(target, chat_request, Some(&options))
             .await
-            .map_err(|error| genai_bridge::convert_error(&error))?;
+            .map_err(|error| GenaiBridge::convert_error(&error))?;
 
-        let mut accumulator = genai_bridge::StreamPartAccumulator::default();
+        let mut accumulator = StreamPartAccumulator::default();
         let mapped = stream_response.stream.map(move |event| match event {
             Ok(sdk_event) => {
                 accumulator.record_event(&sdk_event);
@@ -63,9 +63,9 @@ impl ChatModel for GenaiProvider {
                 } else {
                     None
                 };
-                genai_bridge::convert_stream_event(sdk_event, &provider_id, &model_id, finalized)
+                GenaiBridge::convert_stream_event(sdk_event, &provider_id, &model_id, finalized)
             }
-            Err(error) => Err(genai_bridge::convert_error(&error)),
+            Err(error) => Err(GenaiBridge::convert_error(&error)),
         });
         Ok(Box::pin(mapped))
     }

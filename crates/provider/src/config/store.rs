@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use harness_core::{CredentialId, ProviderId};
 use tempfile::Builder as TempFileBuilder;
 
-use super::fragment::{ProviderFragment, normalize_provider, validate_provider_fields};
+use super::fragment::ProviderFragment;
 use super::snapshot::ProviderSnapshot;
 use crate::diagnostic::{ProviderDiagnostic, ProviderDiagnosticKind};
 use crate::error::{ProviderError, ProviderStoreError};
@@ -108,14 +108,14 @@ impl ProviderConfigStore {
         let snapshot = self
             .refresh_locked(&mut state)
             .map_err(ProviderError::from)?;
-        let provider = normalize_provider(provider);
-        validate_provider(&provider)?;
+        let provider = provider.normalize();
+        provider.validate()?;
         let path = self.path_for(&provider.id);
         if snapshot.providers.contains_key(&provider.id) || path.exists() {
             return Err(ProviderError::AlreadyExists(provider.id));
         }
-        ensure_credential_available(&snapshot, &provider, None)?;
-        write_provider_file(&self.dir, &provider)?;
+        Self::ensure_credential_available(&snapshot, &provider, None)?;
+        self.write_provider_file(&provider)?;
         self.refresh_locked(&mut state)
             .map_err(ProviderError::from)?;
         Ok(provider)
@@ -133,14 +133,14 @@ impl ProviderConfigStore {
         let snapshot = self
             .refresh_locked(&mut state)
             .map_err(ProviderError::from)?;
-        let provider = normalize_provider(provider);
-        validate_provider(&provider)?;
+        let provider = provider.normalize();
+        provider.validate()?;
         let path = self.path_for(&provider.id);
         if !path.exists() {
             return Err(ProviderError::NotFound(provider.id));
         }
-        ensure_credential_available(&snapshot, &provider, Some(&provider.id))?;
-        write_provider_file(&self.dir, &provider)?;
+        Self::ensure_credential_available(&snapshot, &provider, Some(&provider.id))?;
+        self.write_provider_file(&provider)?;
         self.refresh_locked(&mut state)
             .map_err(ProviderError::from)?;
         Ok(provider)
@@ -221,7 +221,7 @@ impl ProviderConfigStore {
             let file_name = entry.file_name();
             let Some(file_name) = file_name.to_str() else {
                 changed = true;
-                diagnostics.push(diagnostic(
+                diagnostics.push(Self::diagnostic(
                     None,
                     path,
                     ProviderDiagnosticKind::InvalidProviderId,
@@ -234,7 +234,7 @@ impl ProviderConfigStore {
             };
             let Ok(provider_id) = ProviderId::new(stem) else {
                 changed = true;
-                diagnostics.push(diagnostic(
+                diagnostics.push(Self::diagnostic(
                     None,
                     path,
                     ProviderDiagnosticKind::InvalidProviderId,
@@ -257,7 +257,7 @@ impl ProviderConfigStore {
                         .get(&path)
                         .and_then(|cached| cached.last_good.clone())
                         .or_else(|| previous.providers.get(&provider_id).cloned());
-                    diagnostics.push(diagnostic(
+                    diagnostics.push(Self::diagnostic(
                         Some(provider_id.clone()),
                         path.clone(),
                         ProviderDiagnosticKind::ReadFailed(error.to_string()),
@@ -284,13 +284,13 @@ impl ProviderConfigStore {
                     .get(&path)
                     .and_then(|cached| cached.last_good.clone())
                     .or_else(|| previous.providers.get(&provider_id).cloned());
-                (parse_fragment(provider_id.clone(), &text), last_good)
+                (Self::parse_fragment(provider_id.clone(), &text), last_good)
             };
 
             let candidate = match &parsed {
                 ParsedFragment::Valid(provider) => Some(provider.clone()),
                 ParsedFragment::Invalid(kind) => {
-                    diagnostics.push(diagnostic(
+                    diagnostics.push(Self::diagnostic(
                         Some(provider_id.clone()),
                         path.clone(),
                         kind.clone(),
@@ -361,7 +361,7 @@ impl ProviderConfigStore {
                     .get(&pending_file.path)
                     .and_then(|cached| cached.last_good.clone())
                     .or_else(|| previous.providers.get(provider_id).cloned());
-                diagnostics.push(diagnostic(
+                diagnostics.push(Self::diagnostic(
                     Some(provider_id.clone()),
                     pending_file.path.clone(),
                     ProviderDiagnosticKind::CredentialConflict {
@@ -398,108 +398,97 @@ impl ProviderConfigStore {
         state.snapshot = Arc::clone(&snapshot);
         Ok(snapshot)
     }
-}
 
-fn parse_fragment(provider_id: ProviderId, text: &str) -> ParsedFragment {
-    let Ok(fragment) = toml::from_str::<ProviderFragment>(text) else {
-        return ParsedFragment::Invalid(ProviderDiagnosticKind::InvalidToml);
-    };
-    match fragment.into_provider(provider_id) {
-        Ok(provider) => ParsedFragment::Valid(provider),
-        Err(error) => ParsedFragment::Invalid(provider_error_to_diagnostic(error)),
-    }
-}
-
-fn provider_error_to_diagnostic(error: ProviderError) -> ProviderDiagnosticKind {
-    match error {
-        ProviderError::UnsupportedVersion(version) => {
-            ProviderDiagnosticKind::UnsupportedVersion(version)
+    fn parse_fragment(provider_id: ProviderId, text: &str) -> ParsedFragment {
+        let Ok(fragment) = toml::from_str::<ProviderFragment>(text) else {
+            return ParsedFragment::Invalid(ProviderDiagnosticKind::InvalidToml);
+        };
+        match fragment.into_provider(provider_id) {
+            Ok(provider) => ParsedFragment::Valid(provider),
+            Err(error) => ParsedFragment::Invalid(match error {
+                ProviderError::UnsupportedVersion(version) => {
+                    ProviderDiagnosticKind::UnsupportedVersion(version)
+                }
+                ProviderError::InvalidConfiguration(message)
+                | ProviderError::InvalidId(message) => {
+                    ProviderDiagnosticKind::InvalidConfiguration(message)
+                }
+                other => ProviderDiagnosticKind::InvalidConfiguration(other.to_string()),
+            }),
         }
-        ProviderError::InvalidConfiguration(message) | ProviderError::InvalidId(message) => {
-            ProviderDiagnosticKind::InvalidConfiguration(message)
+    }
+
+    const fn diagnostic(
+        provider_id: Option<ProviderId>,
+        path: PathBuf,
+        kind: ProviderDiagnosticKind,
+        using_last_good: bool,
+    ) -> ProviderDiagnostic {
+        ProviderDiagnostic {
+            provider_id,
+            path,
+            kind,
+            using_last_good,
         }
-        other => ProviderDiagnosticKind::InvalidConfiguration(other.to_string()),
     }
-}
 
-fn diagnostic(
-    provider_id: Option<ProviderId>,
-    path: PathBuf,
-    kind: ProviderDiagnosticKind,
-    using_last_good: bool,
-) -> ProviderDiagnostic {
-    ProviderDiagnostic {
-        provider_id,
-        path,
-        kind,
-        using_last_good,
+    fn ensure_credential_available(
+        snapshot: &ProviderSnapshot,
+        provider: &Provider,
+        current_id: Option<&ProviderId>,
+    ) -> Result<(), ProviderError> {
+        let Some(credential_id) = &provider.credential_id else {
+            return Ok(());
+        };
+        if let Some(existing) = snapshot.providers.values().find(|existing| {
+            Some(&existing.id) != current_id
+                && existing.credential_id.as_ref() == Some(credential_id)
+        }) {
+            return Err(ProviderError::CredentialConflict {
+                credential_id: credential_id.clone(),
+                providers: vec![existing.id.clone(), provider.id.clone()],
+            });
+        }
+        Ok(())
     }
-}
 
-fn validate_provider(provider: &Provider) -> Result<(), ProviderError> {
-    validate_provider_fields(
-        &provider.name,
-        &provider.base_url,
-        provider.default_model.as_ref(),
-        &provider.models,
-    )
-}
-
-fn ensure_credential_available(
-    snapshot: &ProviderSnapshot,
-    provider: &Provider,
-    current_id: Option<&ProviderId>,
-) -> Result<(), ProviderError> {
-    let Some(credential_id) = &provider.credential_id else {
-        return Ok(());
-    };
-    if let Some(existing) = snapshot.providers.values().find(|existing| {
-        Some(&existing.id) != current_id && existing.credential_id.as_ref() == Some(credential_id)
-    }) {
-        return Err(ProviderError::CredentialConflict {
-            credential_id: credential_id.clone(),
-            providers: vec![existing.id.clone(), provider.id.clone()],
-        });
+    fn write_provider_file(&self, provider: &Provider) -> Result<(), ProviderError> {
+        let fragment = ProviderFragment::from_provider(provider);
+        let text = toml::to_string_pretty(&fragment)
+            .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
+        fs::create_dir_all(&self.dir).map_err(|error| ProviderError::StoreIo(error.to_string()))?;
+        let path = self.path_for(&provider.id);
+        let mut temporary = TempFileBuilder::new()
+            .prefix(".provider-")
+            .suffix(".tmp")
+            .tempfile_in(&self.dir)
+            .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
+        temporary
+            .write_all(text.as_bytes())
+            .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
+        temporary
+            .flush()
+            .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
+        temporary
+            .persist(&path)
+            .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
+        Self::sync_directory(&self.dir);
+        Ok(())
     }
-    Ok(())
-}
 
-fn write_provider_file(dir: &Path, provider: &Provider) -> Result<(), ProviderError> {
-    let fragment = ProviderFragment::from_provider(provider);
-    let text = toml::to_string_pretty(&fragment)
-        .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
-    fs::create_dir_all(dir).map_err(|error| ProviderError::StoreIo(error.to_string()))?;
-    let path = dir.join(format!("{}.toml", provider.id));
-    let mut temporary = TempFileBuilder::new()
-        .prefix(".provider-")
-        .suffix(".tmp")
-        .tempfile_in(dir)
-        .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
-    temporary
-        .write_all(text.as_bytes())
-        .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
-    temporary
-        .flush()
-        .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
-    temporary
-        .persist(&path)
-        .map_err(|error| ProviderError::StoreIo(error.to_string()))?;
-    sync_directory(dir);
-    Ok(())
-}
+    #[cfg(unix)]
+    fn sync_directory(dir: &Path) {
+        use std::fs::File;
 
-#[cfg(unix)]
-fn sync_directory(dir: &Path) {
-    use std::fs::File;
-
-    if let Ok(directory) = File::open(dir) {
-        let _ = directory.sync_all();
+        if let Ok(directory) = File::open(dir) {
+            let _ = directory.sync_all();
+        }
     }
-}
 
-#[cfg(not(unix))]
-fn sync_directory(_dir: &Path) {}
+    #[cfg(not(unix))]
+    fn sync_directory(_dir: &Path) {}
+}
