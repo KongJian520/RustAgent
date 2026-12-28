@@ -1,0 +1,361 @@
+//! API error mapping and JSON error envelopes.
+
+use std::collections::BTreeMap;
+
+use axum::Json;
+use axum::extract::rejection::{JsonRejection, PathRejection};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use harness_core::provider::{ProviderError, ProviderStoreError};
+use harness_core::{AgentError, CredentialError, ModelError};
+use serde::Serialize;
+
+use crate::sessions::SessionRuntimeError;
+
+pub(super) async fn api_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(ErrorResponse {
+            error: ErrorDetail {
+                code: "not_found",
+                message: "API endpoint not found".to_owned(),
+                details: BTreeMap::new(),
+            },
+        }),
+    )
+        .into_response()
+}
+
+/// API error mapped to a JSON error body.
+#[derive(Debug)]
+pub(crate) enum ApiError {
+    BadRequest(String),
+    InvalidPreset(String),
+    Provider(ProviderError),
+    ProviderStore(ProviderStoreError),
+    RequestBody(JsonRejection),
+    Path(PathRejection),
+    Agent(AgentError),
+    Credential(CredentialError),
+    Session(SessionRuntimeError),
+}
+
+/// Error response body.
+#[derive(Debug, Serialize)]
+struct ErrorResponse {
+    error: ErrorDetail,
+}
+
+/// Error detail serialized in [`ErrorResponse`].
+#[derive(Debug, Serialize)]
+struct ErrorDetail {
+    code: &'static str,
+    message: String,
+    details: BTreeMap<String, String>,
+}
+
+impl From<AgentError> for ApiError {
+    fn from(error: AgentError) -> Self {
+        Self::Agent(error)
+    }
+}
+
+impl From<CredentialError> for ApiError {
+    fn from(error: CredentialError) -> Self {
+        Self::Credential(error)
+    }
+}
+
+impl From<SessionRuntimeError> for ApiError {
+    fn from(error: SessionRuntimeError) -> Self {
+        Self::Session(error)
+    }
+}
+
+impl From<ProviderError> for ApiError {
+    fn from(error: ProviderError) -> Self {
+        Self::Provider(error)
+    }
+}
+
+impl From<ProviderStoreError> for ApiError {
+    fn from(error: ProviderStoreError) -> Self {
+        Self::ProviderStore(error)
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        Self::RequestBody(rejection)
+    }
+}
+
+impl From<PathRejection> for ApiError {
+    fn from(rejection: PathRejection) -> Self {
+        Self::Path(rejection)
+    }
+}
+
+impl ApiError {
+    fn response_parts(self) -> (StatusCode, &'static str, String) {
+        match self {
+            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, "bad_request", message),
+            Self::InvalidPreset(message) => (StatusCode::BAD_REQUEST, "invalid_preset", message),
+            Self::Provider(error) => Self::provider_error_parts(error),
+            Self::ProviderStore(error) => {
+                tracing::error!(error = %error, "provider snapshot failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "provider_store_error",
+                    "provider store operation failed".to_owned(),
+                )
+            }
+            Self::RequestBody(rejection) => Self::request_body_error_parts(&rejection),
+            Self::Path(rejection) => Self::path_error_parts(&rejection),
+            Self::Agent(error) => Self::agent_error_parts(error),
+            Self::Credential(error) => Self::credential_error_parts(error),
+            Self::Session(error) => Self::session_error_parts(error),
+        }
+    }
+
+    fn session_error_parts(error: SessionRuntimeError) -> (StatusCode, &'static str, String) {
+        match error {
+            SessionRuntimeError::NotFound(_) => (
+                StatusCode::NOT_FOUND,
+                "session_not_found",
+                "session not found".to_owned(),
+            ),
+            SessionRuntimeError::AlreadyExists(_) => (
+                StatusCode::CONFLICT,
+                "session_already_exists",
+                "session already exists".to_owned(),
+            ),
+            SessionRuntimeError::Archived(_) => (
+                StatusCode::CONFLICT,
+                "session_archived",
+                "session is archived".to_owned(),
+            ),
+            SessionRuntimeError::ActorStopped => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session_unavailable",
+                "session runtime unavailable".to_owned(),
+            ),
+            SessionRuntimeError::Busy(_) => (
+                StatusCode::CONFLICT,
+                "session_busy",
+                "session has an active turn".to_owned(),
+            ),
+            SessionRuntimeError::NothingToCompact(_) => (
+                StatusCode::CONFLICT,
+                "nothing_to_compact",
+                "nothing to compact".to_owned(),
+            ),
+            SessionRuntimeError::CompactionUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "compaction_unavailable",
+                "compaction is unavailable".to_owned(),
+            ),
+            SessionRuntimeError::Compaction(error) => Self::agent_error_parts(error),
+            SessionRuntimeError::Store(error) => {
+                tracing::error!(error = %error, "session store operation failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "session_store_error",
+                    "session store operation failed".to_owned(),
+                )
+            }
+        }
+    }
+
+    fn provider_error_parts(error: ProviderError) -> (StatusCode, &'static str, String) {
+        match error {
+            ProviderError::NotFound(_) => (
+                StatusCode::NOT_FOUND,
+                "provider_not_found",
+                "provider not found".to_owned(),
+            ),
+            ProviderError::AlreadyExists(_) => (
+                StatusCode::CONFLICT,
+                "provider_already_exists",
+                "provider already exists".to_owned(),
+            ),
+            ProviderError::InvalidId(_) => (
+                StatusCode::BAD_REQUEST,
+                "invalid_provider_id",
+                "provider id is invalid".to_owned(),
+            ),
+            ProviderError::InvalidConfiguration(_) => (
+                StatusCode::BAD_REQUEST,
+                "invalid_provider_configuration",
+                "provider configuration is invalid".to_owned(),
+            ),
+            ProviderError::UnsupportedVersion(_) => (
+                StatusCode::BAD_REQUEST,
+                "unsupported_provider_version",
+                "provider configuration version is not supported".to_owned(),
+            ),
+            ProviderError::CredentialConflict { .. } => (
+                StatusCode::CONFLICT,
+                "credential_conflict",
+                "credential is already used by another provider".to_owned(),
+            ),
+            ProviderError::CredentialNotBound => (
+                StatusCode::CONFLICT,
+                "credential_not_bound",
+                "provider has no credential binding".to_owned(),
+            ),
+            error @ ProviderError::StoreIo(_) => {
+                tracing::error!(error = %error, "provider store operation failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "provider_store_error",
+                    "provider store operation failed".to_owned(),
+                )
+            }
+        }
+    }
+
+    fn request_body_error_parts(rejection: &JsonRejection) -> (StatusCode, &'static str, String) {
+        let status = rejection.status();
+        let (code, message) = match status {
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => (
+                "unsupported_media_type",
+                "Content-Type must be application/json",
+            ),
+            StatusCode::BAD_REQUEST => ("invalid_json", "request body is not valid JSON"),
+            _ => ("invalid_request_body", "request body is invalid"),
+        };
+        (status, code, message.to_owned())
+    }
+
+    fn path_error_parts(rejection: &PathRejection) -> (StatusCode, &'static str, String) {
+        let status = rejection.status();
+        if status == StatusCode::BAD_REQUEST {
+            (
+                status,
+                "invalid_provider_id",
+                "provider id is invalid".to_owned(),
+            )
+        } else {
+            tracing::error!(status = %status, "request path extraction failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "request path could not be parsed".to_owned(),
+            )
+        }
+    }
+
+    fn agent_error_parts(error: AgentError) -> (StatusCode, &'static str, String) {
+        match error {
+            AgentError::Model(ModelError::ProviderNotFound { .. }) => (
+                StatusCode::NOT_FOUND,
+                "provider_not_found",
+                "provider not found".to_owned(),
+            ),
+            AgentError::Model(ModelError::ModelNotFound { .. }) => (
+                StatusCode::NOT_FOUND,
+                "model_not_found",
+                "model not found".to_owned(),
+            ),
+            AgentError::Model(ModelError::ModelDisabled { .. }) => (
+                StatusCode::CONFLICT,
+                "model_disabled",
+                "model is disabled".to_owned(),
+            ),
+            AgentError::Model(ModelError::CredentialUnavailable) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "missing_credential",
+                "credential unavailable".to_owned(),
+            ),
+            AgentError::Model(
+                error @ (ModelError::InvalidConfiguration
+                | ModelError::UnsupportedCapability
+                | ModelError::UnsupportedProtocol { .. }
+                | ModelError::Internal),
+            ) => {
+                tracing::error!(error = %error, "model configuration failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "model_configuration_error",
+                    "model configuration error".to_owned(),
+                )
+            }
+            AgentError::Model(error @ ModelError::RateLimited) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "upstream_rate_limited",
+                error.to_string(),
+            ),
+            AgentError::Model(error @ ModelError::Timeout) => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream_timeout",
+                error.to_string(),
+            ),
+            AgentError::Model(error) => {
+                tracing::error!(error = %error, "model request failed");
+                let code = match error {
+                    ModelError::AuthenticationFailed => "upstream_authentication_failed",
+                    ModelError::Transport => "upstream_transport_error",
+                    _ => "upstream_error",
+                };
+                (StatusCode::BAD_GATEWAY, code, error.to_string())
+            }
+            AgentError::UnknownTool { name } => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "unknown_tool",
+                format!("model requested unknown tool `{name}`"),
+            ),
+            AgentError::InvalidStream(message) => {
+                (StatusCode::BAD_GATEWAY, "invalid_stream", message)
+            }
+            error @ AgentError::ContextBudgetExceeded { .. } => (
+                StatusCode::BAD_REQUEST,
+                "context_budget_exceeded",
+                error.to_string(),
+            ),
+            AgentError::InvalidMessageSequence(message) => {
+                (StatusCode::BAD_REQUEST, "invalid_message_sequence", message)
+            }
+            AgentError::Cancelled => (
+                StatusCode::REQUEST_TIMEOUT,
+                "cancelled",
+                "agent execution cancelled".to_owned(),
+            ),
+            AgentError::DeadlineExceeded => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "deadline_exceeded",
+                "agent execution deadline exceeded".to_owned(),
+            ),
+        }
+    }
+
+    fn credential_error_parts(error: CredentialError) -> (StatusCode, &'static str, String) {
+        match error {
+            CredentialError::InvalidId(message) => {
+                (StatusCode::BAD_REQUEST, "invalid_credential_id", message)
+            }
+            CredentialError::Store(message) => {
+                tracing::error!(error = %message, "credential store operation failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "credential_store_error",
+                    message,
+                )
+            }
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code, message) = self.response_parts();
+        let body = ErrorResponse {
+            error: ErrorDetail {
+                code,
+                message,
+                details: BTreeMap::new(),
+            },
+        };
+        (status, Json(body)).into_response()
+    }
+}
