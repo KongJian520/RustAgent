@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use harness_core::agent::{estimate_text_tokens, estimate_tool_spec_tokens};
-use harness_core::fs_tools::{EditFileTool, ReadFileTool, WriteFileTool};
+use harness_core::tools::{EditFileTool, ReadFileTool, WriteFileTool};
 use harness_core::{
     Agent, AgentContext, ChatModel, CurrentTimeTool, ModelOptions, PresetId, ReActExecutor,
     ToolRegistry,

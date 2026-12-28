@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use harness_core::fs_tools::{
+use harness_core::tools::{
     EditFileTool, READ_LIMIT, READ_MAX_LINE_LENGTH, ReadFileTool, WriteFileTool,
 };
 use harness_core::{Tool as _, ToolOutput, ToolSpec, ToolStatus};
