@@ -392,17 +392,18 @@ impl Config {
 }
 
 fn default_config_dir() -> PathBuf {
-    dirs::config_dir().map_or_else(
-        || PathBuf::from(".ai-harness").join("config"),
-        |dir| dir.join(APP_DIR_NAME),
-    )
+    dirs::config_dir().map_or_else(|| fallback_app_dir("config"), |dir| dir.join(APP_DIR_NAME))
 }
 
 fn default_data_dir() -> PathBuf {
-    dirs::data_local_dir().or_else(dirs::data_dir).map_or_else(
-        || PathBuf::from(".ai-harness").join("data"),
-        |dir| dir.join(APP_DIR_NAME),
-    )
+    dirs::data_local_dir()
+        .or_else(dirs::data_dir)
+        .map_or_else(|| fallback_app_dir("data"), |dir| dir.join(APP_DIR_NAME))
+}
+
+fn fallback_app_dir(kind: &str) -> PathBuf {
+    // Never fall back to the process working directory, which is often the repo.
+    std::env::temp_dir().join(APP_DIR_NAME).join(kind)
 }
 
 fn default_config_path() -> PathBuf {
