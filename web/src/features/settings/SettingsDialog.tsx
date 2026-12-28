@@ -13,7 +13,6 @@ import {
   Loader2,
   Moon,
   Plus,
-  Search,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -78,11 +77,6 @@ function formatTokenShort(value: number): string {
     return Number.isInteger(k) ? `${k}K` : `${k.toFixed(1)}K`;
   }
   return String(value);
-}
-
-function looksLikeApiKey(value: string): boolean {
-  const trimmed = value.trim();
-  return trimmed.startsWith("sk-") || trimmed.length > 32;
 }
 
 export function SettingsDialog({
@@ -236,9 +230,8 @@ export function SettingsDialog({
     let resolvedCredId = credentialId.trim();
     const trimmedApiKey = inlineApiKey.trim();
 
-    if (looksLikeApiKey(resolvedCredId) && !trimmedApiKey) {
-      onToast("error", t("apiKeyInCredIdHint"));
-      return;
+    if (!resolvedCredId && trimmedProviderId) {
+      resolvedCredId = `${trimmedProviderId}-key`;
     }
 
     const normalizedModels = models
@@ -305,18 +298,17 @@ export function SettingsDialog({
     }
     const trimmedCredId = credentialId.trim();
     const trimmedApiKey = inlineApiKey.trim();
-
-    if (looksLikeApiKey(trimmedCredId) && !trimmedApiKey) {
-      onToast("error", t("apiKeyInCredIdHint"));
-      return;
-    }
+    const trimmedProviderId = (editingId ?? providerId).trim();
+    const discoveryCredId =
+      trimmedCredId ||
+      (trimmedProviderId ? `${trimmedProviderId}-key` : "");
 
     setDiscovering(true);
     try {
       const result = await discoverModels({
         protocol,
         base_url: trimmedUrl,
-        credential_id: trimmedCredId || null,
+        credential_id: discoveryCredId || null,
         api_key: trimmedApiKey || null,
       });
       if (result.models.length === 0) {
@@ -396,32 +388,21 @@ export function SettingsDialog({
   const renderProviderForm = () => (
     <form
       onSubmit={(e) => void handleSaveProvider(e)}
-      className="space-y-3 rounded-xl border p-3.5"
+      className="space-y-4 rounded-2xl border p-4"
       style={{
         borderColor: "var(--border-strong)",
         background: "var(--bg-subtle)",
       }}
     >
-      <div className="flex items-center justify-between">
-        <span className="text-[12.5px] font-semibold">
-          {editingId ? t("editProvider", { id: editingId }) : t("addProvider")}
-        </span>
-        <button
-          type="button"
-          onClick={() => {
-            resetProviderForm();
-            setFormOpen(false);
-          }}
-          className="text-[11px] hover:opacity-80"
-          style={{ color: "var(--text-muted)" }}
-        >
-          {t("cancel")}
-        </button>
-      </div>
+      {editingId && (
+        <div className="text-[12.5px] font-semibold">
+          {t("editProvider", { id: editingId })}
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
         <label
-          className="space-y-1 text-[11px] font-medium"
+          className="space-y-1.5 text-[11px] font-medium"
           style={{ color: "var(--text-muted)" }}
         >
           <span>{t("providerId")}</span>
@@ -429,27 +410,30 @@ export function SettingsDialog({
             value={providerId}
             onChange={(e) => setProviderId(e.target.value)}
             disabled={editingId !== null}
-            placeholder="openai"
+            placeholder="acme-gateway"
             required
-            className="h-8 w-full rounded-lg border px-2.5 font-mono text-[12px] outline-none disabled:opacity-60"
+            className="h-9 w-full rounded-lg border px-3 font-mono text-[12.5px] outline-none disabled:opacity-60"
             style={{
               borderColor: "var(--border-strong)",
               background: "var(--bg-surface)",
               color: "var(--text-primary)",
             }}
           />
+          <span className="block text-[10.5px] font-normal leading-relaxed">
+            {t("providerIdHint")}
+          </span>
         </label>
         <label
-          className="space-y-1 text-[11px] font-medium"
+          className="space-y-1.5 text-[11px] font-medium"
           style={{ color: "var(--text-muted)" }}
         >
           <span>{t("displayName")}</span>
           <input
             value={providerName}
             onChange={(e) => setProviderName(e.target.value)}
-            placeholder="OpenAI"
+            placeholder={t("displayName")}
             required
-            className="h-8 w-full rounded-lg border px-2.5 text-[12px] outline-none"
+            className="h-9 w-full rounded-lg border px-3 text-[12.5px] outline-none"
             style={{
               borderColor: "var(--border-strong)",
               background: "var(--bg-surface)",
@@ -458,14 +442,14 @@ export function SettingsDialog({
           />
         </label>
         <label
-          className="space-y-1 text-[11px] font-medium"
+          className="space-y-1.5 text-[11px] font-medium"
           style={{ color: "var(--text-muted)" }}
         >
           <span>{t("protocol")}</span>
           <select
             value={protocol}
             onChange={(e) => setProtocol(e.target.value)}
-            className="h-8 w-full rounded-lg border px-2 text-[12px] outline-none"
+            className="h-9 w-full rounded-lg border px-3 text-[12.5px] outline-none"
             style={{
               borderColor: "var(--border-strong)",
               background: "var(--bg-surface)",
@@ -480,27 +464,25 @@ export function SettingsDialog({
           </select>
         </label>
         <label
-          className="space-y-1 text-[11px] font-medium"
+          className="space-y-1.5 text-[11px] font-medium"
           style={{ color: "var(--text-muted)" }}
         >
-          <span>{t("credentialId")}</span>
+          <span>{t("baseUrl")}</span>
           <input
-            value={credentialId}
-            onChange={(e) => setCredentialId(e.target.value)}
-            placeholder="openai-key"
-            className="h-8 w-full rounded-lg border px-2.5 font-mono text-[12px] outline-none"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="https://gateway.example/v1"
+            required
+            className="h-9 w-full rounded-lg border px-3 font-mono text-[12.5px] outline-none"
             style={{
               borderColor: "var(--border-strong)",
               background: "var(--bg-surface)",
               color: "var(--text-primary)",
             }}
           />
-          <span className="block text-[10px] font-normal">
-            {t("credentialIdHint")}
-          </span>
         </label>
 
-        <div className="space-y-1 sm:col-span-2">
+        <div className="space-y-1.5 sm:col-span-2">
           <label
             className="text-[11px] font-medium"
             style={{ color: "var(--text-muted)" }}
@@ -508,7 +490,7 @@ export function SettingsDialog({
             {t("apiKeyLabel")}
           </label>
           <div
-            className="flex h-8 items-center rounded-lg border px-2.5"
+            className="flex h-9 items-center rounded-lg border px-3"
             style={{
               borderColor: "var(--border-strong)",
               background: "var(--bg-surface)",
@@ -520,7 +502,7 @@ export function SettingsDialog({
               value={inlineApiKey}
               onChange={(e) => setInlineApiKey(e.target.value)}
               placeholder={t("apiKeyPlaceholder")}
-              className="w-full bg-transparent font-mono text-[12px] outline-none"
+              className="w-full bg-transparent font-mono text-[12.5px] outline-none"
               style={{ color: "var(--text-primary)" }}
             />
             <button
@@ -537,42 +519,26 @@ export function SettingsDialog({
             </button>
           </div>
         </div>
-
-        <label
-          className="space-y-1 text-[11px] font-medium sm:col-span-2"
-          style={{ color: "var(--text-muted)" }}
-        >
-          <span>{t("baseUrl")}</span>
-          <input
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder="https://api.openai.com/v1/"
-            required
-            className="h-8 w-full rounded-lg border px-2.5 font-mono text-[12px] outline-none"
-            style={{
-              borderColor: "var(--border-strong)",
-              background: "var(--bg-surface)",
-              color: "var(--text-primary)",
-            }}
-          />
-        </label>
       </div>
 
       {/* Exact V1 ProvidersTab models section with expandable options */}
-      <div className="space-y-2 pt-0.5">
+      <div
+        className="space-y-2.5 border-t pt-4"
+        style={{ borderColor: "var(--border-hairline)" }}
+      >
         <div className="flex items-center justify-between gap-2">
-          <label
-            className="text-[11px] font-medium"
-            style={{ color: "var(--text-muted)" }}
+          <span
+            className="text-[12.5px] font-semibold"
+            style={{ color: "var(--text-primary)" }}
           >
-            {t("models")} ({models.length})
-          </label>
+            {t("models")}
+          </span>
           <motion.button
             type="button"
             whileTap={{ scale: 0.97 }}
             disabled={discovering || !baseUrl.trim()}
             onClick={() => void handleDiscoverModels()}
-            className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium hover:opacity-80 disabled:opacity-40"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[11.5px] font-medium hover:opacity-80 disabled:opacity-40"
             style={{
               borderColor: "var(--border-strong)",
               color: "var(--text-secondary)",
@@ -938,14 +904,14 @@ export function SettingsDialog({
         )}
 
         <div
-          className="flex h-8 items-center gap-2 rounded-lg border px-2.5"
+          className="flex h-9 items-center gap-2 rounded-lg border px-3"
           style={{
             borderColor: "var(--border-strong)",
             background: "var(--bg-surface)",
           }}
         >
-          <Search
-            className="h-3.5 w-3.5 shrink-0"
+          <Plus
+            className="h-4 w-4 shrink-0"
             style={{ color: "var(--text-muted)" }}
           />
           <input
@@ -1062,12 +1028,30 @@ export function SettingsDialog({
         </AnimatePresence>
       </div>
 
-      <div className="flex justify-end pt-1">
+      <div
+        className="flex justify-end gap-2 border-t pt-4"
+        style={{ borderColor: "var(--border-hairline)" }}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            resetProviderForm();
+            setFormOpen(false);
+          }}
+          className="h-9 rounded-lg border px-4 text-[12.5px] font-medium hover:opacity-80"
+          style={{
+            borderColor: "var(--border-strong)",
+            background: "var(--bg-surface)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          {t("cancel")}
+        </button>
         <motion.button
           type="submit"
           whileTap={{ scale: 0.97 }}
           disabled={savingProvider}
-          className="h-8 rounded-lg px-4 text-[12.5px] font-medium transition-opacity hover:opacity-90 disabled:opacity-40"
+          className="h-9 rounded-lg px-4 text-[12.5px] font-medium transition-opacity hover:opacity-90 disabled:opacity-40"
           style={{
             background: "var(--accent-solid)",
             color: "var(--accent-solid-text)",
