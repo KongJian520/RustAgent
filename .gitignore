@@ -9,5 +9,6 @@
 /.idea/
 .DS_Store
 
-# Frontend dependencies
+# Frontend dependencies & builds
 node_modules/
+/web/dist/
