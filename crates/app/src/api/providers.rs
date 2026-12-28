@@ -315,10 +315,25 @@ pub(super) struct DiscoverModelsRequest {
     api_key: Option<String>,
 }
 
-/// Response body containing discovered model identifiers.
+/// Rich metadata for one discovered upstream model.
+#[derive(Debug, Serialize)]
+pub(super) struct DiscoveredModelResponse {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_modalities: Option<Vec<&'static str>>,
+}
+
+/// Response body containing discovered model identifiers and optional metadata.
 #[derive(Debug, Serialize)]
 pub(super) struct DiscoverModelsResponse {
     models: Vec<String>,
+    details: Vec<DiscoveredModelResponse>,
 }
 
 pub(super) async fn discover_models(
@@ -360,10 +375,23 @@ pub(super) async fn discover_models(
         None
     };
 
-    let models = provider_discover_models(protocol, url.as_str(), api_key.as_ref())
+    let discovered = provider_discover_models(protocol, url.as_str(), api_key.as_ref())
         .await
         .map_err(|error| ApiError::Agent(harness_core::AgentError::Model(error)))?;
-    Ok(Json(DiscoverModelsResponse { models }))
+    let models = discovered.iter().map(|item| item.id.clone()).collect();
+    let details = discovered
+        .into_iter()
+        .map(|item| DiscoveredModelResponse {
+            id: item.id,
+            name: item.name,
+            context_window: item.context_window,
+            max_output_tokens: item.max_output_tokens,
+            input_modalities: item
+                .input_modalities
+                .map(|list| list.into_iter().map(modality_name).collect()),
+        })
+        .collect();
+    Ok(Json(DiscoverModelsResponse { models, details }))
 }
 
 pub(super) async fn delete_provider(

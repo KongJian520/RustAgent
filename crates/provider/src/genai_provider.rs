@@ -5,42 +5,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures::StreamExt as _;
 use genai::Client;
-use genai::resolver::{AuthData, Endpoint, ProviderConfig};
-use harness_core::{ChatModel, ExposeSecret, ModelError, ModelRequest, ModelStream, SecretString};
+use harness_core::{ChatModel, ModelError, ModelRequest, ModelStream};
 
 use crate::error::ProviderInitError;
 use crate::genai_bridge;
-use crate::provider::ProviderProtocol;
 use crate::registry::ProviderRegistry;
-
-/// Lists model identifiers advertised by an upstream endpoint using `genai`.
-///
-/// # Errors
-///
-/// Returns [`ModelError`] when the protocol is unsupported, the client cannot
-/// be constructed, or the upstream model-listing request fails.
-pub async fn discover_models(
-    protocol: ProviderProtocol,
-    base_url: &str,
-    api_key: Option<&SecretString>,
-) -> Result<Vec<String>, ModelError> {
-    let adapter_kind = genai_bridge::protocol_to_adapter_kind(protocol)?;
-    let client = Client::builder()
-        .build()
-        .map_err(|_| ModelError::Internal)?;
-    let normalized = genai_bridge::normalize_endpoint(base_url);
-    let auth = api_key.map_or(AuthData::None, |secret| {
-        AuthData::from_single(secret.expose_secret().to_owned())
-    });
-    let config = ProviderConfig {
-        endpoint: Some(Endpoint::from_owned(normalized)),
-        auth: Some(auth),
-    };
-    client
-        .all_model_names(adapter_kind, config)
-        .await
-        .map_err(|error| genai_bridge::convert_error(&error))
-}
 
 /// Executes model calls through a single shared [`genai::Client`].
 pub struct GenaiProvider {

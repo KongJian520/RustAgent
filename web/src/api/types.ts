@@ -237,8 +237,17 @@ export interface DiscoverModelsRequest {
   api_key?: string | null;
 }
 
+export interface DiscoveredModelInfo {
+  id: string;
+  name?: string | null;
+  context_window?: number | null;
+  max_output_tokens?: number | null;
+  input_modalities?: string[] | null;
+}
+
 export interface DiscoverModelsResponse {
   models: string[];
+  details?: DiscoveredModelInfo[];
 }
 
 // ---------------------------------------------------------------------------

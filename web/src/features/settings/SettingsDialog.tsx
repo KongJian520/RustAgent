@@ -27,7 +27,11 @@ import {
   discoverModels,
   updateProvider,
 } from "../../api/providers";
-import type { ModelDescriptor, ProviderResponse } from "../../api/types";
+import type {
+  DiscoveredModelInfo,
+  ModelDescriptor,
+  ProviderResponse,
+} from "../../api/types";
 import type { ToastKind } from "../../components/ui/Toaster";
 
 interface SettingsDialogProps {
@@ -47,14 +51,20 @@ const SPRING_FAST = { type: "spring" as const, stiffness: 480, damping: 34 };
 const CONTEXT_PRESETS = [64000, 128000, 200000, 1000000];
 const OUTPUT_PRESETS = [4096, 8192, 16384, 32768, 65536];
 
-function createModelDescriptor(id: string): ModelDescriptor {
+function createModelDescriptor(
+  id: string,
+  meta?: DiscoveredModelInfo,
+): ModelDescriptor {
   return {
     id,
-    name: id,
+    name: meta?.name?.trim() ? meta.name.trim() : id,
     enabled: true,
-    context_window: null,
-    max_output_tokens: null,
-    input_modalities: ["text"],
+    context_window: meta?.context_window ?? null,
+    max_output_tokens: meta?.max_output_tokens ?? null,
+    input_modalities:
+      meta?.input_modalities && meta.input_modalities.length > 0
+        ? meta.input_modalities
+        : ["text"],
   };
 }
 
@@ -103,6 +113,9 @@ export function SettingsDialog({
   const [models, setModels] = useState<ModelDescriptor[]>([]);
   const [expandedModelId, setExpandedModelId] = useState<string | null>(null);
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
+  const [discoveredDetails, setDiscoveredDetails] = useState<
+    Record<string, DiscoveredModelInfo>
+  >({});
   const [modelSearch, setModelSearch] = useState("");
   const [savingProvider, setSavingProvider] = useState(false);
   const [discovering, setDiscovering] = useState(false);
@@ -127,6 +140,7 @@ export function SettingsDialog({
     setModels([]);
     setExpandedModelId(null);
     setDiscoveredModels([]);
+    setDiscoveredDetails({});
     setModelSearch("");
   };
 
@@ -157,6 +171,7 @@ export function SettingsDialog({
     setModels(provider.models.map((m) => ({ ...m })));
     setExpandedModelId(null);
     setDiscoveredModels([]);
+    setDiscoveredDetails({});
     setModelSearch("");
     setFormOpen(true);
   };
@@ -173,7 +188,7 @@ export function SettingsDialog({
         }
         return prev.filter((m) => m.id !== trimmed);
       }
-      return [...prev, createModelDescriptor(trimmed)];
+      return [...prev, createModelDescriptor(trimmed, discoveredDetails[trimmed])];
     });
   };
 
@@ -201,7 +216,10 @@ export function SettingsDialog({
     const trimmed = modelSearch.trim();
     if (!trimmed) return;
     if (!selectedModelIds.has(trimmed)) {
-      setModels((prev) => [...prev, createModelDescriptor(trimmed)]);
+      setModels((prev) => [
+        ...prev,
+        createModelDescriptor(trimmed, discoveredDetails[trimmed]),
+      ]);
     }
     setModelSearch("");
   };
@@ -306,7 +324,54 @@ export function SettingsDialog({
         return;
       }
       setDiscoveredModels(result.models);
-      onToast("success", t("discoveredCount", { count: result.models.length }));
+      const detailMap: Record<string, DiscoveredModelInfo> = {};
+      let metaCount = 0;
+      for (const item of result.details ?? []) {
+        detailMap[item.id] = item;
+        if (
+          item.context_window != null ||
+          item.max_output_tokens != null ||
+          (item.input_modalities?.length ?? 0) > 0
+        ) {
+          metaCount += 1;
+        }
+      }
+      setDiscoveredDetails(detailMap);
+      if (metaCount > 0) {
+        setModels((prev) =>
+          prev.map((m) => {
+            const meta = detailMap[m.id];
+            if (!meta) return m;
+            const currentModalities = m.input_modalities ?? ["text"];
+            const shouldFillModalities =
+              currentModalities.length === 1 &&
+              currentModalities[0] === "text" &&
+              meta.input_modalities != null &&
+              meta.input_modalities.length > 0;
+            return {
+              ...m,
+              context_window: m.context_window ?? meta.context_window ?? null,
+              max_output_tokens:
+                m.max_output_tokens ?? meta.max_output_tokens ?? null,
+              input_modalities: shouldFillModalities
+                ? meta.input_modalities!
+                : m.input_modalities,
+            };
+          }),
+        );
+        onToast(
+          "success",
+          t("discoveredWithMetaCount", {
+            count: result.models.length,
+            metaCount,
+          }),
+        );
+      } else {
+        onToast(
+          "success",
+          t("discoveredCount", { count: result.models.length }),
+        );
+      }
     } catch (err) {
       onToast("error", err instanceof Error ? err.message : String(err));
     } finally {
@@ -528,6 +593,13 @@ export function SettingsDialog({
             <AnimatePresence initial={false}>
               {models.map((m) => {
                 const isModelOpen = expandedModelId === m.id;
+                const discoveredMeta = discoveredDetails[m.id];
+                const hasDiscoveredMeta = Boolean(
+                  discoveredMeta &&
+                    (discoveredMeta.context_window != null ||
+                      discoveredMeta.max_output_tokens != null ||
+                      (discoveredMeta.input_modalities?.length ?? 0) > 0),
+                );
                 const hasImage = (m.input_modalities ?? ["text"]).includes(
                   "image",
                 );
@@ -810,22 +882,49 @@ export function SettingsDialog({
                                   <span>图像</span>
                                 </button>
                               </div>
-                              {(m.context_window !== null ||
-                                m.max_output_tokens !== null) && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateModel(m.id, {
-                                      context_window: null,
-                                      max_output_tokens: null,
-                                    })
-                                  }
-                                  className="text-[10.5px] hover:opacity-80"
-                                  style={{ color: "var(--text-muted)" }}
-                                >
-                                  清空容量配置
-                                </button>
-                              )}
+                              <div className="flex items-center gap-2.5">
+                                {hasDiscoveredMeta && discoveredMeta && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateModel(m.id, {
+                                        context_window:
+                                          discoveredMeta.context_window ??
+                                          m.context_window,
+                                        max_output_tokens:
+                                          discoveredMeta.max_output_tokens ??
+                                          m.max_output_tokens,
+                                        input_modalities:
+                                          discoveredMeta.input_modalities &&
+                                          discoveredMeta.input_modalities
+                                            .length > 0
+                                            ? discoveredMeta.input_modalities
+                                            : m.input_modalities,
+                                      })
+                                    }
+                                    className="text-[10.5px] font-medium hover:opacity-80"
+                                    style={{ color: "var(--text-secondary)" }}
+                                  >
+                                    {t("syncMetadata")}
+                                  </button>
+                                )}
+                                {(m.context_window !== null ||
+                                  m.max_output_tokens !== null) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateModel(m.id, {
+                                        context_window: null,
+                                        max_output_tokens: null,
+                                      })
+                                    }
+                                    className="text-[10.5px] hover:opacity-80"
+                                    style={{ color: "var(--text-muted)" }}
+                                  >
+                                    清空容量配置
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </motion.div>
@@ -898,12 +997,29 @@ export function SettingsDialog({
                 <div className="flex flex-wrap gap-1.5">
                   {filteredDiscovered.map((m) => {
                     const enabled = selectedModelIds.has(m);
+                    const meta = discoveredDetails[m];
+                    const tooltipParts: string[] = [];
+                    if (meta?.context_window != null) {
+                      tooltipParts.push(
+                        `ctx ${formatTokenShort(meta.context_window)}`,
+                      );
+                    }
+                    if (meta?.max_output_tokens != null) {
+                      tooltipParts.push(
+                        `out ${formatTokenShort(meta.max_output_tokens)}`,
+                      );
+                    }
                     return (
                       <motion.button
                         key={m}
                         type="button"
                         whileTap={{ scale: 0.95 }}
                         onClick={() => toggleModel(m)}
+                        title={
+                          tooltipParts.length > 0
+                            ? `${m} (${tooltipParts.join(" · ")})`
+                            : m
+                        }
                         className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors"
                         style={{
                           borderColor: enabled
@@ -923,6 +1039,11 @@ export function SettingsDialog({
                           <Plus className="h-3 w-3 shrink-0 opacity-60" />
                         )}
                         <span>{m}</span>
+                        {meta?.context_window != null && (
+                          <span className="ml-0.5 text-[9.5px] opacity-75 tabular-nums">
+                            {formatTokenShort(meta.context_window)}
+                          </span>
+                        )}
                       </motion.button>
                     );
                   })}

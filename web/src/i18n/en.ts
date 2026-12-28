@@ -90,6 +90,9 @@ const en: typeof zh = {
   saveSecret: "Save Secret",
   remove: "Remove",
   discoveredCount: "Discovered {{count}} models.",
+  discoveredWithMetaCount:
+    "Discovered {{count}} models ({{metaCount}} with capacity metadata).",
+  syncMetadata: "Sync from API",
   noModelsReturned: "No models returned by upstream endpoint.",
   needBaseUrl: "Please enter a Base URL before discovering models.",
   needOneModel: "Please add at least one model.",

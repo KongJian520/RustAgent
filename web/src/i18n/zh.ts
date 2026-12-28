@@ -84,6 +84,9 @@ const zh = {
   saveSecret: "保存密钥",
   remove: "移除",
   discoveredCount: "已探测到 {{count}} 个模型。",
+  discoveredWithMetaCount:
+    "已探测到 {{count}} 个模型（其中 {{metaCount}} 个含容量元数据）。",
+  syncMetadata: "同步接口元数据",
   noModelsReturned: "上游接口未返回任何模型。",
   needBaseUrl: "请先填写 Base URL 再执行自动探测。",
   needOneModel: "请至少添加一个模型。",

@@ -12,6 +12,7 @@ harness-core = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
 genai = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
