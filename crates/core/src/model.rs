@@ -1,5 +1,6 @@
 //! Provider-neutral model contracts used by the `ReAct` loop.
 
+use std::fmt;
 use std::pin::Pin;
 
 use async_trait::async_trait;
@@ -220,6 +221,19 @@ pub enum FinishReason {
     StopSequence,
     /// Another provider-specific reason.
     Other(String),
+}
+
+impl fmt::Display for FinishReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Completed => formatter.write_str("completed"),
+            Self::MaxTokens => formatter.write_str("max_tokens"),
+            Self::ToolCall => formatter.write_str("tool_call"),
+            Self::ContentFilter => formatter.write_str("content_filter"),
+            Self::StopSequence => formatter.write_str("stop_sequence"),
+            Self::Other(raw) => formatter.write_str(raw),
+        }
+    }
 }
 
 /// Token usage accumulated across model calls.

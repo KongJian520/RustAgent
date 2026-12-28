@@ -470,6 +470,8 @@ pub fn trim_messages_for_budget<'a>(
     calibration_factor: f64,
 ) -> Result<(Cow<'a, [Message]>, TrimOutcome), AgentError> {
     let Some(budget) = budget else {
+        validate_sequence(messages)
+            .map_err(|violation| AgentError::InvalidMessageSequence(violation.to_string()))?;
         let raw_total = TurnTrimmer::raw_request_tokens(system, messages, tools);
         return Ok((
             Cow::Borrowed(messages),

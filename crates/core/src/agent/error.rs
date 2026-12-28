@@ -20,6 +20,9 @@ pub enum AgentError {
     /// The model stream violated the expected completion contract.
     #[error("invalid model stream: {0}")]
     InvalidStream(String),
+    /// The model response ended without a completable finish reason.
+    #[error("model response did not complete: {0}")]
+    IncompleteResponse(String),
     /// The request could not fit inside the model's context budget.
     #[error(
         "context budget exceeded in {scope} (estimated {estimated_tokens} tokens, budget {budget_tokens}, dropped {dropped_turns} older turns)"

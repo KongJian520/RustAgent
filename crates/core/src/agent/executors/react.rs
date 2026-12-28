@@ -2,6 +2,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
@@ -11,11 +12,15 @@ use crate::agent::{
     ContextBudget, TokenCalibrator, TrimOutcome, TurnOutcome, TurnScope, TurnSummary,
     prepare_model_request,
 };
-use crate::model::{Message, ModelRequest, ModelStreamEvent, TokenUsage};
-use crate::tools::ToolStatus;
+use crate::model::{FinishReason, Message, ModelError, ModelRequest, ModelStreamEvent, TokenUsage};
+use crate::tools::{ToolOutput, ToolStatus};
 
 /// Default maximum number of model calls in a `ReAct` turn.
 pub const DEFAULT_MAX_STEPS: usize = 32;
+/// Maximum number of attempts to open a model stream on transient errors.
+const MAX_STREAM_ATTEMPTS: usize = 3;
+/// Base backoff between stream-open retries.
+const STREAM_RETRY_BASE_DELAY: Duration = Duration::from_millis(200);
 
 /// `ReAct` strategy: alternate model decisions with tool execution.
 pub struct ReActExecutor {
@@ -123,6 +128,7 @@ impl ReActExecutor {
             }
             let mut message = response.message;
             message.usage = response.usage;
+            let finish_reason = response.finish_reason;
             let round_text = message.text();
             if !round_text.is_empty() {
                 final_text = round_text;
@@ -136,12 +142,31 @@ impl ReActExecutor {
                 },
             )
             .await?;
+            if let Some(reason) = finish_reason
+                && matches!(
+                    reason,
+                    FinishReason::MaxTokens | FinishReason::ContentFilter
+                )
+            {
+                return Err(AgentError::IncompleteResponse(reason.to_string()));
+            }
             if tool_calls.is_empty() {
                 return Ok(TurnOutcome::Completed(TurnSummary {
                     final_text,
                     steps_executed: step,
                     usage,
                 }));
+            }
+            if step == max_steps {
+                // The step budget is exhausted: stop before executing tool calls
+                // so no unrequested side effects happen after the last model call.
+                return Ok(TurnOutcome::MaxStepsReached {
+                    partial: TurnSummary {
+                        final_text,
+                        steps_executed: step,
+                        usage,
+                    },
+                });
             }
 
             request.messages.push(message);
@@ -172,10 +197,34 @@ impl ReActExecutor {
         step: usize,
         step_request: ModelRequest,
     ) -> Result<crate::model::ModelResponse, AgentError> {
-        let mut stream = tokio::select! {
-            biased;
-            error = scope.cancelled_or_expired() => return Err(error),
-            result = context.model.stream(step_request) => result?,
+        let mut stream = {
+            let mut attempt = 1;
+            loop {
+                let result = tokio::select! {
+                    biased;
+                    error = scope.cancelled_or_expired() => return Err(error),
+                    result = context.model.stream(step_request.clone()) => result,
+                };
+                match result {
+                    Ok(stream) => break stream,
+                    Err(error) if Self::is_retryable(&error) && attempt < MAX_STREAM_ATTEMPTS => {
+                        let delay = STREAM_RETRY_BASE_DELAY * u32::try_from(attempt).unwrap_or(1);
+                        tracing::warn!(
+                            step,
+                            attempt,
+                            error = %error,
+                            "transient model stream error; retrying after backoff"
+                        );
+                        tokio::select! {
+                            biased;
+                            error = scope.cancelled_or_expired() => return Err(error),
+                            () = tokio::time::sleep(delay) => {}
+                        }
+                        attempt += 1;
+                    }
+                    Err(error) => return Err(AgentError::Model(error)),
+                }
+            }
         };
         let mut response = None;
         loop {
@@ -208,6 +257,16 @@ impl ReActExecutor {
         })
     }
 
+    fn is_retryable(error: &ModelError) -> bool {
+        matches!(
+            error,
+            ModelError::RateLimited
+                | ModelError::Timeout
+                | ModelError::Transport
+                | ModelError::Upstream
+        )
+    }
+
     async fn execute_tool_calls(
         context: &AgentContext,
         scope: &TurnScope,
@@ -217,12 +276,6 @@ impl ReActExecutor {
         messages: &mut Vec<Message>,
     ) -> Result<(), AgentError> {
         for call in tool_calls {
-            let tool = context
-                .tools
-                .get(&call.name)
-                .ok_or_else(|| AgentError::UnknownTool {
-                    name: call.name.clone(),
-                })?;
             Self::emit_event(
                 events,
                 AgentEvent::ToolCallStarted {
@@ -231,10 +284,13 @@ impl ReActExecutor {
                 },
             )
             .await?;
-            let output = tokio::select! {
-                biased;
-                error = scope.cancelled_or_expired() => return Err(error),
-                output = tool.call(call.arguments.clone()) => output,
+            let output = match context.tools.get(&call.name) {
+                Some(tool) => tokio::select! {
+                    biased;
+                    error = scope.cancelled_or_expired() => return Err(error),
+                    output = tool.call(call.arguments.clone()) => output,
+                },
+                None => ToolOutput::error(format!("unknown tool `{}`", call.name)),
             };
             let is_error = output.status == ToolStatus::Error;
             Self::emit_event(

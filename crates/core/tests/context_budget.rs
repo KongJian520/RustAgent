@@ -83,6 +83,20 @@ fn no_budget_returns_borrowed_slice_untouched() {
 }
 
 #[test]
+fn no_budget_still_rejects_invalid_message_sequence() {
+    let messages = vec![
+        Message::user("cancelled turn"),
+        tool_call_msg("orphan-call", "search", json!({}), None),
+    ];
+    let error = trim_messages_for_budget(&messages, None, &[], &ModelOptions::default(), None, 1.0)
+        .expect_err("invalid sequence must be rejected even without a context budget");
+    assert!(
+        matches!(error, AgentError::InvalidMessageSequence(_)),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[test]
 fn exact_budget_boundary_does_not_trim() {
     let messages = vec![
         Message::user("first question"),

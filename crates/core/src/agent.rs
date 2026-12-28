@@ -12,6 +12,7 @@ mod scope;
 
 use std::sync::Arc;
 
+use crate::model::ModelOptions;
 use crate::tools::ToolSpec;
 
 pub use context::AgentContext;
@@ -64,5 +65,11 @@ impl Agent {
     #[must_use]
     pub fn tool_specs(&self) -> Vec<ToolSpec> {
         self.context.tools.specs()
+    }
+
+    /// Returns the model request options configured for this agent.
+    #[must_use]
+    pub fn model_options(&self) -> &ModelOptions {
+        &self.context.model_options
     }
 }

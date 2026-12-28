@@ -178,6 +178,12 @@ impl PresetRegistry {
         self.find(id).map(|entry| entry.fixed_context_tokens)
     }
 
+    /// Returns the model request options configured for `id`.
+    #[must_use]
+    pub fn model_options_for(&self, id: &PresetId) -> Option<&ModelOptions> {
+        self.find(id).map(|entry| entry.agent.model_options())
+    }
+
     fn find(&self, id: &PresetId) -> Option<&PresetEntry> {
         self.entries
             .iter()

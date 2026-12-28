@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ use harness_core::{
     Agent, AgentContext, AgentError, AgentInput, ChatModel, ContentPart, CurrentTimeTool,
     FinishReason, Message, ModelError, ModelId, ModelOptions, ModelRef, ModelRequest,
     ModelResponse, ModelStream, ModelStreamEvent, ProviderId, ReActExecutor, Role, TokenUsage,
-    ToolCall, ToolRegistry, TurnOutcome, TurnScope, TurnSummary,
+    Tool, ToolCall, ToolOutput, ToolRegistry, ToolSpec, TurnOutcome, TurnScope, TurnSummary,
 };
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -135,30 +136,174 @@ async fn agent_executes_tool_and_accumulates_usage() {
 }
 
 #[tokio::test]
-async fn agent_reports_unknown_tool() {
+async fn agent_returns_unknown_tool_error_to_model_and_recovers() {
     let backend = Arc::new(SequenceModel {
-        responses: Mutex::new(VecDeque::from([ModelResponse {
-            message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
-                call_id: "call-1".to_owned(),
-                name: "missing_tool".to_owned(),
-                arguments: Value::Object(Map::new()),
-            })]),
-            usage: None,
-            finish_reason: Some(FinishReason::ToolCall),
-        }])),
+        responses: Mutex::new(VecDeque::from([
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                    call_id: "call-1".to_owned(),
+                    name: "missing_tool".to_owned(),
+                    arguments: Value::Object(Map::new()),
+                })]),
+                usage: None,
+                finish_reason: Some(FinishReason::ToolCall),
+            },
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("recovered".to_owned())]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            },
+        ])),
         requests: Mutex::new(Vec::new()),
     });
     let model: Arc<dyn ChatModel> = backend;
-    let agent = test_agent(model, ToolRegistry::new(), 1);
+    let agent = test_agent(model, ToolRegistry::new(), 2);
 
-    let error = agent
+    let outcome = agent
         .run(
             TurnScope::default(),
             AgentInput::user("call a missing tool", test_model()),
         )
         .await
-        .expect_err("agent must fail");
-    assert!(matches!(error, AgentError::UnknownTool { name } if name == "missing_tool"));
+        .expect("unknown tool must be reported back to the model");
+    assert_eq!(
+        outcome,
+        TurnOutcome::Completed(TurnSummary {
+            final_text: "recovered".to_owned(),
+            steps_executed: 2,
+            usage: TokenUsage::default(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn agent_fails_on_truncated_finish_reason() {
+    let backend = Arc::new(SequenceModel {
+        responses: Mutex::new(VecDeque::from([ModelResponse {
+            message: Message::assistant(vec![ContentPart::Text("partial".to_owned())]),
+            usage: None,
+            finish_reason: Some(FinishReason::MaxTokens),
+        }])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let agent = test_agent(backend, ToolRegistry::new(), 1);
+
+    let error = agent
+        .run(
+            TurnScope::default(),
+            AgentInput::user("hello", test_model()),
+        )
+        .await
+        .expect_err("truncated response must not be treated as completed");
+    assert!(
+        matches!(error, AgentError::IncompleteResponse(ref reason) if reason == "max_tokens"),
+        "unexpected error: {error:?}"
+    );
+}
+
+struct CountingTool {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for CountingTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "count".to_owned(),
+            description: "Counts calls.".to_owned(),
+            schema: Value::Object(Map::new()),
+        }
+    }
+
+    async fn call(&self, _arguments: Value) -> ToolOutput {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        ToolOutput::success("counted")
+    }
+}
+
+#[tokio::test]
+async fn agent_reports_max_steps_without_executing_tools_on_last_step() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(CountingTool {
+        calls: Arc::clone(&calls),
+    }));
+    let backend = Arc::new(SequenceModel {
+        responses: Mutex::new(VecDeque::from([ModelResponse {
+            message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                call_id: "call-1".to_owned(),
+                name: "count".to_owned(),
+                arguments: Value::Object(Map::new()),
+            })]),
+            usage: Some(TokenUsage {
+                prompt_tokens: 3,
+                completion_tokens: 1,
+                total_tokens: 4,
+            }),
+            finish_reason: Some(FinishReason::ToolCall),
+        }])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let agent = test_agent(backend, tools, 1);
+
+    let outcome = agent
+        .run(
+            TurnScope::default(),
+            AgentInput::user("hello", test_model()),
+        )
+        .await
+        .expect("turn");
+    assert!(matches!(outcome, TurnOutcome::MaxStepsReached { .. }));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "tools must not run after the step budget is exhausted"
+    );
+}
+
+struct FlakyModel {
+    attempts: AtomicUsize,
+}
+
+#[async_trait]
+impl ChatModel for FlakyModel {
+    async fn stream(&self, _request: ModelRequest) -> Result<ModelStream, ModelError> {
+        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(ModelError::RateLimited);
+        }
+        Ok(Box::pin(stream::iter(vec![Ok(ModelStreamEvent::End(
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("retried".to_owned())]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            },
+        ))])))
+    }
+}
+
+#[tokio::test]
+async fn agent_retries_transient_stream_open_errors() {
+    let backend = Arc::new(FlakyModel {
+        attempts: AtomicUsize::new(0),
+    });
+    let agent = test_agent(backend.clone(), ToolRegistry::new(), 1);
+
+    let outcome = agent
+        .run(
+            TurnScope::default(),
+            AgentInput::user("hello", test_model()),
+        )
+        .await
+        .expect("transient error should be retried");
+    assert_eq!(
+        outcome,
+        TurnOutcome::Completed(TurnSummary {
+            final_text: "retried".to_owned(),
+            steps_executed: 1,
+            usage: TokenUsage::default(),
+        })
+    );
+    assert_eq!(backend.attempts.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
