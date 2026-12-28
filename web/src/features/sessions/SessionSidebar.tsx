@@ -10,6 +10,7 @@ interface SessionSidebarProps {
   loading: boolean;
   theme: "light" | "dark";
   onToggleTheme: () => void;
+  onOpenSettings: () => void;
   onSelectProvider: (providerId: string) => void;
   onSelectModel: (modelId: string) => void;
   onSelectSession: (id: string) => void;
@@ -34,6 +35,7 @@ export function SessionSidebar({
   loading,
   theme,
   onToggleTheme,
+  onOpenSettings,
   onSelectProvider,
   onSelectModel,
   onSelectSession,
@@ -105,6 +107,7 @@ export function SessionSidebar({
             className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
           />
           <select
+            aria-label="Provider"
             value={selectedProviderId}
             onChange={(e) => onSelectProvider(e.target.value)}
             className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none"
@@ -117,6 +120,7 @@ export function SessionSidebar({
             ))}
           </select>
           <select
+            aria-label="Model"
             value={selectedModelId}
             onChange={(e) => onSelectModel(e.target.value)}
             className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none"
@@ -194,8 +198,17 @@ export function SessionSidebar({
         })}
       </div>
 
-      <div className="mt-2 border-t border-[var(--border-hairline)] px-2 pt-2 text-[11px] text-[var(--text-muted)]">
-        V2 Workspace · D3
+      <div className="mt-2 flex items-center justify-between border-t border-[var(--border-hairline)] px-2 pt-2">
+        <span className="text-[11px] text-[var(--text-muted)]">
+          V2 Workspace
+        </span>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="rounded-lg px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          Settings
+        </button>
       </div>
     </div>
   );

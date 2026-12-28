@@ -15,6 +15,7 @@ import type {
 } from "../../api/types";
 import { AppShell } from "../../components/layout/AppShell";
 import { SessionSidebar } from "../sessions/SessionSidebar";
+import { SettingsDialog } from "../settings/SettingsDialog";
 import { ChatHeader } from "./ChatHeader";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
@@ -35,12 +36,28 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refreshSessions = useCallback(async () => {
     const list = await listSessions();
     setSessions(list);
   }, []);
+
+  const refreshProviders = useCallback(async () => {
+    const providerList = await listProviders();
+    setProviders(providerList.providers);
+    const hasSelected = providerList.providers.some(
+      (p) => p.id === selectedProviderId,
+    );
+    if (!hasSelected) {
+      const first = providerList.providers[0];
+      setSelectedProviderId(first?.id ?? "");
+      setSelectedModelId(
+        first?.default_model ?? first?.models.find((m) => m.enabled)?.id ?? "",
+      );
+    }
+  }, [selectedProviderId]);
 
   const loadDetail = useCallback(async (id: string) => {
     setLoadingDetail(true);
@@ -178,6 +195,7 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
           loading={loadingList}
           theme={theme}
           onToggleTheme={onToggleTheme}
+          onOpenSettings={() => setSettingsOpen(true)}
           onSelectProvider={handleSelectProvider}
           onSelectModel={setSelectedModelId}
           onSelectSession={(id) => void handleSelectSession(id)}
@@ -208,6 +226,12 @@ export function ChatPage({ theme, onToggleTheme }: ChatPageProps) {
         }
         sending={sending}
         onSend={handleSend}
+      />
+      <SettingsDialog
+        open={settingsOpen}
+        providers={providers}
+        onClose={() => setSettingsOpen(false)}
+        onProvidersChanged={refreshProviders}
       />
     </AppShell>
   );

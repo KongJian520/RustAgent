@@ -200,3 +200,18 @@ export interface UpdateProviderRequest {
   default_model: string | null;
   models: ModelDescriptor[];
 }
+
+// ---------------------------------------------------------------------------
+// Credentials (`crates/app/src/api.rs`)
+// ---------------------------------------------------------------------------
+
+export interface CredentialInfo {
+  configured: boolean;
+  writable: boolean;
+  source: string | null;
+  masked: string | null;
+}
+
+export interface SetCredentialRequest {
+  value: string;
+}
