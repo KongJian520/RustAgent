@@ -3,7 +3,7 @@
 use harness_core::SessionStoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
-const CURRENT_SCHEMA_VERSION: i64 = 1;
+const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_V1: &str = r"
 CREATE TABLE IF NOT EXISTS sessions (
@@ -61,6 +61,17 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionStoreError> {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(backend_err)?;
         tx.execute_batch(SCHEMA_V1).map_err(backend_err)?;
+        tx.pragma_update(None, "user_version", 1_i64)
+            .map_err(backend_err)?;
+        tx.commit().map_err(backend_err)?;
+    }
+
+    if version < 2 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backend_err)?;
+        tx.execute_batch("ALTER TABLE sessions ADD COLUMN usage_json TEXT;")
+            .map_err(backend_err)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
             .map_err(backend_err)?;
         tx.commit().map_err(backend_err)?;

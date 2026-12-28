@@ -1,0 +1,250 @@
+import { isValidElement, useEffect, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { Check, Copy } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import {
+  highlightCodeAsync,
+  highlightCodeSync,
+} from "../../lib/shikiHighlighter";
+
+interface MarkdownRendererProps {
+  content: string;
+  className?: string;
+}
+
+function CodeBlock({ language, code }: { language: string; code: string }) {
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState(false);
+  const syncHtml = highlightCodeSync(code, language);
+  const [asyncHtml, setAsyncHtml] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (syncHtml !== null) {
+      setAsyncHtml(null);
+      return;
+    }
+    let cancelled = false;
+    void highlightCodeAsync(code, language).then((html) => {
+      if (!cancelled) setAsyncHtml(html);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [code, language, syncHtml]);
+
+  const highlightedHtml = syncHtml ?? asyncHtml;
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(code);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div
+      className="my-2.5 overflow-hidden rounded-xl border"
+      style={{
+        background: "var(--bg-canvas)",
+        borderColor: "var(--border-hairline)",
+      }}
+    >
+      <div
+        className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px]"
+        style={{
+          background: "var(--bg-subtle)",
+          borderColor: "var(--border-hairline)",
+          color: "var(--text-muted)",
+        }}
+      >
+        <span className="font-mono lowercase">{language || "code"}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--bg-hover)]"
+          style={{ color: copied ? "var(--status-run)" : "var(--text-muted)" }}
+        >
+          {copied ? (
+            <Check className="h-3 w-3" />
+          ) : (
+            <Copy className="h-3 w-3" />
+          )}
+          <span>{copied ? t("copied") : t("copy")}</span>
+        </button>
+      </div>
+      {highlightedHtml ? (
+        <div
+          className="shiki-wrap"
+          dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+        />
+      ) : (
+        <pre
+          className="thin-scroll m-0 overflow-x-auto p-3 font-mono text-[12.5px] leading-[1.6]"
+          style={{ color: "var(--text-primary)" }}
+        >
+          <code>{code}</code>
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function extractText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractText).join("");
+  }
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractText(node.props.children);
+  }
+  return "";
+}
+
+const components: Components = {
+  h1: ({ children }) => (
+    <h1 className="mt-4 mb-2 text-[20px] font-semibold tracking-tight text-[var(--text-primary)] first:mt-0">
+      {children}
+    </h1>
+  ),
+  h2: ({ children }) => (
+    <h2 className="mt-4 mb-2 text-[17px] font-semibold tracking-tight text-[var(--text-primary)] first:mt-0">
+      {children}
+    </h2>
+  ),
+  h3: ({ children }) => (
+    <h3 className="mt-3.5 mb-1.5 text-[15px] font-semibold text-[var(--text-primary)] first:mt-0">
+      {children}
+    </h3>
+  ),
+  h4: ({ children }) => (
+    <h4 className="mt-3 mb-1 text-[14px] font-semibold text-[var(--text-primary)] first:mt-0">
+      {children}
+    </h4>
+  ),
+  p: ({ children }) => (
+    <p className="break-words text-[14.5px] leading-[1.75] text-[var(--text-primary)]">
+      {children}
+    </p>
+  ),
+  ul: ({ children }) => (
+    <ul className="my-2 list-disc space-y-1 pl-5 text-[14.5px] leading-[1.7] text-[var(--text-primary)]">
+      {children}
+    </ul>
+  ),
+  ol: ({ children }) => (
+    <ol className="my-2 list-decimal space-y-1 pl-5 text-[14.5px] leading-[1.7] text-[var(--text-primary)]">
+      {children}
+    </ol>
+  ),
+  li: ({ children }) => <li className="break-words">{children}</li>,
+  blockquote: ({ children }) => (
+    <blockquote
+      className="my-2.5 space-y-1.5 border-l-2 py-0.5 pl-3.5"
+      style={{
+        borderColor: "var(--border-strong)",
+        color: "var(--text-secondary)",
+      }}
+    >
+      {children}
+    </blockquote>
+  ),
+  hr: () => (
+    <hr
+      className="my-4 border-t"
+      style={{ borderColor: "var(--border-hairline)" }}
+    />
+  ),
+  a: ({ href, children }) => {
+    const external = typeof href === "string" && /^https?:\/\//i.test(href);
+    return (
+      <a
+        href={href}
+        target={external ? "_blank" : undefined}
+        rel={external ? "noopener noreferrer" : undefined}
+        className="underline decoration-current/40 underline-offset-2 transition-colors hover:decoration-current"
+        style={{ color: "var(--accent-warm)" }}
+      >
+        {children}
+      </a>
+    );
+  },
+  pre: ({ children }) => {
+    if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
+      const match = /language-([^\s]+)/.exec(children.props.className ?? "");
+      const language = match ? match[1] : "";
+      const code = extractText(children.props.children).replace(/\n$/, "");
+      return <CodeBlock language={language} code={code} />;
+    }
+    return <CodeBlock language="" code={extractText(children)} />;
+  },
+  code: ({ className, children }) => {
+    const isBlock = Boolean(className?.includes("language-"));
+    if (isBlock) {
+      return <code className={className}>{children}</code>;
+    }
+    return (
+      <code
+        className="mx-0.5 rounded-md px-1.5 py-0.5 font-mono text-[0.87em]"
+        style={{
+          background: "var(--bg-subtle)",
+          color: "var(--text-primary)",
+        }}
+      >
+        {children}
+      </code>
+    );
+  },
+  table: ({ children }) => (
+    <div
+      className="thin-scroll my-2.5 overflow-x-auto rounded-xl border"
+      style={{ borderColor: "var(--border-hairline)" }}
+    >
+      <table className="w-full border-collapse text-left text-[13px]">
+        {children}
+      </table>
+    </div>
+  ),
+  thead: ({ children }) => (
+    <thead style={{ background: "var(--bg-subtle)" }}>{children}</thead>
+  ),
+  th: ({ children }) => (
+    <th
+      className="whitespace-nowrap border-b px-3 py-2 font-semibold"
+      style={{
+        borderColor: "var(--border-hairline)",
+        color: "var(--text-primary)",
+      }}
+    >
+      {children}
+    </th>
+  ),
+  tr: ({ children }) => (
+    <tr
+      className="border-t first:border-t-0"
+      style={{ borderColor: "var(--border-hairline)" }}
+    >
+      {children}
+    </tr>
+  ),
+  td: ({ children }) => (
+    <td
+      className="px-3 py-2 align-top"
+      style={{ color: "var(--text-secondary)" }}
+    >
+      {children}
+    </td>
+  ),
+};
+
+export function MarkdownRenderer({ content, className }: MarkdownRendererProps) {
+  if (!content.trim()) return null;
+  return (
+    <div className={`min-w-0 space-y-2.5 ${className ?? ""}`}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+}

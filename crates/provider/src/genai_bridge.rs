@@ -33,11 +33,21 @@ pub(crate) fn protocol_to_adapter_kind(
     }
 }
 
+/// Normalizes a provider base URL to always end with `/` so `genai` adapters
+/// join relative paths (e.g. `responses`, `models`) without dropping a slash.
+pub(crate) fn normalize_endpoint(base_url: &str) -> String {
+    if base_url.ends_with('/') {
+        base_url.to_owned()
+    } else {
+        format!("{base_url}/")
+    }
+}
+
 /// Builds a `genai` [`ServiceTarget`] from a resolved model snapshot.
 pub(crate) fn build_service_target(resolved: &ResolvedModel) -> Result<ServiceTarget, ModelError> {
     let adapter_kind = protocol_to_adapter_kind(resolved.protocol)?;
     Ok(ServiceTarget {
-        endpoint: Endpoint::from_owned(resolved.endpoint.clone()),
+        endpoint: Endpoint::from_owned(normalize_endpoint(&resolved.endpoint)),
         auth: AuthData::from_single(resolved.api_key.expose_secret().to_owned()),
         model: ModelIden::new(adapter_kind, resolved.model_id.as_str()),
     })
@@ -80,11 +90,94 @@ pub(crate) fn build_options(options: &ModelOptions) -> ChatOptions {
     chat_options
 }
 
+/// Tracks content parts in their actual wire arrival order across a single
+/// model stream so interleaved `Reasoning` / `Text` / `ToolCall` blocks are
+/// preserved verbatim in the final [`ModelResponse`].
+#[derive(Default)]
+pub(crate) struct StreamPartAccumulator {
+    parts: Vec<ContentPart>,
+}
+
+impl StreamPartAccumulator {
+    /// Records one incoming `genai` stream event in chronological order.
+    pub(crate) fn record_event(&mut self, event: &ChatStreamEvent) {
+        match event {
+            ChatStreamEvent::Chunk(chunk) if !chunk.content.is_empty() => {
+                if let Some(ContentPart::Text(existing)) = self.parts.last_mut() {
+                    existing.push_str(&chunk.content);
+                } else {
+                    self.parts.push(ContentPart::Text(chunk.content.clone()));
+                }
+            }
+            ChatStreamEvent::ReasoningChunk(chunk) if !chunk.content.is_empty() => {
+                if let Some(ContentPart::Reasoning(existing)) = self.parts.last_mut() {
+                    existing.push_str(&chunk.content);
+                } else {
+                    self.parts
+                        .push(ContentPart::Reasoning(chunk.content.clone()));
+                }
+            }
+            ChatStreamEvent::ToolCallChunk(chunk) => {
+                let call = tool_call_from_sdk(&chunk.tool_call);
+                if let Some(ContentPart::ToolCall(existing)) = self.parts.iter_mut().rev().find(
+                    |part| matches!(part, ContentPart::ToolCall(c) if c.call_id == call.call_id),
+                ) {
+                    *existing = call;
+                } else {
+                    self.parts.push(ContentPart::ToolCall(call));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Merges the chronologically observed stream parts with fallback parts
+    /// extracted from `StreamEnd`.
+    pub(crate) fn finalize(mut self, end_parts: Vec<ContentPart>) -> Vec<ContentPart> {
+        if self.parts.is_empty() {
+            return end_parts;
+        }
+        let has_reasoning = self
+            .parts
+            .iter()
+            .any(|part| matches!(part, ContentPart::Reasoning(_)));
+        let has_text = self
+            .parts
+            .iter()
+            .any(|part| matches!(part, ContentPart::Text(_)));
+
+        for part in end_parts {
+            match part {
+                ContentPart::ToolCall(final_call) => {
+                    if let Some(ContentPart::ToolCall(existing)) = self
+                        .parts
+                        .iter_mut()
+                        .find(|p| matches!(p, ContentPart::ToolCall(c) if c.call_id == final_call.call_id))
+                    {
+                        *existing = final_call;
+                    } else {
+                        self.parts.push(ContentPart::ToolCall(final_call));
+                    }
+                }
+                ContentPart::Reasoning(text) if !has_reasoning => {
+                    self.parts.push(ContentPart::Reasoning(text));
+                }
+                ContentPart::Text(text) if !has_text => {
+                    self.parts.push(ContentPart::Text(text));
+                }
+                _ => {}
+            }
+        }
+        self.parts
+    }
+}
+
 /// Converts one `genai` streaming event into a domain [`ModelStreamEvent`].
 pub(crate) fn convert_stream_event(
     event: ChatStreamEvent,
     provider_id: &ProviderId,
     model_id: &ModelId,
+    accumulator: Option<StreamPartAccumulator>,
 ) -> Result<ModelStreamEvent, ModelError> {
     match event {
         ChatStreamEvent::Start => Ok(ModelStreamEvent::Start),
@@ -100,7 +193,7 @@ pub(crate) fn convert_stream_event(
         )),
         ChatStreamEvent::Heartbeat => Ok(ModelStreamEvent::Heartbeat),
         ChatStreamEvent::End(end) => {
-            convert_stream_end(end, provider_id, model_id).map(ModelStreamEvent::End)
+            convert_stream_end(end, provider_id, model_id, accumulator).map(ModelStreamEvent::End)
         }
     }
 }
@@ -114,11 +207,9 @@ pub(crate) fn convert_stream_end(
     end: SdkStreamEnd,
     provider_id: &ProviderId,
     model_id: &ModelId,
+    accumulator: Option<StreamPartAccumulator>,
 ) -> Result<ModelResponse, ModelError> {
-    let usage = end
-        .captured_usage
-        .as_ref()
-        .map_or_else(TokenUsage::default, usage_from_sdk);
+    let usage = end.captured_usage.as_ref().and_then(usage_from_sdk);
     let mut finish_reason = end
         .captured_stop_reason
         .as_ref()
@@ -126,15 +217,20 @@ pub(crate) fn convert_stream_end(
     let captured_content = end.captured_content.unwrap_or_default();
     let captured_reasoning = end.captured_reasoning_content;
 
-    let mut parts = Vec::new();
+    let mut end_parts = Vec::new();
+    if !captured_content.contains_reasoning_content()
+        && let Some(reasoning) = &captured_reasoning
+    {
+        end_parts.push(ContentPart::Reasoning(reasoning.clone()));
+    }
     for part in captured_content.parts() {
         match part {
-            SdkContentPart::Text(text) => parts.push(ContentPart::Text(text.clone())),
+            SdkContentPart::Text(text) => end_parts.push(ContentPart::Text(text.clone())),
             SdkContentPart::ToolCall(call) => {
-                parts.push(ContentPart::ToolCall(tool_call_from_sdk(call)));
+                end_parts.push(ContentPart::ToolCall(tool_call_from_sdk(call)));
             }
             SdkContentPart::ReasoningContent(text) => {
-                parts.push(ContentPart::Reasoning(text.clone()));
+                end_parts.push(ContentPart::Reasoning(text.clone()));
             }
             SdkContentPart::Binary(_)
             | SdkContentPart::ToolResponse(_)
@@ -142,17 +238,16 @@ pub(crate) fn convert_stream_end(
             | SdkContentPart::Custom(_) => {}
         }
     }
+    let parts = match accumulator {
+        Some(acc) => acc.finalize(end_parts),
+        None => end_parts,
+    };
     if finish_reason == Some(FinishReason::Completed)
         && parts
             .iter()
             .any(|part| matches!(part, ContentPart::ToolCall(_)))
     {
         finish_reason = Some(FinishReason::ToolCall);
-    }
-    if !captured_content.contains_reasoning_content()
-        && let Some(reasoning) = &captured_reasoning
-    {
-        parts.push(ContentPart::Reasoning(reasoning.clone()));
     }
 
     let mut assistant_message = SdkChatMessage::assistant(captured_content);
@@ -171,6 +266,7 @@ pub(crate) fn convert_stream_end(
                 model: Some(model_id.to_string()),
                 replay_state: Some(replay_state),
             }),
+            usage,
         },
         usage,
         finish_reason,
@@ -317,18 +413,24 @@ fn tool_call_from_sdk(call: &SdkToolCall) -> ToolCall {
     }
 }
 
-fn usage_from_sdk(usage: &SdkUsage) -> TokenUsage {
+fn usage_from_sdk(usage: &SdkUsage) -> Option<TokenUsage> {
+    if usage.prompt_tokens.is_none()
+        && usage.completion_tokens.is_none()
+        && usage.total_tokens.is_none()
+    {
+        return None;
+    }
     let prompt_tokens = non_negative_tokens(usage.prompt_tokens);
     let completion_tokens = non_negative_tokens(usage.completion_tokens);
     let total_tokens = usage.total_tokens.map_or_else(
         || prompt_tokens.saturating_add(completion_tokens),
         |value| non_negative_tokens(Some(value)),
     );
-    TokenUsage {
+    Some(TokenUsage {
         prompt_tokens,
         completion_tokens,
         total_tokens,
-    }
+    })
 }
 
 fn non_negative_tokens(value: Option<i32>) -> u64 {
@@ -343,5 +445,91 @@ fn finish_reason_from_sdk(reason: &SdkStopReason) -> FinishReason {
         SdkStopReason::ContentFilter(_) => FinishReason::ContentFilter,
         SdkStopReason::StopSequence(_) => FinishReason::StopSequence,
         SdkStopReason::Other(raw) => FinishReason::Other(raw.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use genai::chat::{ChatStreamEvent, StreamChunk};
+    use harness_core::{ContentPart, ToolCall};
+    use serde_json::json;
+
+    use super::{StreamPartAccumulator, normalize_endpoint};
+
+    #[test]
+    fn normalize_endpoint_appends_trailing_slash() {
+        assert_eq!(
+            normalize_endpoint("http://10.126.126.2:7863/v1"),
+            "http://10.126.126.2:7863/v1/"
+        );
+        assert_eq!(
+            normalize_endpoint("http://10.126.126.2:7863/v1/"),
+            "http://10.126.126.2:7863/v1/"
+        );
+    }
+
+    #[test]
+    fn accumulator_preserves_interleaved_stream_order() {
+        let mut acc = StreamPartAccumulator::default();
+        acc.record_event(&ChatStreamEvent::ReasoningChunk(StreamChunk {
+            content: "step 1 ".to_owned(),
+        }));
+        acc.record_event(&ChatStreamEvent::ReasoningChunk(StreamChunk {
+            content: "done".to_owned(),
+        }));
+        acc.record_event(&ChatStreamEvent::Chunk(StreamChunk {
+            content: "hello ".to_owned(),
+        }));
+        acc.record_event(&ChatStreamEvent::Chunk(StreamChunk {
+            content: "world".to_owned(),
+        }));
+        acc.record_event(&ChatStreamEvent::ReasoningChunk(StreamChunk {
+            content: "double check".to_owned(),
+        }));
+        acc.record_event(&ChatStreamEvent::Chunk(StreamChunk {
+            content: "!".to_owned(),
+        }));
+
+        let parts = acc.finalize(vec![
+            ContentPart::Reasoning("flattened".to_owned()),
+            ContentPart::Text("flattened".to_owned()),
+        ]);
+        assert_eq!(
+            parts,
+            vec![
+                ContentPart::Reasoning("step 1 done".to_owned()),
+                ContentPart::Text("hello world".to_owned()),
+                ContentPart::Reasoning("double check".to_owned()),
+                ContentPart::Text("!".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn accumulator_falls_back_when_no_chunks_observed_and_reconciles_tool_calls() {
+        let fallback = StreamPartAccumulator::default()
+            .finalize(vec![ContentPart::Text("non-streamed".to_owned())]);
+        assert_eq!(fallback, vec![ContentPart::Text("non-streamed".to_owned())]);
+
+        let mut acc = StreamPartAccumulator::default();
+        acc.record_event(&ChatStreamEvent::Chunk(StreamChunk {
+            content: "checking ".to_owned(),
+        }));
+        let call = ToolCall {
+            call_id: "call-1".to_owned(),
+            name: "current_time".to_owned(),
+            arguments: json!({}),
+        };
+        let merged = acc.finalize(vec![
+            ContentPart::Text("checking ".to_owned()),
+            ContentPart::ToolCall(call.clone()),
+        ]);
+        assert_eq!(
+            merged,
+            vec![
+                ContentPart::Text("checking ".to_owned()),
+                ContentPart::ToolCall(call),
+            ]
+        );
     }
 }

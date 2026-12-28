@@ -4,8 +4,9 @@
 //! `serde` and storage dependencies.
 
 use harness_core::{
-    ContentPart, Message, ModelId, ModelRef, ProviderId, ProviderMeta, Role, SessionEvent,
-    SessionStoreError, TokenUsage, ToolCall, TurnId, TurnOutcome, TurnSummary,
+    ContentPart, ContextUsage, Message, ModelId, ModelRef, ProviderId, ProviderMeta, Role,
+    SessionEvent, SessionStoreError, SessionUsage, TokenUsage, ToolCall, TurnId, TurnOutcome,
+    TurnSummary,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,6 +19,8 @@ pub(super) struct MessageDto {
     parts: Vec<ContentPartDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_meta: Option<ProviderMetaDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<TokenUsageDto>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +86,14 @@ enum SessionEventDto {
         turn_id: String,
         message: MessageDto,
     },
+    ModelUsageRecorded {
+        turn_id: String,
+        provider_id: String,
+        model_id: String,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        total_tokens: u64,
+    },
     TurnCompleted {
         turn_id: String,
         outcome: TurnOutcomeDto,
@@ -131,6 +142,11 @@ impl From<&Message> for MessageDto {
                 model: meta.model.clone(),
                 replay_state: meta.replay_state.clone(),
             }),
+            usage: message.usage.map(|u| TokenUsageDto {
+                prompt: u.prompt_tokens,
+                completion: u.completion_tokens,
+                total: u.total_tokens,
+            }),
         }
     }
 }
@@ -160,10 +176,16 @@ impl TryFrom<MessageDto> for Message {
             model: meta.model,
             replay_state: meta.replay_state,
         });
+        let usage = dto.usage.map(|u| TokenUsage {
+            prompt_tokens: u.prompt,
+            completion_tokens: u.completion,
+            total_tokens: u.total,
+        });
         Ok(Self {
             role,
             parts,
             provider_meta,
+            usage,
         })
     }
 }
@@ -232,6 +254,84 @@ pub(super) fn decode_messages(json: &str) -> Result<Vec<Message>, SessionStoreEr
     dtos.into_iter().map(Message::try_from).collect()
 }
 
+#[derive(Serialize, Deserialize)]
+struct TokenUsageDto {
+    #[serde(rename = "prompt_tokens")]
+    prompt: u64,
+    #[serde(rename = "completion_tokens")]
+    completion: u64,
+    #[serde(rename = "total_tokens")]
+    total: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ContextUsageDto {
+    turn_id: String,
+    provider_id: String,
+    model_id: String,
+    usage: TokenUsageDto,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SessionUsageDto {
+    total: TokenUsageDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_context: Option<ContextUsageDto>,
+}
+
+pub(super) fn encode_usage(usage: &SessionUsage) -> Result<String, SessionStoreError> {
+    let dto = SessionUsageDto {
+        total: TokenUsageDto {
+            prompt: usage.total.prompt_tokens,
+            completion: usage.total.completion_tokens,
+            total: usage.total.total_tokens,
+        },
+        last_context: usage.last_context.as_ref().map(|ctx| ContextUsageDto {
+            turn_id: ctx.turn_id.as_str().to_owned(),
+            provider_id: ctx.model.provider_id.as_str().to_owned(),
+            model_id: ctx.model.model_id.as_str().to_owned(),
+            usage: TokenUsageDto {
+                prompt: ctx.usage.prompt_tokens,
+                completion: ctx.usage.completion_tokens,
+                total: ctx.usage.total_tokens,
+            },
+        }),
+    };
+    serde_json::to_string(&dto).map_err(backend_err)
+}
+
+pub(super) fn decode_usage(json: Option<&str>) -> Result<SessionUsage, SessionStoreError> {
+    let Some(raw) = json.filter(|s| !s.trim().is_empty()) else {
+        return Ok(SessionUsage::default());
+    };
+    let dto: SessionUsageDto = serde_json::from_str(raw).map_err(backend_err)?;
+    let last_context = dto
+        .last_context
+        .map(|ctx| {
+            Ok::<_, SessionStoreError>(ContextUsage {
+                turn_id: TurnId::new(ctx.turn_id).map_err(backend_err)?,
+                model: ModelRef::new(
+                    ProviderId::new(ctx.provider_id).map_err(backend_err)?,
+                    ModelId::new(ctx.model_id).map_err(backend_err)?,
+                ),
+                usage: TokenUsage {
+                    prompt_tokens: ctx.usage.prompt,
+                    completion_tokens: ctx.usage.completion,
+                    total_tokens: ctx.usage.total,
+                },
+            })
+        })
+        .transpose()?;
+    Ok(SessionUsage {
+        total: TokenUsage {
+            prompt_tokens: dto.total.prompt,
+            completion_tokens: dto.total.completion,
+            total_tokens: dto.total.total,
+        },
+        last_context,
+    })
+}
+
 pub(super) const fn event_type(event: &SessionEvent) -> &'static str {
     match event {
         SessionEvent::SessionCreated { .. } => "session_created",
@@ -240,6 +340,7 @@ pub(super) const fn event_type(event: &SessionEvent) -> &'static str {
         SessionEvent::ToolCallStarted { .. } => "tool_call_started",
         SessionEvent::ToolCallFinished { .. } => "tool_call_finished",
         SessionEvent::MessageAdded { .. } => "message_added",
+        SessionEvent::ModelUsageRecorded { .. } => "model_usage_recorded",
         SessionEvent::TurnCompleted { .. } => "turn_completed",
         SessionEvent::TurnCancelled { .. } => "turn_cancelled",
         SessionEvent::TurnFailed { .. } => "turn_failed",
@@ -253,6 +354,7 @@ pub(super) fn event_turn_id(event: &SessionEvent) -> Option<&str> {
         | SessionEvent::ToolCallStarted { turn_id, .. }
         | SessionEvent::ToolCallFinished { turn_id, .. }
         | SessionEvent::MessageAdded { turn_id, .. }
+        | SessionEvent::ModelUsageRecorded { turn_id, .. }
         | SessionEvent::TurnCompleted { turn_id, .. }
         | SessionEvent::TurnCancelled { turn_id }
         | SessionEvent::TurnFailed { turn_id, .. } => Some(turn_id.as_str()),
@@ -301,6 +403,18 @@ pub(super) fn encode_event(event: &SessionEvent) -> Result<String, SessionStoreE
         SessionEvent::MessageAdded { turn_id, message } => SessionEventDto::MessageAdded {
             turn_id: turn_id.as_str().to_owned(),
             message: MessageDto::from(message),
+        },
+        SessionEvent::ModelUsageRecorded {
+            turn_id,
+            model,
+            usage,
+        } => SessionEventDto::ModelUsageRecorded {
+            turn_id: turn_id.as_str().to_owned(),
+            provider_id: model.provider_id.as_str().to_owned(),
+            model_id: model.model_id.as_str().to_owned(),
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            total_tokens: usage.total_tokens,
         },
         SessionEvent::TurnCompleted { turn_id, outcome } => {
             let outcome = match outcome {
@@ -427,6 +541,25 @@ pub(super) fn decode_event(json: &str) -> Result<SessionEvent, SessionStoreError
         SessionEventDto::MessageAdded { turn_id, message } => Ok(SessionEvent::MessageAdded {
             turn_id: TurnId::new(turn_id).map_err(backend_err)?,
             message: Message::try_from(message)?,
+        }),
+        SessionEventDto::ModelUsageRecorded {
+            turn_id,
+            provider_id,
+            model_id,
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+        } => Ok(SessionEvent::ModelUsageRecorded {
+            turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+            model: ModelRef::new(
+                ProviderId::new(provider_id).map_err(backend_err)?,
+                ModelId::new(model_id).map_err(backend_err)?,
+            ),
+            usage: TokenUsage {
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+            },
         }),
         SessionEventDto::TurnCompleted { turn_id, outcome } => Ok(SessionEvent::TurnCompleted {
             turn_id: TurnId::new(turn_id).map_err(backend_err)?,

@@ -391,3 +391,113 @@ async fn sqlite_concurrent_appends_produce_unique_monotonic_seqs() {
     let expected: Vec<u64> = (2..=17).collect();
     assert_eq!(seqs, expected);
 }
+
+#[tokio::test]
+async fn sqlite_migrates_v1_schema_and_persists_usage_across_restart() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("legacy-v1.db");
+    let s1 = SessionId::new("legacy-1").expect("s1");
+
+    // Seed an authentic v1 database without `usage_json`.
+    {
+        let conn = rusqlite::Connection::open(&path).expect("open raw v1");
+        conn.execute_batch(
+            "PRAGMA user_version = 1;
+             CREATE TABLE sessions (
+                id TEXT PRIMARY KEY NOT NULL,
+                title TEXT,
+                status TEXT NOT NULL,
+                turn_status TEXT NOT NULL,
+                active_turn_id TEXT,
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                messages_json TEXT NOT NULL
+             );
+             CREATE TABLE session_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                turn_id TEXT,
+                created_at_ms INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                event_json TEXT NOT NULL
+             );
+             INSERT INTO sessions VALUES (
+                'legacy-1', 'Old', 'active', 'completed', NULL, 'openai', 'gpt-4.1', 1000, 1000, 1, '[]'
+             );",
+        )
+        .expect("seed v1");
+    }
+
+    {
+        let store = SqliteSessionStore::open(&path).await.expect("migrate v1");
+        let loaded = store
+            .load_session(&s1)
+            .await
+            .expect("load migrated")
+            .expect("exists");
+        assert_eq!(loaded.usage.total, TokenUsage::default());
+        assert!(loaded.usage.last_context.is_none());
+
+        let t1 = TurnId::new("turn-1").expect("t1");
+        let model_a = ModelRef::new(
+            ProviderId::new("openai").expect("p"),
+            ModelId::new("model-a").expect("m"),
+        );
+        let model_b = ModelRef::new(
+            ProviderId::new("openai").expect("p"),
+            ModelId::new("model-b").expect("m"),
+        );
+
+        store
+            .append_event(
+                &s1,
+                SessionEvent::ModelUsageRecorded {
+                    turn_id: t1.clone(),
+                    model: model_a,
+                    usage: TokenUsage {
+                        prompt_tokens: 2_000,
+                        completion_tokens: 300,
+                        total_tokens: 2_300,
+                    },
+                },
+            )
+            .await
+            .expect("usage 1");
+        store
+            .append_event(
+                &s1,
+                SessionEvent::ModelUsageRecorded {
+                    turn_id: t1,
+                    model: model_b.clone(),
+                    usage: TokenUsage {
+                        prompt_tokens: 8_000,
+                        completion_tokens: 400,
+                        total_tokens: 8_400,
+                    },
+                },
+            )
+            .await
+            .expect("usage 2");
+    }
+
+    let reopened = SqliteSessionStore::open(&path).await.expect("reopen v2");
+    let record = reopened
+        .load_session(&s1)
+        .await
+        .expect("load v2")
+        .expect("exists");
+    assert_eq!(
+        record.usage.total,
+        TokenUsage {
+            prompt_tokens: 10_000,
+            completion_tokens: 700,
+            total_tokens: 10_700,
+        }
+    );
+    let last = record.usage.last_context.expect("last context");
+    assert_eq!(last.model.model_id.as_str(), "model-b");
+    assert_eq!(last.usage.total_tokens, 8_400);
+}

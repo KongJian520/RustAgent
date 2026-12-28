@@ -72,6 +72,14 @@ enum SessionEventPayload {
         turn_id: String,
         message: MessageResponse,
     },
+    ModelUsageRecorded {
+        turn_id: String,
+        provider_id: String,
+        model_id: String,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        total_tokens: u64,
+    },
     TurnCompleted {
         turn_id: String,
         outcome: &'static str,
@@ -275,6 +283,18 @@ fn session_event_payload(event: &SessionEvent) -> SessionEventPayload {
         SessionEvent::MessageAdded { turn_id, message } => SessionEventPayload::MessageAdded {
             turn_id: turn_id.as_str().to_owned(),
             message: MessageResponse::from(message.clone()),
+        },
+        SessionEvent::ModelUsageRecorded {
+            turn_id,
+            model,
+            usage,
+        } => SessionEventPayload::ModelUsageRecorded {
+            turn_id: turn_id.as_str().to_owned(),
+            provider_id: model.provider_id.as_str().to_owned(),
+            model_id: model.model_id.as_str().to_owned(),
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            total_tokens: usage.total_tokens,
         },
         SessionEvent::TurnCompleted { turn_id, outcome } => {
             let (outcome_name, summary) = match outcome {

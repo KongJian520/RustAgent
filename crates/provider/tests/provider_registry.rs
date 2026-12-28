@@ -583,11 +583,11 @@ async fn provider_streams_responses_text_and_maps_request() {
     assert_eq!(response.message.text(), "hello");
     assert_eq!(
         response.usage,
-        TokenUsage {
+        Some(TokenUsage {
             prompt_tokens: 10,
             completion_tokens: 4,
             total_tokens: 14,
-        }
+        })
     );
     assert_eq!(response.finish_reason, Some(FinishReason::Completed));
     assert!(response.message.provider_meta.is_some());

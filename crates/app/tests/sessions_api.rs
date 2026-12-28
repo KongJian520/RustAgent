@@ -61,12 +61,13 @@ fn simple_stream(text: &str) -> ModelStream {
             role: Role::Assistant,
             parts: vec![ContentPart::Text(text.clone())],
             provider_meta: None,
+            usage: None,
         },
-        usage: TokenUsage {
+        usage: Some(TokenUsage {
             prompt_tokens: 1,
             completion_tokens: 1,
             total_tokens: 2,
-        },
+        }),
         finish_reason: Some(FinishReason::Completed),
     };
     Box::pin(stream::iter(vec![

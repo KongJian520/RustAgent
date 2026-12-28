@@ -92,8 +92,20 @@ impl ReActExecutor {
                 AgentError::InvalidStream("stream ended without an End event".to_owned())
             })?;
 
-            usage.accumulate(response.usage);
-            let message = response.message;
+            if let Some(step_usage) = response.usage {
+                usage.accumulate(step_usage);
+                emit_event(
+                    events.as_ref(),
+                    AgentEvent::ModelUsageRecorded {
+                        step,
+                        model: request.model.clone(),
+                        usage: step_usage,
+                    },
+                )
+                .await?;
+            }
+            let mut message = response.message;
+            message.usage = response.usage;
             let round_text = message.text();
             if !round_text.is_empty() {
                 final_text = round_text;

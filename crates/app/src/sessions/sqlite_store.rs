@@ -9,9 +9,9 @@ use std::thread;
 
 use async_trait::async_trait;
 use harness_core::{
-    EventEnvelope, EventPage, ModelId, ModelRef, ProviderId, SessionEvent, SessionId,
-    SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary, TurnId,
-    TurnStatus,
+    ContextUsage, EventEnvelope, EventPage, ModelId, ModelRef, ProviderId, SessionEvent, SessionId,
+    SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary, SessionUsage,
+    TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use rusqlite::{
@@ -21,7 +21,8 @@ use rusqlite::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::sqlite_codec::{
-    decode_event, decode_messages, encode_event, encode_messages, event_turn_id, event_type,
+    decode_event, decode_messages, decode_usage, encode_event, encode_messages, encode_usage,
+    event_turn_id, event_type,
 };
 use super::sqlite_schema::{backend_err, configure_connection, migrate};
 
@@ -317,7 +318,7 @@ fn db_load_session(
 ) -> Result<Option<SessionRecord>, SessionStoreError> {
     let row = conn
         .query_row(
-            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json
+            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json
              FROM sessions
              WHERE id = ?1",
             params![id.as_str()],
@@ -333,6 +334,7 @@ fn db_load_session(
                     row.get::<_, i64>(7)?,
                     row.get::<_, i64>(8)?,
                     row.get::<_, String>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             },
         )
@@ -350,6 +352,7 @@ fn db_load_session(
         updated_ms,
         last_seq,
         messages_json,
+        usage_json,
     )) = row
     else {
         return Ok(None);
@@ -369,6 +372,7 @@ fn db_load_session(
             updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
         },
         messages: decode_messages(&messages_json)?,
+        usage: decode_usage(usage_json.as_deref())?,
         last_seq: u64::try_from(last_seq).map_err(backend_err)?,
     }))
 }
@@ -388,10 +392,11 @@ fn db_create_session(
     let created_ms = session.created_at.as_millisecond();
     let updated_ms = session.updated_at.as_millisecond();
     let empty_messages = encode_messages(&[])?;
+    let empty_usage = encode_usage(&SessionUsage::default())?;
 
     match tx.execute(
-        "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json)
-         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9)",
+        "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json)
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
         params![
             session.id.as_str(),
             session.title.as_deref(),
@@ -402,6 +407,7 @@ fn db_create_session(
             created_ms,
             updated_ms,
             empty_messages,
+            empty_usage,
         ],
     ) {
         Ok(_) => {}
@@ -472,25 +478,27 @@ fn db_append_event(
 
     let row = tx
         .query_row(
-            "SELECT turn_status, active_turn_id, messages_json FROM sessions WHERE id = ?1",
+            "SELECT turn_status, active_turn_id, messages_json, usage_json FROM sessions WHERE id = ?1",
             params![id.as_str()],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             },
         )
         .optional()
         .map_err(backend_err)?;
 
-    let Some((turn_status_str, mut active_turn_id, messages_json)) = row else {
+    let Some((turn_status_str, mut active_turn_id, messages_json, usage_json)) = row else {
         return Err(SessionStoreError::NotFound(id.clone()));
     };
 
     let mut turn_status = decode_turn_status(&turn_status_str)?;
     let mut messages = decode_messages(&messages_json)?;
+    let mut usage = decode_usage(usage_json.as_deref())?;
 
     let timestamp = Timestamp::now();
     let ts_ms = timestamp.as_millisecond();
@@ -507,6 +515,18 @@ fn db_append_event(
         }
         SessionEvent::MessageAdded { message, .. } => {
             messages.push(message.clone());
+        }
+        SessionEvent::ModelUsageRecorded {
+            turn_id,
+            model,
+            usage: call_usage,
+        } => {
+            usage.total.accumulate(*call_usage);
+            usage.last_context = Some(ContextUsage {
+                turn_id: turn_id.clone(),
+                model: model.clone(),
+                usage: *call_usage,
+            });
         }
         SessionEvent::TurnCompleted { .. } => {
             turn_status = TurnStatus::Completed;
@@ -527,16 +547,18 @@ fn db_append_event(
     }
 
     let updated_messages = encode_messages(&messages)?;
+    let updated_usage = encode_usage(&usage)?;
     tx.execute(
         "UPDATE sessions
-         SET turn_status = ?1, active_turn_id = ?2, updated_at_ms = ?3, last_seq = ?4, messages_json = ?5
-         WHERE id = ?6",
+         SET turn_status = ?1, active_turn_id = ?2, updated_at_ms = ?3, last_seq = ?4, messages_json = ?5, usage_json = ?6
+         WHERE id = ?7",
         params![
             encode_turn_status(turn_status),
             active_turn_id.as_deref(),
             ts_ms,
             i64::try_from(seq).map_err(backend_err)?,
             updated_messages,
+            updated_usage,
             id.as_str(),
         ],
     )

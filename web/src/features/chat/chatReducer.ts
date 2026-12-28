@@ -2,8 +2,18 @@ import type {
   DurableEventEnvelope,
   SessionRecord,
   SessionSummary,
+  SessionUsage,
   StreamDeltaPayload,
 } from "../../api/types";
+
+export const EMPTY_SESSION_USAGE: SessionUsage = {
+  total: {
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+  },
+  last_context: null,
+};
 
 export type ConnectionStatus = "connecting" | "open" | "reconnecting";
 
@@ -21,7 +31,6 @@ export interface ChatState {
   streams: Record<string, StreamState>;
   lastDurableSeq: number;
   connectionStatus: ConnectionStatus;
-  error: string | null;
 }
 
 export type ChatAction =
@@ -31,8 +40,7 @@ export type ChatAction =
   | { type: "durable_event"; envelope: DurableEventEnvelope }
   | { type: "stream_delta"; delta: StreamDeltaPayload }
   | { type: "resync_reset"; highWaterSeq: number }
-  | { type: "connection_changed"; status: ConnectionStatus }
-  | { type: "error_set"; error: string | null };
+  | { type: "connection_changed"; status: ConnectionStatus };
 
 export const initialChatState: ChatState = {
   sessions: {},
@@ -40,8 +48,29 @@ export const initialChatState: ChatState = {
   streams: {},
   lastDurableSeq: 0,
   connectionStatus: "connecting",
-  error: null,
 };
+
+/**
+ * Pure policy deciding whether a durable event should surface a live error toast.
+ * Historical replays, duplicate seqs, and background sessions never trigger toasts.
+ */
+export function shouldNotifyTurnFailure(
+  envelope: DurableEventEnvelope,
+  activeSessionId: string | null,
+  state: ChatState,
+  replayFloorSeq: number,
+): string | null {
+  if (envelope.event.type !== "turn_failed") return null;
+  if (!activeSessionId || envelope.session_id !== activeSessionId) return null;
+  if (envelope.seq <= state.lastDurableSeq || envelope.seq <= replayFloorSeq) {
+    return null;
+  }
+  const existing = state.sessions[envelope.session_id];
+  if (existing && envelope.seq <= existing.last_seq) {
+    return null;
+  }
+  return `Turn ${envelope.event.turn_id} failed: ${envelope.event.error}`;
+}
 
 function removeStreamForSession(
   streams: Record<string, StreamState>,
@@ -105,6 +134,7 @@ function applyDurableEvent(
         updated_at: timestamp,
       },
       messages: [],
+      usage: EMPTY_SESSION_USAGE,
       last_seq: envelope.seq,
     };
     return {
@@ -120,10 +150,15 @@ function applyDurableEvent(
     return { ...state, lastDurableSeq };
   }
 
+  // Skip re-applying events already covered by the loaded session snapshot.
+  if (envelope.seq <= existing.last_seq) {
+    return { ...state, lastDurableSeq };
+  }
+
   let messages = existing.messages;
+  let usage = existing.usage ?? EMPTY_SESSION_USAGE;
   let turn_status = existing.summary.turn_status;
   let streams = state.streams;
-  let error = state.error;
 
   switch (event.type) {
     case "turn_started":
@@ -136,6 +171,28 @@ function applyDurableEvent(
         streams = removeStreamByTurn(streams, event.turn_id);
       }
       break;
+    case "model_usage_recorded": {
+      const callUsage = {
+        prompt_tokens: event.prompt_tokens,
+        completion_tokens: event.completion_tokens,
+        total_tokens: event.total_tokens,
+      };
+      usage = {
+        total: {
+          prompt_tokens: usage.total.prompt_tokens + callUsage.prompt_tokens,
+          completion_tokens:
+            usage.total.completion_tokens + callUsage.completion_tokens,
+          total_tokens: usage.total.total_tokens + callUsage.total_tokens,
+        },
+        last_context: {
+          turn_id: event.turn_id,
+          provider_id: event.provider_id,
+          model_id: event.model_id,
+          usage: callUsage,
+        },
+      };
+      break;
+    }
     case "turn_completed":
       turn_status = "completed";
       streams = removeStreamByTurn(streams, event.turn_id);
@@ -147,7 +204,6 @@ function applyDurableEvent(
     case "turn_failed":
       turn_status = "failed";
       streams = removeStreamByTurn(streams, event.turn_id);
-      error = `Turn ${event.turn_id} failed: ${event.error}`;
       break;
     case "tool_call_started":
     case "tool_call_finished":
@@ -161,6 +217,7 @@ function applyDurableEvent(
       updated_at: timestamp,
     },
     messages,
+    usage,
     last_seq: Math.max(existing.last_seq, envelope.seq),
   };
 
@@ -169,7 +226,6 @@ function applyDurableEvent(
     lastDurableSeq,
     sessions: { ...state.sessions, [id]: updated },
     streams,
-    error,
   };
 }
 
@@ -216,6 +272,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         nextSessions[summary.id] = {
           summary,
           messages: existing ? existing.messages : [],
+          usage: existing ? existing.usage : EMPTY_SESSION_USAGE,
           last_seq: existing ? existing.last_seq : 0,
         };
         nextOrder.push(summary.id);
@@ -263,11 +320,6 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return {
         ...state,
         connectionStatus: action.status,
-      };
-    case "error_set":
-      return {
-        ...state,
-        error: action.error,
       };
   }
 }

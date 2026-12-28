@@ -1,234 +1,253 @@
-import { useState, type FormEvent } from "react";
-import type { ProviderResponse, SessionSummary } from "../../api/types";
-import { turnStatusLabel, type Locale, type Messages } from "../../i18n";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { AnimatePresence, motion } from "motion/react";
+import { PanelLeftClose, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
+import type { SessionSummary } from "../../api/types";
 
 interface SessionSidebarProps {
   sessions: SessionSummary[];
   activeSessionId: string | null;
-  providers: ProviderResponse[];
-  selectedProviderId: string;
-  selectedModelId: string;
+  hasProvider: boolean;
   loading: boolean;
-  theme: "light" | "dark";
-  locale: Locale;
-  t: Messages;
-  onToggleTheme: () => void;
-  onToggleLocale: () => void;
+  onNewChat: () => void;
   onOpenSettings: () => void;
-  onSelectProvider: (providerId: string) => void;
-  onSelectModel: (modelId: string) => void;
   onSelectSession: (id: string) => void;
-  onCreateSession: (id: string, title?: string) => Promise<void>;
   onDeleteSession: (id: string) => Promise<void>;
 }
 
-const STATUS_DOT: Record<SessionSummary["turn_status"], string> = {
-  idle: "bg-[var(--text-muted)]/40",
-  running: "bg-[var(--status-run)] animate-pulse",
-  completed: "bg-[var(--status-run)]",
-  cancelled: "bg-[var(--status-wait)]",
-  failed: "bg-red-500",
+const STATUS_DOT: Record<
+  SessionSummary["turn_status"],
+  { color: string; pulse: boolean }
+> = {
+  idle: { color: "var(--text-muted)", pulse: false },
+  running: { color: "var(--status-run)", pulse: true },
+  completed: { color: "var(--status-run)", pulse: false },
+  cancelled: { color: "var(--status-wait)", pulse: false },
+  failed: { color: "#dc2626", pulse: false },
+};
+
+const STATUS_KEY: Record<
+  SessionSummary["turn_status"],
+  | "statusIdle"
+  | "statusRunning"
+  | "statusCompleted"
+  | "statusCancelled"
+  | "statusFailed"
+> = {
+  idle: "statusIdle",
+  running: "statusRunning",
+  completed: "statusCompleted",
+  cancelled: "statusCancelled",
+  failed: "statusFailed",
 };
 
 export function SessionSidebar({
   sessions,
   activeSessionId,
-  providers,
-  selectedProviderId,
-  selectedModelId,
+  hasProvider,
   loading,
-  theme,
-  locale,
-  t,
-  onToggleTheme,
-  onToggleLocale,
+  onNewChat,
   onOpenSettings,
-  onSelectProvider,
-  onSelectModel,
   onSelectSession,
-  onCreateSession,
   onDeleteSession,
 }: SessionSidebarProps) {
-  const [creating, setCreating] = useState(false);
-  const [showForm, setShowForm] = useState(false);
-  const [newId, setNewId] = useState("");
-  const [newTitle, setNewTitle] = useState("");
+  const { t } = useTranslation();
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  const currentProvider = providers.find((p) => p.id === selectedProviderId);
-  const models = currentProvider?.models.filter((m) => m.enabled) ?? [];
+  const activeList = sessions.filter((s) => s.turn_status === "running");
+  const historyList = sessions.filter((s) => s.turn_status !== "running");
 
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    const id = newId.trim();
-    if (!id) return;
-    setCreating(true);
-    try {
-      await onCreateSession(id, newTitle.trim() || undefined);
-      setNewId("");
-      setNewTitle("");
-      setShowForm(false);
-    } finally {
-      setCreating(false);
-    }
+  const renderGroup = (label: string, list: SessionSummary[]) => {
+    if (list.length === 0) return null;
+    return (
+      <div>
+        <div
+          className="px-2.5 pb-1 text-[11px] font-medium"
+          style={{ color: "var(--text-muted)" }}
+        >
+          {label}
+        </div>
+        <div className="space-y-0.5">
+          <AnimatePresence initial={false}>
+            {list.map((session) => {
+              const active = session.id === activeSessionId;
+              const dot = STATUS_DOT[session.turn_status];
+              return (
+                <motion.div
+                  key={session.id}
+                  layout
+                  initial={{ opacity: 0, x: -6 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -10, height: 0 }}
+                  transition={{ duration: 0.14 }}
+                  data-active={active}
+                  className="bui-nav-item group flex items-start gap-1 pr-1"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectSession(session.id)}
+                    className="flex min-w-0 flex-1 items-start gap-2.5 px-2.5 py-2 text-left"
+                  >
+                    <span
+                      title={t(STATUS_KEY[session.turn_status])}
+                      className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                        dot.pulse ? "dot-pulse" : ""
+                      }`}
+                      style={{ background: dot.color }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="truncate text-[13px]"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        {session.title || session.id}
+                      </div>
+                      <div
+                        className="mt-0.5 truncate text-[11px]"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {session.model}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("deleteSessionLabel", { id: session.id })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void onDeleteSession(session.id);
+                    }}
+                    className="bui-icon-btn mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center opacity-0 transition-opacity focus:opacity-100 group-hover:opacity-100"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </motion.div>
+              );
+            })}
+          </AnimatePresence>
+        </div>
+      </div>
+    );
   };
 
   return (
-    <div className="flex h-full flex-col px-2 py-2">
-      <div className="mb-3 flex items-center justify-between px-2">
-        <span className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
-          {t.appName}
-        </span>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={onToggleLocale}
-            className="rounded-lg px-1.5 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            {locale === "zh" ? "EN" : "中"}
-          </button>
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="rounded-lg px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            {theme === "light" ? t.dark : t.light}
-          </button>
-        </div>
-      </div>
-
-      <button
-        type="button"
-        onClick={() => setShowForm((open) => !open)}
-        className="mb-2 flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] shadow-sm transition-colors hover:bg-[var(--bg-subtle)]"
-      >
-        <span>{showForm ? t.cancel : t.newSession}</span>
-      </button>
-
-      {showForm && (
-        <form
-          onSubmit={(e) => void handleSubmit(e)}
-          className="surface-card mb-3 space-y-2 rounded-xl p-2.5"
+    <aside
+      style={{
+        width: sidebarOpen ? 252 : 60,
+        background: "var(--bg-rail)",
+        transition: "width 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+      }}
+      className="flex h-full shrink-0 select-none flex-col overflow-hidden"
+    >
+      {/* Top spine row */}
+      <div className="flex h-14 shrink-0 items-center gap-2 px-3">
+        <button
+          type="button"
+          onClick={() => setSidebarOpen((open) => !open)}
+          className="bui-icon-btn flex h-9 w-9 shrink-0 items-center justify-center"
+          aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
         >
-          <input
-            value={newId}
-            onChange={(e) => setNewId(e.target.value)}
-            placeholder={t.sessionIdPlaceholder}
-            required
-            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+          <PanelLeftClose
+            className="h-[17px] w-[17px] transition-transform duration-200"
+            style={{ transform: sidebarOpen ? "scaleX(1)" : "scaleX(-1)" }}
           />
-          <input
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            placeholder={t.optionalTitlePlaceholder}
-            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-          />
-          <select
-            aria-label={t.providersTab}
-            value={selectedProviderId}
-            onChange={(e) => onSelectProvider(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none"
-          >
-            {providers.length === 0 && <option value="">{t.noProviders}</option>}
-            {providers.map((provider) => (
-              <option key={provider.id} value={provider.id}>
-                {provider.name}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label={t.models}
-            value={selectedModelId}
-            onChange={(e) => onSelectModel(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none"
-          >
-            {models.length === 0 && (
-              <option value="">{t.noEnabledModels}</option>
-            )}
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.name}
-              </option>
-            ))}
-          </select>
+        </button>
+
+        {sidebarOpen && (
           <button
-            type="submit"
-            disabled={creating || !selectedProviderId || !selectedModelId}
-            className="w-full rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-solid-text)] transition-opacity disabled:opacity-40"
+            type="button"
+            onClick={onNewChat}
+            className="flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)]"
           >
-            {creating ? t.creating : t.create}
-          </button>
-        </form>
-      )}
-
-      <div className="mb-1 px-2 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-        {t.sessionsHeading}
-      </div>
-
-      <div className="thin-scroll flex-1 space-y-0.5 overflow-y-auto pr-0.5">
-        {loading && (
-          <div className="px-2 py-3 text-xs text-[var(--text-muted)]">
-            {t.loadingSessions}
-          </div>
-        )}
-        {!loading && sessions.length === 0 && (
-          <div className="px-2 py-3 text-xs text-[var(--text-muted)]">
-            {t.noSessions}
-          </div>
-        )}
-        {sessions.map((session) => {
-          const active = session.id === activeSessionId;
-          return (
-            <div
-              key={session.id}
-              onClick={() => onSelectSession(session.id)}
-              className={`group flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 transition-colors ${
-                active
-                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              }`}
+            <span
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-semibold"
+              style={{
+                background: "var(--accent-solid)",
+                color: "var(--accent-solid-text)",
+              }}
             >
-              <div className="flex min-w-0 items-center gap-2">
-                <span
-                  title={turnStatusLabel(session.turn_status, t)}
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[session.turn_status]}`}
-                />
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-medium">
-                    {session.title || session.id}
-                  </div>
-                  <div className="truncate text-[10px] text-[var(--text-muted)]">
-                    {session.model}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label={t.deleteSessionLabel(session.id)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void onDeleteSession(session.id);
-                }}
-                className="rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-hover)] hover:text-red-500 group-hover:opacity-100"
-              >
-                ×
-              </button>
-            </div>
-          );
-        })}
+              H
+            </span>
+            <span className="truncate text-[14px] font-semibold tracking-tight">
+              {t("appName")}
+            </span>
+          </button>
+        )}
       </div>
 
-      <div className="mt-2 flex items-center justify-between border-t border-[var(--border-hairline)] px-2 pt-2">
-        <span className="text-[11px] text-[var(--text-muted)]">
-          V2 {t.workspace}
-        </span>
+      {/* Primary action: New Chat -> jump straight to Welcome stage */}
+      <div className="shrink-0 px-3 pb-2">
+        <button
+          type="button"
+          onClick={onNewChat}
+          data-active={activeSessionId === null}
+          className="bui-nav-item flex h-9 w-full items-center text-[13px] font-medium"
+          style={{ color: "var(--text-primary)" }}
+        >
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center">
+            <Plus className="h-4 w-4" />
+          </span>
+          {sidebarOpen && (
+            <span className="truncate pr-2">
+              {t("newSession").replace(/^\+\s*/, "")}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Session list */}
+      <div className="thin-scroll flex-1 space-y-4 overflow-y-auto px-2.5 py-1">
+        {sidebarOpen && (
+          <>
+            {loading && (
+              <div
+                className="px-3 py-6 text-center text-[12px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {t("loadingSessions")}
+              </div>
+            )}
+            {!loading && sessions.length === 0 && (
+              <div
+                className="px-3 py-8 text-center text-[12px]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {t("noSessions")}
+              </div>
+            )}
+            {!loading && renderGroup(t("statusRunning"), activeList)}
+            {!loading && renderGroup(t("sessionsHeading"), historyList)}
+          </>
+        )}
+      </div>
+
+      {/* Bottom spine action: Settings only (Language & Theme live in Settings -> General) */}
+      <div
+        className="shrink-0 border-t px-3 py-2.5"
+        style={{ borderColor: "var(--border-hairline)" }}
+      >
         <button
           type="button"
           onClick={onOpenSettings}
-          className="rounded-lg px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="bui-nav-item flex h-9 w-full items-center text-[12.5px]"
+          style={{ color: "var(--text-secondary)" }}
         >
-          {t.settings}
+          <span className="relative flex h-9 w-9 shrink-0 items-center justify-center">
+            <SlidersHorizontal className="h-4 w-4" />
+            <span
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2"
+              style={{
+                background: hasProvider ? "var(--status-run)" : "#dc2626",
+                ["--tw-ring-color" as string]: "var(--bg-rail)",
+              }}
+            />
+          </span>
+          {sidebarOpen && (
+            <span className="truncate pr-2">{t("settings")}</span>
+          )}
         </button>
       </div>
-    </div>
+    </aside>
   );
 }

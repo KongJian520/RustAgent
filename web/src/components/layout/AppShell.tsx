@@ -7,11 +7,13 @@ interface AppShellProps {
 
 export function AppShell({ sidebar, children }: AppShellProps) {
   return (
-    <div className="flex h-full w-full gap-2.5 overflow-hidden bg-[var(--bg-rail)] p-2.5">
-      <aside className="hidden w-64 shrink-0 flex-col md:flex">{sidebar}</aside>
-      <main className="app-canvas flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl">
-        {children}
-      </main>
+    <div className="flex h-full w-full overflow-hidden bg-[var(--bg-rail)]">
+      {sidebar}
+      <div className="flex min-w-0 flex-1 p-2 pl-0">
+        <main className="app-canvas flex min-w-0 flex-1 flex-col overflow-hidden rounded-[18px]">
+          {children}
+        </main>
+      </div>
     </div>
   );
 }

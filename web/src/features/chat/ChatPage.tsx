@@ -1,290 +1,329 @@
-import { useCallback, useEffect, useReducer, useState } from "react";
-import { listProviders } from "../../api/providers";
-import {
-  controlSession,
-  createSession,
-  deleteSession,
-  getSession,
-  listSessions,
-  submitInbox,
-} from "../../api/sessions";
-import type { ProviderResponse, ResyncPayload } from "../../api/types";
-import { AppShell } from "../../components/layout/AppShell";
-import type { ToastKind } from "../../components/ui/Toaster";
-import { useEventStream } from "../../hooks/useEventStream";
-import type { Locale, Messages } from "../../i18n";
-import { SessionSidebar } from "../sessions/SessionSidebar";
-import { SettingsDialog } from "../settings/SettingsDialog";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { motion } from "motion/react";
+import { Plus, RefreshCw } from "lucide-react";
 import { ChatHeader } from "./ChatHeader";
-import { chatReducer, initialChatState } from "./chatReducer";
+import { EMPTY_SESSION_USAGE } from "./chatReducer";
 import { Composer } from "./Composer";
+import { resolveContextUsageForModel } from "./ContextMeter";
 import { MessageList } from "./MessageList";
+import { useWorkspace } from "./WorkspaceContext";
 
 interface ChatPageProps {
-  theme: "light" | "dark";
-  locale: Locale;
-  t: Messages;
-  onToggleTheme: () => void;
-  onToggleLocale: () => void;
-  onToast: (kind: ToastKind, message: string) => void;
+  sessionId: string | null;
+  onNavigateToSession: (sessionId: string) => void;
+  onNavigateHome: () => void;
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
 }
 
 export function ChatPage({
-  theme,
-  locale,
-  t,
-  onToggleTheme,
-  onToggleLocale,
-  onToast,
+  sessionId,
+  onNavigateToSession,
+  onNavigateHome,
 }: ChatPageProps) {
-  const [state, dispatch] = useReducer(chatReducer, initialChatState);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [providers, setProviders] = useState<ProviderResponse[]>([]);
-  const [selectedProviderId, setSelectedProviderId] = useState("");
-  const [selectedModelId, setSelectedModelId] = useState("");
-  const [loadingList, setLoadingList] = useState(true);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [streamEnabled, setStreamEnabled] = useState(false);
-  const [streamKey, setStreamKey] = useState(0);
-  const [streamStartSeq, setStreamStartSeq] = useState(0);
+  const { t } = useTranslation();
+  const {
+    state,
+    providers,
+    selectedProviderId,
+    selectedModelId,
+    loadState,
+    sending,
+    stopping,
+    setSettingsOpen,
+    getDraft,
+    setDraft,
+    selectModel,
+    loadSessionDetail,
+    sendMessage,
+    stopSession,
+  } = useWorkspace();
 
-  const loadDetail = useCallback(async (id: string) => {
-    setLoadingDetail(true);
-    try {
-      const record = await getSession(id);
-      dispatch({ type: "session_loaded", record });
-    } finally {
-      setLoadingDetail(false);
-    }
-  }, []);
+  const isWelcome = sessionId === null;
 
-  const refreshProviders = useCallback(async () => {
-    const providerList = await listProviders();
-    setProviders(providerList.providers);
-    const hasSelected = providerList.providers.some(
-      (p) => p.id === selectedProviderId,
-    );
-    if (!hasSelected) {
-      const first = providerList.providers[0];
-      setSelectedProviderId(first?.id ?? "");
-      setSelectedModelId(
-        first?.default_model ?? first?.models.find((m) => m.enabled)?.id ?? "",
-      );
-    }
-  }, [selectedProviderId]);
+  // V1 GPU FLIP transition refs (Welcome <-> Chat)
+  const stageRef = useRef<HTMLElement | null>(null);
+  const heroRef = useRef<HTMLDivElement | null>(null);
+  const composerWrapRef = useRef<HTMLDivElement | null>(null);
+  const prevIsWelcomeRef = useRef<boolean>(isWelcome);
+  const lastComposerTopRef = useRef<number | null>(null);
+  const lastHeroOffsetTopRef = useRef<number | null>(null);
+  const [exitingHero, setExitingHero] = useState<{
+    offsetTop: number;
+    lifted: boolean;
+  } | null>(null);
 
   useEffect(() => {
-    if (state.error) {
-      onToast("error", state.error);
-      dispatch({ type: "error_set", error: null });
-    }
-  }, [state.error, onToast]);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const [sessionList, providerList] = await Promise.all([
-          listSessions(),
-          listProviders(),
-        ]);
-        if (cancelled) return;
-        dispatch({ type: "sessions_loaded", sessions: sessionList });
-        setProviders(providerList.providers);
-        const first = providerList.providers[0];
-        if (first) {
-          setSelectedProviderId(first.id);
-          const defaultModel =
-            first.default_model ??
-            first.models.find((m) => m.enabled)?.id ??
-            "";
-          setSelectedModelId(defaultModel);
-        }
-        setStreamEnabled(true);
-      } catch (err) {
-        if (!cancelled) {
-          onToast("error", err instanceof Error ? err.message : String(err));
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingList(false);
-        }
+    const captureCoords = () => {
+      if (composerWrapRef.current) {
+        lastComposerTopRef.current =
+          composerWrapRef.current.getBoundingClientRect().top;
       }
-    })();
-    return () => {
-      cancelled = true;
+      if (isWelcome && heroRef.current && stageRef.current) {
+        lastHeroOffsetTopRef.current =
+          heroRef.current.getBoundingClientRect().top -
+          stageRef.current.getBoundingClientRect().top;
+      }
     };
-  }, [onToast]);
+    captureCoords();
+    const ro = new ResizeObserver(captureCoords);
+    if (stageRef.current) ro.observe(stageRef.current);
+    return () => ro.disconnect();
+  }, [isWelcome]);
 
-  const handleResync = useCallback(
-    async (payload: ResyncPayload) => {
-      dispatch({ type: "resync_reset", highWaterSeq: payload.high_water_seq });
-      try {
-        const sessionList = await listSessions();
-        dispatch({ type: "sessions_loaded", sessions: sessionList });
-        if (activeSessionId) {
-          const record = await getSession(activeSessionId);
-          dispatch({ type: "session_loaded", record });
-        }
-      } catch (err) {
-        onToast("error", err instanceof Error ? err.message : String(err));
+  useLayoutEffect(() => {
+    const prevWelcome = prevIsWelcomeRef.current;
+    prevIsWelcomeRef.current = isWelcome;
+
+    if (prevWelcome === isWelcome || prefersReducedMotion()) {
+      if (composerWrapRef.current) {
+        lastComposerTopRef.current =
+          composerWrapRef.current.getBoundingClientRect().top;
       }
-      setStreamStartSeq(payload.high_water_seq);
-      setStreamKey((prev) => prev + 1);
-    },
-    [activeSessionId, onToast],
-  );
-
-  useEventStream({
-    enabled: streamEnabled,
-    connectionKey: streamKey,
-    afterSeq: streamStartSeq,
-    onStatusChange: (status) =>
-      dispatch({ type: "connection_changed", status }),
-    onSessionEvent: (envelope) => dispatch({ type: "durable_event", envelope }),
-    onStreamDelta: (delta) => dispatch({ type: "stream_delta", delta }),
-    onResync: (payload) => void handleResync(payload),
-  });
-
-  const handleSelectProvider = (providerId: string) => {
-    setSelectedProviderId(providerId);
-    const provider = providers.find((p) => p.id === providerId);
-    const nextModel =
-      provider?.default_model ??
-      provider?.models.find((m) => m.enabled)?.id ??
-      "";
-    setSelectedModelId(nextModel);
-  };
-
-  const handleSelectSession = async (id: string) => {
-    setActiveSessionId(id);
-    try {
-      await loadDetail(id);
-    } catch (err) {
-      onToast("error", err instanceof Error ? err.message : String(err));
+      return;
     }
-  };
 
-  const handleCreateSession = async (id: string, title?: string) => {
-    try {
-      const created = await createSession({
-        id,
-        title,
-        provider_id: selectedProviderId,
-        model: selectedModelId,
+    let heroTimer: number | undefined;
+    if (prevWelcome && !isWelcome && lastHeroOffsetTopRef.current !== null) {
+      const startTop = lastHeroOffsetTopRef.current;
+      setExitingHero({ offsetTop: startTop, lifted: false });
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setExitingHero((prev) => (prev ? { ...prev, lifted: true } : null));
+        });
       });
-      setActiveSessionId(created.id);
-      await loadDetail(created.id);
-    } catch (err) {
-      onToast("error", err instanceof Error ? err.message : String(err));
+      heroTimer = window.setTimeout(() => {
+        setExitingHero(null);
+      }, 180);
+    } else if (isWelcome) {
+      setExitingHero(null);
     }
-  };
 
-  const handleDeleteSession = async (id: string) => {
-    try {
-      await deleteSession(id);
-      dispatch({ type: "session_removed", sessionId: id });
-      if (activeSessionId === id) {
-        setActiveSessionId(null);
+    const el = composerWrapRef.current;
+    const firstTop = lastComposerTopRef.current;
+    if (el && firstTop !== null) {
+      const lastTop = el.getBoundingClientRect().top;
+      const dy = firstTop - lastTop;
+      if (Math.abs(dy) > 1) {
+        el.style.transition = "none";
+        el.style.willChange = "transform";
+        el.style.transform = `translate3d(0, ${dy}px, 0)`;
+        void el.getBoundingClientRect();
+        el.style.transition = "transform 320ms cubic-bezier(0.22, 1, 0.36, 1)";
+        el.style.transform = "translate3d(0, 0, 0)";
+
+        const cleanup = () => {
+          el.style.transition = "";
+          el.style.transform = "";
+          el.style.willChange = "";
+          lastComposerTopRef.current = el.getBoundingClientRect().top;
+        };
+        const onEnd = (ev: TransitionEvent) => {
+          if (ev.propertyName === "transform") {
+            el.removeEventListener("transitionend", onEnd);
+            cleanup();
+          }
+        };
+        el.addEventListener("transitionend", onEnd);
+        const fallback = window.setTimeout(() => {
+          el.removeEventListener("transitionend", onEnd);
+          cleanup();
+        }, 360);
+        return () => {
+          if (heroTimer !== undefined) window.clearTimeout(heroTimer);
+          window.clearTimeout(fallback);
+          el.removeEventListener("transitionend", onEnd);
+        };
       }
-    } catch (err) {
-      onToast("error", err instanceof Error ? err.message : String(err));
+      lastComposerTopRef.current = lastTop;
     }
-  };
 
-  const handleSend = async (content: string) => {
-    if (!activeSessionId) return;
-    setSending(true);
-    try {
-      await submitInbox(activeSessionId, { content });
-    } catch (err) {
-      onToast("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      setSending(false);
-    }
-  };
+    return () => {
+      if (heroTimer !== undefined) window.clearTimeout(heroTimer);
+    };
+  }, [isWelcome]);
 
-  const handleStop = async () => {
-    if (!activeSessionId) return;
-    setStopping(true);
-    try {
-      await controlSession(activeSessionId, { action: "stop" });
-    } catch (err) {
-      onToast("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      setStopping(false);
-    }
-  };
-
-  const orderedSessions = state.sessionOrder
-    .map((id) => state.sessions[id]?.summary)
-    .filter((item): item is NonNullable<typeof item> => Boolean(item));
-  const activeRecord = activeSessionId
-    ? (state.sessions[activeSessionId] ?? null)
-    : null;
-  const activeStreams = Object.values(state.streams).filter(
-    (stream) => stream.session_id === activeSessionId,
+  const activeRecord = sessionId ? (state.sessions[sessionId] ?? null) : null;
+  const activeUsage = activeRecord?.usage ?? EMPTY_SESSION_USAGE;
+  const selectedModelMeta = providers
+    .find((p) => p.id === selectedProviderId)
+    ?.models.find((m) => m.id === selectedModelId);
+  const matchedLastCall = resolveContextUsageForModel(
+    activeUsage.last_context,
+    selectedProviderId,
+    selectedModelId,
   );
+  const contextWindow = selectedModelMeta?.context_window ?? null;
+  const contextUsedTokens = matchedLastCall?.total_tokens ?? null;
+  const activeStreams = sessionId
+    ? Object.values(state.streams).filter(
+        (stream) => stream.session_id === sessionId,
+      )
+    : [];
+  const isRunning = activeRecord?.summary.turn_status === "running";
+  const isNotFound =
+    !isWelcome &&
+    loadState.status === "not_found" &&
+    loadState.sessionId === sessionId;
+  const isLoadError =
+    !isWelcome &&
+    loadState.status === "error" &&
+    loadState.sessionId === sessionId &&
+    !activeRecord;
+  const isLoadingDetail =
+    !isWelcome &&
+    loadState.status === "loading" &&
+    loadState.sessionId === sessionId &&
+    !activeRecord;
+
+  if (isNotFound && sessionId) {
+    return (
+      <section className="flex flex-1 flex-col items-center justify-center space-y-3 p-6 text-center">
+        <div
+          className="text-[15px] font-medium"
+          style={{ color: "var(--text-primary)" }}
+        >
+          {t("sessionNotFoundTitle", { id: sessionId })}
+        </div>
+        <p
+          className="max-w-md text-[12.5px]"
+          style={{ color: "var(--text-muted)" }}
+        >
+          {t("sessionNotFoundDesc")}
+        </p>
+        <button
+          type="button"
+          onClick={onNavigateHome}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-[12.5px] font-medium"
+          style={{
+            background: "var(--accent-solid)",
+            color: "var(--accent-solid-text)",
+          }}
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>{t("backToHome")}</span>
+        </button>
+      </section>
+    );
+  }
 
   return (
-    <AppShell
-      sidebar={
-        <SessionSidebar
-          sessions={orderedSessions}
-          activeSessionId={activeSessionId}
+    <section
+      ref={stageRef}
+      className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      {/* Coordinate-locked exiting welcome hero */}
+      {exitingHero && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 z-10 text-center"
+          style={{
+            top: exitingHero.offsetTop,
+            opacity: exitingHero.lifted ? 0 : 1,
+            transform: exitingHero.lifted
+              ? "translate3d(0, -14px, 0)"
+              : "translate3d(0, 0, 0)",
+            transition:
+              "opacity 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        >
+          <h1 className="editorial-title text-[34px] text-[var(--text-primary)]">
+            {t("welcomeGreeting")}
+          </h1>
+        </div>
+      )}
+
+      {isWelcome ? (
+        <>
+          <div className="min-h-[24px] flex-1" aria-hidden="true" />
+          <motion.div
+            ref={heroRef}
+            initial={prefersReducedMotion() ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            className="mb-6 px-4 text-center"
+          >
+            <h1 className="editorial-title text-[34px] text-[var(--text-primary)]">
+              {t("welcomeGreeting")}
+            </h1>
+          </motion.div>
+        </>
+      ) : isLoadError && sessionId ? (
+        <div className="flex flex-1 flex-col items-center justify-center space-y-3 p-6 text-center">
+          <div
+            className="text-[14px] font-medium"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {t("loadSessionFailed")}
+          </div>
+          <p
+            className="max-w-md text-[12px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {loadState.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => void loadSessionDetail(sessionId)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+            style={{ borderColor: "var(--border-strong)" }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>{t("retry")}</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          {activeRecord && <ChatHeader session={activeRecord.summary} />}
+          <MessageList
+            messages={activeRecord?.messages ?? []}
+            streams={activeStreams}
+            hasSession={true}
+            loading={isLoadingDetail}
+          />
+        </>
+      )}
+
+      {/* Single persistent Composer for silky GPU FLIP Welcome <-> Chat glide */}
+      <div ref={composerWrapRef} className="w-full shrink-0">
+        <Composer
           providers={providers}
           selectedProviderId={selectedProviderId}
           selectedModelId={selectedModelId}
-          loading={loadingList}
-          theme={theme}
-          locale={locale}
-          t={t}
-          onToggleTheme={onToggleTheme}
-          onToggleLocale={onToggleLocale}
+          draft={getDraft(sessionId)}
+          disabled={
+            (!isWelcome && activeRecord?.summary.status === "archived") ||
+            isLoadError
+          }
+          sending={sending}
+          isRunning={!isWelcome && isRunning}
+          stopping={stopping}
+          showContextMeter={!isWelcome}
+          contextUsedTokens={contextUsedTokens}
+          contextWindow={contextWindow}
+          lastCallUsage={matchedLastCall}
+          sessionTotalUsage={activeUsage.total}
+          onDraftChange={(value) => setDraft(sessionId, value)}
+          onSelectModel={selectModel}
           onOpenSettings={() => setSettingsOpen(true)}
-          onSelectProvider={handleSelectProvider}
-          onSelectModel={setSelectedModelId}
-          onSelectSession={(id) => void handleSelectSession(id)}
-          onCreateSession={handleCreateSession}
-          onDeleteSession={handleDeleteSession}
+          onSend={(content) =>
+            sendMessage(sessionId, content, onNavigateToSession)
+          }
+          onStop={() => {
+            if (sessionId) void stopSession(sessionId);
+          }}
         />
-      }
-    >
-      <ChatHeader
-        session={activeRecord?.summary ?? null}
-        connectionStatus={state.connectionStatus}
-        lastDurableSeq={state.lastDurableSeq}
-        t={t}
-        onStop={() => void handleStop()}
-        stopping={stopping}
-      />
-      <MessageList
-        messages={activeRecord?.messages ?? []}
-        streams={activeStreams}
-        hasSession={activeSessionId !== null}
-        loading={loadingDetail}
-        t={t}
-      />
-      <Composer
-        disabled={
-          activeSessionId === null ||
-          activeRecord?.summary.status === "archived"
-        }
-        sending={sending}
-        t={t}
-        onSend={handleSend}
-      />
-      <SettingsDialog
-        open={settingsOpen}
-        providers={providers}
-        t={t}
-        onClose={() => setSettingsOpen(false)}
-        onProvidersChanged={refreshProviders}
-        onToast={onToast}
-      />
-    </AppShell>
+      </div>
+
+      {isWelcome && (
+        <div className="min-h-[24px] flex-[1.15]" aria-hidden="true" />
+      )}
+    </section>
   );
 }

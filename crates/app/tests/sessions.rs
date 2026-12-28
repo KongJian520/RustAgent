@@ -311,12 +311,13 @@ fn simple_response_stream(text: &str) -> ModelStream {
             role: Role::Assistant,
             parts: vec![ContentPart::Text(text.clone())],
             provider_meta: None,
+            usage: None,
         },
-        usage: TokenUsage {
+        usage: Some(TokenUsage {
             prompt_tokens: 2,
             completion_tokens: 1,
             total_tokens: 3,
-        },
+        }),
         finish_reason: Some(FinishReason::Completed),
     };
     Box::pin(stream::iter(vec![
@@ -528,4 +529,156 @@ async fn runtime_rejects_archived_session_and_deletes_active_session() {
             .expect("load deleted")
             .is_none()
     );
+}
+
+struct ScriptedUsageModel {
+    responses: std::sync::Mutex<std::collections::VecDeque<Result<ModelResponse, ModelError>>>,
+}
+
+#[async_trait]
+impl ChatModel for ScriptedUsageModel {
+    async fn stream(&self, _request: ModelRequest) -> Result<ModelStream, ModelError> {
+        let next = self
+            .responses
+            .lock()
+            .expect("lock")
+            .pop_front()
+            .expect("scripted response");
+        match next {
+            Ok(response) => Ok(Box::pin(stream::iter(vec![Ok(ModelStreamEvent::End(
+                response,
+            ))]))),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn tool_call_response(call_id: &str, prompt: u64, completion: u64) -> ModelResponse {
+    ModelResponse {
+        message: Message::assistant(vec![ContentPart::ToolCall(harness_core::ToolCall {
+            call_id: call_id.to_owned(),
+            name: "current_time".to_owned(),
+            arguments: serde_json::Value::Object(serde_json::Map::new()),
+        })]),
+        usage: Some(TokenUsage {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            total_tokens: prompt + completion,
+        }),
+        finish_reason: Some(FinishReason::ToolCall),
+    }
+}
+
+#[tokio::test]
+async fn runtime_separates_last_context_from_cumulative_usage_and_preserves_on_failure() {
+    let model = Arc::new(ScriptedUsageModel {
+        responses: std::sync::Mutex::new(std::collections::VecDeque::from([
+            Ok(tool_call_response("c1", 2_000, 300)),
+            Ok(ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("done".to_owned())]),
+                usage: Some(TokenUsage {
+                    prompt_tokens: 8_000,
+                    completion_tokens: 400,
+                    total_tokens: 8_400,
+                }),
+                finish_reason: Some(FinishReason::Completed),
+            }),
+            Ok(ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("no usage".to_owned())]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            }),
+            Ok(tool_call_response("c2", 10_000, 500)),
+            Err(ModelError::Upstream),
+        ])),
+    });
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(harness_core::CurrentTimeTool));
+    let context = Arc::new(AgentContext {
+        model,
+        tools: Arc::new(tools),
+        system_prompt: None,
+        model_options: ModelOptions::default(),
+    });
+    let agent = Agent::new(context, Arc::new(ReActExecutor::default()));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let hub = EventHub::default();
+    let mut rx = hub.subscribe();
+    let runtime = SessionRuntime::new(agent, store, hub);
+
+    let session_id = SessionId::new("usage-sep").expect("id");
+    runtime
+        .create_session(summary("usage-sep"))
+        .await
+        .expect("create");
+
+    // Turn 1: two model calls -> total = 10_700, last_context = 8_400
+    runtime
+        .submit(&session_id, Message::user("first"), None)
+        .await
+        .expect("turn 1");
+    wait_for_turn_event(&mut rx, |e| matches!(e, SessionEvent::TurnCompleted { .. })).await;
+    let r1 = runtime
+        .load_session(&session_id)
+        .await
+        .expect("load 1")
+        .expect("exists");
+    assert_eq!(r1.usage.total.total_tokens, 10_700);
+    assert_eq!(
+        r1.usage.last_context.as_ref().map(|c| c.usage.total_tokens),
+        Some(8_400)
+    );
+
+    // Turn 2: provider omits usage (None) -> last_context stays 8_400, never overwritten with 0
+    runtime
+        .submit(&session_id, Message::user("second"), None)
+        .await
+        .expect("turn 2");
+    wait_for_turn_event(&mut rx, |e| matches!(e, SessionEvent::TurnCompleted { .. })).await;
+    let r2 = runtime
+        .load_session(&session_id)
+        .await
+        .expect("load 2")
+        .expect("exists");
+    assert_eq!(r2.usage.total.total_tokens, 10_700);
+    assert_eq!(
+        r2.usage.last_context.as_ref().map(|c| c.usage.total_tokens),
+        Some(8_400)
+    );
+
+    // Turn 3: step 1 succeeds (10_500), step 2 fails -> step 1's usage is preserved
+    runtime
+        .submit(&session_id, Message::user("third"), None)
+        .await
+        .expect("turn 3");
+    wait_for_turn_event(&mut rx, |e| matches!(e, SessionEvent::TurnFailed { .. })).await;
+    let r3 = runtime
+        .load_session(&session_id)
+        .await
+        .expect("load 3")
+        .expect("exists");
+    assert_eq!(r3.summary.turn_status, TurnStatus::Failed);
+    assert_eq!(r3.usage.total.total_tokens, 21_200);
+    assert_eq!(
+        r3.usage.last_context.as_ref().map(|c| c.usage.total_tokens),
+        Some(10_500)
+    );
+}
+
+async fn wait_for_turn_event(
+    rx: &mut tokio::sync::broadcast::Receiver<harness_app::sessions::HubEvent>,
+    predicate: impl Fn(&SessionEvent) -> bool,
+) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(harness_app::sessions::HubEvent::Durable(envelope)) = rx.recv().await
+                && predicate(&envelope.event)
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for expected session event");
 }

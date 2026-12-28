@@ -237,21 +237,27 @@ async fn app_state_uses_configured_sqlite_store_and_survives_restart() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(detail["summary"]["title"], "Saved");
     assert_eq!(detail["summary"]["turn_status"], "completed");
-    assert_eq!(detail["last_seq"], 4);
+    assert_eq!(detail["last_seq"], 5);
     assert_eq!(detail["messages"][0]["parts"][0]["text"], "hello sqlite");
     assert_eq!(detail["messages"][1]["parts"][0]["text"], "persisted-reply");
+    assert_eq!(detail["usage"]["total"]["prompt_tokens"], 5);
+    assert_eq!(detail["usage"]["total"]["completion_tokens"], 2);
+    assert_eq!(detail["usage"]["total"]["total_tokens"], 7);
+    assert_eq!(detail["usage"]["last_context"]["model_id"], "test-model");
+    assert_eq!(detail["usage"]["last_context"]["usage"]["total_tokens"], 7);
 
     let request = Request::builder()
         .uri("/api/events?after_seq=0")
         .body(Body::empty())
         .expect("sse request");
     let response = app.clone().oneshot(request).await.expect("sse response");
-    let frames = read_sse_frames(response.into_body(), 4).await;
+    let frames = read_sse_frames(response.into_body(), 5).await;
     assert!(frames[0].contains("session_created"));
     assert!(frames[1].contains("turn_started"));
-    assert!(frames[2].contains("message_added"));
-    assert!(frames[3].contains("turn_completed"));
-    assert!(frames[3].contains("id: 4") || frames[3].contains("id:4"));
+    assert!(frames[2].contains("model_usage_recorded"));
+    assert!(frames[3].contains("message_added"));
+    assert!(frames[4].contains("turn_completed"));
+    assert!(frames[4].contains("id: 5") || frames[4].contains("id:5"));
 }
 
 #[tokio::test]

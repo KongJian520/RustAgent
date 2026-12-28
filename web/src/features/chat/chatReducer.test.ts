@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { chatReducer, initialChatState } from "./chatReducer";
+import {
+  chatReducer,
+  EMPTY_SESSION_USAGE,
+  initialChatState,
+  shouldNotifyTurnFailure,
+} from "./chatReducer";
 
 describe("chatReducer", () => {
   it("deduplicates durable events and isolates ephemeral deltas", () => {
@@ -146,5 +151,198 @@ describe("chatReducer", () => {
 
     state = chatReducer(state, { type: "resync_reset", highWaterSeq: 10 });
     expect(state.lastDurableSeq).toBe(10);
+  });
+
+  it("tracks last_context separately from cumulative total and deduplicates replay", () => {
+    let state = chatReducer(initialChatState, {
+      type: "session_loaded",
+      record: {
+        summary: {
+          id: "s1",
+          status: "active",
+          turn_status: "idle",
+          provider_id: "openai",
+          model: "model-a",
+          created_at: "2026-12-28T00:00:00Z",
+          updated_at: "2026-12-28T00:00:00Z",
+        },
+        messages: [],
+        usage: {
+          total: { prompt_tokens: 2000, completion_tokens: 300, total_tokens: 2300 },
+          last_context: {
+            turn_id: "turn-1",
+            provider_id: "openai",
+            model_id: "model-a",
+            usage: { prompt_tokens: 2000, completion_tokens: 300, total_tokens: 2300 },
+          },
+        },
+        last_seq: 3,
+      },
+    });
+    expect(state.sessions.s1?.usage.last_context?.usage.total_tokens).toBe(2300);
+
+    // Stream delta must NOT modify usage.
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-2",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "hello",
+      },
+    });
+    expect(state.sessions.s1?.usage.total.total_tokens).toBe(2300);
+
+    // Durable model_usage_recorded updates total (cumulative) and last_context (single call).
+    const usageEnvelope = {
+      seq: 4,
+      session_id: "s1",
+      timestamp: "2026-12-28T00:00:05Z",
+      event: {
+        type: "model_usage_recorded" as const,
+        turn_id: "turn-2",
+        provider_id: "openai",
+        model_id: "model-a",
+        prompt_tokens: 8000,
+        completion_tokens: 400,
+        total_tokens: 8400,
+      },
+    };
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: usageEnvelope,
+    });
+    expect(state.sessions.s1?.usage.total).toEqual({
+      prompt_tokens: 10000,
+      completion_tokens: 700,
+      total_tokens: 10700,
+    });
+    expect(state.sessions.s1?.usage.last_context?.usage.total_tokens).toBe(8400);
+
+    // Replaying the same seq must NOT double-count usage.
+    const replayed = chatReducer(state, {
+      type: "durable_event",
+      envelope: usageEnvelope,
+    });
+    expect(replayed).toBe(state);
+    expect(replayed.sessions.s1?.usage.total.total_tokens).toBe(10700);
+  });
+
+  it("enforces D4 live notification and session-isolation lifecycle rules", () => {
+    // Load two sessions: s1 (snapshot at seq 5) and s2 (snapshot at seq 5).
+    let state = chatReducer(initialChatState, {
+      type: "session_loaded",
+      record: {
+        summary: {
+          id: "s1",
+          status: "active",
+          turn_status: "failed",
+          provider_id: "openai",
+          model: "model-a",
+          created_at: "2026-12-28T00:00:00Z",
+          updated_at: "2026-12-28T00:00:00Z",
+        },
+        messages: [],
+        usage: EMPTY_SESSION_USAGE,
+        last_seq: 5,
+      },
+    });
+    state = chatReducer(state, {
+      type: "session_loaded",
+      record: {
+        summary: {
+          id: "s2",
+          status: "active",
+          turn_status: "running",
+          provider_id: "openai",
+          model: "model-a",
+          created_at: "2026-12-28T00:00:00Z",
+          updated_at: "2026-12-28T00:00:00Z",
+        },
+        messages: [],
+        usage: EMPTY_SESSION_USAGE,
+        last_seq: 5,
+      },
+    });
+
+    // 1. Refresh replay of historical turn_failed (seq <= snapshot last_seq) -> NO toast.
+    const oldFailed = {
+      seq: 3,
+      session_id: "s1",
+      timestamp: "2026-12-28T00:00:01Z",
+      event: {
+        type: "turn_failed" as const,
+        turn_id: "turn-1",
+        error: "old failure",
+      },
+    };
+    expect(shouldNotifyTurnFailure(oldFailed, "s1", state, 5)).toBeNull();
+    // Applying it must not mutate s1's messages/state either.
+    const afterOld = chatReducer(state, {
+      type: "durable_event",
+      envelope: oldFailed,
+    });
+    expect(afterOld.sessions.s1?.last_seq).toBe(5);
+
+    // 2. Active session receives NEW live turn_failed (seq 6 > 5) -> toast!
+    const liveActiveFailed = {
+      seq: 6,
+      session_id: "s2",
+      timestamp: "2026-12-28T00:00:02Z",
+      event: {
+        type: "turn_failed" as const,
+        turn_id: "turn-2",
+        error: "upstream timeout",
+      },
+    };
+    expect(shouldNotifyTurnFailure(liveActiveFailed, "s2", state, 5)).toBe(
+      "Turn turn-2 failed: upstream timeout",
+    );
+
+    // 3. Background session failure while viewing s1 -> NO toast!
+    expect(shouldNotifyTurnFailure(liveActiveFailed, "s1", state, 5)).toBeNull();
+
+    // 4. Applying liveActiveFailed advances lastDurableSeq; duplicate seq 6 -> ignored & NO toast.
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: liveActiveFailed,
+    });
+    expect(shouldNotifyTurnFailure(liveActiveFailed, "s2", state, 5)).toBeNull();
+
+    // 5. After resync to highWaterSeq=20, historical failures <= 20 -> NO toast.
+    state = chatReducer(state, { type: "resync_reset", highWaterSeq: 20 });
+    const postResyncHistorical = {
+      seq: 18,
+      session_id: "s2",
+      timestamp: "2026-12-28T00:00:03Z",
+      event: {
+        type: "turn_failed" as const,
+        turn_id: "turn-3",
+        error: "resynced historical error",
+      },
+    };
+    expect(
+      shouldNotifyTurnFailure(postResyncHistorical, "s2", state, 20),
+    ).toBeNull();
+
+    // 6. Late SSE event for old session s1 after user switched to s2 does not touch s2.
+    const s2Before = state.sessions.s2;
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 21,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:04Z",
+        event: {
+          type: "message_added",
+          turn_id: "turn-4",
+          message: { role: "assistant", parts: [{ type: "text", text: "for s1" }] },
+        },
+      },
+    });
+    expect(state.sessions.s2).toBe(s2Before);
+    expect(state.sessions.s1?.messages).toHaveLength(1);
   });
 });

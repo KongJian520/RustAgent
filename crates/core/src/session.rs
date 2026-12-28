@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use thiserror::Error;
 
 use crate::agent::TurnOutcome;
-use crate::model::{IdError, Message, ModelRef, ToolCall};
+use crate::model::{IdError, Message, ModelRef, TokenUsage, ToolCall};
 
 /// Validated session identifier.
 ///
@@ -148,6 +148,26 @@ pub struct SessionSummary {
     pub updated_at: Timestamp,
 }
 
+/// Observed token usage for the most recent model call in a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextUsage {
+    /// Turn identifier that produced this observation.
+    pub turn_id: TurnId,
+    /// Provider and model identity that produced this observation.
+    pub model: ModelRef,
+    /// Token usage of that single model call.
+    pub usage: TokenUsage,
+}
+
+/// Projected token usage state for one session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionUsage {
+    /// Cumulative token consumption across all recorded model calls in the session.
+    pub total: TokenUsage,
+    /// Most recent single-call usage observation (for context window display).
+    pub last_context: Option<ContextUsage>,
+}
+
 /// Full materialized state of one session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionRecord {
@@ -155,6 +175,8 @@ pub struct SessionRecord {
     pub summary: SessionSummary,
     /// Ordered conversation messages projected from committed events.
     pub messages: Vec<Message>,
+    /// Projected cumulative and latest-call token usage.
+    pub usage: SessionUsage,
     /// Sequence number of the last committed event affecting this session.
     pub last_seq: u64,
 }
@@ -221,6 +243,15 @@ pub enum SessionEvent {
         turn_id: TurnId,
         /// Appended message.
         message: Message,
+    },
+    /// Token usage was observed for a single model call.
+    ModelUsageRecorded {
+        /// Turn identifier.
+        turn_id: TurnId,
+        /// Provider and model identity that produced this usage.
+        model: ModelRef,
+        /// Single-call token usage reported by the provider.
+        usage: TokenUsage,
     },
     /// A turn completed normally or reached its step limit.
     TurnCompleted {

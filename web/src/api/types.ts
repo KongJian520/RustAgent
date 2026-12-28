@@ -35,6 +35,7 @@ export type ContentPart =
 export interface Message {
   role: MessageRole;
   parts: ContentPart[];
+  usage?: TokenUsage | null;
 }
 
 export interface SessionSummary {
@@ -48,9 +49,28 @@ export interface SessionSummary {
   updated_at: string;
 }
 
+export interface TokenUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface ContextUsage {
+  turn_id: string;
+  provider_id: string;
+  model_id: string;
+  usage: TokenUsage;
+}
+
+export interface SessionUsage {
+  total: TokenUsage;
+  last_context: ContextUsage | null;
+}
+
 export interface SessionRecord {
   summary: SessionSummary;
   messages: Message[];
+  usage: SessionUsage;
   last_seq: number;
 }
 
@@ -113,6 +133,15 @@ export type SessionEvent =
       type: "message_added";
       turn_id: string;
       message: Message;
+    }
+  | {
+      type: "model_usage_recorded";
+      turn_id: string;
+      provider_id: string;
+      model_id: string;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
     }
   | {
       type: "turn_completed";

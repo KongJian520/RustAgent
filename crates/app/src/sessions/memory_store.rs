@@ -9,8 +9,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use harness_core::{
-    EventEnvelope, EventPage, SessionEvent, SessionId, SessionRecord, SessionStore,
-    SessionStoreError, SessionSummary, TurnStatus,
+    ContextUsage, EventEnvelope, EventPage, SessionEvent, SessionId, SessionRecord, SessionStore,
+    SessionStoreError, SessionSummary, SessionUsage, TurnStatus,
 };
 use jiff::Timestamp;
 
@@ -119,6 +119,7 @@ impl SessionStore for MemorySessionStore {
             SessionRecord {
                 summary: session,
                 messages: Vec::new(),
+                usage: SessionUsage::default(),
                 last_seq: envelope.seq,
             },
         );
@@ -193,6 +194,18 @@ fn apply_event_to_record(record: &mut SessionRecord, envelope: &EventEnvelope) {
         }
         SessionEvent::MessageAdded { message, .. } => {
             record.messages.push(message.clone());
+        }
+        SessionEvent::ModelUsageRecorded {
+            turn_id,
+            model,
+            usage,
+        } => {
+            record.usage.total.accumulate(*usage);
+            record.usage.last_context = Some(ContextUsage {
+                turn_id: turn_id.clone(),
+                model: model.clone(),
+                usage: *usage,
+            });
         }
         SessionEvent::TurnCompleted { .. } => {
             record.summary.turn_status = TurnStatus::Completed;

@@ -317,6 +317,20 @@ impl ActorState {
                     .await?;
                 self.hub.publish_durable(envelope);
             }
+            AgentEvent::ModelUsageRecorded { model, usage, .. } => {
+                let envelope = self
+                    .store
+                    .append_event(
+                        &self.session_id,
+                        SessionEvent::ModelUsageRecorded {
+                            turn_id,
+                            model,
+                            usage,
+                        },
+                    )
+                    .await?;
+                self.hub.publish_durable(envelope);
+            }
         }
         Ok(())
     }

@@ -28,11 +28,7 @@ pub async fn discover_models(
     let client = Client::builder()
         .build()
         .map_err(|_| ModelError::Internal)?;
-    let normalized = if base_url.ends_with('/') {
-        base_url.to_owned()
-    } else {
-        format!("{base_url}/")
-    };
+    let normalized = genai_bridge::normalize_endpoint(base_url);
     let auth = api_key.map_or(AuthData::None, |secret| {
         AuthData::from_single(secret.expose_secret().to_owned())
     });
@@ -89,8 +85,17 @@ impl ChatModel for GenaiProvider {
             .await
             .map_err(|error| genai_bridge::convert_error(&error))?;
 
+        let mut accumulator = genai_bridge::StreamPartAccumulator::default();
         let mapped = stream_response.stream.map(move |event| match event {
-            Ok(sdk_event) => genai_bridge::convert_stream_event(sdk_event, &provider_id, &model_id),
+            Ok(sdk_event) => {
+                accumulator.record_event(&sdk_event);
+                let finalized = if matches!(sdk_event, genai::chat::ChatStreamEvent::End(_)) {
+                    Some(std::mem::take(&mut accumulator))
+                } else {
+                    None
+                };
+                genai_bridge::convert_stream_event(sdk_event, &provider_id, &model_id, finalized)
+            }
             Err(error) => Err(genai_bridge::convert_error(&error)),
         });
         Ok(Box::pin(mapped))

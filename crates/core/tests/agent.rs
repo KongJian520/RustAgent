@@ -74,20 +74,20 @@ async fn agent_executes_tool_and_accumulates_usage() {
                     name: "current_time".to_owned(),
                     arguments: Value::Object(Map::new()),
                 })]),
-                usage: TokenUsage {
+                usage: Some(TokenUsage {
                     prompt_tokens: 10,
                     completion_tokens: 2,
                     total_tokens: 12,
-                },
+                }),
                 finish_reason: Some(FinishReason::ToolCall),
             },
             ModelResponse {
                 message: Message::assistant(vec![ContentPart::Text("done".to_owned())]),
-                usage: TokenUsage {
+                usage: Some(TokenUsage {
                     prompt_tokens: 20,
                     completion_tokens: 5,
                     total_tokens: 25,
-                },
+                }),
                 finish_reason: Some(FinishReason::Completed),
             },
         ])),
@@ -143,7 +143,7 @@ async fn agent_reports_unknown_tool() {
                 name: "missing_tool".to_owned(),
                 arguments: Value::Object(Map::new()),
             })]),
-            usage: TokenUsage::default(),
+            usage: None,
             finish_reason: Some(FinishReason::ToolCall),
         }])),
         requests: Mutex::new(Vec::new()),
@@ -194,11 +194,11 @@ async fn agent_stops_at_max_steps() {
                 name: "current_time".to_owned(),
                 arguments: Value::Object(Map::new()),
             })]),
-            usage: TokenUsage {
+            usage: Some(TokenUsage {
                 prompt_tokens: 3,
                 completion_tokens: 1,
                 total_tokens: 4,
-            },
+            }),
             finish_reason: Some(FinishReason::ToolCall),
         }])),
         requests: Mutex::new(Vec::new()),

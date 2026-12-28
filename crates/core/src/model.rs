@@ -95,6 +95,8 @@ pub struct Message {
     pub parts: Vec<ContentPart>,
     /// Opaque provider replay metadata.
     pub provider_meta: Option<ProviderMeta>,
+    /// Optional single-call token usage associated with an assistant reply.
+    pub usage: Option<TokenUsage>,
 }
 
 impl Message {
@@ -105,6 +107,7 @@ impl Message {
             role: Role::User,
             parts: vec![ContentPart::Text(content.into())],
             provider_meta: None,
+            usage: None,
         }
     }
 
@@ -115,6 +118,7 @@ impl Message {
             role: Role::Assistant,
             parts,
             provider_meta: None,
+            usage: None,
         }
     }
 
@@ -130,6 +134,7 @@ impl Message {
                 is_error,
             }],
             provider_meta: None,
+            usage: None,
         }
     }
 
@@ -231,8 +236,9 @@ impl TokenUsage {
 pub struct ModelResponse {
     /// Assistant message produced by the model.
     pub message: Message,
-    /// Token usage for this model call.
-    pub usage: TokenUsage,
+    /// Token usage reported for this model call, or `None` when the provider
+    /// omitted usage metadata.
+    pub usage: Option<TokenUsage>,
     /// Normalized finish reason.
     pub finish_reason: Option<FinishReason>,
 }

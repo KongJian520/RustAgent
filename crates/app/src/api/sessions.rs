@@ -4,8 +4,8 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use harness_core::{
-    ContentPart, Message, ModelId, ModelRef, ProviderId, Role, SessionId, SessionRecord,
-    SessionStatus, SessionSummary, TurnStatus,
+    ContentPart, ContextUsage, Message, ModelId, ModelRef, ProviderId, Role, SessionId,
+    SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage, TurnStatus,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,8 @@ impl From<SessionSummary> for SessionSummaryResponse {
 pub(crate) struct MessageResponse {
     pub(crate) role: &'static str,
     pub(crate) parts: Vec<ContentPartResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) usage: Option<TokenUsageResponse>,
 }
 
 impl From<Message> for MessageResponse {
@@ -105,6 +107,7 @@ impl From<Message> for MessageResponse {
                 .into_iter()
                 .map(ContentPartResponse::from)
                 .collect(),
+            usage: message.usage.map(TokenUsageResponse::from),
         }
     }
 }
@@ -157,11 +160,69 @@ impl From<ContentPart> for ContentPartResponse {
     }
 }
 
+/// Serialized token usage counters.
+#[derive(Debug, Serialize)]
+pub(crate) struct TokenUsageResponse {
+    #[serde(rename = "prompt_tokens")]
+    pub(crate) prompt: u64,
+    #[serde(rename = "completion_tokens")]
+    pub(crate) completion: u64,
+    #[serde(rename = "total_tokens")]
+    pub(crate) total: u64,
+}
+
+impl From<TokenUsage> for TokenUsageResponse {
+    fn from(usage: TokenUsage) -> Self {
+        Self {
+            prompt: usage.prompt_tokens,
+            completion: usage.completion_tokens,
+            total: usage.total_tokens,
+        }
+    }
+}
+
+/// Serialized most-recent single-call context usage.
+#[derive(Debug, Serialize)]
+pub(crate) struct ContextUsageResponse {
+    pub(crate) turn_id: String,
+    pub(crate) provider_id: String,
+    pub(crate) model_id: String,
+    pub(crate) usage: TokenUsageResponse,
+}
+
+impl From<ContextUsage> for ContextUsageResponse {
+    fn from(ctx: ContextUsage) -> Self {
+        Self {
+            turn_id: ctx.turn_id.as_str().to_owned(),
+            provider_id: ctx.model.provider_id.as_str().to_owned(),
+            model_id: ctx.model.model_id.as_str().to_owned(),
+            usage: TokenUsageResponse::from(ctx.usage),
+        }
+    }
+}
+
+/// Serialized session token usage projection.
+#[derive(Debug, Serialize)]
+pub(crate) struct SessionUsageResponse {
+    pub(crate) total: TokenUsageResponse,
+    pub(crate) last_context: Option<ContextUsageResponse>,
+}
+
+impl From<SessionUsage> for SessionUsageResponse {
+    fn from(usage: SessionUsage) -> Self {
+        Self {
+            total: TokenUsageResponse::from(usage.total),
+            last_context: usage.last_context.map(ContextUsageResponse::from),
+        }
+    }
+}
+
 /// Serialized full session snapshot returned by `GET /api/sessions/{id}`.
 #[derive(Debug, Serialize)]
 pub(crate) struct SessionRecordResponse {
     pub(crate) summary: SessionSummaryResponse,
     pub(crate) messages: Vec<MessageResponse>,
+    pub(crate) usage: SessionUsageResponse,
     pub(crate) last_seq: u64,
 }
 
@@ -174,6 +235,7 @@ impl From<SessionRecord> for SessionRecordResponse {
                 .into_iter()
                 .map(MessageResponse::from)
                 .collect(),
+            usage: SessionUsageResponse::from(record.usage),
             last_seq: record.last_seq,
         }
     }

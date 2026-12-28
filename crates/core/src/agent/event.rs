@@ -3,7 +3,7 @@
 use tokio::sync::mpsc;
 
 use crate::agent::AgentError;
-use crate::model::{Message, ToolCall};
+use crate::model::{Message, ModelRef, TokenUsage, ToolCall};
 
 /// Execution-level events emitted during one agent turn.
 ///
@@ -50,6 +50,15 @@ pub enum AgentEvent {
     MessageProduced {
         /// Finalized message.
         message: Message,
+    },
+    /// Token usage was observed for a completed model call.
+    ModelUsageRecorded {
+        /// 1-based step index.
+        step: usize,
+        /// Provider and model identity that produced the usage.
+        model: ModelRef,
+        /// Single-call token usage reported by the provider.
+        usage: TokenUsage,
     },
 }
 
