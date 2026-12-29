@@ -1,21 +1,24 @@
-//! Single-writer SQLite implementation of [`SessionStore`].
+//! SQLite implementation of [`SessionStore`] with single-writer serialization
+//! and bounded WAL read-only connection pooling.
 //!
-//! All reads and writes are serialized through a dedicated OS thread owning a
-//! single `rusqlite::Connection`. Async callers communicate over bounded
-//! `mpsc` + `oneshot` channels so blocking SQL never runs on Tokio workers.
+//! Writes are serialized through a dedicated OS thread owning a single
+//! `rusqlite::Connection`, while read queries run concurrently on Tokio
+//! blocking threads via a bounded `SQLITE_OPEN_READ_ONLY` pool.
 
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use crate::{
-    CompactionRecord, ContextUsage, EventEnvelope, EventPage, Message, ModelId, ModelRef, PresetId,
+    CompactionRecord, ContextUsage, EventEnvelope, EventPage, ModelId, ModelRef, PresetId,
     ProviderId, SessionEvent, SessionId, SessionRecord, SessionStatus, SessionStore,
     SessionStoreError, SessionSummary, SessionUsage, TurnId, TurnStatus,
 };
 use async_trait::async_trait;
 use jiff::Timestamp;
 use rusqlite::{
-    Connection, Error as SqliteError, ErrorCode, OptionalExtension as _, Transaction,
+    Connection, Error as SqliteError, ErrorCode, OpenFlags, OptionalExtension as _, Transaction,
     TransactionBehavior, params,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -25,12 +28,173 @@ use super::sqlite_codec::SqliteCodec;
 use super::sqlite_schema::{backend_err, configure_connection, migrate};
 
 const DB_COMMAND_BUFFER: usize = 128;
+const MAX_READ_CONNECTIONS: usize = 4;
 const RESTART_ERROR_MESSAGE: &str = "runtime restarted before turn completed";
 
-/// Durable [`SessionStore`] backed by a single-writer SQLite thread.
+/// Durable [`SessionStore`] backed by a single-writer SQLite thread and a
+/// bounded WAL read-only connection pool.
 #[derive(Clone)]
 pub struct SqliteSessionStore {
     tx: mpsc::Sender<DbCommand>,
+    read_pool: Option<Arc<ReadPoolHandle>>,
+}
+
+struct ReadPoolHandle(Arc<SqliteReadPool>);
+
+impl Drop for ReadPoolHandle {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+struct ReadPoolState {
+    idle: Vec<Connection>,
+    active: usize,
+    closed: bool,
+}
+
+struct SqliteReadPool {
+    path: PathBuf,
+    state: Mutex<ReadPoolState>,
+    available: Condvar,
+}
+
+struct PooledReadConn {
+    pool: Arc<SqliteReadPool>,
+    conn: Option<Connection>,
+}
+
+impl Deref for PooledReadConn {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        // `conn` is always `Some` until `Drop` takes it.
+        match &self.conn {
+            Some(conn) => conn,
+            None => unreachable!("pooled connection taken before drop"),
+        }
+    }
+}
+
+impl Drop for PooledReadConn {
+    fn drop(&mut self) {
+        let Some(conn) = self.conn.take() else {
+            return;
+        };
+        let mut state = self
+            .pool
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        if !state.closed && state.idle.len() < MAX_READ_CONNECTIONS {
+            state.idle.push(conn);
+        } else {
+            drop(conn);
+        }
+        drop(state);
+        self.pool.available.notify_one();
+    }
+}
+
+impl SqliteReadPool {
+    fn new(path: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            state: Mutex::new(ReadPoolState {
+                idle: Vec::with_capacity(MAX_READ_CONNECTIONS),
+                active: 0,
+                closed: false,
+            }),
+            available: Condvar::new(),
+        })
+    }
+
+    fn close(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.closed = true;
+        state.idle.clear();
+        drop(state);
+        self.available.notify_all();
+    }
+
+    fn acquire(self: &Arc<Self>) -> Result<PooledReadConn, SessionStoreError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if state.closed {
+                return Err(SessionStoreError::Backend(
+                    "sqlite read pool closed".to_owned(),
+                ));
+            }
+            if let Some(conn) = state.idle.pop() {
+                state.active += 1;
+                return Ok(PooledReadConn {
+                    pool: Arc::clone(self),
+                    conn: Some(conn),
+                });
+            }
+            if state.active < MAX_READ_CONNECTIONS {
+                state.active += 1;
+                drop(state);
+                match open_read_only_connection(&self.path) {
+                    Ok(conn) => {
+                        return Ok(PooledReadConn {
+                            pool: Arc::clone(self),
+                            conn: Some(conn),
+                        });
+                    }
+                    Err(error) => {
+                        let mut guard = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.active = guard.active.saturating_sub(1);
+                        drop(guard);
+                        self.available.notify_one();
+                        return Err(error);
+                    }
+                }
+            }
+            state = self
+                .available
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    #[cfg(test)]
+    fn metrics(&self) -> (usize, usize) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.active, state.idle.len())
+    }
+}
+
+fn open_read_only_connection(path: &Path) -> Result<Connection, SessionStoreError> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(backend_err)?;
+    conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .map_err(backend_err)?;
+    Ok(conn)
+}
+
+fn supports_read_pool(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw != ":memory:" && !raw.starts_with("file::memory:")
 }
 
 enum DbCommand {
@@ -94,10 +258,11 @@ impl SqliteSessionStore {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (tx, rx) = mpsc::channel(DB_COMMAND_BUFFER);
 
+        let worker_path = path.clone();
         thread::Builder::new()
             .name("sqlite-session-store".to_owned())
             .spawn(
-                move || match SqliteWorker::open(&path, &legacy_workspace_root) {
+                move || match SqliteWorker::open(&worker_path, &legacy_workspace_root) {
                     Ok(worker) => {
                         if ready_tx.send(Ok(())).is_err() {
                             return;
@@ -117,7 +282,29 @@ impl SqliteSessionStore {
             )
         })??;
 
-        Ok(Self { tx })
+        let read_pool =
+            supports_read_pool(&path).then(|| Arc::new(ReadPoolHandle(SqliteReadPool::new(path))));
+
+        Ok(Self { tx, read_pool })
+    }
+
+    async fn read_with<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&Connection) -> Result<T, SessionStoreError> + Send + 'static,
+        fallback: impl FnOnce(oneshot::Sender<Result<T, SessionStoreError>>) -> DbCommand,
+    ) -> Result<T, SessionStoreError> {
+        if let Some(handle) = &self.read_pool {
+            let pool = Arc::clone(&handle.0);
+            return tokio::task::spawn_blocking(move || {
+                let conn = pool.acquire()?;
+                op(&conn)
+            })
+            .await
+            .map_err(|error| {
+                SessionStoreError::Backend(format!("sqlite read task failed: {error}"))
+            })?;
+        }
+        self.call(fallback).await
     }
 
     async fn call<T>(
@@ -146,11 +333,14 @@ impl SessionStore for SqliteSessionStore {
         offset: usize,
         limit: Option<usize>,
     ) -> Result<Vec<SessionSummary>, SessionStoreError> {
-        self.call(|reply| DbCommand::ListSessions {
-            offset,
-            limit,
-            reply,
-        })
+        self.read_with(
+            move |conn| query_sessions_page(conn, offset, limit),
+            |reply| DbCommand::ListSessions {
+                offset,
+                limit,
+                reply,
+            },
+        )
         .await
     }
 
@@ -158,9 +348,16 @@ impl SessionStore for SqliteSessionStore {
         &self,
         id: &SessionId,
     ) -> Result<Option<SessionRecord>, SessionStoreError> {
-        let id = id.clone();
-        self.call(|reply| DbCommand::LoadSession { id, reply })
-            .await
+        let id_for_read = id.clone();
+        let id_for_fallback = id.clone();
+        self.read_with(
+            move |conn| query_session(conn, &id_for_read),
+            |reply| DbCommand::LoadSession {
+                id: id_for_fallback,
+                reply,
+            },
+        )
+        .await
     }
 
     async fn create_session(
@@ -200,13 +397,17 @@ impl SessionStore for SqliteSessionStore {
         after_seq: u64,
         limit: usize,
     ) -> Result<EventPage, SessionStoreError> {
-        let session_id = session_id.clone();
-        self.call(|reply| DbCommand::ListEvents {
-            session_id,
-            after_seq,
-            limit,
-            reply,
-        })
+        let id_for_read = session_id.clone();
+        let id_for_fallback = session_id.clone();
+        self.read_with(
+            move |conn| query_events(conn, &id_for_read, after_seq, limit),
+            |reply| DbCommand::ListEvents {
+                session_id: id_for_fallback,
+                after_seq,
+                limit,
+                reply,
+            },
+        )
         .await
     }
 }
@@ -215,36 +416,44 @@ struct SqliteWorker {
     conn: Connection,
 }
 
-struct StoredSessionRow {
+struct ScalarSessionRow {
     title: Option<String>,
     status: String,
     turn_status: String,
     active_turn_id: Option<String>,
-    messages_json: String,
-    usage_json: Option<String>,
-    compaction_json: Option<String>,
     provider_id: String,
     model_id: String,
     preset_id: String,
     workspace_root: String,
-    extra_roots_json: String,
     system_prompt_override: Option<String>,
 }
 
-struct SessionProjection {
+struct ScalarProjection {
     title: Option<String>,
     status: SessionStatus,
     turn_status: TurnStatus,
     active_turn_id: Option<String>,
-    messages: Vec<Message>,
-    usage: SessionUsage,
-    compaction: Option<CompactionRecord>,
     provider_id: String,
     model_id: String,
     preset_id: PresetId,
     workspace_root: String,
-    extra_roots: Vec<PathBuf>,
     system_prompt_override: Option<String>,
+}
+
+#[derive(Default)]
+enum CompactionUpdate {
+    #[default]
+    Unchanged,
+    Clear,
+    Set(String),
+}
+
+#[derive(Default)]
+struct JsonColumnUpdates {
+    messages: Option<String>,
+    usage: Option<String>,
+    compaction: CompactionUpdate,
+    extra_roots: Option<String>,
 }
 
 impl SqliteWorker {
@@ -330,20 +539,34 @@ impl SqliteWorker {
         let mut recovered = 0;
         for (session_id, turn_id, messages_json) in running {
             let turn_id = TurnId::new(turn_id).map_err(backend_err)?;
-            let messages = SqliteCodec::decode_messages(&messages_json)?;
-            // A crash can leave an assistant tool call without its result. Record
-            // the synthetic error results before closing the turn so the next
-            // model request has a structurally valid history.
-            for call in unresolved_tool_calls(&messages) {
-                let mut message = synthetic_tool_result(&call);
-                message.turn_id = Some(turn_id.clone());
-                self.append_event(
-                    &session_id,
-                    SessionEvent::MessageAdded {
-                        turn_id: turn_id.clone(),
-                        message,
-                    },
-                )?;
+            match SqliteCodec::decode_messages(&messages_json) {
+                Ok(messages) => {
+                    // A crash can leave an assistant tool call without its result.
+                    // Record synthetic error results before closing the turn so the
+                    // next model request has a structurally valid history.
+                    for call in unresolved_tool_calls(&messages) {
+                        let mut message = synthetic_tool_result(&call);
+                        message.turn_id = Some(turn_id.clone());
+                        self.append_event(
+                            &session_id,
+                            SessionEvent::MessageAdded {
+                                turn_id: turn_id.clone(),
+                                message,
+                            },
+                        )?;
+                    }
+                }
+                Err(error) => {
+                    // Preserve the original corrupted `messages_json` untouched for
+                    // diagnostics, and still transition the session out of `running`
+                    // so a single corrupted row never blocks server startup.
+                    tracing::error!(
+                        session_id = %session_id,
+                        error = %error,
+                        "corrupted messages_json while recovering interrupted turn; \
+                         preserving raw payload and marking turn failed"
+                    );
+                }
             }
             self.append_event(
                 &session_id,
@@ -362,164 +585,11 @@ impl SqliteWorker {
         offset: usize,
         limit: Option<usize>,
     ) -> Result<Vec<SessionSummary>, SessionStoreError> {
-        let limit_i64 = match limit {
-            Some(limit) => i64::try_from(limit).map_err(backend_err)?,
-            None => -1,
-        };
-        let offset_i64 = i64::try_from(offset).map_err(backend_err)?;
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, preset_id, workspace_root, extra_roots_json, system_prompt_override
-                 FROM sessions
-                 ORDER BY updated_at_ms DESC, id ASC
-                 LIMIT ?1 OFFSET ?2",
-            )
-            .map_err(backend_err)?;
-        let rows = stmt
-            .query_map(params![limit_i64, offset_i64], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, i64>(7)?,
-                    row.get::<_, String>(8)?,
-                    row.get::<_, String>(9)?,
-                    row.get::<_, String>(10)?,
-                    row.get::<_, Option<String>>(11)?,
-                ))
-            })
-            .map_err(backend_err)?;
-
-        let mut sessions = Vec::new();
-        for row in rows {
-            let (
-                id,
-                title,
-                status,
-                turn_status,
-                provider_id,
-                model_id,
-                created_ms,
-                updated_ms,
-                preset_id,
-                workspace_root,
-                extra_roots_json,
-                system_prompt_override,
-            ) = row.map_err(backend_err)?;
-            sessions.push(SessionSummary {
-                id: SessionId::new(id).map_err(backend_err)?,
-                preset_id: PresetId::new(preset_id).map_err(backend_err)?,
-                workspace_root: PathBuf::from(workspace_root),
-                extra_roots: SqliteCodec::decode_roots(&extra_roots_json)?,
-                system_prompt_override,
-                title,
-                status: status
-                    .parse::<SessionStatus>()
-                    .map_err(SessionStoreError::Backend)?,
-                turn_status: turn_status
-                    .parse::<TurnStatus>()
-                    .map_err(SessionStoreError::Backend)?,
-                model: ModelRef::new(
-                    ProviderId::new(provider_id).map_err(backend_err)?,
-                    ModelId::new(model_id).map_err(backend_err)?,
-                ),
-                created_at: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
-                updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
-            });
-        }
-        Ok(sessions)
+        query_sessions_page(&self.conn, offset, limit)
     }
 
     fn load_session(&self, id: &SessionId) -> Result<Option<SessionRecord>, SessionStoreError> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, extra_roots_json, system_prompt_override, active_turn_id
-                 FROM sessions
-                 WHERE id = ?1",
-                params![id.as_str()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, i64>(6)?,
-                        row.get::<_, i64>(7)?,
-                        row.get::<_, i64>(8)?,
-                        row.get::<_, String>(9)?,
-                        row.get::<_, Option<String>>(10)?,
-                        row.get::<_, String>(11)?,
-                        row.get::<_, Option<String>>(12)?,
-                        row.get::<_, String>(13)?,
-                        row.get::<_, String>(14)?,
-                        row.get::<_, Option<String>>(15)?,
-                        row.get::<_, Option<String>>(16)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(backend_err)?;
-
-        let Some((
-            id,
-            title,
-            status,
-            turn_status,
-            provider_id,
-            model_id,
-            created_ms,
-            updated_ms,
-            last_seq,
-            messages_json,
-            usage_json,
-            preset_id,
-            compaction_json,
-            workspace_root,
-            extra_roots_json,
-            system_prompt_override,
-            active_turn_id,
-        )) = row
-        else {
-            return Ok(None);
-        };
-
-        Ok(Some(SessionRecord {
-            summary: SessionSummary {
-                id: SessionId::new(id).map_err(backend_err)?,
-                preset_id: PresetId::new(preset_id).map_err(backend_err)?,
-                workspace_root: PathBuf::from(workspace_root),
-                extra_roots: SqliteCodec::decode_roots(&extra_roots_json)?,
-                system_prompt_override,
-                title,
-                status: status
-                    .parse::<SessionStatus>()
-                    .map_err(SessionStoreError::Backend)?,
-                turn_status: turn_status
-                    .parse::<TurnStatus>()
-                    .map_err(SessionStoreError::Backend)?,
-                model: ModelRef::new(
-                    ProviderId::new(provider_id).map_err(backend_err)?,
-                    ModelId::new(model_id).map_err(backend_err)?,
-                ),
-                created_at: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
-                updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
-            },
-            messages: SqliteCodec::decode_messages(&messages_json)?,
-            usage: SqliteCodec::decode_usage(usage_json.as_deref())?,
-            compaction: SqliteCodec::decode_compaction(compaction_json.as_deref())?,
-            active_turn_id: active_turn_id
-                .map(|raw| TurnId::new(raw).map_err(backend_err))
-                .transpose()?,
-            last_seq: u64::try_from(last_seq).map_err(backend_err)?,
-        }))
+        query_session(&self.conn, id)
     }
 
     fn create_session(
@@ -632,25 +702,21 @@ impl SqliteWorker {
 
         let row = tx
             .query_row(
-                "SELECT title, status, turn_status, active_turn_id, messages_json, usage_json, compaction_json, provider_id, model_id, preset_id, workspace_root, extra_roots_json, system_prompt_override
+                "SELECT title, status, turn_status, active_turn_id, provider_id, model_id, preset_id, workspace_root, system_prompt_override
                  FROM sessions
                  WHERE id = ?1",
                 params![id.as_str()],
                 |row| {
-                    Ok(StoredSessionRow {
+                    Ok(ScalarSessionRow {
                         title: row.get(0)?,
                         status: row.get(1)?,
                         turn_status: row.get(2)?,
                         active_turn_id: row.get(3)?,
-                        messages_json: row.get(4)?,
-                        usage_json: row.get(5)?,
-                        compaction_json: row.get(6)?,
-                        provider_id: row.get(7)?,
-                        model_id: row.get(8)?,
-                        preset_id: row.get(9)?,
-                        workspace_root: row.get(10)?,
-                        extra_roots_json: row.get(11)?,
-                        system_prompt_override: row.get(12)?,
+                        provider_id: row.get(4)?,
+                        model_id: row.get(5)?,
+                        preset_id: row.get(6)?,
+                        workspace_root: row.get(7)?,
+                        system_prompt_override: row.get(8)?,
                     })
                 },
             )
@@ -661,7 +727,7 @@ impl SqliteWorker {
             return Err(SessionStoreError::NotFound(id.clone()));
         };
 
-        let mut projection = SessionProjection {
+        let mut projection = ScalarProjection {
             title: row.title,
             status: row
                 .status
@@ -672,14 +738,10 @@ impl SqliteWorker {
                 .parse::<TurnStatus>()
                 .map_err(SessionStoreError::Backend)?,
             active_turn_id: row.active_turn_id,
-            messages: SqliteCodec::decode_messages(&row.messages_json)?,
-            usage: SqliteCodec::decode_usage(row.usage_json.as_deref())?,
-            compaction: SqliteCodec::decode_compaction(row.compaction_json.as_deref())?,
             provider_id: row.provider_id,
             model_id: row.model_id,
             preset_id: PresetId::new(row.preset_id).map_err(backend_err)?,
             workspace_root: row.workspace_root,
-            extra_roots: SqliteCodec::decode_roots(&row.extra_roots_json)?,
             system_prompt_override: row.system_prompt_override,
         };
 
@@ -687,20 +749,12 @@ impl SqliteWorker {
         let ts_ms = timestamp.as_millisecond();
         let seq = Self::insert_event(&tx, id, &event, ts_ms)?;
 
-        Self::apply_event(&event, &mut projection);
+        let json_updates = Self::apply_event(&tx, id, &event, &mut projection)?;
 
-        let updated_messages = SqliteCodec::encode_messages(&projection.messages)?;
-        let updated_usage = SqliteCodec::encode_usage(&projection.usage)?;
-        let updated_compaction = projection
-            .compaction
-            .as_ref()
-            .map(SqliteCodec::encode_compaction)
-            .transpose()?;
-        let updated_extra_roots = SqliteCodec::encode_roots(&projection.extra_roots)?;
         tx.execute(
             "UPDATE sessions
-             SET title = ?1, status = ?2, turn_status = ?3, active_turn_id = ?4, updated_at_ms = ?5, last_seq = ?6, messages_json = ?7, usage_json = ?8, compaction_json = ?9, provider_id = ?10, model_id = ?11, preset_id = ?12, workspace_root = ?13, extra_roots_json = ?14, system_prompt_override = ?15
-             WHERE id = ?16",
+             SET title = ?1, status = ?2, turn_status = ?3, active_turn_id = ?4, updated_at_ms = ?5, last_seq = ?6, provider_id = ?7, model_id = ?8, preset_id = ?9, workspace_root = ?10, system_prompt_override = ?11
+             WHERE id = ?12",
             params![
                 projection.title.as_deref(),
                 projection.status.as_str(),
@@ -708,19 +762,17 @@ impl SqliteWorker {
                 projection.active_turn_id.as_deref(),
                 ts_ms,
                 i64::try_from(seq).map_err(backend_err)?,
-                updated_messages,
-                updated_usage,
-                updated_compaction,
                 projection.provider_id,
                 projection.model_id,
                 projection.preset_id.as_str(),
                 projection.workspace_root,
-                updated_extra_roots,
                 projection.system_prompt_override.as_deref(),
                 id.as_str(),
             ],
         )
         .map_err(backend_err)?;
+
+        Self::apply_json_column_updates(&tx, id, &json_updates)?;
 
         tx.commit().map_err(backend_err)?;
 
@@ -732,7 +784,128 @@ impl SqliteWorker {
         })
     }
 
-    fn apply_event(event: &SessionEvent, projection: &mut SessionProjection) {
+    fn apply_json_column_updates(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        updates: &JsonColumnUpdates,
+    ) -> Result<(), SessionStoreError> {
+        if let Some(messages_json) = &updates.messages {
+            tx.execute(
+                "UPDATE sessions SET messages_json = ?1 WHERE id = ?2",
+                params![messages_json, id.as_str()],
+            )
+            .map_err(backend_err)?;
+        }
+        if let Some(usage_json) = &updates.usage {
+            tx.execute(
+                "UPDATE sessions SET usage_json = ?1 WHERE id = ?2",
+                params![usage_json, id.as_str()],
+            )
+            .map_err(backend_err)?;
+        }
+        match &updates.compaction {
+            CompactionUpdate::Unchanged => {}
+            CompactionUpdate::Clear => {
+                tx.execute(
+                    "UPDATE sessions SET compaction_json = NULL WHERE id = ?1",
+                    params![id.as_str()],
+                )
+                .map_err(backend_err)?;
+            }
+            CompactionUpdate::Set(compaction_json) => {
+                tx.execute(
+                    "UPDATE sessions SET compaction_json = ?1 WHERE id = ?2",
+                    params![compaction_json, id.as_str()],
+                )
+                .map_err(backend_err)?;
+            }
+        }
+        if let Some(extra_roots_json) = &updates.extra_roots {
+            tx.execute(
+                "UPDATE sessions SET extra_roots_json = ?1 WHERE id = ?2",
+                params![extra_roots_json, id.as_str()],
+            )
+            .map_err(backend_err)?;
+        }
+        Ok(())
+    }
+
+    fn append_message_json(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        message: &crate::Message,
+    ) -> Result<String, SessionStoreError> {
+        let raw: String = tx
+            .query_row(
+                "SELECT messages_json FROM sessions WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(backend_err)?;
+        let mut messages = SqliteCodec::decode_messages(&raw)?;
+        messages.push(message.clone());
+        SqliteCodec::encode_messages(&messages)
+    }
+
+    fn rewind_messages_in_tx(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        keep_messages: usize,
+    ) -> Result<(String, CompactionUpdate), SessionStoreError> {
+        let (raw_messages, raw_compaction): (String, Option<String>) = tx
+            .query_row(
+                "SELECT messages_json, compaction_json FROM sessions WHERE id = ?1",
+                params![id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(backend_err)?;
+        let mut messages = SqliteCodec::decode_messages(&raw_messages)?;
+        messages.truncate(keep_messages);
+        let retained = messages.len();
+        let encoded = SqliteCodec::encode_messages(&messages)?;
+        let compaction = SqliteCodec::decode_compaction(raw_compaction.as_deref())?;
+        let compaction_update = if compaction
+            .as_ref()
+            .is_some_and(|record| record.compacted_messages > retained)
+        {
+            CompactionUpdate::Clear
+        } else {
+            CompactionUpdate::Unchanged
+        };
+        Ok((encoded, compaction_update))
+    }
+
+    fn record_usage_in_tx(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        turn_id: &TurnId,
+        model: &ModelRef,
+        call_usage: crate::TokenUsage,
+    ) -> Result<String, SessionStoreError> {
+        let raw_usage: Option<String> = tx
+            .query_row(
+                "SELECT usage_json FROM sessions WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(backend_err)?;
+        let mut usage = SqliteCodec::decode_usage(raw_usage.as_deref())?;
+        usage.total.accumulate(call_usage);
+        usage.last_context = Some(ContextUsage {
+            turn_id: turn_id.clone(),
+            model: model.clone(),
+            usage: call_usage,
+        });
+        SqliteCodec::encode_usage(&usage)
+    }
+
+    fn apply_event(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        event: &SessionEvent,
+        projection: &mut ScalarProjection,
+    ) -> Result<JsonColumnUpdates, SessionStoreError> {
+        let mut updates = JsonColumnUpdates::default();
         match event {
             SessionEvent::TurnStarted {
                 turn_id,
@@ -740,33 +913,29 @@ impl SqliteWorker {
             } => {
                 projection.turn_status = TurnStatus::Running;
                 projection.active_turn_id = Some(turn_id.as_str().to_owned());
-                projection.messages.push(user_message.clone());
+                updates.messages = Some(Self::append_message_json(tx, id, user_message)?);
             }
             SessionEvent::MessageAdded { message, .. } => {
-                projection.messages.push(message.clone());
+                updates.messages = Some(Self::append_message_json(tx, id, message)?);
             }
             SessionEvent::ConversationRewound { keep_messages } => {
-                projection.messages.truncate(*keep_messages);
-                let retained = projection.messages.len();
-                if projection
-                    .compaction
-                    .as_ref()
-                    .is_some_and(|compaction| compaction.compacted_messages > retained)
-                {
-                    projection.compaction = None;
-                }
+                let (encoded, compaction_update) =
+                    Self::rewind_messages_in_tx(tx, id, *keep_messages)?;
+                updates.messages = Some(encoded);
+                updates.compaction = compaction_update;
             }
             SessionEvent::ModelUsageRecorded {
                 turn_id,
                 model,
                 usage: call_usage,
             } => {
-                projection.usage.total.accumulate(*call_usage);
-                projection.usage.last_context = Some(ContextUsage {
-                    turn_id: turn_id.clone(),
-                    model: model.clone(),
-                    usage: *call_usage,
-                });
+                updates.usage = Some(Self::record_usage_in_tx(
+                    tx,
+                    id,
+                    turn_id,
+                    model,
+                    *call_usage,
+                )?);
             }
             SessionEvent::TurnCompleted { .. } => {
                 projection.turn_status = TurnStatus::Completed;
@@ -786,12 +955,14 @@ impl SqliteWorker {
                 tokens_before,
                 tokens_after,
             } => {
-                projection.compaction = Some(CompactionRecord {
+                let record = CompactionRecord {
                     summary: summary.clone(),
                     compacted_messages: *compacted_messages,
                     tokens_before: *tokens_before,
                     tokens_after: *tokens_after,
-                });
+                };
+                updates.compaction =
+                    CompactionUpdate::Set(SqliteCodec::encode_compaction(&record)?);
             }
             SessionEvent::ModelChanged { model } => {
                 projection.provider_id.clear();
@@ -819,16 +990,17 @@ impl SqliteWorker {
                 projection
                     .workspace_root
                     .push_str(&workspace_root.to_string_lossy());
-                projection.extra_roots.clone_from(extra_roots);
                 projection
                     .system_prompt_override
                     .clone_from(system_prompt_override);
+                updates.extra_roots = Some(SqliteCodec::encode_roots(extra_roots)?);
             }
             SessionEvent::SessionCreated { .. }
             | SessionEvent::SessionDeleted
             | SessionEvent::ToolCallStarted { .. }
             | SessionEvent::ToolCallFinished { .. } => {}
         }
+        Ok(updates)
     }
 
     fn list_events(
@@ -837,51 +1009,7 @@ impl SqliteWorker {
         after_seq: u64,
         limit: usize,
     ) -> Result<EventPage, SessionStoreError> {
-        let high_water_i64: i64 = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM session_events WHERE session_id = ?1",
-                params![session_id.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(backend_err)?;
-        let high_water_seq = u64::try_from(high_water_i64).map_err(backend_err)?;
-        let after_i64 = i64::try_from(after_seq).map_err(backend_err)?;
-        let fetch_limit = i64::try_from(limit.max(1).saturating_add(1)).map_err(backend_err)?;
-
-        let mut events = Vec::new();
-        let mut has_more = false;
-
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT seq, session_id, created_at_ms, event_json
-                 FROM session_events
-                 WHERE session_id = ?1 AND seq > ?2
-                 ORDER BY seq ASC
-                 LIMIT ?3",
-            )
-            .map_err(backend_err)?;
-        let rows = stmt
-            .query_map(
-                params![session_id.as_str(), after_i64, fetch_limit],
-                Self::row_to_event,
-            )
-            .map_err(backend_err)?;
-        for row in rows {
-            if events.len() == limit.max(1) {
-                has_more = true;
-                break;
-            }
-            events.push(row.map_err(backend_err)??);
-        }
-
-        Ok(EventPage {
-            events,
-            high_water_seq,
-            has_more,
-            resync_required: false,
-        })
+        query_events(&self.conn, session_id, after_seq, limit)
     }
 
     fn insert_event(
@@ -929,5 +1057,648 @@ impl SqliteWorker {
                 event: SqliteCodec::decode_event(&event_json)?,
             })
         })())
+    }
+}
+
+fn query_sessions_page(
+    conn: &Connection,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<Vec<SessionSummary>, SessionStoreError> {
+    let limit_i64 = match limit {
+        Some(value) => i64::try_from(value).map_err(backend_err)?,
+        None => -1,
+    };
+    let offset_i64 = i64::try_from(offset).map_err(backend_err)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, preset_id, workspace_root, extra_roots_json, system_prompt_override
+             FROM sessions
+             ORDER BY updated_at_ms DESC, id ASC
+             LIMIT ?1 OFFSET ?2",
+        )
+        .map_err(backend_err)?;
+    let rows = stmt
+        .query_map(params![limit_i64, offset_i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, Option<String>>(11)?,
+            ))
+        })
+        .map_err(backend_err)?;
+
+    let mut sessions = Vec::new();
+    for row in rows {
+        let (
+            id,
+            title,
+            status,
+            turn_status,
+            provider_id,
+            model_id,
+            created_ms,
+            updated_ms,
+            preset_id,
+            workspace_root,
+            extra_roots_json,
+            system_prompt_override,
+        ) = row.map_err(backend_err)?;
+        sessions.push(SessionSummary {
+            id: SessionId::new(id).map_err(backend_err)?,
+            preset_id: PresetId::new(preset_id).map_err(backend_err)?,
+            workspace_root: PathBuf::from(workspace_root),
+            extra_roots: SqliteCodec::decode_roots(&extra_roots_json)?,
+            system_prompt_override,
+            title,
+            status: status
+                .parse::<SessionStatus>()
+                .map_err(SessionStoreError::Backend)?,
+            turn_status: turn_status
+                .parse::<TurnStatus>()
+                .map_err(SessionStoreError::Backend)?,
+            model: ModelRef::new(
+                ProviderId::new(provider_id).map_err(backend_err)?,
+                ModelId::new(model_id).map_err(backend_err)?,
+            ),
+            created_at: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
+            updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
+        });
+    }
+    Ok(sessions)
+}
+
+fn query_session(
+    conn: &Connection,
+    id: &SessionId,
+) -> Result<Option<SessionRecord>, SessionStoreError> {
+    let row = conn
+        .query_row(
+            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, extra_roots_json, system_prompt_override, active_turn_id
+             FROM sessions
+             WHERE id = ?1",
+            params![id.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, Option<String>>(10)?,
+                    row.get::<_, String>(11)?,
+                    row.get::<_, Option<String>>(12)?,
+                    row.get::<_, String>(13)?,
+                    row.get::<_, String>(14)?,
+                    row.get::<_, Option<String>>(15)?,
+                    row.get::<_, Option<String>>(16)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(backend_err)?;
+
+    let Some((
+        id,
+        title,
+        status,
+        turn_status,
+        provider_id,
+        model_id,
+        created_ms,
+        updated_ms,
+        last_seq,
+        messages_json,
+        usage_json,
+        preset_id,
+        compaction_json,
+        workspace_root,
+        extra_roots_json,
+        system_prompt_override,
+        active_turn_id,
+    )) = row
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some(SessionRecord {
+        summary: SessionSummary {
+            id: SessionId::new(id).map_err(backend_err)?,
+            preset_id: PresetId::new(preset_id).map_err(backend_err)?,
+            workspace_root: PathBuf::from(workspace_root),
+            extra_roots: SqliteCodec::decode_roots(&extra_roots_json)?,
+            system_prompt_override,
+            title,
+            status: status
+                .parse::<SessionStatus>()
+                .map_err(SessionStoreError::Backend)?,
+            turn_status: turn_status
+                .parse::<TurnStatus>()
+                .map_err(SessionStoreError::Backend)?,
+            model: ModelRef::new(
+                ProviderId::new(provider_id).map_err(backend_err)?,
+                ModelId::new(model_id).map_err(backend_err)?,
+            ),
+            created_at: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
+            updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
+        },
+        messages: SqliteCodec::decode_messages(&messages_json)?,
+        usage: SqliteCodec::decode_usage(usage_json.as_deref())?,
+        compaction: SqliteCodec::decode_compaction(compaction_json.as_deref())?,
+        active_turn_id: active_turn_id
+            .map(|raw| TurnId::new(raw).map_err(backend_err))
+            .transpose()?,
+        last_seq: u64::try_from(last_seq).map_err(backend_err)?,
+    }))
+}
+
+fn query_events(
+    conn: &Connection,
+    session_id: &SessionId,
+    after_seq: u64,
+    limit: usize,
+) -> Result<EventPage, SessionStoreError> {
+    let high_water_i64: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM session_events WHERE session_id = ?1",
+            params![session_id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(backend_err)?;
+    let high_water_seq = u64::try_from(high_water_i64).map_err(backend_err)?;
+    let after_i64 = i64::try_from(after_seq).map_err(backend_err)?;
+    let fetch_limit = i64::try_from(limit.max(1).saturating_add(1)).map_err(backend_err)?;
+
+    let mut events = Vec::new();
+    let mut has_more = false;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT seq, session_id, created_at_ms, event_json
+             FROM session_events
+             WHERE session_id = ?1 AND seq > ?2
+             ORDER BY seq ASC
+             LIMIT ?3",
+        )
+        .map_err(backend_err)?;
+    let rows = stmt
+        .query_map(
+            params![session_id.as_str(), after_i64, fetch_limit],
+            SqliteWorker::row_to_event,
+        )
+        .map_err(backend_err)?;
+    for row in rows {
+        if events.len() == limit.max(1) {
+            has_more = true;
+            break;
+        }
+        events.push(row.map_err(backend_err)??);
+    }
+
+    Ok(EventPage {
+        events,
+        high_water_seq,
+        has_more,
+        resync_required: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use jiff::Timestamp;
+    use rusqlite::{Connection, params};
+
+    use super::{MAX_READ_CONNECTIONS, SqliteSessionStore};
+    use crate::{
+        Message, ModelId, ModelRef, PresetId, ProviderId, SessionEvent, SessionId, SessionStatus,
+        SessionStore as _, SessionSummary, TokenUsage, ToolCall, TurnId, TurnStatus,
+    };
+
+    fn make_summary(id: &str) -> SessionSummary {
+        let now = Timestamp::now();
+        SessionSummary {
+            id: SessionId::new(id).expect("session id"),
+            preset_id: PresetId::default(),
+            workspace_root: PathBuf::from("."),
+            extra_roots: Vec::new(),
+            system_prompt_override: None,
+            title: Some(format!("Title {id}")),
+            status: SessionStatus::Active,
+            turn_status: TurnStatus::Idle,
+            model: ModelRef::new(
+                ProviderId::new("openai").expect("provider"),
+                ModelId::new("gpt-test").expect("model"),
+            ),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn non_message_events_do_not_touch_or_decode_messages_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("sessions.sqlite3");
+        let store = SqliteSessionStore::open(&db_path).await.expect("open");
+        let id = SessionId::new("corrupt-msg-session").expect("id");
+        store
+            .create_session(make_summary("corrupt-msg-session"))
+            .await
+            .expect("create");
+
+        let corrupted = "{corrupted-messages-json";
+        {
+            let conn = Connection::open(&db_path).expect("raw open");
+            conn.execute(
+                "UPDATE sessions SET messages_json = ?1 WHERE id = ?2",
+                params![corrupted, id.as_str()],
+            )
+            .expect("corrupt messages_json");
+        }
+
+        let turn_id = TurnId::new("turn-1").expect("turn id");
+        store
+            .append_event(
+                &id,
+                SessionEvent::ToolCallStarted {
+                    turn_id: turn_id.clone(),
+                    step: 1,
+                    call: ToolCall {
+                        call_id: "call-1".to_owned(),
+                        name: "read".to_owned(),
+                        arguments: serde_json::json!({"file_path": "a.txt"}),
+                    },
+                },
+            )
+            .await
+            .expect("ToolCallStarted must not decode messages_json");
+
+        store
+            .append_event(
+                &id,
+                SessionEvent::ModelUsageRecorded {
+                    turn_id: turn_id.clone(),
+                    model: ModelRef::new(
+                        ProviderId::new("openai").expect("p"),
+                        ModelId::new("gpt-test").expect("m"),
+                    ),
+                    usage: TokenUsage {
+                        prompt_tokens: 10,
+                        completion_tokens: 5,
+                        total_tokens: 15,
+                        cached_tokens: 0,
+                        cache_creation_tokens: 0,
+                        reasoning_tokens: 0,
+                    },
+                },
+            )
+            .await
+            .expect("ModelUsageRecorded must not decode messages_json");
+
+        store
+            .append_event(
+                &id,
+                SessionEvent::TurnFailed {
+                    turn_id,
+                    error: "boom".to_owned(),
+                },
+            )
+            .await
+            .expect("TurnFailed must not decode messages_json");
+
+        let conn = Connection::open(&db_path).expect("raw open");
+        let raw_messages: String = conn
+            .query_row(
+                "SELECT messages_json FROM sessions WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .expect("read messages_json");
+        assert_eq!(raw_messages, corrupted);
+    }
+
+    fn snapshot_json_cols(
+        db: &std::path::Path,
+        id: &SessionId,
+    ) -> (String, Option<String>, Option<String>, String) {
+        let conn = Connection::open(db).expect("raw open");
+        conn.query_row(
+            "SELECT messages_json, usage_json, compaction_json, extra_roots_json FROM sessions WHERE id = ?1",
+            params![id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("query cols")
+    }
+
+    fn test_model_ref() -> ModelRef {
+        ModelRef::new(
+            ProviderId::new("openai").expect("p"),
+            ModelId::new("gpt-test").expect("m"),
+        )
+    }
+
+    async fn seed_compacted_session(store: &SqliteSessionStore, id: &SessionId, turn_id: &TurnId) {
+        store
+            .create_session(make_summary(id.as_str()))
+            .await
+            .expect("create");
+        store
+            .append_event(
+                id,
+                SessionEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    user_message: Message::user("hello"),
+                },
+            )
+            .await
+            .expect("turn started");
+        store
+            .append_event(
+                id,
+                SessionEvent::MessageAdded {
+                    turn_id: turn_id.clone(),
+                    message: Message::assistant(vec![crate::ContentPart::Text("hi".to_owned())]),
+                },
+            )
+            .await
+            .expect("assistant msg");
+        store
+            .append_event(
+                id,
+                SessionEvent::ContextCompacted {
+                    summary: "summary".to_owned(),
+                    compacted_messages: 2,
+                    tokens_before: 100,
+                    tokens_after: 20,
+                },
+            )
+            .await
+            .expect("compact");
+    }
+
+    #[tokio::test]
+    async fn json_column_update_isolation_and_compaction_null_clear() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("sessions.sqlite3");
+        let store = SqliteSessionStore::open(&db_path).await.expect("open");
+        let id = SessionId::new("isolation").expect("id");
+        let turn_id = TurnId::new("turn-1").expect("turn id");
+        seed_compacted_session(&store, &id, &turn_id).await;
+
+        let before_tool = snapshot_json_cols(&db_path, &id);
+        assert!(before_tool.2.is_some());
+
+        store
+            .append_event(
+                &id,
+                SessionEvent::ToolCallStarted {
+                    turn_id: turn_id.clone(),
+                    step: 1,
+                    call: ToolCall {
+                        call_id: "c1".to_owned(),
+                        name: "current_time".to_owned(),
+                        arguments: serde_json::json!({}),
+                    },
+                },
+            )
+            .await
+            .expect("tool started");
+        assert_eq!(snapshot_json_cols(&db_path, &id), before_tool);
+
+        store
+            .append_event(
+                &id,
+                SessionEvent::ModelUsageRecorded {
+                    turn_id,
+                    model: test_model_ref(),
+                    usage: TokenUsage {
+                        prompt_tokens: 42,
+                        completion_tokens: 8,
+                        total_tokens: 50,
+                        cached_tokens: 0,
+                        cache_creation_tokens: 0,
+                        reasoning_tokens: 0,
+                    },
+                },
+            )
+            .await
+            .expect("usage");
+        let after_usage = snapshot_json_cols(&db_path, &id);
+        assert_eq!(after_usage.0, before_tool.0);
+        assert_ne!(after_usage.1, before_tool.1);
+        assert_eq!(after_usage.2, before_tool.2);
+        assert_eq!(after_usage.3, before_tool.3);
+
+        store
+            .append_event(
+                &id,
+                SessionEvent::SessionUpdated {
+                    title: Some("Renamed".to_owned()),
+                    status: SessionStatus::Active,
+                    model: test_model_ref(),
+                    preset_id: PresetId::default(),
+                    workspace_root: PathBuf::from("."),
+                    extra_roots: vec![PathBuf::from("/tmp")],
+                    system_prompt_override: None,
+                },
+            )
+            .await
+            .expect("session updated");
+        let after_update = snapshot_json_cols(&db_path, &id);
+        assert_eq!(after_update.0, after_usage.0);
+        assert_eq!(after_update.1, after_usage.1);
+        assert_eq!(after_update.2, after_usage.2);
+        assert_ne!(after_update.3, after_usage.3);
+
+        store
+            .append_event(&id, SessionEvent::ConversationRewound { keep_messages: 1 })
+            .await
+            .expect("rewind");
+        let after_rewind = snapshot_json_cols(&db_path, &id);
+        assert_ne!(after_rewind.0, after_update.0);
+        assert_eq!(after_rewind.1, after_update.1);
+        assert_eq!(after_rewind.2, None, "compaction_json must be SQL NULL");
+        assert_eq!(after_rewind.3, after_update.3);
+    }
+
+    #[tokio::test]
+    async fn startup_recovery_tolerates_corrupted_running_session_and_preserves_raw_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("sessions.sqlite3");
+        let bad_id = SessionId::new("corrupted-running").expect("bad id");
+        let good_id = SessionId::new("healthy-session").expect("good id");
+        let corrupted = "not valid json [";
+
+        {
+            let store = SqliteSessionStore::open(&db_path).await.expect("open");
+            store
+                .create_session(make_summary("corrupted-running"))
+                .await
+                .expect("create bad");
+            store
+                .create_session(make_summary("healthy-session"))
+                .await
+                .expect("create good");
+            store
+                .append_event(
+                    &bad_id,
+                    SessionEvent::TurnStarted {
+                        turn_id: TurnId::new("turn-bad").expect("t"),
+                        user_message: Message::user("hi"),
+                    },
+                )
+                .await
+                .expect("start bad turn");
+            drop(store);
+
+            let conn = Connection::open(&db_path).expect("raw open");
+            conn.execute(
+                "UPDATE sessions SET messages_json = ?1 WHERE id = ?2",
+                params![corrupted, bad_id.as_str()],
+            )
+            .expect("corrupt running row");
+        }
+
+        let reopened = SqliteSessionStore::open(&db_path)
+            .await
+            .expect("reopen must tolerate single corrupted running session");
+        let healthy = reopened
+            .load_session(&good_id)
+            .await
+            .expect("load healthy")
+            .expect("healthy exists");
+        assert_eq!(healthy.summary.id, good_id);
+
+        let conn = Connection::open(&db_path).expect("raw open");
+        let (turn_status, raw_messages): (String, String) = conn
+            .query_row(
+                "SELECT turn_status, messages_json FROM sessions WHERE id = ?1",
+                params![bad_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read recovered row");
+        assert_eq!(turn_status, "failed");
+        assert_eq!(
+            raw_messages, corrupted,
+            "corrupted messages_json must be preserved untouched for diagnostics"
+        );
+    }
+
+    #[tokio::test]
+    async fn schema_v8_drops_redundant_index_and_uses_updated_at_index_for_listing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("sessions.sqlite3");
+        let _store = SqliteSessionStore::open(&db_path).await.expect("open");
+
+        let conn = Connection::open(&db_path).expect("raw open");
+        let redundant_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_session_events_session_seq'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check redundant index");
+        assert_eq!(redundant_count, 0);
+
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, preset_id, workspace_root, extra_roots_json, system_prompt_override
+                 FROM sessions
+                 ORDER BY updated_at_ms DESC, id ASC
+                 LIMIT 20 OFFSET 0",
+            )
+            .expect("prepare explain");
+        let plan_lines: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(3))
+            .expect("query plan")
+            .map(|r| r.expect("plan row"))
+            .collect();
+        let joined = plan_lines.join(" | ");
+        assert!(
+            joined.contains("idx_sessions_updated_at_id"),
+            "expected list_sessions query plan to use idx_sessions_updated_at_id, got: {joined}"
+        );
+        assert!(
+            !joined.contains("TEMP B-TREE"),
+            "expected no temp B-tree sort, got: {joined}"
+        );
+    }
+
+    #[tokio::test]
+    async fn wal_read_pool_handles_concurrent_reads_and_writes_within_bounds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("sessions.sqlite3");
+        let store = Arc::new(SqliteSessionStore::open(&db_path).await.expect("open"));
+        let id = SessionId::new("concurrent-wal").expect("id");
+        store
+            .create_session(make_summary("concurrent-wal"))
+            .await
+            .expect("create");
+
+        let mut tasks = Vec::new();
+        for i in 0..16_u32 {
+            let store = Arc::clone(&store);
+            let id = id.clone();
+            tasks.push(tokio::spawn(async move {
+                let turn_id = TurnId::new(format!("turn-{i}")).expect("turn id");
+                store
+                    .append_event(
+                        &id,
+                        SessionEvent::MessageAdded {
+                            turn_id,
+                            message: Message::user(format!("msg-{i}")),
+                        },
+                    )
+                    .await
+                    .expect("append");
+            }));
+        }
+
+        for _ in 0..24 {
+            let store = Arc::clone(&store);
+            let id = id.clone();
+            tasks.push(tokio::spawn(async move {
+                let _ = store.list_sessions().await.expect("list sessions");
+                let _ = store.load_session(&id).await.expect("load session");
+                let _ = store.list_events(&id, 0, 50).await.expect("list events");
+            }));
+        }
+
+        for task in tasks {
+            task.await.expect("task joined");
+        }
+
+        let record = store
+            .load_session(&id)
+            .await
+            .expect("final load")
+            .expect("exists");
+        assert_eq!(record.messages.len(), 16);
+        assert_eq!(record.last_seq, 17);
+
+        let pool = &store.read_pool.as_ref().expect("read pool").0;
+        let (active, idle) = pool.metrics();
+        assert_eq!(active, 0, "all borrowed read connections must be returned");
+        assert!(
+            idle <= MAX_READ_CONNECTIONS,
+            "idle connections ({idle}) must never exceed pool bound ({MAX_READ_CONNECTIONS})"
+        );
     }
 }

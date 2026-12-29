@@ -19,13 +19,13 @@
 | --- | --- | --- | --- | --- | --- |
 | TD-001 | P0 | 后端安全 | SSRF 凭据外泄、两级白名单与热重载、本地密码与 Host/Origin、凭据安全细节 | `Fixed` | TD-001a/b/c/d 全部完成 |
 | TD-002 | P0 | 后端并发 | `SessionRuntime` 按需拉起跑完即退 + 有界 `inbox` 队列（默认 16） | `Fixed` | 同步消除 `too_many_arguments` |
-| TD-003 | P0 | 数据存储 | SQLite 每次 `append_event` 全量重写 `messages_json`、单线程阻塞读、脏数据阻断启动 | `Open` | |
+| TD-003 | P0 | 数据存储 | SQLite 按需列更新、有界 WAL 只读连接池、启动恢复单会话容错 | `Fixed` | 同步完成 TD-009 索引优化 |
 | TD-004 | P0 | 后端依赖 | `genai` 0.8.0-alpha.2 内部 `ChatMessage` 直接落库 `replay_state` 且无回退 | `Open` | |
 | TD-005 | P0 | 前端性能 | 巨型 `WorkspaceContext` 未 memo 化 + 全项目零 `React.memo` 导致高频全局重渲染 | `Open` | |
 | TD-006 | P0 | 前后端契约 | TS 类型纯手写无校验 + SSE `EventSource.CLOSED` 假死 / `seq` 缺口静默跳过 / resync 死循环 | `Open` | |
 | TD-007 | P1 | 后端并发 | `SessionRuntime` `update_session`/`regenerate`/`submit` TOCTOU 竞态与串行停机 | `Open` | |
 | TD-008 | P1 | 后端运行时 | `EventHub` 全局单通道广播易 Lagged + `closed_turns` 无限增长 + Tokio 线程阻塞 I/O + `read_utf8` 无上限 | `Open` | |
-| TD-009 | P1 | 数据存储 | SQLite `delete_session` 遗留孤儿事件 + 冗余主键索引 + 缺少 `updated_at_ms` 索引 | `Open` | |
+| TD-009 | P1 | 数据存储 | SQLite `delete_session` 遗留孤儿事件（待评估）；冗余索引已删 + 已增 `updated_at_ms` 索引 | `In Progress` | Schema v8 已完成索引优化 |
 | TD-010 | P1 | 前端架构 | 巨型组件（`SettingsDialog` 1547 行、`ConversationMinimap` 616 行、`PresetsSettings` 528 行、`Composer` 31 props） | `Open` | |
 | TD-011 | P1 | 工程门禁 | 前端缺少 ESLint/Biome、0 组件集成测试与 E2E、无 CI 工作流、`build.rs` 联网 `pnpm install` | `Open` | |
 | TD-012 | P2 | 后端维护 | 跨模块重复实现（`apply_event` 双份、`TokenUsage` 三份、`#[expect]` 8 处掩盖复杂度、大文件混杂） | `Open` | |
@@ -85,10 +85,13 @@
   - `inbox` 增加默认上限 `DEFAULT_MAX_INBOX_LEN = 16`（支持 `with_max_inbox_len` 配置），超限返回 `SessionRuntimeError::Busy`（HTTP `409`）。
   - 收拢 `ActorSpawnConfig` 消除 `#[expect(clippy::too_many_arguments)]`。
 
-### TD-003：SQLite 写放大、单线程阻塞读与脏数据阻断启动（`Open`）
-- **位置**：`crates/core/src/sessions/sqlite_store.rs:30-33, 254, 299-340, 600-701`
-- **问题**：每次 `append_event` 全量反序列化/重序列化 `messages_json`；所有只读查询串行挤入单写线程，WAL 读并发失效；启动恢复遇单条脏数据直接失败。
-- **建议**：按事件类型做脏标记跳过无谓 JSON 重写；分离读写连接；恢复时单会话错误降级记录日志并标记失败而不阻断整体启动。
+### TD-003：SQLite 按需列更新、有界 WAL 读写分离与启动恢复容错（`Fixed`）
+- **位置**：`crates/core/src/sessions/sqlite_store.rs`、`crates/core/src/sessions/sqlite_schema.rs`
+- **已完成修复**：
+  - `append_event` 将事件匹配与按需列读取合二为一，仅在对应事件确实修改 JSON 列时才解码与独立 `UPDATE`（非消息类事件零 `messages_json` 编解码；`ConversationRewound` 按条件置 SQL `NULL`）。
+  - 引入有界 `SqliteReadPool`（`Mutex + Condvar`，最大活动/空闲连接数均为 4，SQL 执行不持锁，RAII 归还与关闭清理，`:memory:` 自动回退单连接），将 `list_sessions_page` / `load_session` / `list_events` 切至 `spawn_blocking` 只读连接。
+  - `recover_interrupted_turns` 对单会话 `messages_json` 损坏记录 error 日志并保留原始损坏 JSON 不覆盖，直接追加 `TurnFailed` 收敛状态，不再阻断整体启动。
+  - Schema v8 删除冗余 `idx_session_events_session_seq`，新增 `idx_sessions_updated_at_id` 并通过 `EXPLAIN QUERY PLAN` 验证命中。
 
 ### TD-004：`genai` alpha SDK 类型直接持久化到 `replay_state`（`Open`）
 - **位置**：`Cargo.toml:20`、`crates/core/src/provider/genai_bridge.rs:444-459, 490-499`
@@ -157,6 +160,7 @@
 
 ## 变更日志
 
+- **2026-12-29**：完成 **TD-003**（及 TD-009 索引部分）：实现按需 JSON 列读写与独立 `UPDATE`、基于 `Mutex + Condvar` 的有界 WAL `SqliteReadPool`（上限 4 连接）、启动恢复单会话损坏容错（保留原损坏 JSON）、Schema v8 删除冗余索引并新增 `idx_sessions_updated_at_id`，补齐 5 项测试（隔离/恢复/并发/`EXPLAIN QUERY PLAN`）。
 - **2026-12-29**：完成 **TD-002** 实施：`SessionActor` 改为按需拉起、跑完即退（锁内原子关闭与 `generation` 摘除 + `ActorCleanupGuard`）、`inbox` 增加默认 16 条上限超限返 `Busy`、收拢 `ActorSpawnConfig` 消除 `too_many_arguments`，并补齐单元测试。
 - **2026-12-29**：完成 **TD-001d** 与白名单外存在性探测修复：`SetCredentialRequest` / `CredentialsDocument` 脱敏 `Debug`、`FileCredentialStore::read_document` 改为打开句柄后先 `file.metadata()` 校验权限再读取、`tools/shared.rs` 优先按最长存在祖先校验白名单以消除文件存在性探测侧信道。至此 **TD-001** 全部闭环（`Fixed`）。
 - **2026-12-29**：完成 **TD-001c** 实施：新增 `AuthManager`（常量时间密码校验、60s 失败限流、256-bit 内存会话 Cookie、Bearer 兼容、`Host`/`Origin` 中间件），`AppState::from_config` 未配密码时自动生成一次性启动密码，新增 `/api/auth/{status,login,logout}` 与前端 `LoginGate` / `401` 自动锁定 / 设置页锁定按钮并补齐前后端测试。

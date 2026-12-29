@@ -3,7 +3,7 @@
 use crate::SessionStoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
-const CURRENT_SCHEMA_VERSION: i64 = 7;
+const CURRENT_SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA_V1: &str = r"
 CREATE TABLE IF NOT EXISTS sessions (
@@ -174,6 +174,21 @@ pub(super) fn migrate(
             .map_err(backend_err)?;
         tx.execute_batch(
             "ALTER TABLE sessions ADD COLUMN extra_roots_json TEXT NOT NULL DEFAULT '[]';",
+        )
+        .map_err(backend_err)?;
+        tx.pragma_update(None, "user_version", 7_i64)
+            .map_err(backend_err)?;
+        tx.commit().map_err(backend_err)?;
+    }
+
+    if version < 8 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backend_err)?;
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS idx_session_events_session_seq;
+             CREATE INDEX IF NOT EXISTS idx_sessions_updated_at_id
+             ON sessions(updated_at_ms DESC, id ASC);",
         )
         .map_err(backend_err)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
