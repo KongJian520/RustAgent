@@ -23,6 +23,7 @@ import {
   Image as ImageIcon,
   Languages,
   Loader2,
+  Lock,
   Moon,
   Plus,
   SlidersHorizontal,
@@ -36,6 +37,7 @@ import {
   createProvider,
   deleteProvider,
   discoverModels,
+  discoverProviderModels,
   updateProvider,
 } from "../../api/providers";
 import type {
@@ -48,6 +50,7 @@ import type {
 import type { ToastKind } from "../../components/ui/Toaster";
 import { ScrollPane } from "../../components/ui/ScrollPane";
 import { PresetsSettings } from "./PresetsSettings";
+import { WorkspacePolicySettings } from "./WorkspacePolicySettings";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -56,6 +59,8 @@ interface SettingsDialogProps {
   availableTools: ToolInfo[];
   theme: "light" | "dark";
   onSetTheme: (next: "light" | "dark") => void;
+  authRequired?: boolean;
+  onLock?: () => Promise<void>;
   onClose: () => void;
   onProvidersChanged: () => Promise<void>;
   onPresetsChanged: () => Promise<void>;
@@ -105,6 +110,8 @@ export function SettingsDialog({
   availableTools,
   theme,
   onSetTheme,
+  authRequired,
+  onLock,
   onClose,
   onProvidersChanged,
   onPresetsChanged,
@@ -318,19 +325,25 @@ export function SettingsDialog({
     }
     const trimmedCredId = credentialId.trim();
     const trimmedApiKey = inlineApiKey.trim();
-    const trimmedProviderId = (editingId ?? providerId).trim();
-    const discoveryCredId =
-      trimmedCredId ||
-      (trimmedProviderId ? `${trimmedProviderId}-key` : "");
+    const savedProvider = editingId
+      ? providers.find((p) => p.id === editingId)
+      : undefined;
+    const useSavedProvider =
+      savedProvider != null &&
+      !trimmedApiKey &&
+      savedProvider.protocol === protocol &&
+      savedProvider.base_url.trim() === trimmedUrl &&
+      (savedProvider.credential_id ?? "") === trimmedCredId;
 
     setDiscovering(true);
     try {
-      const result = await discoverModels({
-        protocol,
-        base_url: trimmedUrl,
-        credential_id: discoveryCredId || null,
-        api_key: trimmedApiKey || null,
-      });
+      const result = useSavedProvider
+        ? await discoverProviderModels(savedProvider.id)
+        : await discoverModels({
+            protocol,
+            base_url: trimmedUrl,
+            api_key: trimmedApiKey || null,
+          });
       if (result.models.length === 0) {
         onToast("info", t("noModelsReturned"));
         return;
@@ -1410,6 +1423,43 @@ export function SettingsDialog({
                           })}
                         </ToggleGroup>
                       </div>
+                      <WorkspacePolicySettings
+                        open={open && tab === "general"}
+                        onToast={onToast}
+                      />
+                      {authRequired && onLock && (
+                        <div
+                          className="flex items-center justify-between gap-4 rounded-xl border px-4 py-3"
+                          style={{
+                            borderColor: "var(--border-hairline)",
+                            background: "var(--bg-surface)",
+                          }}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Lock
+                              className="h-4 w-4"
+                              style={{ color: "var(--text-secondary)" }}
+                            />
+                            <span className="text-[13px] font-medium">
+                              {t("authSessionLockLabel")}
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              void onLock();
+                            }}
+                            className="h-8 rounded-lg border px-3 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                            style={{
+                              borderColor: "var(--border-strong)",
+                              color: "var(--text-primary)",
+                            }}
+                          >
+                            {t("authSessionLockButton")}
+                          </Button>
+                        </div>
+                      )}
                 </Tabs.Panel>
                 <Tabs.Panel value="providers" className="space-y-3">
                   <div className="flex items-center justify-between gap-2">

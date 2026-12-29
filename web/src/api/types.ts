@@ -63,6 +63,7 @@ export interface SessionSummary {
   preset_id: string;
   workspace_root: string;
   workspace_managed?: boolean;
+  extra_roots?: string[];
   system_prompt_override?: string;
   created_at: string;
   updated_at: string;
@@ -116,6 +117,7 @@ export interface CreateSessionRequest {
   model: string;
   preset_id?: string;
   workspace_root?: string;
+  extra_roots?: string[];
   system_prompt_override?: string;
 }
 
@@ -126,6 +128,7 @@ export interface UpdateSessionRequest {
   provider_id?: string;
   model?: string;
   workspace_root?: string;
+  extra_roots?: string[];
   /** Empty string clears the override on the server. */
   system_prompt_override?: string;
 }
@@ -214,6 +217,7 @@ export type SessionEvent =
       model: string;
       preset_id: string;
       workspace_root: string;
+      extra_roots?: string[];
       system_prompt_override?: string;
       title?: string;
     }
@@ -285,6 +289,7 @@ export type SessionEvent =
       model: string;
       preset_id: string;
       workspace_root: string;
+      extra_roots?: string[];
       system_prompt_override?: string;
     };
 
@@ -381,7 +386,6 @@ export interface UpdateProviderRequest {
 export interface DiscoverModelsRequest {
   protocol: string;
   base_url: string;
-  credential_id?: string | null;
   api_key?: string | null;
 }
 
@@ -411,4 +415,16 @@ export interface CredentialInfo {
 
 export interface SetCredentialRequest {
   value: string;
+}
+
+// ---------------------------------------------------------------------------
+// Workspace Policy (`crates/app/src/api/workspace_policy.rs`)
+// ---------------------------------------------------------------------------
+
+export interface WorkspacePolicyResponse {
+  global_allowed_roots: string[];
+}
+
+export interface UpdateWorkspacePolicyRequest {
+  global_allowed_roots: string[];
 }

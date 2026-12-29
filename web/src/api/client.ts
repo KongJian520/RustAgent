@@ -11,6 +11,24 @@ export class ApiError extends Error {
   }
 }
 
+const unauthorizedListeners = new Set<() => void>();
+
+/**
+ * Subscribes to 401 Unauthorized responses from protected `/api/*` endpoints.
+ */
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(): void {
+  for (const listener of unauthorizedListeners) {
+    listener();
+  }
+}
+
 export interface RequestOptions {
   method?: string;
   body?: unknown;
@@ -52,6 +70,7 @@ export async function apiRequest<T>(
     method: options.method ?? "GET",
     headers,
     body,
+    credentials: "same-origin",
     signal: options.signal,
   });
 
@@ -72,6 +91,9 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/api/auth/")) {
+      notifyUnauthorized();
+    }
     if (!parseFailed && isErrorEnvelope(parsed)) {
       throw new ApiError(
         response.status,

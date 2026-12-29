@@ -68,3 +68,16 @@ export function discoverModels(
     signal,
   });
 }
+
+export function discoverProviderModels(
+  id: string,
+  signal?: AbortSignal,
+): Promise<DiscoverModelsResponse> {
+  return apiRequest<DiscoverModelsResponse>(
+    `${providerPath(id)}/discover-models`,
+    {
+      method: "POST",
+      signal,
+    },
+  );
+}

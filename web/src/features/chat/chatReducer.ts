@@ -262,6 +262,7 @@ function applyDurableEvent(
         model: event.model,
         preset_id: event.preset_id ?? "standard",
         workspace_root: event.workspace_root,
+        extra_roots: event.extra_roots ?? [],
         system_prompt_override: event.system_prompt_override,
         created_at: timestamp,
         updated_at: timestamp,
@@ -432,6 +433,7 @@ function applyDurableEvent(
             model: event.model,
             preset_id: event.preset_id,
             workspace_root: event.workspace_root,
+            extra_roots: event.extra_roots ?? [],
             system_prompt_override: event.system_prompt_override,
           }
         : {};

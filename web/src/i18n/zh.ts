@@ -244,6 +244,29 @@ const zh = {
   statusCompleted: "已完成",
   statusCancelled: "已取消",
   statusFailed: "失败",
+  loading: "加载中...",
+  addDirectory: "添加目录",
+  globalWorkspaceAllowlistTitle: "全局目录白名单",
+  globalWorkspaceAllowlistDesc:
+    "所有会话在执行文件工具时都会自动拼接这些主机目录（修改后立即热生效，留空则默认仅限会话自身工作区）。",
+  globalWorkspaceAllowlistEmpty:
+    "当前未配置全局白名单目录，模型只能访问各会话自身的工作目录。",
+  workspaceAllowlistPlaceholder: "输入主机目录路径，例如 /tmp 或 D:/Docs",
+  workspacePolicySaved: "全局目录白名单已保存并立即生效。",
+  sessionExtraRootsTitle: "会话额外目录",
+  sessionExtraRootsDesc:
+    "除主工作目录和全局白名单外，为当前会话额外开放的主机目录。",
+  sessionExtraRootsEmpty: "未添加额外目录",
+  sessionExtraRootsSaved: "会话目录白名单已更新。",
+  sessionWorkspaceButton: "工作目录",
+  authUnlockTitle: "输入本地密码解锁",
+  authUnlockDesc: "请输入启动终端显示的密码或配置文件中设置的本地密码。",
+  authPasswordPlaceholder: "输入本地密码",
+  authUnlockButton: "解锁",
+  authUnlocking: "验证中...",
+  authInvalidPassword: "密码错误，请重试。",
+  authSessionLockLabel: "本地会话保护",
+  authSessionLockButton: "立即锁定",
 };
 
 export default zh;

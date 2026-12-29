@@ -13,6 +13,8 @@ import {
 import {
   createProvider,
   deleteProvider,
+  discoverModels,
+  discoverProviderModels,
   getProvider,
   listProviders,
   updateProvider,
@@ -23,6 +25,11 @@ import {
   listPresets,
   updatePreset,
 } from "./presets";
+import {
+  getWorkspacePolicy,
+  updateWorkspacePolicy,
+} from "./workspacePolicy";
+import { getAuthStatus, loginWithPassword, logoutSession } from "./auth";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -416,5 +423,89 @@ describe("providers API", () => {
     const delMock = stubJson(null, 204);
     await deleteProvider("p1");
     expect(delMock).toHaveBeenCalledWith("/api/providers/p1", expect.objectContaining({ method: "DELETE" }));
+
+    const draftDiscoverPayload = {
+      protocol: "openai_chat",
+      base_url: "https://api.openai.com/v1/",
+      api_key: "sk-inline",
+    };
+    const draftDiscoverMock = stubJson({ models: ["gpt-4o"], details: [] });
+    await discoverModels(draftDiscoverPayload);
+    expect(draftDiscoverMock).toHaveBeenCalledWith(
+      "/api/providers/discover-models",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify(draftDiscoverPayload),
+      }),
+    );
+
+    const savedDiscoverMock = stubJson({ models: ["gpt-4o"], details: [] });
+    await discoverProviderModels("my/provider");
+    expect(savedDiscoverMock).toHaveBeenCalledWith(
+      "/api/providers/my%2Fprovider/discover-models",
+      expect.objectContaining({
+        method: "POST",
+        body: undefined,
+      }),
+    );
+  });
+});
+
+describe("workspace policy API", () => {
+  it("fetches and replaces global allowed roots", async () => {
+    const getMock = stubJson({ global_allowed_roots: ["/tmp"] });
+    await expect(getWorkspacePolicy()).resolves.toEqual({
+      global_allowed_roots: ["/tmp"],
+    });
+    expect(getMock).toHaveBeenCalledWith(
+      "/api/workspace-policy",
+      expect.objectContaining({ method: "GET" }),
+    );
+
+    const putMock = stubJson({ global_allowed_roots: ["/tmp", "/data"] });
+    await expect(
+      updateWorkspacePolicy({ global_allowed_roots: ["/tmp", "/data"] }),
+    ).resolves.toEqual({ global_allowed_roots: ["/tmp", "/data"] });
+    expect(putMock).toHaveBeenCalledWith(
+      "/api/workspace-policy",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ global_allowed_roots: ["/tmp", "/data"] }),
+      }),
+    );
+  });
+});
+
+describe("auth API", () => {
+  it("checks status, logs in, and logs out", async () => {
+    const statusMock = stubJson({ auth_required: true, authenticated: false });
+    await expect(getAuthStatus()).resolves.toEqual({
+      auth_required: true,
+      authenticated: false,
+    });
+    expect(statusMock).toHaveBeenCalledWith(
+      "/api/auth/status",
+      expect.objectContaining({ method: "GET" }),
+    );
+
+    const loginMock = stubJson({ auth_required: true, authenticated: true });
+    await expect(loginWithPassword("secret")).resolves.toEqual({
+      auth_required: true,
+      authenticated: true,
+    });
+    expect(loginMock).toHaveBeenCalledWith(
+      "/api/auth/login",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ password: "secret" }),
+      }),
+    );
+
+    const logoutMock = stubJson(null, 204);
+    await logoutSession();
+    expect(logoutMock).toHaveBeenCalledWith(
+      "/api/auth/logout",
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 });

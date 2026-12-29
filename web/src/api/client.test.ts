@@ -21,6 +21,7 @@ describe("apiRequest", () => {
       method: "GET",
       headers: {},
       body: undefined,
+      credentials: "same-origin",
       signal: undefined,
     });
   });

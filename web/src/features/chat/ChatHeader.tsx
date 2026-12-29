@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
+import { Popover } from "@base-ui/react/popover";
 import { Tooltip } from "@base-ui/react/tooltip";
-import { Check, FileText, Folder } from "lucide-react";
+import { Check, FileText, Folder, FolderPlus, Plus, Trash2 } from "lucide-react";
+import { updateSession } from "../../api/sessions";
 import type { SessionSummary } from "../../api/types";
 
 interface ChatHeaderProps {
@@ -23,7 +25,18 @@ const ABNORMAL_STATUS_KEY: Partial<
 export function ChatHeader({ session }: ChatHeaderProps) {
   const { t } = useTranslation();
   const [copiedPath, setCopiedPath] = useState(false);
+  const [extraRoots, setExtraRoots] = useState<string[]>(
+    session.extra_roots ?? [],
+  );
+  const [draftRoot, setDraftRoot] = useState("");
+  const [savingRoots, setSavingRoots] = useState(false);
+  const [rootsError, setRootsError] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setExtraRoots(session.extra_roots ?? []);
+    setRootsError(null);
+  }, [session.id, session.extra_roots]);
 
   useEffect(() => {
     return () => {
@@ -32,6 +45,36 @@ export function ChatHeader({ session }: ChatHeaderProps) {
       }
     };
   }, []);
+
+  const persistExtraRoots = async (nextRoots: string[]) => {
+    setSavingRoots(true);
+    setRootsError(null);
+    try {
+      const updated = await updateSession(session.id, {
+        extra_roots: nextRoots,
+      });
+      setExtraRoots(updated.extra_roots ?? nextRoots);
+    } catch (err) {
+      setRootsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingRoots(false);
+    }
+  };
+
+  const handleAddExtraRoot = async () => {
+    const trimmed = draftRoot.trim();
+    if (!trimmed) return;
+    if (extraRoots.includes(trimmed)) {
+      setDraftRoot("");
+      return;
+    }
+    setDraftRoot("");
+    await persistExtraRoots([...extraRoots, trimmed]);
+  };
+
+  const handleRemoveExtraRoot = async (target: string) => {
+    await persistExtraRoots(extraRoots.filter((item) => item !== target));
+  };
 
   const handleCopyWorkspace = () => {
     if (!session.workspace_root || typeof navigator === "undefined") return;
@@ -128,6 +171,133 @@ export function ChatHeader({ session }: ChatHeaderProps) {
             </Tooltip.Portal>
           </Tooltip.Root>
         )}
+        <Popover.Root>
+          <Popover.Trigger
+            render={
+              <Button
+                type="button"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+                style={{ color: "var(--text-muted)" }}
+              />
+            }
+          >
+            <FolderPlus className="h-3 w-3 shrink-0" />
+            <span className="hidden sm:inline">
+              {t("sessionWorkspaceButton")}
+            </span>
+            {extraRoots.length > 0 && (
+              <span
+                className="rounded-full px-1.5 text-[10px] font-medium"
+                style={{
+                  background: "var(--bg-subtle)",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                +{extraRoots.length}
+              </span>
+            )}
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner sideOffset={6} align="end" className="z-[80]">
+              <Popover.Popup className="popover-surface w-[min(92vw,360px)] space-y-2.5 rounded-xl p-3 text-[12px]">
+                <div>
+                  <div className="font-medium text-[var(--text-primary)]">
+                    {t("sessionExtraRootsTitle")}
+                  </div>
+                  <p
+                    className="mt-0.5 text-[11px] leading-relaxed"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {t("sessionExtraRootsDesc")}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={draftRoot}
+                    disabled={savingRoots || session.status === "archived"}
+                    onChange={(e) => setDraftRoot(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleAddExtraRoot();
+                      }
+                    }}
+                    placeholder={t("workspaceAllowlistPlaceholder")}
+                    className="h-7 min-w-0 flex-1 rounded-md border px-2 font-mono text-[11.5px] outline-none"
+                    style={{
+                      borderColor: "var(--border-strong)",
+                      background: "var(--bg-canvas)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    disabled={
+                      savingRoots ||
+                      session.status === "archived" ||
+                      !draftRoot.trim()
+                    }
+                    onClick={() => void handleAddExtraRoot()}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-opacity hover:opacity-90 disabled:opacity-40"
+                    style={{
+                      background: "var(--accent-solid)",
+                      color: "var(--accent-solid-text)",
+                    }}
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{t("addDirectory")}</span>
+                  </Button>
+                </div>
+
+                {rootsError && (
+                  <div className="text-[11px] text-[#dc2626]">{rootsError}</div>
+                )}
+
+                {extraRoots.length === 0 ? (
+                  <div
+                    className="rounded-md border border-dashed px-2.5 py-1.5 text-[11px]"
+                    style={{
+                      borderColor: "var(--border-hairline)",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    {t("sessionExtraRootsEmpty")}
+                  </div>
+                ) : (
+                  <ul className="max-h-44 space-y-1 overflow-y-auto">
+                    {extraRoots.map((root) => (
+                      <li
+                        key={root}
+                        className="flex items-center justify-between gap-2 rounded-md border px-2 py-1"
+                        style={{
+                          borderColor: "var(--border-hairline)",
+                          background: "var(--bg-canvas)",
+                        }}
+                      >
+                        <span className="min-w-0 truncate font-mono text-[11px] text-[var(--text-primary)]">
+                          {root}
+                        </span>
+                        <Button
+                          type="button"
+                          disabled={
+                            savingRoots || session.status === "archived"
+                          }
+                          aria-label={t("remove")}
+                          onClick={() => void handleRemoveExtraRoot(root)}
+                          className="bui-icon-btn flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:text-[#dc2626] disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
         {session.system_prompt_override && (
           <Tooltip.Root>
             <Tooltip.Trigger

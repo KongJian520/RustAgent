@@ -253,6 +253,30 @@ const en: typeof zh = {
   statusCompleted: "completed",
   statusCancelled: "cancelled",
   statusFailed: "failed",
+  loading: "Loading...",
+  addDirectory: "Add",
+  globalWorkspaceAllowlistTitle: "Global Directory Allowlist",
+  globalWorkspaceAllowlistDesc:
+    "Host directories automatically merged into every session's file-tool allowlist (hot-reloaded immediately; leave empty to restrict sessions to their own workspace).",
+  globalWorkspaceAllowlistEmpty:
+    "No global directories configured. Models can only access each session's own workspace.",
+  workspaceAllowlistPlaceholder: "Host directory path, e.g. /tmp or D:/Docs",
+  workspacePolicySaved: "Global directory allowlist saved and applied.",
+  sessionExtraRootsTitle: "Session Extra Directories",
+  sessionExtraRootsDesc:
+    "Additional host directories granted to this session on top of its primary workspace and global allowlist.",
+  sessionExtraRootsEmpty: "No extra directories added",
+  sessionExtraRootsSaved: "Session directory allowlist updated.",
+  sessionWorkspaceButton: "Directories",
+  authUnlockTitle: "Unlock Local Harness",
+  authUnlockDesc:
+    "Enter the password from your startup terminal or configuration.",
+  authPasswordPlaceholder: "Enter local password",
+  authUnlockButton: "Unlock",
+  authUnlocking: "Verifying...",
+  authInvalidPassword: "Invalid password. Please try again.",
+  authSessionLockLabel: "Local Session Lock",
+  authSessionLockButton: "Lock Now",
 };
 
 export default en;

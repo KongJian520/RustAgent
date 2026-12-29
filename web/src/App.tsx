@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { Tooltip } from "@base-ui/react/tooltip";
 import { Outlet, useMatch, useNavigate } from "@tanstack/react-router";
+import { getAuthStatus, logoutSession } from "./api/auth";
+import { onUnauthorized } from "./api/client";
 import { AppShell } from "./components/layout/AppShell";
 import {
   GlobalToastProvider,
   pushGlobalToast,
   type ToastKind,
 } from "./components/ui/Toaster";
+import { LoginGate } from "./features/auth/LoginGate";
 import {
   WorkspaceProvider,
   useWorkspace,
@@ -18,10 +21,14 @@ function RootChrome({
   activeSessionId,
   theme,
   onSetTheme,
+  authRequired,
+  onLock,
 }: {
   activeSessionId: string | null;
   theme: "light" | "dark";
   onSetTheme: (next: "light" | "dark") => void;
+  authRequired: boolean;
+  onLock: () => Promise<void>;
 }) {
   const navigate = useNavigate();
   const {
@@ -92,6 +99,8 @@ function RootChrome({
         availableTools={availableTools}
         theme={theme}
         onSetTheme={onSetTheme}
+        authRequired={authRequired}
+        onLock={onLock}
         onClose={() => setSettingsOpen(false)}
         onProvidersChanged={refreshProviders}
         onPresetsChanged={refreshPresets}
@@ -115,6 +124,11 @@ function loadInitialTheme(): "light" | "dark" {
 
 export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">(loadInitialTheme);
+  const [authState, setAuthState] = useState<{
+    checked: boolean;
+    required: boolean;
+    authenticated: boolean;
+  }>({ checked: false, required: false, authenticated: false });
   const chatMatch = useMatch({
     from: "/_chat/chat/$sessionId",
     shouldThrow: false,
@@ -138,6 +152,71 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    getAuthStatus(controller.signal)
+      .then((status) => {
+        setAuthState({
+          checked: true,
+          required: status.auth_required,
+          authenticated: status.authenticated,
+        });
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setAuthState({ checked: true, required: true, authenticated: false });
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    return onUnauthorized(() => {
+      setAuthState({
+        checked: true,
+        required: true,
+        authenticated: false,
+      });
+    });
+  }, []);
+
+  const handleLock = useCallback(async () => {
+    try {
+      await logoutSession();
+    } catch {
+      // Clear local authenticated state even if the session already expired.
+    }
+    setAuthState((prev) => ({
+      ...prev,
+      checked: true,
+      authenticated: false,
+    }));
+  }, []);
+
+  if (!authState.checked) {
+    return (
+      <main
+        className="min-h-screen w-full"
+        style={{ background: "var(--bg-canvas)" }}
+      />
+    );
+  }
+
+  if (authState.required && !authState.authenticated) {
+    return (
+      <GlobalToastProvider>
+        <LoginGate
+          onUnlocked={() =>
+            setAuthState({
+              checked: true,
+              required: true,
+              authenticated: true,
+            })
+          }
+        />
+      </GlobalToastProvider>
+    );
+  }
+
   return (
     <GlobalToastProvider>
       <Tooltip.Provider>
@@ -146,6 +225,8 @@ export default function App() {
             activeSessionId={activeSessionId}
             theme={theme}
             onSetTheme={handleSetTheme}
+            authRequired={authState.required}
+            onLock={handleLock}
           />
         </WorkspaceProvider>
       </Tooltip.Provider>
