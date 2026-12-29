@@ -1,0 +1,161 @@
+# Technical Debt Tracker
+
+> 本文档用于持续记录、评估与跟踪 `RustAgent` 的技术债。每次完成治理、做出架构抉择或新增审计发现时，请同步更新对应条目状态与底部的变更日志。
+
+- **基准提交**：`b197a74` (`v2`)
+- **首次全量审计日期**：2026-12-29
+- **状态图例**：
+  - `Open`：待处理
+  - `In Decision`：已给出修复方案，待决策
+  - `In Progress`：正在修复
+  - `Fixed`：已修复并验证
+  - `Accepted`：已知风险，暂不处理（需说明原因）
+
+---
+
+## 总览看板
+
+| ID | 优先级 | 领域 | 问题摘要 | 状态 | 备注 / 提交 |
+| --- | --- | --- | --- | --- | --- |
+| TD-001 | P0 | 后端安全 | SSRF 凭据外泄、两级白名单与热重载、本地密码与 Host/Origin、凭据安全细节 | `Fixed` | TD-001a/b/c/d 全部完成 |
+| TD-002 | P0 | 后端并发 | `SessionRuntime` Actor 永不回收泄漏 + 无界 `inbox` 队列 | `Open` | |
+| TD-003 | P0 | 数据存储 | SQLite 每次 `append_event` 全量重写 `messages_json`、单线程阻塞读、脏数据阻断启动 | `Open` | |
+| TD-004 | P0 | 后端依赖 | `genai` 0.8.0-alpha.2 内部 `ChatMessage` 直接落库 `replay_state` 且无回退 | `Open` | |
+| TD-005 | P0 | 前端性能 | 巨型 `WorkspaceContext` 未 memo 化 + 全项目零 `React.memo` 导致高频全局重渲染 | `Open` | |
+| TD-006 | P0 | 前后端契约 | TS 类型纯手写无校验 + SSE `EventSource.CLOSED` 假死 / `seq` 缺口静默跳过 / resync 死循环 | `Open` | |
+| TD-007 | P1 | 后端并发 | `SessionRuntime` `update_session`/`regenerate`/`submit` TOCTOU 竞态与串行停机 | `Open` | |
+| TD-008 | P1 | 后端运行时 | `EventHub` 全局单通道广播易 Lagged + `closed_turns` 无限增长 + Tokio 线程阻塞 I/O + `read_utf8` 无上限 | `Open` | |
+| TD-009 | P1 | 数据存储 | SQLite `delete_session` 遗留孤儿事件 + 冗余主键索引 + 缺少 `updated_at_ms` 索引 | `Open` | |
+| TD-010 | P1 | 前端架构 | 巨型组件（`SettingsDialog` 1547 行、`ConversationMinimap` 616 行、`PresetsSettings` 528 行、`Composer` 31 props） | `Open` | |
+| TD-011 | P1 | 工程门禁 | 前端缺少 ESLint/Biome、0 组件集成测试与 E2E、无 CI 工作流、`build.rs` 联网 `pnpm install` | `Open` | |
+| TD-012 | P2 | 后端维护 | 跨模块重复实现（`apply_event` 双份、`TokenUsage` 三份、`#[expect]` 8 处掩盖复杂度、大文件混杂） | `Open` | |
+| TD-013 | P2 | 后端 API | 疑似遗留端点 `POST /api/chat`、`ErrorDetail.details` 死字段、`ApiError::Internal` 透传内部错误 | `Open` | |
+| TD-014 | P2 | 前端体验 | 31 个废弃 i18n 死键、多处硬编码文案、Tailwind token 空置与硬编码色值、缺 Error Boundary、a11y 问题 | `Open` | |
+| TD-015 | P3 | 依赖卫生 | `crates/app/Cargo.toml` 含未使用/误放/重复依赖（`thiserror`、`rusqlite`、`async-trait`、`futures`、`serde_json`） | `Open` | |
+| TD-016 | P3 | 仓库与平台 | `.worktrees/` 残留 worktree（已清理）；非 UTF-8 路径经 `to_string_lossy()` 静默损坏 | `Open` | `.harness/` 与 `.worktrees/` 已清理 |
+
+---
+
+## P0 详细条目
+
+### TD-001：后端安全边界（`In Decision`）
+
+#### TD-001a：`POST /api/providers/discover-models` SSRF 凭据外泄与未设防出站请求（`Fixed`）
+- **涉及位置**：
+  - `crates/app/src/api/providers.rs:20-35, 301-380`
+  - `crates/core/src/provider/discovery.rs:132-172`
+  - `web/src/api/providers.ts:61-65`
+  - `web/src/features/settings/SettingsDialog.tsx:315-340`
+- **现状与风险**：
+  1. 同一端点混杂了两种信任边界：调用方可在 `DiscoverModelsRequest` 中任意指定 `base_url`（仅校验 `http`/`https`），同时指定服务端已存的 `credential_id`；服务端取出真实密钥直接以 `Authorization: Bearer <secret>` 发往任意 URL。
+  2. `reqwest::Client` 默认跟随重定向（可能将 `Authorization` 带往跳转目标），且 `response.text().await` 无响应体大小上限，存在重定向窃密与内存耗尽风险。
+- **推荐修复方案（无启发式补丁、物理隔离信任边界）**：
+  - **拆分端点**：
+    - 新增 `POST /api/providers/{id}/discover-models`：无请求体，完全从服务端已保存 Provider 读取 `protocol`/`base_url`/`credential_id`，客户端不可注入 URL。
+    - 原 `POST /api/providers/discover-models`：**移除 `credential_id` 字段**，仅用于未保存草稿探测，只接受显式传入的 `protocol` + `base_url` + 可选明文 `api_key`。
+  - **加固出站客户端**（`discovery.rs`）：禁用重定向（`redirect::Policy::none()`），改为流式分块读取响应体并限制最大字节数（如 `2 MiB`）。
+  - **前端同步收口**：编辑已有 Provider 且未改 `base_url`、未填新 `api_key` 时调用 `POST /api/providers/{id}/discover-models`；新建或改了 `base_url`/填了新 `api_key` 时调用 `POST /api/providers/discover-models`（不传 `credential_id`）。
+
+#### TD-001b：两级工作区白名单、默认拒绝与热重载（`Fixed`）
+- **决策（模式 A）**：
+  - 系统全局白名单（`workspace_policy.toml`，支持设置页在线修改与文件变更自动热重载）+ 会话主工作目录 `workspace_root` + 会话额外目录 `extra_roots`（持久化到 SQLite schema v7）。
+  - 工具执行时有效白名单 = `global_allowed_roots ∪ { workspace_root } ∪ extra_roots`；为空时默认拒绝所有文件访问；文件权限直接继承操作系统。
+  - 配合后续 TD-001c（本地密码认证）保护 API 与设置页边界。
+
+#### TD-001c：本地密码认证与 Host/Origin 浏览器边界防护（`Fixed`）
+- **决策（方式 1 — 始终强制认证）**：
+  - 支持 `HARNESS_PASSWORD` 环境变量或 `[auth] password`；均未配置时启动自动生成 20 位随机密码打印一次。
+  - `GET /api/auth/status`、`POST /api/auth/login`、`POST /api/auth/logout`；登录下发 7 天有效 `HttpOnly; SameSite=Strict` 内存会话 Cookie（覆盖全部 API 与 SSE），同时支持 `Authorization: Bearer <password>` 与失败限流（60 秒 10 次）。
+  - 始终启用 `Host`（防 DNS Rebinding）与写请求 `Origin`（防 CSRF）中间件校验；前端新增 `LoginGate`、`401` 自动锁定与设置页「立即锁定」。
+
+#### TD-001d：凭据安全细节（`Debug` 泄露、权限校验 TOCTOU）（`Fixed`）
+- **已完成修复**：
+  - `SetCredentialRequest` 与 `CredentialsDocument` 均改为脱敏 `Debug`（不输出明文密钥）。
+  - `FileCredentialStore::read_document` 改为 `File::open` 后在同一句柄上调用 `file.metadata()` 校验权限，通过后再 `read_to_string`，消除顺序错误与 stat-then-open TOCTOU。
+  - 同时修复 `tools/shared.rs` 的白名单外路径存在性探测（统一先按最长存在祖先做边界校验，白名单外无论文件存在与否一律返回 `escapes`）。
+  - 非 Unix（Windows）平台 OS Keyring 加密存储保留为后续长期演进项。
+
+---
+
+### TD-002：`SessionRuntime` 永久 Actor 泄漏与无界 `inbox` 队列（`Open`）
+- **位置**：`crates/core/src/sessions/runtime.rs:146, 610-635`、`crates/core/src/sessions/actor.rs:41, 58-145`
+- **问题**：空闲 Actor 永久驻留内存不回收；`self.inbox: VecDeque<QueuedTurn>` 无长度/字节数上限。
+- **建议**：增加 idle timeout 自动回收（配合 generation 防止误删新 Actor）；为 `inbox` 增加上限（如 16 条），超限返回 `409`/`429`。
+
+### TD-003：SQLite 写放大、单线程阻塞读与脏数据阻断启动（`Open`）
+- **位置**：`crates/core/src/sessions/sqlite_store.rs:30-33, 254, 299-340, 600-701`
+- **问题**：每次 `append_event` 全量反序列化/重序列化 `messages_json`；所有只读查询串行挤入单写线程，WAL 读并发失效；启动恢复遇单条脏数据直接失败。
+- **建议**：按事件类型做脏标记跳过无谓 JSON 重写；分离读写连接；恢复时单会话错误降级记录日志并标记失败而不阻断整体启动。
+
+### TD-004：`genai` alpha SDK 类型直接持久化到 `replay_state`（`Open`）
+- **位置**：`Cargo.toml:20`、`crates/core/src/provider/genai_bridge.rs:444-459, 490-499`
+- **问题**：直接持久化 `genai::chat::ChatMessage`，反序列化失败不回退，升级 SDK 会导致存量会话不可续聊。
+- **建议**：为 `replay_state` 增加 schema 版本号，反序列化失败时记录 `warn` 并自动回退到基于 `message.parts` 重建。
+
+### TD-005：前端 `WorkspaceContext` 高频全局重渲染（`Open`）
+- **位置**：`web/src/features/chat/WorkspaceContext.tsx:140-185, 798-851`、`MessageList.tsx:184-249`、`MessageItem.tsx:54-164`、`MarkdownRenderer.tsx:254-264`
+- **问题**：单一未 `useMemo` Context 打包了草稿、SSE delta、会话列表与配置，且全项目零 `React.memo`、无虚拟滚动、使用索引 `key`。
+- **建议**：按更新频率拆分 Context（或引入 `zustand`）、memo 化 Provider value 与消息组件、为 `MessageList` 使用稳定 ID 作 `key` 并对流式 delta 做 rAF 批处理。
+
+### TD-006：前后端契约纯手写 + SSE 可靠性缺陷（`Open`）
+- **位置**：`web/src/api/types.ts`、`client.ts:94`、`events.ts:40-49`、`useEventStream.ts:62-63`、`chatReducer.ts:226-230`、`WorkspaceContext.tsx:534`
+- **问题**：无类型生成/运行时校验；`EventSource.CLOSED` 永久卡在 `"reconnecting"`；`seq` 断层静默跳过；`onParseError` 无熔断可能触发无限 resync。
+- **建议**：引入 `ts-rs`/OpenAPI 或边界 schema 校验；完善 `useEventStream` 退避重连与终态报错；检测 `seq` 断层并限制 resync 重试次数。
+
+---
+
+## P1 详细条目
+
+### TD-007：`SessionRuntime` 多处 TOCTOU 竞态与串行停机（`Open`）
+- **位置**：`crates/core/src/sessions/runtime.rs:265-330, 412-452, 488-491, 514-570`
+- **建议**：将 `update_session` 与 `regenerate` 纳入 per-session Actor 串行执行；合并 `actors` 与 `deleting` 锁状态；`shutdown` 改为 `join_all` 并发收敛。
+
+### TD-008：`EventHub` 全局广播瓶颈 + 阻塞 Tokio 线程 + `read_utf8` 无上限（`Open`）
+- **位置**：`crates/core/src/sessions/event_hub.rs:24-27`、`crates/app/src/api/events.rs:427`、`crates/core/src/tools/shared.rs:148-157`、`crates/core/src/credential/file.rs:189-238`、`crates/core/src/presets.rs:470-550`
+- **建议**：改为 per-session `broadcast` 通道；drain 后清理 `closed_turns`；为 `read_utf8` 增加字节上限；磁盘 I/O 移入 `spawn_blocking`。
+
+### TD-009：SQLite 孤儿事件与索引失配（`Open`）
+- **位置**：`crates/core/src/sessions/sqlite_store.rs:583-595`、`crates/core/src/sessions/sqlite_schema.rs:118-137`
+- **建议**：schema v7 删除冗余 `idx_session_events_session_seq`、新增 `sessions(updated_at_ms DESC, id ASC)` 索引，明确 `delete_session` 历史事件清理策略。
+
+### TD-010：前端巨型组件与状态分散（`Open`）
+- **位置**：`SettingsDialog.tsx`（1547 行）、`ConversationMinimap.tsx`（616 行，含滚动抖动与 `scrollTop` 偏移 Bug）、`PresetsSettings.tsx`（528 行）、`Composer.tsx`（31 props）
+- **建议**：按职责拆分 `SettingsDialog`、`PresetsSettings`、`ConversationMinimap`；补齐删除 Provider 二次确认；修复 minimap 拖拽偏移并消除全量 `getBoundingClientRect`。
+
+### TD-011：测试覆盖与工程质量门禁缺口（`Open`）
+- **位置**：`web/package.json`、`web/vitest.config.ts`、`scripts/check.sh`、`crates/app/build.rs:51`
+- **建议**：接入 Biome/ESLint、补齐 `@testing-library/react` 组件测试与 CI 工作流、为 `scripts/check.sh` 提供跨平台入口、`build.rs` 避免在 `release` 构建中隐式联网 `pnpm install`。
+
+---
+
+## P2 / P3 详细条目
+
+### TD-012：后端重复代码、`#[expect]` 掩盖复杂度与大文件混杂（`Open`）
+- **位置**：`sqlite_store.rs` vs `memory_store.rs`（`apply_event`）、`sqlite_codec.rs` / `api/sessions.rs` / `api/chat.rs`（`TokenUsage`）、8 处 `#[expect]`、`genai_bridge.rs` / `config.rs` / `presets.rs`
+- **建议**：提取共享 `SessionRecord::apply_event` 与 `TokenUsageResponse`；使用 `#[serde(flatten)]` 和迁移表消除 `#[expect]`；按子职责拆分大文件。
+
+### TD-013：遗留端点与 API 错误模型细节（`Open`）
+- **位置**：`crates/app/src/api/chat.rs`、`crates/app/src/api/error.rs:118, 451`
+- **建议**：评估是否下线或收口 `/api/chat`；避免 `ApiError::Internal` 直接向客户端透传内部错误原文；清理或实际使用 `ErrorDetail.details`。
+
+### TD-014：前端国际化、样式与可访问性债（`Open`）
+- **位置**：`web/src/i18n/{zh,en}.ts`、`web/tailwind.config.js`、`web/index.html`、`web/src/App.tsx`、`PresetsSettings.tsx:395-540`、`SettingsDialog.tsx:1151-1154`、`Toaster.tsx:25,77`
+- **建议**：清理 31 个死键与硬编码文案；在 `tailwind.config.js` 注册语义颜色 token 消除 `#dc2626` 硬编码；修复嵌套按钮与移动端隐藏 `Dialog.Title`；加顶层 Error Boundary。
+
+### TD-015：`crates/app/Cargo.toml` 依赖卫生（`Open`）
+- **位置**：`crates/app/Cargo.toml:15-42`
+- **建议**：移除未使用的 `thiserror`，将 `rusqlite` / `async-trait` 移至 `[dev-dependencies]`，删除重复的 `futures` / `serde_json` 声明。
+
+### TD-016：仓库卫生与非 UTF-8 路径处理（`Open`）
+- **位置**：`.worktrees/`、`crates/core/src/sessions/sqlite_store.rs:253`
+- **建议**：清理 4 个已合并的残留 worktree；在边界校验 `path.to_str()` 拒绝非 UTF-8 路径。
+
+---
+
+## 变更日志
+
+- **2026-12-29**：完成 **TD-001d** 与白名单外存在性探测修复：`SetCredentialRequest` / `CredentialsDocument` 脱敏 `Debug`、`FileCredentialStore::read_document` 改为打开句柄后先 `file.metadata()` 校验权限再读取、`tools/shared.rs` 优先按最长存在祖先校验白名单以消除文件存在性探测侧信道。至此 **TD-001** 全部闭环（`Fixed`）。
+- **2026-12-29**：完成 **TD-001c** 实施：新增 `AuthManager`（常量时间密码校验、60s 失败限流、256-bit 内存会话 Cookie、Bearer 兼容、`Host`/`Origin` 中间件），`AppState::from_config` 未配密码时自动生成一次性启动密码，新增 `/api/auth/{status,login,logout}` 与前端 `LoginGate` / `401` 自动锁定 / 设置页锁定按钮并补齐前后端测试。
+- **2026-12-29**：完成 **TD-001b** 实施：升级 `ToolContext` 为多目录白名单与默认拒绝（`deny_all`）、新增热重载 `WorkspacePolicyStore`（`workspace_policy.toml`）与 `GET/PUT /api/workspace-policy`、SQLite schema v7 新增会话 `extra_roots` 持久化并在 `SessionActor` 执行 turn 时动态拼接两级白名单、前端设置页与会话顶栏同步支持可视化配置。
+- **2026-12-29**：完成 **TD-001a** 修复：新增 `POST /api/providers/{provider_id}/discover-models`、移除草稿端点 `credential_id` 字段、`discovery.rs` 禁用自动重定向并限制响应体为 `2 MiB`、前端 `SettingsDialog` 与 `providers.ts` 同步收口并补齐前后端测试。
+- **2026-12-29**：基于 `b197a74` 完成首次全量前后端与基础设施技术债审计，建立跟踪文档（TD-001 ~ TD-016）；TD-001 进入方案决策阶段（`In Decision`）。
