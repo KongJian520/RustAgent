@@ -24,7 +24,7 @@
 | TD-005 | P0 | 前端性能 | 拆分 `WorkspaceContext` + `React.memo` + `@tanstack/react-virtual` 虚拟滚动 + rAF 流式合帧 | `Fixed` | 历史消息 0 重渲染且支持长对话虚拟化 |
 | TD-006 | P0 | 前后端契约 | SSE 可靠性与事件校验（TD-006a 已完成）；Rust → TS 自动类型生成（TD-006b 待做） | `In Progress` | TD-006a 已完成，待做 TD-006b (`ts-rs`) |
 | TD-007 | P1 | 后端并发 | `SessionRuntime` 合并 `ActorRegistry` + per-session 锁消除 TOCTOU + `join_all` 并发停机 | `Fixed` | 补齐并发更新/回滚/删除测试 |
-| TD-008 | P1 | 后端运行时 | `EventHub` 全局单通道广播易 Lagged + `closed_turns` 无限增长 + Tokio 线程阻塞 I/O + `read_utf8` 无上限 | `Open` | |
+| TD-008 | P1 | 后端运行时 | `EventHub` 分会话通道 + `BoundedTurnSet` + `read_utf8` 16 MiB 上限 + 凭据 `spawn_blocking` | `Fixed` | 消除跨会话 Lagged 与大文件 OOM |
 | TD-009 | P1 | 数据存储 | SQLite `delete_session` 遗留孤儿事件（待评估）；冗余索引已删 + 已增 `updated_at_ms` 索引 | `In Progress` | Schema v8 已完成索引优化 |
 | TD-010 | P1 | 前端架构 | 巨型组件（`SettingsDialog` 1547 行、`ConversationMinimap` 616 行、`PresetsSettings` 528 行、`Composer` 31 props） | `Open` | |
 | TD-011 | P1 | 工程门禁 | 前端缺少 ESLint/Biome、0 组件集成测试与 E2E、无 CI 工作流、`build.rs` 联网 `pnpm install` | `Open` | |
@@ -128,9 +128,14 @@
   - `shutdown` 改用 `futures::future::join_all` 并发取消并等待所有活跃 Actor 停机。
   - 补齐 3 组并发测试（并发独立字段更新、并发 `regenerate`、并发 `delete_session` + `submit`）。
 
-### TD-008：`EventHub` 全局广播瓶颈 + 阻塞 Tokio 线程 + `read_utf8` 无上限（`Open`）
-- **位置**：`crates/core/src/sessions/event_hub.rs:24-27`、`crates/app/src/api/events.rs:427`、`crates/core/src/tools/shared.rs:148-157`、`crates/core/src/credential/file.rs:189-238`、`crates/core/src/presets.rs:470-550`
-- **建议**：改为 per-session `broadcast` 通道；drain 后清理 `closed_turns`；为 `read_utf8` 增加字节上限；磁盘 I/O 移入 `spawn_blocking`。
+### TD-008：`EventHub` 全局广播瓶颈 + 阻塞 Tokio 线程 + `read_utf8` 无上限（`Fixed`）
+- **位置**：`crates/core/src/sessions/event_hub.rs`、`crates/app/src/api/events.rs`、`crates/core/src/tools/shared.rs`、`crates/core/src/credential/file.rs`
+- **已落地修复**：
+  - `EventHub` 新增按 `receiver_count() == 0` 自动回收的 per-session `broadcast` 通道（`subscribe_session`），`stream_events` 改用分会话订阅，跨会话高频流式输出不再互挤触发 `Lagged`。
+  - `pump_events` 将无限增长的 `closed_turns: BTreeSet<TurnId>` 替换为 FIFO 淘汰的有界 `BoundedTurnSet`（上限 64）。
+  - `read_utf8` 增加 `MAX_TEXT_FILE_BYTES = 16 MiB` 上限，结合 `file.metadata()?.len()` 与 `file.take(MAX_TEXT_FILE_BYTES + 1)` 限流读取，防止大文件 OOM 及 TOCTOU 膨胀。
+  - `FileCredentialStore` 的异步读写（`resolve`/`set`/`unset`/`describe`）全部移入 `tokio::task::spawn_blocking`。
+  - 补齐 `EventHub` 隔离与回收、`BoundedTurnSet` 淘汰与 `read_utf8` 超限拒绝单元测试。
 
 ### TD-009：SQLite 孤儿事件与索引失配（`Open`）
 - **位置**：`crates/core/src/sessions/sqlite_store.rs:583-595`、`crates/core/src/sessions/sqlite_schema.rs:118-137`
@@ -172,6 +177,7 @@
 
 ## 变更日志
 
+- **2026-12-29**：完成 **TD-008** 实施：`EventHub` 升级为按 `receiver_count() == 0` 自动回收的分会话广播通道并接入 SSE、`pump_events` 使用有界 `BoundedTurnSet`（64）、`read_utf8` 增加 16 MiB 上限与流式限读、`FileCredentialStore` 磁盘 I/O 移入 `spawn_blocking`，并补齐 3 组单元测试。
 - **2026-12-29**：完成 **TD-007** 实施：`SessionRuntime` 合并 `actors`/`deleting` 为统一 `ActorRegistry` 锁、新增基于 `Weak` 自动回收的 per-session 异步互斥锁串行化 `update_session`/`regenerate`/`submit`/`delete_session` 准入、`shutdown` 改为 `join_all` 并发停机，并补齐 3 组并发测试。
 - **2026-12-29**：完成 **TD-006a**（SSE 可靠性根治）：识别 `EventSource.CLOSED` 并实施指数退避重连与 401 感知、检测 durable `seq` 断层自动 resync、为 resync 加防重入锁与解析错误熔断、补齐全部 14 种 `SessionEvent` 变体的字段级运行时校验及单元测试。
 - **2026-12-29**：完成 **TD-005** 实施：按更新频率拆分 `WorkspaceContext` 为 5 个独立 `useMemo` Context 并提取 `ChatComposer` 隔离打字状态；核心消息与列表组件全部补齐 `React.memo`、稳定回调与基于 `turnId` 的稳定唯一 `key`；接入 `@tanstack/react-virtual` 实现历史消息动态高度虚拟滚动并与 `ConversationMinimap` 打通；新增 `stream_delta_batch` 与 rAF 流式合帧。

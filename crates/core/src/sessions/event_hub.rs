@@ -2,8 +2,15 @@
 //!
 //! `EventHub` never allocates sequence numbers; durable events must already be
 //! committed to a [`crate::SessionStore`] before being published here.
+//!
+//! Subscribers interested in a single session should use
+//! [`EventHub::subscribe_session`] so traffic from unrelated sessions cannot
+//! fill their bounded buffer and trigger false `Lagged` resyncs.
 
-use crate::{EventEnvelope, StreamDelta};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use crate::{EventEnvelope, SessionId, StreamDelta};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
@@ -22,7 +29,9 @@ pub enum HubEvent {
 /// Broadcast-only fan-out hub for session events and live streaming deltas.
 #[derive(Clone)]
 pub struct EventHub {
-    tx: broadcast::Sender<HubEvent>,
+    capacity: usize,
+    global_tx: broadcast::Sender<HubEvent>,
+    sessions: Arc<Mutex<BTreeMap<SessionId, broadcast::Sender<HubEvent>>>>,
     shutdown: CancellationToken,
 }
 
@@ -36,21 +45,57 @@ impl EventHub {
     /// Creates a hub with the given bounded channel capacity.
     #[must_use]
     pub fn new(capacity: usize) -> Self {
-        let (tx, _) = broadcast::channel(capacity.max(1));
+        let capacity = capacity.max(1);
+        let (global_tx, _) = broadcast::channel(capacity);
         Self {
-            tx,
+            capacity,
+            global_tx,
+            sessions: Arc::new(Mutex::new(BTreeMap::new())),
             shutdown: CancellationToken::new(),
         }
     }
 
-    /// Subscribes to live events published after this call.
+    /// Subscribes to live events across all sessions published after this call.
     ///
-    /// Callers performing catch-up should call `subscribe()` **before** reading
-    /// historical events from `SessionStore`, then skip any durable event whose
-    /// `seq <= last_replayed_seq`.
+    /// Prefer [`Self::subscribe_session`] for per-session SSE streams so high
+    /// delta volume in other sessions cannot cause `Lagged` errors.
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<HubEvent> {
-        self.tx.subscribe()
+        self.global_tx.subscribe()
+    }
+
+    /// Subscribes to live events for a single session published after this call.
+    ///
+    /// Callers performing catch-up should call `subscribe_session()` **before**
+    /// reading historical events from `SessionStore`, then skip any durable
+    /// event whose `seq <= last_replayed_seq`. When the last receiver for a
+    /// session drops, its channel entry is reclaimed automatically.
+    #[must_use]
+    pub fn subscribe_session(&self, session_id: &SessionId) -> broadcast::Receiver<HubEvent> {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = sessions.get(session_id) {
+            return existing.subscribe();
+        }
+        // Opportunistically prune channels with no remaining subscribers.
+        sessions.retain(|_, tx| tx.receiver_count() > 0);
+        let (tx, rx) = broadcast::channel(self.capacity);
+        sessions.insert(session_id.clone(), tx);
+        rx
+    }
+
+    /// Returns the number of sessions currently holding at least one live
+    /// per-session subscriber.
+    #[must_use]
+    pub fn active_session_channels(&self) -> usize {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(|_, tx| tx.receiver_count() > 0);
+        sessions.len()
     }
 
     /// Returns a token that resolves when the hub is shutting down.
@@ -69,11 +114,96 @@ impl EventHub {
 
     /// Publishes an already-committed durable event to active subscribers.
     pub fn publish_durable(&self, envelope: EventEnvelope) {
-        let _ = self.tx.send(HubEvent::Durable(envelope));
+        let session_id = envelope.session_id.clone();
+        self.publish_for_session(&session_id, HubEvent::Durable(envelope));
     }
 
     /// Publishes an ephemeral streaming delta to active subscribers.
     pub fn publish_delta(&self, delta: StreamDelta) {
-        let _ = self.tx.send(HubEvent::Delta(delta));
+        let session_id = delta.session_id.clone();
+        self.publish_for_session(&session_id, HubEvent::Delta(delta));
+    }
+
+    fn publish_for_session(&self, session_id: &SessionId, event: HubEvent) {
+        let session_tx = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(tx) = sessions.get(session_id) {
+                if tx.receiver_count() > 0 {
+                    Some(tx.clone())
+                } else {
+                    sessions.remove(session_id);
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        let has_global = self.global_tx.receiver_count() > 0;
+        match (session_tx, has_global) {
+            (Some(tx), true) => {
+                let _ = tx.send(event.clone());
+                let _ = self.global_tx.send(event);
+            }
+            (Some(tx), false) => {
+                let _ = tx.send(event);
+            }
+            (None, true) => {
+                let _ = self.global_tx.send(event);
+            }
+            (None, false) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EventHub, HubEvent};
+    use crate::{SessionId, StreamDelta, StreamDeltaKind, TurnId};
+
+    #[test]
+    fn per_session_channels_isolate_lag_and_reclaim_on_drop() {
+        let hub = EventHub::new(4);
+        let s1 = SessionId::new("s1").expect("session id");
+        let s2 = SessionId::new("s2").expect("session id");
+        let t1 = TurnId::new("t1").expect("turn id");
+        let t2 = TurnId::new("t2").expect("turn id");
+
+        let mut rx_s2 = hub.subscribe_session(&s2);
+        assert_eq!(hub.active_session_channels(), 1);
+
+        // Flood session 1 with far more events than channel capacity (4).
+        for index in 0..64 {
+            hub.publish_delta(StreamDelta {
+                session_id: s1.clone(),
+                turn_id: t1.clone(),
+                stream_index: index,
+                step: 1,
+                kind: StreamDeltaKind::Text("flood".to_owned()),
+            });
+        }
+
+        // Publish one event for session 2: rx_s2 must receive it cleanly with no Lagged error.
+        hub.publish_delta(StreamDelta {
+            session_id: s2.clone(),
+            turn_id: t2,
+            stream_index: 0,
+            step: 1,
+            kind: StreamDeltaKind::Text("clean".to_owned()),
+        });
+
+        let received = rx_s2.try_recv().expect("s2 must not lag from s1 flood");
+        match received {
+            HubEvent::Delta(delta) => {
+                assert_eq!(delta.session_id, s2);
+                assert_eq!(delta.kind, StreamDeltaKind::Text("clean".to_owned()));
+            }
+            HubEvent::Durable(_) => panic!("expected delta"),
+        }
+
+        drop(rx_s2);
+        assert_eq!(hub.active_session_channels(), 0);
     }
 }

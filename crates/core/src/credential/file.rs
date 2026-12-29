@@ -34,12 +34,11 @@ impl FileCredentialStore {
     /// Returns [`CredentialError`] when an existing credentials document is
     /// unreadable, invalid, or has permissions beyond its owner.
     pub fn open(path: PathBuf) -> Result<Self, CredentialError> {
-        let store = Self {
+        let _ = Self::read_document_at(&path)?;
+        Ok(Self {
             path,
             lock: RwLock::new(()),
-        };
-        let _ = store.read_document()?;
-        Ok(store)
+        })
     }
 
     /// Returns the credentials document path.
@@ -48,8 +47,7 @@ impl FileCredentialStore {
         &self.path
     }
 
-    fn read_document(&self) -> Result<CredentialsDocument, CredentialError> {
-        let path = &self.path;
+    fn read_document_at(path: &Path) -> Result<CredentialsDocument, CredentialError> {
         let mut file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -88,8 +86,10 @@ impl FileCredentialStore {
         Ok(document)
     }
 
-    fn write_document(&self, document: &CredentialsDocument) -> Result<(), CredentialError> {
-        let path = &self.path;
+    fn write_document_at(
+        path: &Path,
+        document: &CredentialsDocument,
+    ) -> Result<(), CredentialError> {
         let text = toml::to_string_pretty(document).map_err(|_| {
             CredentialError::Store("failed to serialize credentials document".to_owned())
         })?;
@@ -175,6 +175,26 @@ impl FileCredentialStore {
     fn ensure_owner_only_file(_file: &File, _path: &Path) -> Result<(), CredentialError> {
         Ok(())
     }
+    async fn read_document_async(&self) -> Result<CredentialsDocument, CredentialError> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || Self::read_document_at(&path))
+            .await
+            .map_err(|error| {
+                CredentialError::Store(format!("credential read task failed: {error}"))
+            })?
+    }
+
+    async fn write_document_async(
+        &self,
+        document: CredentialsDocument,
+    ) -> Result<(), CredentialError> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || Self::write_document_at(&path, &document))
+            .await
+            .map_err(|error| {
+                CredentialError::Store(format!("credential write task failed: {error}"))
+            })?
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,7 +227,7 @@ impl CredentialsDocument {
 impl CredentialStore for FileCredentialStore {
     async fn resolve(&self, id: &CredentialId) -> Result<Option<SecretString>, CredentialError> {
         let _guard = self.lock.read().await;
-        let document = self.read_document()?;
+        let document = self.read_document_async().await?;
         Ok(document
             .secrets
             .get(id.as_str())
@@ -221,25 +241,25 @@ impl CredentialStore for FileCredentialStore {
             ));
         }
         let _guard = self.lock.write().await;
-        let mut document = self.read_document()?;
+        let mut document = self.read_document_async().await?;
         document
             .secrets
             .insert(id.as_str().to_owned(), value.expose_secret().to_owned());
-        self.write_document(&document)
+        self.write_document_async(document).await
     }
 
     async fn unset(&self, id: &CredentialId) -> Result<(), CredentialError> {
         let _guard = self.lock.write().await;
-        let mut document = self.read_document()?;
+        let mut document = self.read_document_async().await?;
         if document.secrets.remove(id.as_str()).is_none() {
             return Ok(());
         }
-        self.write_document(&document)
+        self.write_document_async(document).await
     }
 
     async fn describe(&self, id: &CredentialId) -> Result<CredentialInfo, CredentialError> {
         let _guard = self.lock.read().await;
-        let document = self.read_document()?;
+        let document = self.read_document_async().await?;
         let Some(value) = document.secrets.get(id.as_str()) else {
             return Ok(CredentialInfo {
                 configured: false,

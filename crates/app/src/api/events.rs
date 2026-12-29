@@ -4,7 +4,7 @@
 //! Ephemeral streaming deltas intentionally omit SSE `id` so clients never
 //! treat a live delta as a durable recovery cursor.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -399,7 +399,7 @@ pub(crate) async fn stream_events(
     let initial_after_seq = last_event_id.or(query.after_seq).unwrap_or(0);
 
     // Subscribe BEFORE reading historical events so concurrent commits are not lost.
-    let rx = state.sessions.hub().subscribe();
+    let rx = state.sessions.hub().subscribe_session(&session_id);
     let shutdown = state.sessions.hub().shutdown_token();
     let store = state.sessions.store().clone();
     let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(SSE_CHANNEL_CAPACITY);
@@ -439,7 +439,7 @@ async fn pump_events(
     let mut last_sent_seq = initial_after_seq;
     let mut cursor = initial_after_seq;
     let mut replay_target: Option<u64> = None;
-    let mut closed_turns: BTreeSet<TurnId> = BTreeSet::new();
+    let mut closed_turns = BoundedTurnSet::new(MAX_TRACKED_CLOSED_TURNS);
 
     loop {
         let page = tokio::select! {
@@ -595,7 +595,43 @@ async fn pump_events(
     }
 }
 
-fn record_closed_turn(closed_turns: &mut BTreeSet<TurnId>, event: &SessionEvent) {
+const MAX_TRACKED_CLOSED_TURNS: usize = 64;
+
+/// Bounded FIFO set of terminal turn IDs so long-lived SSE connections drop
+/// stale deltas without unbounded memory growth.
+struct BoundedTurnSet {
+    limit: usize,
+    order: VecDeque<TurnId>,
+    set: BTreeSet<TurnId>,
+}
+
+impl BoundedTurnSet {
+    const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            order: VecDeque::new(),
+            set: BTreeSet::new(),
+        }
+    }
+
+    fn contains(&self, turn_id: &TurnId) -> bool {
+        self.set.contains(turn_id)
+    }
+
+    fn insert(&mut self, turn_id: TurnId) {
+        if !self.set.insert(turn_id.clone()) {
+            return;
+        }
+        self.order.push_back(turn_id);
+        while self.order.len() > self.limit {
+            if let Some(evicted) = self.order.pop_front() {
+                self.set.remove(&evicted);
+            }
+        }
+    }
+}
+
+fn record_closed_turn(closed_turns: &mut BoundedTurnSet, event: &SessionEvent) {
     match event {
         SessionEvent::TurnCompleted { turn_id, .. }
         | SessionEvent::TurnCancelled { turn_id }
@@ -620,7 +656,7 @@ mod tests {
     };
     use tokio::sync::{Notify, mpsc};
 
-    use super::{SessionEventPayload, StreamDeltaPayload, pump_events};
+    use super::{BoundedTurnSet, SessionEventPayload, StreamDeltaPayload, pump_events};
     use harness_core::sessions::{EventHub, MemorySessionStore};
     use harness_core::{ModelId, ModelRef, ProviderId, TokenUsage, TurnSummary};
 
@@ -837,5 +873,24 @@ mod tests {
         assert_eq!(completed["cached_tokens"], 640);
         assert_eq!(completed["cache_creation_tokens"], 160);
         assert_eq!(completed["reasoning_tokens"], 120);
+    }
+
+    #[test]
+    fn bounded_turn_set_evicts_oldest_entries_in_fifo_order() {
+        let mut set = BoundedTurnSet::new(2);
+        let t1 = TurnId::new("t1").expect("t1");
+        let t2 = TurnId::new("t2").expect("t2");
+        let t3 = TurnId::new("t3").expect("t3");
+
+        set.insert(t1.clone());
+        set.insert(t2.clone());
+        set.insert(t1.clone()); // duplicate does not evict
+        assert!(set.contains(&t1));
+        assert!(set.contains(&t2));
+
+        set.insert(t3.clone());
+        assert!(!set.contains(&t1));
+        assert!(set.contains(&t2));
+        assert!(set.contains(&t3));
     }
 }

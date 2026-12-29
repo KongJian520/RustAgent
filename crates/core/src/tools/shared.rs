@@ -1,7 +1,7 @@
 //! Shared argument parsing, workspace path checks, and atomic file helpers.
 
-use std::fs;
-use std::io::Write as _;
+use std::fs::{self, File};
+use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -194,13 +194,38 @@ fn resolve_creatable(candidate: &Path, raw: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Upper bound on file size read into memory by text-based workspace tools
+/// (`read` / `edit`) to prevent accidental OOM on huge binary or log files.
+pub const MAX_TEXT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 pub(super) fn read_utf8(path: &Path, raw: &str) -> Result<String, String> {
-    let metadata =
+    let path_metadata =
         fs::metadata(path).map_err(|error| format!("failed to inspect `{raw}`: {error}"))?;
+    if path_metadata.is_dir() {
+        return Err(format!("path `{raw}` is a directory"));
+    }
+    let file = File::open(path).map_err(|error| format!("failed to open `{raw}`: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("failed to inspect `{raw}`: {error}"))?;
     if metadata.is_dir() {
         return Err(format!("path `{raw}` is a directory"));
     }
-    let bytes = fs::read(path).map_err(|error| format!("failed to read `{raw}`: {error}"))?;
+    if metadata.len() > MAX_TEXT_FILE_BYTES {
+        return Err(format!(
+            "file `{raw}` is too large ({} bytes; maximum supported size is {MAX_TEXT_FILE_BYTES} bytes)",
+            metadata.len()
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_TEXT_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("failed to read `{raw}`: {error}"))?;
+    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+        return Err(format!(
+            "file `{raw}` exceeds maximum supported size of {MAX_TEXT_FILE_BYTES} bytes"
+        ));
+    }
     String::from_utf8(bytes)
         .map_err(|error| format!("file `{raw}` is not valid UTF-8: {}", error.utf8_error()))
 }
@@ -247,4 +272,23 @@ pub(super) fn atomic_write(path: &Path, content: &str, raw: &str) -> Result<(), 
         .persist(path)
         .map_err(|error| format!("failed to persist `{raw}`: {}", error.error))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+
+    use super::{MAX_TEXT_FILE_BYTES, read_utf8};
+
+    #[test]
+    fn read_utf8_rejects_files_exceeding_max_text_file_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("oversized.txt");
+        let file = File::create(&path).expect("create file");
+        file.set_len(MAX_TEXT_FILE_BYTES + 1)
+            .expect("set oversized length");
+
+        let error = read_utf8(&path, "oversized.txt").expect_err("oversized file must be rejected");
+        assert!(error.contains("too large"), "unexpected error: {error}");
+    }
 }
