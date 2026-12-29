@@ -22,10 +22,18 @@ pub(super) fn router() -> Router<AppState> {
 }
 
 /// Request body for `PUT /api/credentials/{id}`.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct SetCredentialRequest {
     /// Non-empty secret value.
     pub(crate) value: String,
+}
+
+impl std::fmt::Debug for SetCredentialRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetCredentialRequest")
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Safe credential description returned by the HTTP API.

@@ -1,8 +1,9 @@
 //! Local file-backed credential storage.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::Write as _;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -49,19 +50,28 @@ impl FileCredentialStore {
 
     fn read_document(&self) -> Result<CredentialsDocument, CredentialError> {
         let path = &self.path;
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
+        let mut file = match File::open(path) {
+            Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(CredentialsDocument::empty());
             }
             Err(error) => {
                 return Err(CredentialError::Store(format!(
-                    "failed to read credentials `{}`: {error}",
+                    "failed to open credentials `{}`: {error}",
                     path.display()
                 )));
             }
         };
-        Self::ensure_owner_only(path)?;
+        // Inspect permissions on the already-open file descriptor before reading
+        // its contents to avoid stat-then-open TOCTOU races.
+        Self::ensure_owner_only_file(&file, path)?;
+        let mut text = String::new();
+        file.read_to_string(&mut text).map_err(|error| {
+            CredentialError::Store(format!(
+                "failed to read credentials `{}`: {error}",
+                path.display()
+            ))
+        })?;
         if text.trim().is_empty() {
             return Ok(CredentialsDocument::empty());
         }
@@ -138,10 +148,10 @@ impl FileCredentialStore {
     }
 
     #[cfg(unix)]
-    fn ensure_owner_only(path: &Path) -> Result<(), CredentialError> {
+    fn ensure_owner_only_file(file: &File, path: &Path) -> Result<(), CredentialError> {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let metadata = fs::metadata(path).map_err(|error| {
+        let metadata = file.metadata().map_err(|error| {
             CredentialError::Store(format!(
                 "failed to inspect credentials `{}`: {error}",
                 path.display()
@@ -162,17 +172,26 @@ impl FileCredentialStore {
         clippy::unnecessary_wraps,
         reason = "non-Unix no-op keeps the same fallible signature as the Unix implementation"
     )]
-    fn ensure_owner_only(_path: &Path) -> Result<(), CredentialError> {
+    fn ensure_owner_only_file(_file: &File, _path: &Path) -> Result<(), CredentialError> {
         Ok(())
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CredentialsDocument {
     version: u32,
     #[serde(default)]
     secrets: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for CredentialsDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialsDocument")
+            .field("version", &self.version)
+            .field("secret_keys", &self.secrets.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl CredentialsDocument {
