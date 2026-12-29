@@ -1,0 +1,15 @@
+import { generalSettingsSection } from "./GeneralSettingsTab";
+import { presetsSettingsSection } from "./PresetsSettings";
+import { providersSettingsSection } from "./ProvidersSettingsTab";
+import type { SettingsSectionDefinition } from "./settingsTypes";
+
+/**
+ * Ordered list of settings sections displayed in the SettingsDialog rail.
+ * To add a new settings page, export a `SettingsSectionDefinition` from its
+ * module and register it here — `SettingsDialog` itself stays unchanged.
+ */
+export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
+  generalSettingsSection,
+  providersSettingsSection,
+  presetsSettingsSection,
+];

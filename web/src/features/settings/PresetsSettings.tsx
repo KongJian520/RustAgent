@@ -4,7 +4,7 @@ import { Button } from "@base-ui/react/button";
 import { Field } from "@base-ui/react/field";
 import { Form } from "@base-ui/react/form";
 import { Input } from "@base-ui/react/input";
-import { Copy, Loader2, Plus, Trash2, X } from "lucide-react";
+import { Copy, Loader2, Plus, Sparkles, Trash2, X } from "lucide-react";
 import {
   createPreset,
   deletePreset,
@@ -13,6 +13,7 @@ import {
 import type { PresetInfo, ToolInfo } from "../../api/types";
 import type { ToastKind } from "../../components/ui/Toaster";
 import { isValidPresetId, suggestDuplicatePresetId } from "./presetForm";
+import type { SettingsSectionDefinition } from "./settingsTypes";
 
 interface PresetsSettingsProps {
   presets: PresetInfo[];
@@ -549,3 +550,18 @@ export function PresetsSettings({
     </div>
   );
 }
+
+export const presetsSettingsSection: SettingsSectionDefinition = {
+  id: "presets",
+  labelKey: "presetsTab",
+  Icon: Sparkles,
+  panelClassName: "space-y-3",
+  render: (ctx) => (
+    <PresetsSettings
+      presets={ctx.presets}
+      availableTools={ctx.availableTools}
+      onPresetsChanged={ctx.onPresetsChanged}
+      onToast={ctx.onToast}
+    />
+  ),
+};

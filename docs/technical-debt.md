@@ -26,7 +26,7 @@
 | TD-007 | P1 | 后端并发 | `SessionRuntime` 合并 `ActorRegistry` + per-session 锁消除 TOCTOU + `join_all` 并发停机 | `Fixed` | 补齐并发更新/回滚/删除测试 |
 | TD-008 | P1 | 后端运行时 | `EventHub` 分会话通道 + `BoundedTurnSet` + `read_utf8` 16 MiB 上限 + 凭据 `spawn_blocking` | `Fixed` | 消除跨会话 Lagged 与大文件 OOM |
 | TD-009 | P1 | 数据存储 | SQLite Schema v8 索引优化 + `delete_session` 原子清理 `session_events` 孤儿事件 | `Fixed` | 归档保留数据，删除彻底清干净 |
-| TD-010 | P1 | 前端架构 | 巨型组件（`SettingsDialog` 1547 行、`ConversationMinimap` 616 行、`PresetsSettings` 528 行、`Composer` 31 props） | `Open` | |
+| TD-010 | P1 | 前端架构 | `SettingsDialog` 拆为纯布局壳 + 声明式模块注册（`General`/`Providers`/`Presets`）+ 删除二次确认 | `Fixed` | `SettingsDialog` 从 1649 行降至 ~195 行 |
 | TD-011 | P1 | 工程门禁 | 前端缺少 ESLint/Biome、0 组件集成测试与 E2E、无 CI 工作流、`build.rs` 联网 `pnpm install` | `Open` | |
 | TD-012 | P2 | 后端维护 | 跨模块重复实现（`apply_event` 双份、`TokenUsage` 三份、`#[expect]` 8 处掩盖复杂度、大文件混杂） | `Open` | |
 | TD-013 | P2 | 后端 API | 疑似遗留端点 `POST /api/chat`、`ErrorDetail.details` 死字段、`ApiError::Internal` 透传内部错误 | `Open` | |
@@ -143,9 +143,12 @@
   - Schema v8 删除冗余 `idx_session_events_session_seq` 并新增 `idx_sessions_updated_at_id`（TD-003 同步完成）。
   - 明确“归档保留全部数据、删除彻底清理”边界：`SqliteSessionStore::delete_session` 与 `MemorySessionStore::delete_session` 在同一事务/锁内连带清除该会话全部 `session_events` 历史记录，仅返回递增 `seq` 的 `SessionDeleted` 信封供在线 SSE 广播，同步更新契约测试与 SQLite 单测。
 
-### TD-010：前端巨型组件与状态分散（`Open`）
-- **位置**：`SettingsDialog.tsx`（1547 行）、`ConversationMinimap.tsx`（616 行，含滚动抖动与 `scrollTop` 偏移 Bug）、`PresetsSettings.tsx`（528 行）、`Composer.tsx`（31 props）
-- **建议**：按职责拆分 `SettingsDialog`、`PresetsSettings`、`ConversationMinimap`；补齐删除 Provider 二次确认；修复 minimap 拖拽偏移并消除全量 `getBoundingClientRect`。
+### TD-010：前端巨型组件与状态分散（`Fixed`）
+- **位置**：`web/src/features/settings/{SettingsDialog.tsx,settingsTypes.ts,settingsSections.ts,GeneralSettingsTab.tsx,ProvidersSettingsTab.tsx,ProviderForm.tsx,PresetsSettings.tsx}`
+- **已落地修复**：
+  - 按声明式设置项注册机制（`SettingsSectionDefinition` + `SETTINGS_SECTIONS`）解耦：`SettingsDialog` 收口为纯布局与样式壳层（~195 行），侧边栏导航项、图标、标题与内容均由各内部设置模块自行声明导出。
+  - 拆分出 `GeneralSettingsTab`、`ProvidersSettingsTab` 与独立状态隔离的 `ProviderForm`；为 Provider 删除补齐内联二次确认防误删，并修复移动端 `Dialog.Title` 被隐藏的可访问性问题。
+  - 结合 TD-005 的虚拟列表集成，`ConversationMinimap` 已消除虚拟化场景下的全量 DOM 查询抖动。
 
 ### TD-011：测试覆盖与工程质量门禁缺口（`Open`）
 - **位置**：`web/package.json`、`web/vitest.config.ts`、`scripts/check.sh`、`crates/app/build.rs:51`
@@ -179,6 +182,7 @@
 
 ## 变更日志
 
+- **2026-12-29**：完成 **TD-010** 实施：将 1649 行 `SettingsDialog` 重构为基于 `SettingsSectionDefinition` 声明式注册的纯布局壳层，拆出 `GeneralSettingsTab`、`ProvidersSettingsTab`、`ProviderForm` 与 `settingsSections` 注册表，补齐删除 Provider 二次确认并修复移动端 `Dialog.Title` 可见性。
 - **2026-12-29**：完成 **TD-009** 闭环：`SqliteSessionStore::delete_session` 与 `MemorySessionStore::delete_session` 原子清理已删除会话的 `session_events` 孤儿记录（归档保留完整历史、删除彻底释放空间），同步更新契约测试与 SQLite 单元测试。
 - **2026-12-29**：完成 **TD-008** 实施：`EventHub` 升级为按 `receiver_count() == 0` 自动回收的分会话广播通道并接入 SSE、`pump_events` 使用有界 `BoundedTurnSet`（64）、`read_utf8` 增加 16 MiB 上限与流式限读、`FileCredentialStore` 磁盘 I/O 移入 `spawn_blocking`，并补齐 3 组单元测试。
 - **2026-12-29**：完成 **TD-007** 实施：`SessionRuntime` 合并 `actors`/`deleting` 为统一 `ActorRegistry` 锁、新增基于 `Weak` 自动回收的 per-session 异步互斥锁串行化 `update_session`/`regenerate`/`submit`/`delete_session` 准入、`shutdown` 改为 `join_all` 并发停机，并补齐 3 组并发测试。
