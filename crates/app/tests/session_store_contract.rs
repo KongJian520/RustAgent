@@ -339,38 +339,27 @@ async fn assert_terminal_statuses<S: SessionStore>(store: &S, s2: &SessionId) {
 }
 
 async fn assert_delete_and_pagination<S: SessionStore>(store: &S, s2: &SessionId) {
-    // Delete retains durable event history and advances this session's seq.
+    // Delete purges durable event history for the deleted session while
+    // returning a SessionDeleted envelope at the next monotonic seq for live hubs.
     let e9 = store.delete_session(s2).await.expect("delete s2");
     assert_eq!(e9.seq, 5);
+    assert!(matches!(e9.event, SessionEvent::SessionDeleted));
     assert!(store.load_session(s2).await.expect("load").is_none());
 
-    // Session-local pagination retains deleted session events.
-    let page1 = store.list_events(s2, 0, 4).await.expect("page 1");
-    assert_eq!(page1.high_water_seq, 5);
-    assert!(page1.has_more);
-    assert!(!page1.resync_required);
-    assert_eq!(
-        page1.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-        vec![1, 2, 3, 4]
-    );
-    let page2 = store.list_events(s2, 4, 10).await.expect("page 2");
-    assert_eq!(page2.high_water_seq, 5);
-    assert!(!page2.has_more);
-    assert_eq!(
-        page2.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-        vec![5]
-    );
+    // Deleted session leaves no orphan events behind.
+    let deleted_page = store.list_events(s2, 0, 10).await.expect("deleted page");
+    assert_eq!(deleted_page.high_water_seq, 0);
+    assert!(!deleted_page.has_more);
+    assert!(!deleted_page.resync_required);
+    assert!(deleted_page.events.is_empty());
 
+    // Sibling sessions remain completely untouched.
     let s1 = SessionId::new("contract-1").expect("s1");
     let s1_events = store.list_events(&s1, 0, 10).await.expect("s1 events");
     assert_eq!(
         s1_events.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
         vec![1, 2, 3, 4]
     );
-    assert!(matches!(
-        page2.events.last().map(|e| &e.event),
-        Some(SessionEvent::SessionDeleted)
-    ));
 }
 
 async fn assert_compaction_projection<S: SessionStore>(store: &S) {

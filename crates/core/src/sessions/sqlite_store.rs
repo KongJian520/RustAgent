@@ -669,24 +669,35 @@ impl SqliteWorker {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(backend_err)?;
 
-        let deleted = tx
-            .execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])
-            .map_err(backend_err)?;
-        if deleted == 0 {
-            return Err(SessionStoreError::NotFound(id.clone()));
-        }
+        let last_seq: i64 = match tx.query_row(
+            "SELECT last_seq FROM sessions WHERE id = ?1",
+            params![id.as_str()],
+            |row| row.get(0),
+        ) {
+            Ok(seq) => seq,
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                return Err(SessionStoreError::NotFound(id.clone()));
+            }
+            Err(error) => return Err(backend_err(error)),
+        };
 
-        // Retain historical events in session_events and record the deletion event.
-        let timestamp = Timestamp::now();
-        let event = SessionEvent::SessionDeleted;
-        let seq = Self::insert_event(&tx, id, &event, timestamp.as_millisecond())?;
+        tx.execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])
+            .map_err(backend_err)?;
+        tx.execute(
+            "DELETE FROM session_events WHERE session_id = ?1",
+            params![id.as_str()],
+        )
+        .map_err(backend_err)?;
         tx.commit().map_err(backend_err)?;
 
+        let seq = u64::try_from(last_seq)
+            .map_err(backend_err)?
+            .saturating_add(1);
         Ok(EventEnvelope {
             seq,
             session_id: id.clone(),
-            timestamp,
-            event,
+            timestamp: Timestamp::now(),
+            event: SessionEvent::SessionDeleted,
         })
     }
 
@@ -1699,6 +1710,72 @@ mod tests {
         assert!(
             idle <= MAX_READ_CONNECTIONS,
             "idle connections ({idle}) must never exceed pool bound ({MAX_READ_CONNECTIONS})"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_session_purges_session_events_without_affecting_other_sessions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("sessions.sqlite3");
+        let store = SqliteSessionStore::open(&db_path).await.expect("open");
+        let doomed = SessionId::new("doomed").expect("doomed");
+        let keeper = SessionId::new("keeper").expect("keeper");
+
+        store
+            .create_session(make_summary("doomed"))
+            .await
+            .expect("create doomed");
+        store
+            .create_session(make_summary("keeper"))
+            .await
+            .expect("create keeper");
+        store
+            .append_event(
+                &doomed,
+                SessionEvent::TurnStarted {
+                    turn_id: TurnId::new("t1").expect("t1"),
+                    user_message: Message::user("bye"),
+                },
+            )
+            .await
+            .expect("append doomed");
+        store
+            .append_event(
+                &keeper,
+                SessionEvent::TurnStarted {
+                    turn_id: TurnId::new("t2").expect("t2"),
+                    user_message: Message::user("stay"),
+                },
+            )
+            .await
+            .expect("append keeper");
+
+        let deleted = store.delete_session(&doomed).await.expect("delete doomed");
+        assert_eq!(deleted.seq, 3);
+        assert!(matches!(deleted.event, SessionEvent::SessionDeleted));
+
+        let conn = Connection::open(&db_path).expect("raw open");
+        let doomed_events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM session_events WHERE session_id = ?1",
+                params![doomed.as_str()],
+                |row| row.get(0),
+            )
+            .expect("count doomed events");
+        let keeper_events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM session_events WHERE session_id = ?1",
+                params![keeper.as_str()],
+                |row| row.get(0),
+            )
+            .expect("count keeper events");
+        assert_eq!(
+            doomed_events, 0,
+            "deleted session must leave zero orphan events"
+        );
+        assert_eq!(
+            keeper_events, 2,
+            "sibling session events must remain intact"
         );
     }
 }

@@ -25,7 +25,7 @@
 | TD-006 | P0 | 前后端契约 | SSE 可靠性与事件校验（TD-006a 已完成）；Rust → TS 自动类型生成（TD-006b 待做） | `In Progress` | TD-006a 已完成，待做 TD-006b (`ts-rs`) |
 | TD-007 | P1 | 后端并发 | `SessionRuntime` 合并 `ActorRegistry` + per-session 锁消除 TOCTOU + `join_all` 并发停机 | `Fixed` | 补齐并发更新/回滚/删除测试 |
 | TD-008 | P1 | 后端运行时 | `EventHub` 分会话通道 + `BoundedTurnSet` + `read_utf8` 16 MiB 上限 + 凭据 `spawn_blocking` | `Fixed` | 消除跨会话 Lagged 与大文件 OOM |
-| TD-009 | P1 | 数据存储 | SQLite `delete_session` 遗留孤儿事件（待评估）；冗余索引已删 + 已增 `updated_at_ms` 索引 | `In Progress` | Schema v8 已完成索引优化 |
+| TD-009 | P1 | 数据存储 | SQLite Schema v8 索引优化 + `delete_session` 原子清理 `session_events` 孤儿事件 | `Fixed` | 归档保留数据，删除彻底清干净 |
 | TD-010 | P1 | 前端架构 | 巨型组件（`SettingsDialog` 1547 行、`ConversationMinimap` 616 行、`PresetsSettings` 528 行、`Composer` 31 props） | `Open` | |
 | TD-011 | P1 | 工程门禁 | 前端缺少 ESLint/Biome、0 组件集成测试与 E2E、无 CI 工作流、`build.rs` 联网 `pnpm install` | `Open` | |
 | TD-012 | P2 | 后端维护 | 跨模块重复实现（`apply_event` 双份、`TokenUsage` 三份、`#[expect]` 8 处掩盖复杂度、大文件混杂） | `Open` | |
@@ -137,9 +137,11 @@
   - `FileCredentialStore` 的异步读写（`resolve`/`set`/`unset`/`describe`）全部移入 `tokio::task::spawn_blocking`。
   - 补齐 `EventHub` 隔离与回收、`BoundedTurnSet` 淘汰与 `read_utf8` 超限拒绝单元测试。
 
-### TD-009：SQLite 孤儿事件与索引失配（`Open`）
-- **位置**：`crates/core/src/sessions/sqlite_store.rs:583-595`、`crates/core/src/sessions/sqlite_schema.rs:118-137`
-- **建议**：schema v7 删除冗余 `idx_session_events_session_seq`、新增 `sessions(updated_at_ms DESC, id ASC)` 索引，明确 `delete_session` 历史事件清理策略。
+### TD-009：SQLite 孤儿事件与索引失配（`Fixed`）
+- **位置**：`crates/core/src/sessions/{sqlite_store.rs,memory_store.rs,sqlite_schema.rs}`、`crates/app/tests/session_store_contract.rs`
+- **已落地修复**：
+  - Schema v8 删除冗余 `idx_session_events_session_seq` 并新增 `idx_sessions_updated_at_id`（TD-003 同步完成）。
+  - 明确“归档保留全部数据、删除彻底清理”边界：`SqliteSessionStore::delete_session` 与 `MemorySessionStore::delete_session` 在同一事务/锁内连带清除该会话全部 `session_events` 历史记录，仅返回递增 `seq` 的 `SessionDeleted` 信封供在线 SSE 广播，同步更新契约测试与 SQLite 单测。
 
 ### TD-010：前端巨型组件与状态分散（`Open`）
 - **位置**：`SettingsDialog.tsx`（1547 行）、`ConversationMinimap.tsx`（616 行，含滚动抖动与 `scrollTop` 偏移 Bug）、`PresetsSettings.tsx`（528 行）、`Composer.tsx`（31 props）
@@ -177,6 +179,7 @@
 
 ## 变更日志
 
+- **2026-12-29**：完成 **TD-009** 闭环：`SqliteSessionStore::delete_session` 与 `MemorySessionStore::delete_session` 原子清理已删除会话的 `session_events` 孤儿记录（归档保留完整历史、删除彻底释放空间），同步更新契约测试与 SQLite 单元测试。
 - **2026-12-29**：完成 **TD-008** 实施：`EventHub` 升级为按 `receiver_count() == 0` 自动回收的分会话广播通道并接入 SSE、`pump_events` 使用有界 `BoundedTurnSet`（64）、`read_utf8` 增加 16 MiB 上限与流式限读、`FileCredentialStore` 磁盘 I/O 移入 `spawn_blocking`，并补齐 3 组单元测试。
 - **2026-12-29**：完成 **TD-007** 实施：`SessionRuntime` 合并 `actors`/`deleting` 为统一 `ActorRegistry` 锁、新增基于 `Weak` 自动回收的 per-session 异步互斥锁串行化 `update_session`/`regenerate`/`submit`/`delete_session` 准入、`shutdown` 改为 `join_all` 并发停机，并补齐 3 组并发测试。
 - **2026-12-29**：完成 **TD-006a**（SSE 可靠性根治）：识别 `EventSource.CLOSED` 并实施指数退避重连与 401 感知、检测 durable `seq` 断层自动 resync、为 resync 加防重入锁与解析错误熔断、补齐全部 14 种 `SessionEvent` 变体的字段级运行时校验及单元测试。

@@ -229,10 +229,21 @@ impl SessionStore for MemorySessionStore {
 
     async fn delete_session(&self, id: &SessionId) -> Result<EventEnvelope, SessionStoreError> {
         let mut state = self.lock_state()?;
-        if state.sessions.remove(id).is_none() {
+        let Some(removed) = state.sessions.remove(id) else {
             return Err(SessionStoreError::NotFound(id.clone()));
-        }
-        Ok(state.commit_event(id.clone(), SessionEvent::SessionDeleted, Timestamp::now()))
+        };
+        let seq = state
+            .events
+            .remove(id)
+            .and_then(|events| events.last().map(|envelope| envelope.seq))
+            .unwrap_or(removed.last_seq)
+            .saturating_add(1);
+        Ok(EventEnvelope {
+            seq,
+            session_id: id.clone(),
+            timestamp: Timestamp::now(),
+            event: SessionEvent::SessionDeleted,
+        })
     }
 
     async fn append_event(
