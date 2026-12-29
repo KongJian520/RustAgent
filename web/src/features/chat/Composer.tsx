@@ -33,6 +33,8 @@ interface ComposerProps {
   selectedProviderId: string;
   selectedModelId: string;
   selectedPresetId: string;
+  workspaceRoot: string;
+  systemPromptOverride: string;
   draft: string;
   disabled: boolean;
   sending: boolean;
@@ -51,6 +53,8 @@ interface ComposerProps {
   onRemoveImage: (imageId: string) => void;
   onSelectModel: (providerId: string, modelId: string) => void;
   onSelectPreset: (presetId: string) => void;
+  onWorkspaceRootChange: (value: string) => void;
+  onSystemPromptOverrideChange: (value: string) => void;
   onOpenSettings: () => void;
   onSend: (content: string, images: ImageInput[]) => Promise<void>;
   onCompact: (() => Promise<void>) | null;
@@ -63,6 +67,8 @@ export function Composer({
   selectedProviderId,
   selectedModelId,
   selectedPresetId,
+  workspaceRoot,
+  systemPromptOverride,
   draft,
   disabled,
   sending,
@@ -81,6 +87,8 @@ export function Composer({
   onRemoveImage,
   onSelectModel,
   onSelectPreset,
+  onWorkspaceRootChange,
+  onSystemPromptOverrideChange,
   onOpenSettings,
   onSend,
   onCompact,
@@ -265,8 +273,12 @@ export function Composer({
               <PresetSelector
                 presets={presets}
                 selectedPresetId={selectedPresetId}
+                workspaceRoot={workspaceRoot}
+                systemPromptOverride={systemPromptOverride}
                 disabled={inputDisabled}
                 onSelect={onSelectPreset}
+                onWorkspaceRootChange={onWorkspaceRootChange}
+                onSystemPromptOverrideChange={onSystemPromptOverrideChange}
               />
             )}
           </div>

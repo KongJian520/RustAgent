@@ -312,6 +312,11 @@ pub struct SessionRecord {
     pub usage: SessionUsage,
     /// Latest conversation compaction projection, when the session has been compacted.
     pub compaction: Option<CompactionRecord>,
+    /// Turn currently executing in the session, if any.
+    ///
+    /// Set when a durable `TurnStarted` is committed and cleared by terminal
+    /// turn events (`TurnCompleted`, `TurnCancelled`, `TurnFailed`).
+    pub active_turn_id: Option<TurnId>,
     /// Per-session sequence number of the last committed event affecting this session.
     pub last_seq: u64,
 }
@@ -418,6 +423,12 @@ pub enum SessionEvent {
         turn_id: TurnId,
         /// Appended message.
         message: Message,
+    },
+    /// The conversation history was rewound to a retained prefix, typically so
+    /// the target user message can be regenerated as a fresh turn.
+    ConversationRewound {
+        /// Number of leading durable messages retained after the rewind.
+        keep_messages: usize,
     },
     /// Token usage was observed for a single model call.
     ModelUsageRecorded {

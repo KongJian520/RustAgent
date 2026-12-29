@@ -10,7 +10,7 @@ use crate::compaction::ConversationCompactor;
 use crate::provider::ProviderConfigStore;
 use crate::title::TitleGenerator;
 use crate::{
-    Agent, AgentError, Message, ModelRef, PresetId, SessionEvent, SessionId, SessionRecord,
+    Agent, AgentError, Message, ModelRef, PresetId, Role, SessionEvent, SessionId, SessionRecord,
     SessionStatus, SessionStore, SessionStoreError, SessionSummary, TurnId, TurnStatus,
 };
 use thiserror::Error;
@@ -42,6 +42,9 @@ pub enum SessionRuntimeError {
     /// A turn is currently active in the session.
     #[error("session has an active turn: {0}")]
     Busy(SessionId),
+    /// The requested regeneration target is not a valid user message.
+    #[error("invalid turn: {0}")]
+    InvalidTurn(String),
     /// The session does not contain enough turns to compact.
     #[error("nothing to compact in session: {0}")]
     NothingToCompact(SessionId),
@@ -499,6 +502,80 @@ impl SessionRuntime {
             }
         }
         Err(SessionRuntimeError::ActorStopped)
+    }
+
+    /// Rewinds a session's durable conversation to just before a target user
+    /// message and submits that message again as a fresh turn.
+    ///
+    /// When `turn_id` is `Some`, the target is the user message durably tagged
+    /// with that turn; when `None`, the most recent user message is used, which
+    /// also covers legacy sessions whose messages carry no turn id. The rewind
+    /// is committed as a durable [`SessionEvent::ConversationRewound`] before
+    /// resubmission, so a failed submit leaves the history rewound.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError::NotFound`] when the session is missing or
+    /// being deleted, [`SessionRuntimeError::Archived`] when it is archived,
+    /// [`SessionRuntimeError::Busy`] when a turn is running,
+    /// [`SessionRuntimeError::InvalidTurn`] when no matching user message
+    /// exists, or a store/actor error when rewinding or resubmitting fails.
+    pub async fn regenerate(
+        &self,
+        id: &SessionId,
+        turn_id: Option<&TurnId>,
+    ) -> Result<TurnId, SessionRuntimeError> {
+        if self.is_deleting(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        let record = self
+            .store
+            .load_session(id)
+            .await?
+            .ok_or_else(|| SessionRuntimeError::NotFound(id.clone()))?;
+        if self.is_deleting(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        if record.summary.status == SessionStatus::Archived {
+            return Err(SessionRuntimeError::Archived(id.clone()));
+        }
+        if record.summary.turn_status == TurnStatus::Running {
+            return Err(SessionRuntimeError::Busy(id.clone()));
+        }
+        let target_index = match turn_id {
+            Some(target) => record
+                .messages
+                .iter()
+                .position(|message| {
+                    message.role == Role::User && message.turn_id.as_ref() == Some(target)
+                })
+                .ok_or_else(|| {
+                    SessionRuntimeError::InvalidTurn(format!(
+                        "turn `{target}` has no matching user message in session `{id}`"
+                    ))
+                })?,
+            None => record
+                .messages
+                .iter()
+                .rposition(|message| message.role == Role::User)
+                .ok_or_else(|| {
+                    SessionRuntimeError::InvalidTurn(format!(
+                        "session `{id}` has no user message to regenerate"
+                    ))
+                })?,
+        };
+        let target_message = record.messages[target_index].clone();
+        let envelope = self
+            .store
+            .append_event(
+                id,
+                SessionEvent::ConversationRewound {
+                    keep_messages: target_index,
+                },
+            )
+            .await?;
+        self.hub.publish_durable(envelope);
+        self.submit(id, target_message, None).await
     }
 
     /// Cancels the active turn in a session, if one is currently running.

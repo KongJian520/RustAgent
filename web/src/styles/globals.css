@@ -446,6 +446,20 @@ body.chat-width-resizing .chat-drag-guide {
   animation: tool-icon-in 180ms ease-out both;
 }
 
+@keyframes skeleton-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.skeleton-delayed {
+  opacity: 0;
+  animation: skeleton-reveal 160ms ease-out 130ms forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tool-label-shimmer {
     animation: none;
@@ -455,6 +469,11 @@ body.chat-width-resizing .chat-drag-guide {
   }
 
   .tool-icon-in {
+    animation: none;
+  }
+
+  .skeleton-delayed {
+    opacity: 1;
     animation: none;
   }
 }

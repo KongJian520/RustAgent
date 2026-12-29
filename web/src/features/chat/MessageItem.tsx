@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { motion } from "motion/react";
 import { Brain, ChevronDown } from "lucide-react";
-import type { Message, TokenUsage } from "../../api/types";
+import type { Message } from "../../api/types";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
 import type { AssistantTurnGroup } from "./groupMessages";
 import { imageDataUrl } from "./images";
@@ -101,28 +101,26 @@ export function UserMessageItem({ message }: { message: Message }) {
 
 export function AssistantTurnItem({
   group,
-  isLatest = false,
-  sessionUsage,
   providerLabel,
   modelLabel,
   regenerateDisabled = false,
+  hideActions = false,
   onRegenerate,
 }: {
   group: AssistantTurnGroup;
-  isLatest?: boolean;
-  sessionUsage?: TokenUsage;
   providerLabel?: string;
   modelLabel?: string;
   regenerateDisabled?: boolean;
+  hideActions?: boolean;
   onRegenerate?: () => Promise<void> | void;
 }) {
   const copyText = group.items
     .flatMap((item) => (item.kind === "text" ? [item.text] : []))
     .join("\n\n");
-  const conversationUsage =
-    isLatest && sessionUsage && sessionUsage.total_tokens > 0
-      ? sessionUsage
-      : null;
+  // Each turn reports its own aggregated usage; a turn that reported no tokens
+  // (e.g. pure tool loop or legacy messages) shows no usage chip.
+  const turnUsage =
+    group.totalUsage.total_tokens > 0 ? group.totalUsage : null;
 
   return (
     <motion.div
@@ -150,15 +148,17 @@ export function AssistantTurnItem({
         })}
       </div>
 
-      <MessageActions
-        text={copyText}
-        usage={conversationUsage}
-        providerLabel={providerLabel}
-        modelLabel={modelLabel}
-        onRegenerate={onRegenerate}
-        regenerateDisabled={regenerateDisabled}
-        className="mt-1"
-      />
+      {!hideActions && (
+        <MessageActions
+          text={copyText}
+          usage={turnUsage}
+          providerLabel={providerLabel}
+          modelLabel={modelLabel}
+          onRegenerate={onRegenerate}
+          regenerateDisabled={regenerateDisabled}
+          className="mt-1"
+        />
+      )}
     </motion.div>
   );
 }

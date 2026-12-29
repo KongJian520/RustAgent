@@ -101,6 +101,9 @@ enum SessionEventPayload {
         turn_id: String,
         message: MessageResponse,
     },
+    ConversationRewound {
+        keep_messages: usize,
+    },
     ModelUsageRecorded {
         turn_id: String,
         provider_id: String,
@@ -209,6 +212,9 @@ impl From<&SessionEvent> for SessionEventPayload {
             SessionEvent::MessageAdded { turn_id, message } => Self::MessageAdded {
                 turn_id: turn_id.as_str().to_owned(),
                 message: MessageResponse::from(message.clone()),
+            },
+            SessionEvent::ConversationRewound { keep_messages } => Self::ConversationRewound {
+                keep_messages: *keep_messages,
             },
             SessionEvent::ModelUsageRecorded {
                 turn_id,

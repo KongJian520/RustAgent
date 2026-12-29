@@ -29,6 +29,7 @@ fn system_msg(text: &str) -> Message {
         parts: vec![ContentPart::Text(text.to_owned())],
         provider_meta: None,
         usage: None,
+        turn_id: None,
     }
 }
 
@@ -60,6 +61,7 @@ fn tool_result_msg(call_id: &str, name: &str, content: &str) -> Message {
         }],
         provider_meta: None,
         usage: None,
+        turn_id: None,
     }
 }
 
@@ -179,6 +181,7 @@ fn anthropic_style_user_tool_result_does_not_split_turn() {
         }],
         provider_meta: None,
         usage: None,
+        turn_id: None,
     };
     let messages = vec![
         // Turn 1 (old)

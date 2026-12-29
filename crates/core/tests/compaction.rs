@@ -25,6 +25,7 @@ fn system_message(text: &str) -> Message {
         parts: vec![ContentPart::Text(text.to_owned())],
         provider_meta: None,
         usage: None,
+        turn_id: None,
     }
 }
 
@@ -55,6 +56,7 @@ fn tool_result_message(call_id: &str, name: &str, content: &str, is_error: bool)
         }],
         provider_meta: None,
         usage: None,
+        turn_id: None,
     }
 }
 
@@ -69,6 +71,7 @@ fn anthropic_tool_result(call_id: &str, name: &str, content: &str, is_error: boo
         }],
         provider_meta: None,
         usage: None,
+        turn_id: None,
     }
 }
 

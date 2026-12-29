@@ -64,6 +64,7 @@ fn simple_stream(text: &str) -> ModelStream {
             parts: vec![ContentPart::Text(text.clone())],
             provider_meta: None,
             usage: None,
+            turn_id: None,
         },
         usage: Some(TokenUsage {
             prompt_tokens: 1,

@@ -146,10 +146,12 @@ INSERT INTO session_events (
 async fn assert_store_contract<S: SessionStore>(store: S) {
     let s1 = SessionId::new("contract-1").expect("s1");
     let s2 = SessionId::new("contract-2").expect("s2");
+    let s3 = SessionId::new("contract-3").expect("s3");
     assert_crud_and_projections(&store, &s1).await;
     assert_terminal_statuses(&store, &s2).await;
     assert_delete_and_pagination(&store, &s2).await;
     assert_compaction_projection(&store).await;
+    assert_rewind_projection(&store, &s3).await;
 }
 
 async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId) {
@@ -196,22 +198,32 @@ async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId)
     assert_preset_projections(store).await;
 
     // Atomic append + projection updates across turns.
+    let mut user_message = Message::user("hello");
+    user_message.turn_id = Some(t1.clone());
     let e3 = store
         .append_event(
             s1,
             SessionEvent::TurnStarted {
                 turn_id: t1.clone(),
-                user_message: Message::user("hello"),
+                user_message,
             },
         )
         .await
         .expect("turn started");
+    let running = store.load_session(s1).await.expect("load").expect("exists");
+    assert_eq!(running.summary.turn_status, TurnStatus::Running);
+    assert_eq!(running.active_turn_id.as_ref(), Some(&t1));
+    assert_eq!(running.messages.len(), 1);
+    assert_eq!(running.messages[0].turn_id.as_ref(), Some(&t1));
+
+    let mut assistant_message = Message::assistant(vec![ContentPart::Text("hi".to_owned())]);
+    assistant_message.turn_id = Some(t1.clone());
     let e4 = store
         .append_event(
             s1,
             SessionEvent::MessageAdded {
                 turn_id: t1.clone(),
-                message: Message::assistant(vec![ContentPart::Text("hi".to_owned())]),
+                message: assistant_message,
             },
         )
         .await
@@ -240,9 +252,12 @@ async fn assert_crud_and_projections<S: SessionStore>(store: &S, s1: &SessionId)
     let record = store.load_session(s1).await.expect("load").expect("exists");
     assert_eq!(record.last_seq, 4);
     assert_eq!(record.summary.turn_status, TurnStatus::Completed);
+    assert!(record.active_turn_id.is_none());
     assert_eq!(record.messages.len(), 2);
     assert_eq!(record.messages[0].text(), "hello");
     assert_eq!(record.messages[1].text(), "hi");
+    assert_eq!(record.messages[0].turn_id.as_ref(), Some(&t1));
+    assert_eq!(record.messages[1].turn_id.as_ref(), Some(&t1));
     assert!(record.compaction.is_none());
 }
 
@@ -277,16 +292,21 @@ async fn assert_preset_projections<S: SessionStore>(store: &S) {
 async fn assert_terminal_statuses<S: SessionStore>(store: &S, s2: &SessionId) {
     let t2 = TurnId::new("turn-2").expect("t2");
     // Cancelled and failed terminal states on s2.
+    let mut user_message = Message::user("stop me");
+    user_message.turn_id = Some(t2.clone());
     let e6 = store
         .append_event(
             s2,
             SessionEvent::TurnStarted {
                 turn_id: t2.clone(),
-                user_message: Message::user("stop me"),
+                user_message,
             },
         )
         .await
         .expect("s2 start");
+    let running = store.load_session(s2).await.expect("load").expect("exists");
+    assert_eq!(running.summary.turn_status, TurnStatus::Running);
+    assert_eq!(running.active_turn_id.as_ref(), Some(&t2));
     let e7 = store
         .append_event(
             s2,
@@ -297,16 +317,9 @@ async fn assert_terminal_statuses<S: SessionStore>(store: &S, s2: &SessionId) {
         .await
         .expect("s2 cancel");
     assert_eq!((e6.seq, e7.seq), (2, 3));
-    assert_eq!(
-        store
-            .load_session(s2)
-            .await
-            .expect("load")
-            .expect("exists")
-            .summary
-            .turn_status,
-        TurnStatus::Cancelled
-    );
+    let cancelled = store.load_session(s2).await.expect("load").expect("exists");
+    assert_eq!(cancelled.summary.turn_status, TurnStatus::Cancelled);
+    assert!(cancelled.active_turn_id.is_none());
 
     let e8 = store
         .append_event(
@@ -319,16 +332,9 @@ async fn assert_terminal_statuses<S: SessionStore>(store: &S, s2: &SessionId) {
         .await
         .expect("s2 fail");
     assert_eq!(e8.seq, 4);
-    assert_eq!(
-        store
-            .load_session(s2)
-            .await
-            .expect("load")
-            .expect("exists")
-            .summary
-            .turn_status,
-        TurnStatus::Failed
-    );
+    let failed = store.load_session(s2).await.expect("load").expect("exists");
+    assert_eq!(failed.summary.turn_status, TurnStatus::Failed);
+    assert!(failed.active_turn_id.is_none());
 }
 
 async fn assert_delete_and_pagination<S: SessionStore>(store: &S, s2: &SessionId) {
@@ -411,6 +417,183 @@ async fn assert_compaction_projection<S: SessionStore>(store: &S) {
     let last = events.events.last().expect("last event");
     assert_eq!(last.seq, 5);
     assert_eq!(last.event, event);
+}
+
+fn completed_outcome(final_text: &str) -> TurnOutcome {
+    TurnOutcome::Completed(TurnSummary {
+        final_text: final_text.to_owned(),
+        steps_executed: 1,
+        usage: TokenUsage::default(),
+    })
+}
+
+async fn assert_rewind_projection<S: SessionStore>(store: &S, session_id: &SessionId) {
+    let t1 = TurnId::new("turn-1").expect("t1");
+    let t2 = TurnId::new("turn-2").expect("t2");
+    store
+        .create_session(make_summary(session_id.as_str()))
+        .await
+        .expect("create rewind session");
+
+    let append = |event| store.append_event(session_id, event);
+
+    let mut first_user = Message::user("first");
+    first_user.turn_id = Some(t1.clone());
+    append(SessionEvent::TurnStarted {
+        turn_id: t1.clone(),
+        user_message: first_user,
+    })
+    .await
+    .expect("start t1");
+    let mut first_reply = Message::assistant(vec![ContentPart::Text("reply-1".to_owned())]);
+    first_reply.turn_id = Some(t1.clone());
+    append(SessionEvent::MessageAdded {
+        turn_id: t1.clone(),
+        message: first_reply,
+    })
+    .await
+    .expect("reply t1");
+    append(SessionEvent::TurnCompleted {
+        turn_id: t1.clone(),
+        outcome: completed_outcome("reply-1"),
+    })
+    .await
+    .expect("complete t1");
+
+    let mut second_user = Message::user("second");
+    second_user.turn_id = Some(t2.clone());
+    append(SessionEvent::TurnStarted {
+        turn_id: t2.clone(),
+        user_message: second_user,
+    })
+    .await
+    .expect("start t2");
+    let mut second_reply = Message::assistant(vec![ContentPart::Text("reply-2".to_owned())]);
+    second_reply.turn_id = Some(t2.clone());
+    append(SessionEvent::MessageAdded {
+        turn_id: t2.clone(),
+        message: second_reply,
+    })
+    .await
+    .expect("reply t2");
+    append(SessionEvent::TurnCompleted {
+        turn_id: t2,
+        outcome: completed_outcome("reply-2"),
+    })
+    .await
+    .expect("complete t2");
+
+    append(SessionEvent::ContextCompacted {
+        summary: "covering three".to_owned(),
+        compacted_messages: 3,
+        tokens_before: 500,
+        tokens_after: 120,
+    })
+    .await
+    .expect("compact");
+
+    let before = store
+        .load_session(session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(
+        before.messages.iter().map(Message::text).collect::<Vec<_>>(),
+        vec!["first", "reply-1", "second", "reply-2"]
+    );
+    assert_eq!(before.messages[0].turn_id.as_ref(), Some(&t1));
+    assert_eq!(before.messages[3].turn_id.as_ref(), Some(&t2));
+    assert_eq!(
+        before.compaction.as_ref().map(|c| c.compacted_messages),
+        Some(3)
+    );
+    assert!(before.active_turn_id.is_none());
+
+    // Rewind drops messages after the retained prefix and clears compaction
+    // whose covered prefix no longer fits.
+    let rewind = SessionEvent::ConversationRewound { keep_messages: 2 };
+    let envelope = append(rewind.clone()).await.expect("rewind");
+    assert_eq!(envelope.event, rewind);
+    let rewound = store
+        .load_session(session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(rewound.messages.len(), 2);
+    assert_eq!(
+        rewound
+            .messages
+            .iter()
+            .map(Message::text)
+            .collect::<Vec<_>>(),
+        vec!["first", "reply-1"]
+    );
+    assert_eq!(rewound.messages[0].turn_id.as_ref(), Some(&t1));
+    assert!(rewound.compaction.is_none());
+    assert_eq!(rewound.summary.turn_status, TurnStatus::Completed);
+    assert!(rewound.active_turn_id.is_none());
+
+    // Compaction that still fits the retained prefix survives the rewind.
+    append(SessionEvent::ContextCompacted {
+        summary: "covering two".to_owned(),
+        compacted_messages: 2,
+        tokens_before: 300,
+        tokens_after: 80,
+    })
+    .await
+    .expect("compact again");
+    append(SessionEvent::ConversationRewound { keep_messages: 2 })
+        .await
+        .expect("rewind to same length");
+    let kept = store
+        .load_session(session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(kept.messages.len(), 2);
+    assert_eq!(
+        kept.compaction.as_ref().map(|c| c.compacted_messages),
+        Some(2)
+    );
+
+    // Rewinding further invalidates the retained compaction and truncates.
+    append(SessionEvent::ConversationRewound { keep_messages: 1 })
+        .await
+        .expect("rewind shorter");
+    let shortened = store
+        .load_session(session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(shortened.messages.len(), 1);
+    assert_eq!(shortened.messages[0].text(), "first");
+    assert!(shortened.compaction.is_none());
+
+    // A rewind past the end keeps every retained message intact.
+    append(SessionEvent::ConversationRewound { keep_messages: 99 })
+        .await
+        .expect("rewind past end");
+    let unchanged = store
+        .load_session(session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(unchanged.messages.len(), 1);
+    assert!(unchanged.compaction.is_none());
+
+    // Durable replay exposes rewind events without a turn id.
+    let events = store
+        .list_events(session_id, 0, 50)
+        .await
+        .expect("events")
+        .events;
+    assert!(events.iter().any(|envelope| {
+        envelope.event == SessionEvent::ConversationRewound { keep_messages: 2 }
+    }));
+    assert!(matches!(
+        events.last().map(|envelope| &envelope.event),
+        Some(SessionEvent::ConversationRewound { keep_messages: 99 })
+    ));
 }
 
 #[tokio::test]
@@ -557,22 +740,26 @@ async fn sqlite_persists_across_restart_and_continues_seq() {
             .create_session(make_summary("persist-1"))
             .await
             .expect("create");
+        let mut user_message = Message::user("before restart");
+        user_message.turn_id = Some(t1.clone());
         store
             .append_event(
                 &s1,
                 SessionEvent::TurnStarted {
                     turn_id: t1.clone(),
-                    user_message: Message::user("before restart"),
+                    user_message,
                 },
             )
             .await
             .expect("start");
+        let mut assistant_message = Message::assistant(vec![ContentPart::Text("saved".to_owned())]);
+        assistant_message.turn_id = Some(t1.clone());
         store
             .append_event(
                 &s1,
                 SessionEvent::MessageAdded {
                     turn_id: t1.clone(),
-                    message: Message::assistant(vec![ContentPart::Text("saved".to_owned())]),
+                    message: assistant_message,
                 },
             )
             .await
@@ -581,7 +768,7 @@ async fn sqlite_persists_across_restart_and_continues_seq() {
             .append_event(
                 &s1,
                 SessionEvent::TurnCompleted {
-                    turn_id: t1,
+                    turn_id: t1.clone(),
                     outcome: TurnOutcome::Completed(TurnSummary {
                         final_text: "saved".to_owned(),
                         steps_executed: 1,
@@ -603,6 +790,9 @@ async fn sqlite_persists_across_restart_and_continues_seq() {
     assert_eq!(record.messages.len(), 2);
     assert_eq!(record.messages[0].text(), "before restart");
     assert_eq!(record.messages[1].text(), "saved");
+    assert_eq!(record.messages[0].turn_id.as_ref(), Some(&t1));
+    assert_eq!(record.messages[1].turn_id.as_ref(), Some(&t1));
+    assert!(record.active_turn_id.is_none());
 
     let next = reopened
         .create_session(make_summary("persist-2"))
@@ -644,6 +834,7 @@ async fn sqlite_recovers_running_turns_as_failed_idempotently() {
         .expect("load")
         .expect("exists");
     assert_eq!(record.summary.turn_status, TurnStatus::Failed);
+    assert!(record.active_turn_id.is_none());
     assert_eq!(record.last_seq, 3);
     let events = reopened.list_events(&s1, 0, 10).await.expect("events");
     assert_eq!(events.events.len(), 3);
@@ -749,7 +940,9 @@ async fn sqlite_recovery_repairs_incomplete_tool_calls_before_turn_failed() {
         .expect("load")
         .expect("exists");
     assert_eq!(record.summary.turn_status, TurnStatus::Failed);
+    assert!(record.active_turn_id.is_none());
     assert_eq!(record.messages.len(), 3);
+    assert_eq!(record.messages[2].turn_id.as_ref(), Some(&turn_id));
     assert!(matches!(
         &record.messages[2].parts[0],
         ContentPart::ToolResult {
@@ -992,6 +1185,10 @@ async fn sqlite_migrates_v3_schema_and_persists_compaction_across_restart() {
         assert_eq!(loaded.summary.preset_id.as_str(), "minimal");
         assert_eq!(loaded.messages.len(), 1);
         assert_eq!(loaded.messages[0].text(), "legacy hello");
+        assert!(
+            loaded.messages[0].turn_id.is_none(),
+            "legacy message rows without a turn id must decode as None"
+        );
         assert!(loaded.compaction.is_none());
 
         let envelope = store
@@ -1108,6 +1305,15 @@ INSERT INTO session_events (session_id, turn_id, created_at_ms, event_type, even
         vec![1, 2, 3]
     );
     assert_eq!(a_events.high_water_seq, 3);
+    let SessionEvent::MessageAdded {
+        turn_id: legacy_turn_id,
+        message: legacy_message,
+    } = &a_events.events[1].event
+    else {
+        panic!("expected legacy message_added event");
+    };
+    assert_eq!(legacy_turn_id.as_str(), "turn-a");
+    assert!(legacy_message.turn_id.is_none());
     let b_events = store.list_events(&b, 0, 10).await.expect("b events");
     assert_eq!(
         b_events.events.iter().map(|e| e.seq).collect::<Vec<_>>(),

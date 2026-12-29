@@ -43,13 +43,12 @@ const en: typeof zh = {
   compacting: "Compacting...",
   compactSuccess:
     "Compacted {{messages}} messages ({{before}} → {{after}} tokens)",
-  compactBusy:
-    "A turn is still running, so the context cannot be compacted. Wait for it to finish or stop it first.",
+  compactBusy: "Still replying — try again in a moment.",
   compactNotFound: "This session no longer exists and cannot be compacted.",
   selectSessionPlaceholder: "Select a session first...",
   emptyTitle: "ai-harness-rs",
   welcomeGreeting: "What can I help with?",
-  configureModelHint: "Configure a provider and model in Settings first...",
+  configureModelHint: "Configure a model in Settings first...",
   noModelConfigured: "No model",
   searchModelsPlaceholder: "Search enabled models…",
   modelSelectorAria: "Choose model",
@@ -68,11 +67,16 @@ const en: typeof zh = {
   imageTooMany: "You can attach at most {{max}} images per message.",
   imageReadFailed: "Could not read {{name}}. Try choosing the file again.",
   sessionSetupTitle: "Optional session setup",
+  sessionOverridesToggle: "Session overrides (workspace / prompt)",
+  sessionOverridesCount: "{{count}} set",
+  resetOverrides: "Reset",
   workspaceRootLabel: "Workspace root",
-  workspaceRootPlaceholder: "Default workspace",
+  workspaceRootPlaceholder: "Leave blank to create an empty workspace",
   workspaceRootHint:
-    "Leave blank to use the default workspace. The created session shows the resolved path.",
-  systemPromptOverrideLabel: "System prompt override",
+    "Leave blank to create an isolated empty folder for this session, or enter an existing directory (~/ supported).",
+  managedWorkspaceLabel: "Managed workspace",
+  copiedWorkspacePath: "Copied workspace path",
+  systemPromptOverrideLabel: "Custom instructions",
   systemPromptOverridePlaceholder:
     "Leave blank to use the selected preset's prompt",
   systemPromptOverrideHint:
@@ -212,6 +216,7 @@ const en: typeof zh = {
   saving: "Saving...",
   edit: "Edit",
   delete: "Delete",
+  confirmDelete: "Confirm",
   referencedByProviders: "Referenced by Providers",
   check: "Check",
   configured: "Configured",

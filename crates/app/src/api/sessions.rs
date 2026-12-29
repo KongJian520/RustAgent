@@ -10,13 +10,14 @@ use harness_core::sessions::{CompactionOutcome, SessionUpdate};
 use harness_core::{
     CompactionRecord, ContentPart, ContextUsage, ImagePart, Message, ModelId, ModelRef, PresetId,
     ProviderId, SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage,
-    TurnStatus, WorkspaceRoot,
+    TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::events;
 use crate::api::ApiError;
+use crate::session_workspace::SessionWorkspaces;
 use crate::state::AppState;
 
 pub(super) fn router() -> Router<AppState> {
@@ -36,6 +37,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/{id}/events", get(events::stream_events))
         .route("/{id}/compact", post(compact_session))
         .route("/{id}/control", post(control_session))
+        .route("/{id}/regenerate", post(regenerate_session))
 }
 
 /// Query parameters for `GET /api/sessions`.
@@ -115,6 +117,15 @@ pub(crate) struct ControlSessionRequest {
     pub(crate) action: String,
 }
 
+/// Request body for `POST /api/sessions/{id}/regenerate`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegenerateSessionRequest {
+    /// Turn whose user message should be regenerated; omitted selects the latest turn.
+    #[serde(default)]
+    pub(crate) turn_id: Option<String>,
+}
+
 /// Request body for `PATCH /api/sessions/{id}`.
 ///
 /// Omitted fields stay unchanged. For `title`, an empty or whitespace-only
@@ -157,14 +168,16 @@ pub(crate) struct SessionSummaryResponse {
     pub(crate) provider_id: String,
     pub(crate) model: String,
     pub(crate) workspace_root: String,
+    pub(crate) workspace_managed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) system_prompt_override: Option<String>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
 }
 
-impl From<SessionSummary> for SessionSummaryResponse {
-    fn from(summary: SessionSummary) -> Self {
+impl SessionSummaryResponse {
+    fn from_summary(summary: SessionSummary, workspaces: &SessionWorkspaces) -> Self {
+        let workspace_managed = workspaces.is_managed(&summary.id, &summary.workspace_root);
         Self {
             id: summary.id.as_str().to_owned(),
             preset_id: summary.preset_id.as_str().to_owned(),
@@ -174,6 +187,7 @@ impl From<SessionSummary> for SessionSummaryResponse {
             provider_id: summary.model.provider_id.as_str().to_owned(),
             model: summary.model.model_id.as_str().to_owned(),
             workspace_root: summary.workspace_root.to_string_lossy().into_owned(),
+            workspace_managed,
             system_prompt_override: summary.system_prompt_override,
             created_at: summary.created_at.to_string(),
             updated_at: summary.updated_at.to_string(),
@@ -188,6 +202,8 @@ pub(crate) struct MessageResponse {
     pub(crate) parts: Vec<ContentPartResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) usage: Option<TokenUsageResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_id: Option<String>,
 }
 
 impl From<Message> for MessageResponse {
@@ -200,6 +216,7 @@ impl From<Message> for MessageResponse {
                 .map(ContentPartResponse::from)
                 .collect(),
             usage: message.usage.map(TokenUsageResponse::from),
+            turn_id: message.turn_id.map(|turn_id| turn_id.as_str().to_owned()),
         }
     }
 }
@@ -399,13 +416,15 @@ pub(crate) struct SessionRecordResponse {
     pub(crate) messages: Vec<MessageResponse>,
     pub(crate) usage: SessionUsageResponse,
     pub(crate) compaction: Option<CompactionResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) active_turn_id: Option<String>,
     pub(crate) last_seq: u64,
 }
 
-impl From<SessionRecord> for SessionRecordResponse {
-    fn from(record: SessionRecord) -> Self {
+impl SessionRecordResponse {
+    fn from_record(record: SessionRecord, workspaces: &SessionWorkspaces) -> Self {
         Self {
-            summary: SessionSummaryResponse::from(record.summary),
+            summary: SessionSummaryResponse::from_summary(record.summary, workspaces),
             messages: record
                 .messages
                 .into_iter()
@@ -413,6 +432,9 @@ impl From<SessionRecord> for SessionRecordResponse {
                 .collect(),
             usage: SessionUsageResponse::from(record.usage),
             compaction: record.compaction.map(CompactionResponse::from),
+            active_turn_id: record
+                .active_turn_id
+                .map(|turn_id| turn_id.as_str().to_owned()),
             last_seq: record.last_seq,
         }
     }
@@ -455,7 +477,7 @@ pub(crate) async fn list_sessions(
     Ok(Json(
         sessions
             .into_iter()
-            .map(SessionSummaryResponse::from)
+            .map(|summary| SessionSummaryResponse::from_summary(summary, &state.workspaces))
             .collect(),
     ))
 }
@@ -482,18 +504,27 @@ pub(crate) async fn create_session(
         .title
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
-    let workspace_root = match request
+    let (workspace_root, provisioned) = match request
         .workspace_root
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
     {
-        Some(raw) => WorkspaceRoot::resolve(&raw)
-            .map_err(|error| ApiError::BadRequest(format!("invalid `workspace_root`: {error}")))?
-            .into_path(),
-        None => state.default_workspace_root.clone(),
+        Some(raw) => {
+            let resolved = SessionWorkspaces::resolve_custom(&raw).map_err(|error| {
+                ApiError::BadRequest(format!("invalid `workspace_root`: {error}"))
+            })?;
+            (resolved, None)
+        }
+        None => {
+            let provisioned = state.workspaces.provision_default(&id).map_err(|error| {
+                ApiError::Internal(format!("failed to create default session workspace: {error}"))
+            })?;
+            let path = provisioned.path().to_path_buf();
+            (path, Some(provisioned))
+        }
     };
     let summary = SessionSummary {
-        id,
+        id: id.clone(),
         preset_id,
         workspace_root,
         system_prompt_override: normalize_prompt(request.system_prompt_override),
@@ -504,10 +535,21 @@ pub(crate) async fn create_session(
         created_at: now,
         updated_at: now,
     };
-    let created = state.sessions.create_session(summary).await?;
+    let created = match state.sessions.create_session(summary).await {
+        Ok(created) => created,
+        Err(error) => {
+            if let Some(provisioned) = provisioned {
+                provisioned.rollback(&state.workspaces, &id);
+            }
+            return Err(error.into());
+        }
+    };
     Ok((
         StatusCode::CREATED,
-        Json(SessionSummaryResponse::from(created)),
+        Json(SessionSummaryResponse::from_summary(
+            created,
+            &state.workspaces,
+        )),
     ))
 }
 
@@ -521,7 +563,10 @@ pub(crate) async fn get_session(
         .load_session(&id)
         .await?
         .ok_or(harness_core::sessions::SessionRuntimeError::NotFound(id))?;
-    Ok(Json(SessionRecordResponse::from(record)))
+    Ok(Json(SessionRecordResponse::from_record(
+        record,
+        &state.workspaces,
+    )))
 }
 
 pub(crate) async fn delete_session(
@@ -529,7 +574,15 @@ pub(crate) async fn delete_session(
     path: Result<Path<String>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
     let id = ApiError::parse_session_path(path)?;
+    let existing_workspace = state
+        .sessions
+        .load_session(&id)
+        .await?
+        .map(|record| record.summary.workspace_root);
     state.sessions.delete_session(&id).await?;
+    if let Some(workspace_root) = existing_workspace {
+        state.workspaces.cleanup_if_managed(&id, &workspace_root);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -580,19 +633,18 @@ pub(crate) async fn update_session(
                 "`workspace_root` must not be empty".to_owned(),
             ));
         }
-        update.workspace_root = Some(
-            WorkspaceRoot::resolve(raw)
-                .map_err(|error| {
-                    ApiError::BadRequest(format!("invalid `workspace_root`: {error}"))
-                })?
-                .into_path(),
-        );
+        update.workspace_root = Some(SessionWorkspaces::resolve_custom(raw).map_err(|error| {
+            ApiError::BadRequest(format!("invalid `workspace_root`: {error}"))
+        })?);
     }
     if let Some(system_prompt_override) = request.system_prompt_override {
         update.system_prompt_override = Some(normalize_prompt(Some(system_prompt_override)));
     }
     let summary = state.sessions.update_session(&id, update).await?;
-    Ok(Json(SessionSummaryResponse::from(summary)))
+    Ok(Json(SessionSummaryResponse::from_summary(
+        summary,
+        &state.workspaces,
+    )))
 }
 
 pub(crate) async fn submit_inbox(
@@ -656,6 +708,33 @@ pub(crate) async fn compact_session(
     let id = ApiError::parse_session_path(path)?;
     let outcome = state.sessions.compact(&id).await?;
     Ok(Json(CompactSessionResponse::from(outcome)))
+}
+
+pub(crate) async fn regenerate_session(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<RegenerateSessionRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<SubmitInboxResponse>), ApiError> {
+    let id = ApiError::parse_session_path(path)?;
+    let Json(request) = payload.map_err(ApiError::from)?;
+    let turn_id = request
+        .turn_id
+        .map(|raw| {
+            TurnId::new(raw).map_err(|error| {
+                harness_core::sessions::SessionRuntimeError::InvalidTurn(format!(
+                    "invalid `turn_id`: {error}"
+                ))
+            })
+        })
+        .transpose()?;
+    let new_turn_id = state.sessions.regenerate(&id, turn_id.as_ref()).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(SubmitInboxResponse {
+            session_id: id.as_str().to_owned(),
+            turn_id: new_turn_id.as_str().to_owned(),
+        }),
+    ))
 }
 
 pub(crate) async fn control_session(

@@ -456,6 +456,7 @@ impl GenaiBridge {
                 replay_state: Some(replay_state),
             }),
             usage,
+            turn_id: None,
         })
     }
 
@@ -971,6 +972,7 @@ mod tests {
                     ],
                     provider_meta: None,
                     usage: None,
+                    turn_id: None,
                 },
             ),
             (
@@ -983,6 +985,7 @@ mod tests {
                     ],
                     provider_meta: None,
                     usage: None,
+                    turn_id: None,
                 },
             ),
             (
@@ -1007,6 +1010,7 @@ mod tests {
                     ],
                     provider_meta: None,
                     usage: None,
+                    turn_id: None,
                 },
             ),
         ];

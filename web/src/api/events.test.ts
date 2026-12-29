@@ -114,6 +114,23 @@ describe("events API", () => {
     );
 
     source?.emit(
+      "session_event",
+      JSON.stringify({
+        seq: 8,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:02Z",
+        event: { type: "conversation_rewound", keep_messages: 2 },
+      }),
+    );
+    expect(onSessionEvent).toHaveBeenCalledTimes(3);
+    expect(onSessionEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        seq: 8,
+        event: { type: "conversation_rewound", keep_messages: 2 },
+      }),
+    );
+
+    source?.emit(
       "stream_delta",
       JSON.stringify({
         session_id: "s1",

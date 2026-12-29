@@ -4,9 +4,309 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ai-harness-rs</title>
+    <style>
+      :root {
+        --boot-rail: #efede6;
+        --boot-canvas: #faf9f6;
+        --boot-surface: #ffffff;
+        --boot-border: rgba(24, 24, 27, 0.08);
+        --boot-strong: rgba(24, 24, 27, 0.14);
+        --boot-hover: rgba(24, 24, 27, 0.06);
+        --boot-solid: #18181b;
+        --boot-solid-text: #faf9f6;
+      }
+      html[data-theme="dark"] {
+        --boot-rail: #11110f;
+        --boot-canvas: #191917;
+        --boot-surface: #22221f;
+        --boot-border: rgba(255, 255, 255, 0.075);
+        --boot-strong: rgba(255, 255, 255, 0.14);
+        --boot-hover: rgba(255, 255, 255, 0.07);
+        --boot-solid: #f4f4f0;
+        --boot-solid-text: #141413;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--boot-rail);
+      }
+      #root {
+        height: 100%;
+      }
+      .boot-shell,
+      .boot-shell * {
+        box-sizing: border-box;
+      }
+      .boot-shell {
+        display: flex;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--boot-rail);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+        opacity: 0;
+        animation: boot-reveal 180ms ease-out 140ms forwards;
+      }
+      .boot-sidebar {
+        display: flex;
+        width: 252px;
+        flex: 0 0 252px;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 10px 12px;
+      }
+      .boot-side-head {
+        display: flex;
+        height: 36px;
+        align-items: center;
+        gap: 8px;
+        padding: 0 2px;
+      }
+      .boot-side-toggle,
+      .boot-avatar,
+      .boot-plus {
+        flex: 0 0 auto;
+        background: var(--boot-hover);
+      }
+      .boot-side-toggle {
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+      }
+      .boot-avatar {
+        width: 20px;
+        height: 20px;
+        border-radius: 6px;
+        background: var(--boot-solid);
+      }
+      .boot-new-row,
+      .boot-search,
+      .boot-row,
+      .boot-settings {
+        display: flex;
+        height: 32px;
+        align-items: center;
+        gap: 8px;
+        border-radius: 6px;
+        padding: 0 8px;
+      }
+      .boot-search {
+        margin-top: 4px;
+        border: 1px solid var(--boot-border);
+        background: var(--boot-surface);
+      }
+      .boot-plus {
+        width: 14px;
+        height: 14px;
+        border-radius: 4px;
+      }
+      .boot-group {
+        margin: 12px 10px 0;
+        width: 44px;
+        height: 8px;
+      }
+      .boot-row {
+        height: 32px;
+      }
+      .boot-spacer {
+        flex: 1;
+      }
+      .boot-settings {
+        border-top: 1px solid var(--boot-border);
+        border-radius: 0;
+        padding-top: 10px;
+        height: 46px;
+      }
+      .boot-bar,
+      .boot-group {
+        display: block;
+        height: 10px;
+        border-radius: 999px;
+        background: var(--boot-hover);
+      }
+      .boot-stage {
+        display: flex;
+        min-width: 0;
+        flex: 1;
+        padding: 8px 8px 8px 0;
+      }
+      .boot-canvas {
+        display: flex;
+        min-width: 0;
+        flex: 1;
+        flex-direction: column;
+        overflow: hidden;
+        border: 1px solid var(--boot-border);
+        border-radius: 18px;
+        background: var(--boot-canvas);
+        box-shadow: 0 1px 2px rgba(24, 24, 27, 0.04), 0 8px 28px rgba(24, 24, 27, 0.045);
+      }
+      .boot-header {
+        display: flex;
+        height: 48px;
+        flex: 0 0 48px;
+        align-items: center;
+        border-bottom: 1px solid var(--boot-border);
+        padding: 0 20px;
+      }
+      .boot-content {
+        display: flex;
+        min-height: 0;
+        flex: 1;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 24px;
+        padding: 24px 20px 0;
+      }
+      .boot-message {
+        display: flex;
+        width: 100%;
+        max-width: 680px;
+        flex-direction: column;
+        gap: 12px;
+        margin: 0 auto;
+      }
+      .boot-composer {
+        display: flex;
+        width: 100%;
+        max-width: 680px;
+        flex-direction: column;
+        gap: 22px;
+        margin: 0 auto 20px;
+        border: 1px solid var(--boot-border);
+        border-radius: 22px;
+        background: var(--boot-surface);
+        padding: 14px 16px 12px;
+        box-shadow: 0 2px 10px rgba(24, 24, 27, 0.04), 0 10px 30px rgba(24, 24, 27, 0.06);
+      }
+      .boot-composer-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .boot-pill {
+        width: 76px;
+        height: 28px;
+        border-radius: 8px;
+        background: var(--boot-hover);
+      }
+      .boot-pill-right {
+        width: 92px;
+      }
+      .boot-sidebar,
+      .boot-header,
+      .boot-message,
+      .boot-composer {
+        animation: boot-pulse 1.6s ease-in-out infinite;
+      }
+      @keyframes boot-reveal {
+        to {
+          opacity: 1;
+        }
+      }
+      @keyframes boot-pulse {
+        0%,
+        100% {
+          opacity: 0.55;
+        }
+        50% {
+          opacity: 0.95;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-shell {
+          opacity: 1;
+          animation: none;
+        }
+        .boot-sidebar,
+        .boot-header,
+        .boot-message,
+        .boot-composer {
+          animation: none;
+        }
+      }
+    </style>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("harness-theme");
+          if (t === "dark" || t === "light") {
+            document.documentElement.setAttribute("data-theme", t);
+          }
+          var rawW = localStorage.getItem("ai_harness_chat_width");
+          if (rawW !== null) {
+            var w = Number(rawW);
+            if (Number.isFinite(w)) {
+              var clamped = Math.round(Math.min(1360, Math.max(560, w)));
+              document.documentElement.style.setProperty(
+                "--chat-max-width",
+                clamped + "px",
+              );
+            }
+          }
+        } catch (_) {}
+      })();
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-shell" role="status" aria-live="polite" aria-label="Loading">
+        <aside class="boot-sidebar" aria-hidden="true">
+          <div class="boot-side-head">
+            <span class="boot-side-toggle"></span>
+            <span class="boot-avatar"></span>
+            <span class="boot-bar" style="width: 78px"></span>
+          </div>
+          <div class="boot-new-row">
+            <span class="boot-plus"></span>
+            <span class="boot-bar" style="width: 68px"></span>
+          </div>
+          <div class="boot-search">
+            <span class="boot-bar" style="width: 54%"></span>
+          </div>
+          <span class="boot-group"></span>
+          <div class="boot-row">
+            <span class="boot-bar" style="width: 76%"></span>
+          </div>
+          <div class="boot-row">
+            <span class="boot-bar" style="width: 58%"></span>
+          </div>
+          <div class="boot-row">
+            <span class="boot-bar" style="width: 68%"></span>
+          </div>
+          <div class="boot-row">
+            <span class="boot-bar" style="width: 50%"></span>
+          </div>
+          <div class="boot-spacer"></div>
+          <div class="boot-settings">
+            <span class="boot-side-toggle"></span>
+            <span class="boot-bar" style="width: 56px"></span>
+          </div>
+        </aside>
+        <div class="boot-stage" aria-hidden="true">
+          <main class="boot-canvas">
+            <div class="boot-header">
+              <span class="boot-bar" style="width: 148px"></span>
+            </div>
+            <div class="boot-content">
+              <div class="boot-message">
+                <span class="boot-bar" style="width: 72px; margin-bottom: 4px"></span>
+                <span class="boot-bar" style="width: min(420px, 78%)"></span>
+                <span class="boot-bar" style="width: min(330px, 62%)"></span>
+              </div>
+              <div class="boot-composer">
+                <span class="boot-bar" style="width: 168px; margin-top: 2px"></span>
+                <div class="boot-composer-row">
+                  <span class="boot-pill"></span>
+                  <span class="boot-pill boot-pill-right"></span>
+                </div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

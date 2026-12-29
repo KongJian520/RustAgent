@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PresetInfo } from "../../api/types";
 import {
+  countSessionOverrides,
   findPreset,
   resolveDefaultPresetId,
   resolvePresetLabel,
@@ -41,5 +42,13 @@ describe("preset selection helpers", () => {
     );
     expect(resolvePresetLabel([minimal, standard], "custom")).toBe("custom");
     expect(resolvePresetLabel([minimal, standard], undefined)).toBe("");
+  });
+
+  it("counts non-blank session overrides accurately", () => {
+    expect(countSessionOverrides("", "")).toBe(0);
+    expect(countSessionOverrides("   ", "\n\t")).toBe(0);
+    expect(countSessionOverrides("/tmp/repo", "")).toBe(1);
+    expect(countSessionOverrides("", "Be concise.")).toBe(1);
+    expect(countSessionOverrides("/tmp/repo", "Be concise.")).toBe(2);
   });
 });

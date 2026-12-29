@@ -23,6 +23,9 @@ path = "presets.toml"
 [session]
 # Relative paths resolve against the directory containing this config file.
 database_path = "data/sessions.sqlite3"
+# Optional base directory for per-session managed empty workspaces.
+# When omitted, defaults to a `sessions` directory alongside `database_path`.
+# workspaces_dir = "data/sessions"
 
 [agent]
 system_prompt = "You are a helpful assistant. Use tools when needed."

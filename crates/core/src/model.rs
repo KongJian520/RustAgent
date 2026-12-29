@@ -11,6 +11,7 @@ use futures::{Stream, StreamExt as _};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::session::TurnId;
 use crate::tools::ToolSpec;
 
 mod id;
@@ -283,6 +284,11 @@ pub struct Message {
     pub provider_meta: Option<ProviderMeta>,
     /// Optional single-call token usage associated with an assistant reply.
     pub usage: Option<TokenUsage>,
+    /// Turn that durably produced this message, when known.
+    ///
+    /// Legacy messages and messages constructed outside a session turn leave
+    /// this as `None`; persisted session messages carry the owning turn id.
+    pub turn_id: Option<TurnId>,
 }
 
 impl Message {
@@ -294,6 +300,7 @@ impl Message {
             parts: vec![ContentPart::Text(content.into())],
             provider_meta: None,
             usage: None,
+            turn_id: None,
         }
     }
 
@@ -316,6 +323,7 @@ impl Message {
             parts,
             provider_meta: None,
             usage: None,
+            turn_id: None,
         }
     }
 
@@ -327,6 +335,7 @@ impl Message {
             parts,
             provider_meta: None,
             usage: None,
+            turn_id: None,
         }
     }
 
@@ -343,6 +352,7 @@ impl Message {
             }],
             provider_meta: None,
             usage: None,
+            turn_id: None,
         }
     }
 

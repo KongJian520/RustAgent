@@ -1,47 +1,40 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Message, TokenUsage } from "../../api/types";
+import type { Message } from "../../api/types";
 import { ChatWidthResizeHandles } from "../../components/ChatWidthResizeHandles";
 import { ConversationMinimap } from "../../components/ConversationMinimap";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
 import { ScrollPane } from "../../components/ui/ScrollPane";
 import type { StoppedRunState, StreamState } from "./chatReducer";
-import { groupMessages } from "./groupMessages";
+import { groupMessages, shouldHideAssistantActions } from "./groupMessages";
 import { AssistantTurnItem, UserMessageItem } from "./MessageItem";
 import { StoppedRun } from "./StoppedRun";
 import { ToolCallStep } from "./ToolCallStep";
 
 interface MessageListProps {
+  sessionId?: string | null;
   messages: Message[];
   streams: StreamState[];
   hasSession: boolean;
   loading: boolean;
-  sessionUsage: TokenUsage;
+  turnRunning: boolean;
+  activeTurnId: string | null;
   providerLabel?: string;
   modelLabel?: string;
   regenerateDisabled: boolean;
   stoppedRun: StoppedRunState | null;
-  onRegenerate: (prompt: string) => Promise<void> | void;
+  onRegenerate: (turnId?: string) => Promise<void> | void;
   onDismissStoppedRun: () => void;
 }
 
-function messageText(message: Message): string {
-  return message.parts
-    .filter(
-      (part): part is { type: "text"; text: string } =>
-        part.type === "text",
-    )
-    .map((part) => part.text)
-    .join("\n")
-    .trim();
-}
-
 export function MessageList({
+  sessionId,
   messages,
   streams,
   hasSession,
   loading,
-  sessionUsage,
+  turnRunning,
+  activeTurnId,
   providerLabel,
   modelLabel,
   regenerateDisabled,
@@ -53,26 +46,33 @@ export function MessageList({
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const messagesColRef = useRef<HTMLDivElement | null>(null);
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const needsInitialJumpRef = useRef(true);
   const groups = useMemo(() => groupMessages(messages), [messages]);
-  const { promptsByGroup, lastUserPrompt, lastAssistantIndex } = useMemo(() => {
-    let lastPrompt = "";
+  const lastAssistantIndex = useMemo(() => {
     let lastAssistant = -1;
-    const prompts = groups.map((group, index) => {
-      if (group.kind === "user") {
-        lastPrompt = messageText(group.message);
-        return null;
+    for (let index = groups.length - 1; index >= 0; index -= 1) {
+      if (groups[index]?.kind === "assistant_turn") {
+        lastAssistant = index;
+        break;
       }
-      lastAssistant = index;
-      return lastPrompt;
-    });
-    return {
-      promptsByGroup: prompts,
-      lastUserPrompt: lastPrompt,
-      lastAssistantIndex: lastAssistant,
-    };
+    }
+    return lastAssistant;
   }, [groups]);
-  const stoppedWords = stoppedRun
-    ? (stoppedRun.text.trim() || stoppedRun.reasoning.trim())
+  // The backend now persists cancelled partial output as a durable assistant
+  // message. Suppress a legacy stopped-run fallback when that durable message
+  // already exists so the partial reply is never rendered twice.
+  const visibleStoppedRun =
+    stoppedRun &&
+    !messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.turn_id === stoppedRun.turn_id,
+    )
+      ? stoppedRun
+      : null;
+  const stoppedWords = visibleStoppedRun
+    ? (visibleStoppedRun.text.trim() || visibleStoppedRun.reasoning.trim())
         .split(/\s+/)
         .filter(Boolean)
     : [];
@@ -87,8 +87,39 @@ export function MessageList({
     .join("|");
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, streamSignature]);
+    needsInitialJumpRef.current = true;
+    stickToBottomRef.current = true;
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (loading) {
+      needsInitialJumpRef.current = true;
+    }
+  }, [loading]);
+
+  useEffect(() => {
+    if (!viewportEl) return;
+    const onScroll = () => {
+      const distanceFromBottom =
+        viewportEl.scrollHeight - viewportEl.scrollTop - viewportEl.clientHeight;
+      stickToBottomRef.current = distanceFromBottom < 96;
+    };
+    viewportEl.addEventListener("scroll", onScroll, { passive: true });
+    return () => viewportEl.removeEventListener("scroll", onScroll);
+  }, [viewportEl]);
+
+  useEffect(() => {
+    if (!viewportEl || loading) return;
+    if (needsInitialJumpRef.current) {
+      viewportEl.scrollTop = viewportEl.scrollHeight;
+      needsInitialJumpRef.current = false;
+      stickToBottomRef.current = true;
+      return;
+    }
+    if (stickToBottomRef.current) {
+      viewportEl.scrollTop = viewportEl.scrollHeight;
+    }
+  }, [viewportEl, loading, sessionId, messages.length, streamSignature]);
 
   if (!hasSession) {
     return (
@@ -105,8 +136,28 @@ export function MessageList({
 
   if (loading) {
     return (
-      <div className="flex flex-1 items-center justify-center text-[13px] text-[var(--text-muted)]">
-        {t("loadingConversation")}
+      <div
+        role="status"
+        aria-label={t("loadingConversation")}
+        className="skeleton-delayed flex-1 overflow-hidden px-5 py-6"
+      >
+        <div className="chat-width-col flex flex-col gap-7" aria-hidden="true">
+          <div className="flex justify-end">
+            <div className="h-10 w-[52%] animate-pulse rounded-2xl bg-[var(--bg-subtle)] motion-reduce:animate-none" />
+          </div>
+          <div className="flex flex-col gap-2.5">
+            <div className="h-3.5 w-[92%] animate-pulse rounded-md bg-[var(--bg-hover)] motion-reduce:animate-none" />
+            <div className="h-3.5 w-[78%] animate-pulse rounded-md bg-[var(--bg-hover)] motion-reduce:animate-none" />
+            <div className="h-3.5 w-[56%] animate-pulse rounded-md bg-[var(--bg-hover)] motion-reduce:animate-none" />
+          </div>
+          <div className="flex justify-end">
+            <div className="h-9 w-[38%] animate-pulse rounded-2xl bg-[var(--bg-subtle)] motion-reduce:animate-none" />
+          </div>
+          <div className="flex flex-col gap-2.5">
+            <div className="h-3.5 w-[84%] animate-pulse rounded-md bg-[var(--bg-hover)] motion-reduce:animate-none" />
+            <div className="h-3.5 w-[62%] animate-pulse rounded-md bg-[var(--bg-hover)] motion-reduce:animate-none" />
+          </div>
+        </div>
       </div>
     );
   }
@@ -132,32 +183,44 @@ export function MessageList({
         <div ref={messagesColRef} className="chat-width-col relative">
           <ChatWidthResizeHandles containerRef={messagesColRef} />
           <div className="chat-width-content flex flex-col gap-6">
-            {groups.map((group, index) =>
-              group.kind === "user" ? (
-                <div
-                  key={`u-${index}`}
-                  data-turn-id={groupTurnIds[index] ?? undefined}
-                  className="scroll-mt-6"
-                >
-                  <UserMessageItem message={group.message} />
-                </div>
-              ) : (
+            {groups.map((group, index) => {
+              if (group.kind === "user") {
+                return (
+                  <div
+                    key={`u-${index}`}
+                    data-turn-id={groupTurnIds[index] ?? undefined}
+                    className="scroll-mt-6"
+                  >
+                    <UserMessageItem message={group.message} />
+                  </div>
+                );
+              }
+              const turnId = group.turnId;
+              // Explicit ids can always target their user turn; the latest
+              // legacy (untagged) group uses the backend's latest-turn
+              // fallback, while older legacy groups cannot be addressed.
+              const onRegenerateForTurn =
+                turnId !== null
+                  ? () => onRegenerate(turnId)
+                  : index === lastAssistantIndex
+                    ? () => onRegenerate()
+                    : undefined;
+              return (
                 <AssistantTurnItem
                   key={`a-${index}`}
                   group={group}
-                  isLatest={index === lastAssistantIndex}
-                  sessionUsage={sessionUsage}
+                  hideActions={shouldHideAssistantActions(
+                    groups,
+                    index,
+                    { activeTurnId, turnRunning },
+                  )}
                   providerLabel={providerLabel}
                   modelLabel={modelLabel}
                   regenerateDisabled={regenerateDisabled}
-                  onRegenerate={
-                    promptsByGroup[index]
-                      ? () => onRegenerate(promptsByGroup[index] as string)
-                      : undefined
-                  }
+                  onRegenerate={onRegenerateForTurn}
                 />
-              ),
-            )}
+              );
+            })}
             {streams.map((stream) => {
               // Streams restored from older state snapshots may lack the field.
               const liveToolCalls = stream.tool_calls ?? [];
@@ -166,10 +229,6 @@ export function MessageList({
                   key={stream.turn_id}
                   className="fade-in flex flex-col gap-2"
                 >
-                  <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                    <span className="dot-pulse h-1.5 w-1.5 rounded-full bg-[var(--accent-warm)]" />
-                    {t("streamingLabel")}
-                  </div>
                   {stream.reasoning && (
                     <div className="border-l-2 border-[var(--border-strong)] pl-3 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                       <div className="whitespace-pre-wrap break-words">
@@ -196,15 +255,17 @@ export function MessageList({
                 </div>
               );
             })}
-            {stoppedRun && (
+            {visibleStoppedRun && (
               <StoppedRun
                 words={stoppedWords}
                 reason={t("stoppedReason")}
                 onContinue={
-                  lastUserPrompt && !regenerateDisabled
+                  !regenerateDisabled
                     ? () => {
-                        onDismissStoppedRun();
-                        void onRegenerate(lastUserPrompt);
+                        // No prompt resend: regenerate rewinds the cancelled
+                        // turn through the dedicated endpoint. The fallback is
+                        // dismissed by the 202 handler or the new turn_started.
+                        void onRegenerate(visibleStoppedRun.turn_id);
                       }
                     : undefined
                 }

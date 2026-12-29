@@ -512,3 +512,85 @@ async fn sqlite_persists_workspace_prompt_override_and_image_parts() {
                 && system_prompt_override.as_deref() == Some("Session prompt")
     ));
 }
+
+#[tokio::test]
+async fn default_session_workspace_is_provisioned_empty_and_cleaned_up_on_delete() {
+    let providers_dir = TempDir::new().expect("providers dir");
+    let managed_base = TempDir::new().expect("managed workspaces base");
+    let custom_dir = TempDir::new().expect("custom workspace");
+    let custom_file = custom_dir.path().join("keep.txt");
+    std::fs::write(&custom_file, "do not delete").expect("write custom file");
+
+    let providers = Arc::new(ProviderConfigStore::new(providers_dir.path()));
+    let presets = Arc::new(PresetRegistry::new(
+        Arc::new(WriteOnceModel),
+        ModelOptions::default(),
+        Some("test system prompt".to_owned()),
+        NonZeroUsize::new(4).expect("max steps"),
+    ));
+    let agent = presets
+        .agent_for(&PresetId::default())
+        .expect("standard agent");
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = Arc::new(SessionRuntime::with_presets(
+        Arc::clone(&presets),
+        store,
+        EventHub::default(),
+    ));
+    let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+    let state =
+        AppState::with_presets(agent, presets, providers, credentials, Arc::clone(&runtime))
+            .with_workspaces_dir(managed_base.path());
+    let app = router(state);
+
+    // 1. Omitted workspace_root provisions a fresh empty managed folder under <base>/<id>/workspace.
+    let (status, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/sessions",
+        Some(&json!({
+            "id": "managed-1",
+            "provider_id": "openai",
+            "model": "test-model",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["workspace_managed"], true);
+    let managed_path = std::path::PathBuf::from(
+        created["workspace_root"]
+            .as_str()
+            .expect("workspace_root string"),
+    );
+    assert!(managed_path.is_dir());
+    assert_eq!(
+        std::fs::read_dir(&managed_path).expect("read dir").count(),
+        0
+    );
+
+    // Write a file inside the managed workspace, then delete the session: the managed tree is removed.
+    std::fs::write(managed_path.join("scratch.txt"), "temp").expect("write scratch");
+    let (status, _) = send_json(&app, Method::DELETE, "/api/sessions/managed-1", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!managed_base.path().join("managed-1").exists());
+
+    // 2. Explicit workspace_root marks workspace_managed = false and survives session deletion.
+    let (status, custom_created) = send_json(
+        &app,
+        Method::POST,
+        "/api/sessions",
+        Some(&json!({
+            "id": "custom-1",
+            "provider_id": "openai",
+            "model": "test-model",
+            "workspace_root": custom_dir.path(),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{custom_created}");
+    assert_eq!(custom_created["workspace_managed"], false);
+
+    let (status, _) = send_json(&app, Method::DELETE, "/api/sessions/custom-1", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(custom_file.exists(), "custom workspace files must remain intact");
+}

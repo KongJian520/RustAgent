@@ -4,8 +4,7 @@ import { Button } from "@base-ui/react/button";
 import { Field } from "@base-ui/react/field";
 import { Form } from "@base-ui/react/form";
 import { Input } from "@base-ui/react/input";
-import { motion } from "motion/react";
-import { Copy, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Copy, Loader2, Plus, Trash2, X } from "lucide-react";
 import {
   createPreset,
   deletePreset,
@@ -46,6 +45,7 @@ export function PresetsSettings({
   const [tools, setTools] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const toolOptions = useMemo(() => {
     const options = availableTools.map((tool) => ({ ...tool }));
@@ -141,11 +141,9 @@ export function PresetsSettings({
     setSaving(true);
     try {
       if (mode === "edit" && editingId) {
-        const updated = await updatePreset(editingId, payload);
-        onToast("success", t("presetUpdated", { id: updated.id }));
+        await updatePreset(editingId, payload);
       } else {
-        const created = await createPreset({ id: trimmedId, ...payload });
-        onToast("success", t("presetCreated", { id: created.id }));
+        await createPreset({ id: trimmedId, ...payload });
       }
       await onPresetsChanged();
       closeForm();
@@ -158,14 +156,10 @@ export function PresetsSettings({
 
   const handleDelete = async (preset: PresetInfo) => {
     if (deletingId) return;
-    const confirmed = window.confirm(
-      t("presetDeleteConfirm", { name: preset.name || preset.id }),
-    );
-    if (!confirmed) return;
     setDeletingId(preset.id);
     try {
       await deletePreset(preset.id);
-      onToast("success", t("presetDeleted", { id: preset.id }));
+      setConfirmDeleteId(null);
       if (mode === "edit" && editingId === preset.id) {
         closeForm();
       }
@@ -176,8 +170,6 @@ export function PresetsSettings({
       setDeletingId(null);
     }
   };
-
-  const hasBuiltin = presets.some((preset) => preset.builtin);
 
   return (
     <div className="space-y-3">
@@ -207,18 +199,7 @@ export function PresetsSettings({
         </Button>
       </div>
 
-      {hasBuiltin && (
-        <div
-          className="rounded-lg border px-3 py-2 text-[11px] leading-relaxed"
-          style={{
-            borderColor: "var(--border-hairline)",
-            background: "var(--bg-subtle)",
-            color: "var(--text-muted)",
-          }}
-        >
-          {t("builtinReadOnlyHint")}
-        </div>
-      )}
+
 
       {mode !== "closed" && (
         <Form
@@ -413,147 +394,155 @@ export function PresetsSettings({
         )}
         {presets.map((preset) => {
           const isEditing = mode === "edit" && editingId === preset.id;
-          const prompt = preset.system_prompt?.trim() ?? "";
+          const isConfirmingDelete = confirmDeleteId === preset.id;
           const displayName = preset.name || preset.id;
           return (
-            <motion.div
+            <div
               key={preset.id}
-              layout
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.14 }}
+              role={preset.builtin ? undefined : "button"}
+              tabIndex={preset.builtin ? undefined : 0}
+              onClick={preset.builtin ? undefined : () => openEdit(preset)}
+              onKeyDown={
+                preset.builtin
+                  ? undefined
+                  : (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openEdit(preset);
+                      }
+                    }
+              }
+              className={`rounded-xl border transition-colors ${
+                preset.builtin
+                  ? ""
+                  : "cursor-pointer hover:border-[var(--border-strong)]"
+              }`}
+              style={{
+                borderColor: isEditing
+                  ? "var(--border-strong)"
+                  : "var(--border-hairline)",
+                background: "var(--bg-surface)",
+              }}
             >
-              <div
-                className="rounded-xl border"
-                style={{
-                  borderColor: isEditing
-                    ? "var(--border-strong)"
-                    : "var(--border-hairline)",
-                  background: "var(--bg-surface)",
-                }}
-              >
-                <div className="flex items-start justify-between gap-2 px-3.5 py-2.5">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-[13px] font-medium">
-                        {displayName}
-                      </span>
+              <div className="flex items-start justify-between gap-2 px-3.5 py-2.5">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-[13px] font-medium">
+                      {displayName}
+                    </span>
+                    <span
+                      className="shrink-0 font-mono text-[10.5px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {preset.id}
+                    </span>
+                    {preset.builtin && (
                       <span
-                        className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]"
-                        style={{
-                          background: "var(--bg-subtle)",
-                          color: "var(--text-muted)",
-                        }}
+                        className="shrink-0 text-[10.5px]"
+                        style={{ color: "var(--text-muted)" }}
                       >
-                        {preset.id}
+                        · {t("builtinBadge")}
                       </span>
-                      {preset.builtin && (
+                    )}
+                  </div>
+                  {preset.description && (
+                    <div
+                      className="text-[11.5px] leading-snug"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {preset.description}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    {preset.tools.length > 0 ? (
+                      preset.tools.map((toolName) => (
                         <span
-                          className="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px]"
+                          key={toolName}
+                          className="rounded px-1 py-0.5 font-mono text-[10px]"
                           style={{
-                            borderColor: "var(--border-hairline)",
                             background: "var(--bg-subtle)",
                             color: "var(--text-secondary)",
                           }}
                         >
-                          {t("builtinBadge")}
+                          {toolName}
                         </span>
-                      )}
-                    </div>
-                    {preset.description && (
-                      <div
-                        className="text-[11.5px] leading-snug"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        {preset.description}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                      {preset.tools.length > 0 ? (
-                        preset.tools.map((toolName) => (
-                          <span
-                            key={toolName}
-                            className="rounded px-1 py-0.5 font-mono text-[10px]"
-                            style={{
-                              background: "var(--bg-subtle)",
-                              color: "var(--text-secondary)",
-                            }}
-                          >
-                            {toolName}
-                          </span>
-                        ))
-                      ) : (
-                        <span
-                          className="text-[10.5px]"
-                          style={{ color: "var(--text-muted)" }}
-                        >
-                          {t("presetNoTools")}
-                        </span>
-                      )}
-                    </div>
-                    {prompt && (
-                      <div
-                        className="truncate text-[10.5px]"
-                        title={prompt}
+                      ))
+                    ) : (
+                      <span
+                        className="text-[10.5px]"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        {t("presetPromptPreview", { prompt })}
-                      </div>
+                        {t("presetNoTools")}
+                      </span>
                     )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {preset.builtin ? (
+                </div>
+                <div
+                  className="flex shrink-0 items-center gap-1"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {preset.builtin ? (
+                    <Button
+                      type="button"
+                      onClick={() => openDuplicate(preset)}
+                      aria-label={t("duplicatePresetNamed", {
+                        name: displayName,
+                      })}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-opacity hover:opacity-80"
+                      style={{
+                        borderColor: "var(--border-strong)",
+                        background: "var(--bg-surface)",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>{t("duplicatePreset")}</span>
+                    </Button>
+                  ) : isConfirmingDelete ? (
+                    <>
                       <Button
                         type="button"
-                        onClick={() => openDuplicate(preset)}
-                        aria-label={t("duplicatePresetNamed", {
-                          name: displayName,
-                        })}
-                        className="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-opacity hover:opacity-80"
+                        disabled={deletingId === preset.id}
+                        onClick={() => void handleDelete(preset)}
+                        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                        style={{ background: "#dc2626" }}
+                      >
+                        {deletingId === preset.id && (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        )}
+                        <span>{t("confirmDelete")}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        disabled={deletingId === preset.id}
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="inline-flex h-7 items-center rounded-lg border px-2 text-[11px] font-medium transition-opacity hover:opacity-80"
                         style={{
                           borderColor: "var(--border-strong)",
                           background: "var(--bg-surface)",
                           color: "var(--text-secondary)",
                         }}
                       >
-                        <Copy className="h-3 w-3" />
-                        <span>{t("duplicatePreset")}</span>
+                        {t("cancel")}
                       </Button>
-                    ) : (
-                      <>
-                        <Button
-                          type="button"
-                          onClick={() => openEdit(preset)}
-                          aria-label={t("editPresetNamed", {
-                            name: displayName,
-                          })}
-                          className="bui-icon-btn flex h-7 w-7 items-center justify-center"
-                          style={{ color: "var(--text-muted)" }}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          type="button"
-                          disabled={deletingId === preset.id}
-                          onClick={() => void handleDelete(preset)}
-                          aria-label={t("deletePresetNamed", {
-                            name: displayName,
-                          })}
-                          className="bui-icon-btn flex h-7 w-7 items-center justify-center hover:text-red-500 disabled:opacity-40"
-                          style={{ color: "var(--text-muted)" }}
-                        >
-                          {deletingId === preset.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
-                          )}
-                        </Button>
-                      </>
-                    )}
-                  </div>
+                    </>
+                  ) : (
+                    <Button
+                      type="button"
+                      disabled={deletingId === preset.id}
+                      onClick={() => setConfirmDeleteId(preset.id)}
+                      aria-label={t("deletePresetNamed", {
+                        name: displayName,
+                      })}
+                      className="bui-icon-btn flex h-7 w-7 items-center justify-center hover:text-red-500 disabled:opacity-40"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
                 </div>
               </div>
-            </motion.div>
+            </div>
           );
         })}
       </div>

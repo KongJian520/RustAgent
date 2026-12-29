@@ -45,6 +45,7 @@ pub(super) async fn method_not_allowed() -> Response {
 #[derive(Debug)]
 pub(crate) enum ApiError {
     BadRequest(String),
+    Internal(String),
     InvalidPreset(String),
     Preset(PresetError),
     Provider(ProviderError),
@@ -129,6 +130,14 @@ impl ApiError {
     fn response_parts(self) -> (StatusCode, &'static str, String) {
         match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, "bad_request", message),
+            Self::Internal(message) => {
+                tracing::error!(error = %message, "internal server error");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    message,
+                )
+            }
             Self::InvalidPreset(message) => (StatusCode::BAD_REQUEST, "invalid_preset", message),
             Self::Preset(error) => Self::preset_error_parts(error),
             Self::Provider(error) => Self::provider_error_parts(error),
@@ -176,6 +185,9 @@ impl ApiError {
                 "session_busy",
                 "session has an active turn".to_owned(),
             ),
+            SessionRuntimeError::InvalidTurn(message) => {
+                (StatusCode::BAD_REQUEST, "invalid_turn", message)
+            }
             SessionRuntimeError::NothingToCompact(_) => (
                 StatusCode::CONFLICT,
                 "nothing_to_compact",

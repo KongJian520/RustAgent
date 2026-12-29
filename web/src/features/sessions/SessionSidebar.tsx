@@ -5,6 +5,7 @@ import { Input } from "@base-ui/react/input";
 import {
   ChevronRight,
   PanelLeftClose,
+  Plus,
   Search,
   SlidersHorizontal,
 } from "lucide-react";
@@ -138,14 +139,14 @@ export function SessionSidebar({
         )}
       </div>
 
-      {/* New thread action, matching the assistant-ui ThreadList row
+      {/* Independent full-row New Session button */}
       <div className="shrink-0 px-2.5 pb-1">
         <Button
           type="button"
           onClick={onNewChat}
           aria-label={t("newSession")}
           data-active={activeSessionId === null ? "true" : undefined}
-          className={`flex h-8 w-full items-center gap-2 rounded-md text-sm font-normal text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] data-[active=true]:bg-[var(--bg-active)] ${
+          className={`flex h-8 w-full items-center gap-2 rounded-md text-[13px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] data-[active=true]:bg-[var(--bg-active)] ${
             sidebarOpen ? "justify-start px-2.5" : "justify-center px-0"
           }`}
         >
@@ -154,7 +155,7 @@ export function SessionSidebar({
             <span className="truncate">{t("newSession")}</span>
           )}
         </Button>
-      </div> */}
+      </div>
 
       {/* Thread list: search, date groups, archived section */}
       <ScrollPane
@@ -267,13 +268,15 @@ export function SessionSidebar({
         >
           <span className="relative flex h-9 w-9 shrink-0 items-center justify-center">
             <SlidersHorizontal className="h-4 w-4" />
-            <span
-              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2"
-              style={{
-                background: hasProvider ? "var(--status-run)" : "#dc2626",
-                ["--tw-ring-color" as string]: "var(--bg-rail)",
-              }}
-            />
+            {!hasProvider && (
+              <span
+                className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2"
+                style={{
+                  background: "#dc2626",
+                  ["--tw-ring-color" as string]: "var(--bg-rail)",
+                }}
+              />
+            )}
           </span>
           {sidebarOpen && (
             <span className="truncate pr-2">{t("settings")}</span>

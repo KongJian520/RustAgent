@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { DurableEventEnvelope } from "../../api/types";
+import type {
+  DurableEventEnvelope,
+  SessionEvent,
+  SessionRecord,
+  SessionSummary,
+} from "../../api/types";
 import {
   accumulateTokenUsage,
   chatReducer,
@@ -465,8 +470,11 @@ describe("chatReducer", () => {
         },
       },
     });
-    expect(state.sessions.s1?.messages).toEqual([userMessage]);
+    expect(state.sessions.s1?.messages).toEqual([
+      { ...userMessage, turn_id: "turn-1" },
+    ]);
     expect(state.sessions.s1?.summary.turn_status).toBe("running");
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
   });
 
   it("tracks last_context separately from cumulative total and deduplicates replay", () => {
@@ -1192,6 +1200,545 @@ describe("chatReducer", () => {
       cached_tokens: 0,
       cache_creation_tokens: 0,
       reasoning_tokens: 0,
+    });
+  });
+
+  it("tracks active turn ids and backfills turn ids on durable messages", () => {
+    let state = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: {
+        seq: 1,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:00Z",
+        event: {
+          type: "session_created",
+          provider_id: "openai",
+          model: "gpt-4.1",
+          preset_id: "standard",
+          workspace_root: "/workspace",
+        },
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBeNull();
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: {
+          type: "turn_started",
+          turn_id: "turn-1",
+          user_message: {
+            role: "user",
+            parts: [{ type: "text", text: "hello" }],
+          },
+        },
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
+    expect(state.sessions.s1?.messages[0]).toMatchObject({
+      role: "user",
+      turn_id: "turn-1",
+    });
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 3,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:02Z",
+        event: {
+          type: "message_added",
+          turn_id: "turn-1",
+          message: {
+            role: "assistant",
+            parts: [{ type: "text", text: "hi" }],
+          },
+        },
+      },
+    });
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 4,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:03Z",
+        event: {
+          type: "message_added",
+          turn_id: "turn-1",
+          message: {
+            role: "tool",
+            parts: [
+              {
+                type: "tool_result",
+                call_id: "c1",
+                name: "read",
+                content: "x",
+                is_error: false,
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(state.sessions.s1?.messages[1]).toMatchObject({
+      role: "assistant",
+      turn_id: "turn-1",
+    });
+    expect(state.sessions.s1?.messages[2]).toMatchObject({
+      role: "tool",
+      turn_id: "turn-1",
+    });
+
+    // An explicit turn_id already present on the message is preserved.
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 5,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:04Z",
+        event: {
+          type: "message_added",
+          turn_id: "turn-1",
+          message: {
+            role: "assistant",
+            parts: [{ type: "text", text: "second step" }],
+            turn_id: "turn-1",
+          },
+        },
+      },
+    });
+    expect(state.sessions.s1?.messages[3]?.turn_id).toBe("turn-1");
+
+    // A terminal event for a different turn must not clear the active turn.
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 6,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:05Z",
+        event: { type: "turn_cancelled", turn_id: "turn-other" },
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 7,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:06Z",
+        event: {
+          type: "turn_completed",
+          turn_id: "turn-1",
+          outcome: "completed",
+          final_text: "hi",
+          steps_executed: 2,
+          prompt_tokens: 3,
+          completion_tokens: 2,
+          total_tokens: 5,
+        },
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBeNull();
+    expect(state.sessions.s1?.summary.turn_status).toBe("completed");
+  });
+
+  it("clears active_turn_id when the matching turn reaches any terminal event", () => {
+    const terminals: SessionEvent[] = [
+      {
+        type: "turn_completed",
+        turn_id: "turn-1",
+        outcome: "completed",
+        final_text: "done",
+        steps_executed: 1,
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        total_tokens: 2,
+      },
+      { type: "turn_cancelled", turn_id: "turn-1" },
+      { type: "turn_failed", turn_id: "turn-1", error: "boom" },
+    ];
+
+    for (const terminal of terminals) {
+      let state = chatReducer(initialChatState, {
+        type: "durable_event",
+        envelope: {
+          seq: 1,
+          session_id: "s1",
+          timestamp: "2026-12-28T00:00:00Z",
+          event: {
+            type: "session_created",
+            provider_id: "openai",
+            model: "gpt-4.1",
+            preset_id: "standard",
+            workspace_root: "/workspace",
+          },
+        },
+      });
+      state = chatReducer(state, {
+        type: "durable_event",
+        envelope: {
+          seq: 2,
+          session_id: "s1",
+          timestamp: "2026-12-28T00:00:01Z",
+          event: {
+            type: "turn_started",
+            turn_id: "turn-1",
+            user_message: {
+              role: "user",
+              parts: [{ type: "text", text: "hi" }],
+            },
+          },
+        },
+      });
+      expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
+      state = chatReducer(state, {
+        type: "durable_event",
+        envelope: {
+          seq: 3,
+          session_id: "s1",
+          timestamp: "2026-12-28T00:00:02Z",
+          event: terminal,
+        },
+      });
+      expect(state.sessions.s1?.active_turn_id).toBeNull();
+    }
+  });
+
+  it("applies conversation_rewound without disturbing other sessions", () => {
+    const summaryFor = (
+      id: string,
+      turn_status: SessionSummary["turn_status"] = "completed",
+    ): SessionSummary => ({
+      id,
+      status: "active",
+      turn_status,
+      provider_id: "openai",
+      model: "model-a",
+      preset_id: "standard",
+      workspace_root: "/workspace",
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+    });
+    const s1Record: SessionRecord = {
+      summary: summaryFor("s1"),
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "m0" }] },
+        { role: "assistant", parts: [{ type: "text", text: "m1" }] },
+        { role: "user", parts: [{ type: "text", text: "m2" }] },
+        { role: "assistant", parts: [{ type: "text", text: "m3" }] },
+      ],
+      usage: EMPTY_SESSION_USAGE,
+      last_seq: 5,
+      compaction: {
+        summary: "old",
+        compacted_messages: 2,
+        tokens_before: 100,
+        tokens_after: 40,
+      },
+      active_turn_id: "turn-stale",
+    };
+    const s2Record: SessionRecord = {
+      summary: summaryFor("s2"),
+      messages: [{ role: "user", parts: [{ type: "text", text: "other" }] }],
+      usage: EMPTY_SESSION_USAGE,
+      last_seq: 1,
+      compaction: null,
+      active_turn_id: null,
+    };
+
+    let state = chatReducer(initialChatState, {
+      type: "session_loaded",
+      record: s1Record,
+    });
+    state = chatReducer(state, {
+      type: "session_loaded",
+      record: s2Record,
+    });
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-legacy",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "partial",
+      },
+    });
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-live",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "live",
+      },
+    });
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s2",
+        turn_id: "turn-s2",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "other",
+      },
+    });
+
+    // Legacy cancellation fallback plus a mismatched terminal keep the active
+    // turn id intact.
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 6,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: { type: "turn_cancelled", turn_id: "turn-legacy" },
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-stale");
+    expect(state.stoppedRuns.s1?.turn_id).toBe("turn-legacy");
+    expect(state.streams["turn-live"]).toBeDefined();
+
+    // Rewind to 2 messages: compaction still applies (2 <= 2) and survives.
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 7,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:02Z",
+        event: { type: "conversation_rewound", keep_messages: 2 },
+      },
+    });
+    expect(state.sessions.s1?.messages).toHaveLength(2);
+    expect(state.sessions.s1?.compaction?.summary).toBe("old");
+    expect(state.sessions.s1?.active_turn_id).toBeNull();
+    expect(state.stoppedRuns.s1).toBeUndefined();
+    expect(state.streams["turn-live"]).toBeUndefined();
+    // Other sessions keep their messages, streams, and active turn state.
+    expect(state.sessions.s2?.messages).toHaveLength(1);
+    expect(state.streams["turn-s2"]).toBeDefined();
+
+    // Rewind to 1 message: the compaction covered messages that are gone.
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 8,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:03Z",
+        event: { type: "conversation_rewound", keep_messages: 1 },
+      },
+    });
+    expect(state.sessions.s1?.messages).toHaveLength(1);
+    expect(state.sessions.s1?.compaction).toBeNull();
+    expect(state.lastDurableSeqBySession.s1).toBe(8);
+  });
+
+  it("keeps active_turn_id across snapshots, list reloads, and metadata updates", () => {
+    const runningSummary: SessionSummary = {
+      id: "s1",
+      title: "Title",
+      status: "active",
+      turn_status: "running",
+      provider_id: "openai",
+      model: "model-a",
+      preset_id: "standard",
+      workspace_root: "/workspace",
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+    };
+    let state = chatReducer(initialChatState, {
+      type: "session_loaded",
+      record: {
+        summary: runningSummary,
+        messages: [],
+        usage: EMPTY_SESSION_USAGE,
+        last_seq: 5,
+        compaction: null,
+        active_turn_id: "turn-1",
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
+
+    state = chatReducer(state, {
+      type: "sessions_loaded",
+      sessions: [runningSummary],
+    });
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
+
+    state = chatReducer(state, {
+      type: "session_summary_updated",
+      summary: { ...runningSummary, title: "Renamed" },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 6,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:06Z",
+        event: {
+          type: "model_changed",
+          provider_id: "openai",
+          model: "model-b",
+        },
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 7,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:07Z",
+        event: {
+          type: "session_updated",
+          title: "Updated",
+          status: "active",
+          provider_id: "openai",
+          model: "model-b",
+          preset_id: "standard",
+          workspace_root: "/workspace",
+        },
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
+
+    // A legacy snapshot without the field keeps the live value while it still
+    // reports a running turn...
+    state = chatReducer(state, {
+      type: "session_loaded",
+      record: {
+        summary: runningSummary,
+        messages: [],
+        usage: EMPTY_SESSION_USAGE,
+        last_seq: 8,
+        compaction: null,
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBe("turn-1");
+
+    // ...but an explicit null from a terminal snapshot clears it.
+    state = chatReducer(state, {
+      type: "session_loaded",
+      record: {
+        summary: { ...runningSummary, turn_status: "completed" },
+        messages: [],
+        usage: EMPTY_SESSION_USAGE,
+        last_seq: 9,
+        compaction: null,
+        active_turn_id: null,
+      },
+    });
+    expect(state.sessions.s1?.active_turn_id).toBeNull();
+
+    // Fresh legacy snapshots and list-discovered sessions default to null.
+    const legacyFresh = chatReducer(initialChatState, {
+      type: "session_loaded",
+      record: {
+        summary: { ...runningSummary, turn_status: "completed" },
+        messages: [],
+        usage: EMPTY_SESSION_USAGE,
+        last_seq: 1,
+      },
+    });
+    expect(legacyFresh.sessions.s1?.active_turn_id).toBeNull();
+    const listFresh = chatReducer(initialChatState, {
+      type: "sessions_loaded",
+      sessions: [runningSummary],
+    });
+    expect(listFresh.sessions.s1?.active_turn_id).toBeNull();
+  });
+
+  it("shows cancelled partial output from the durable message without a stopped-run fallback", () => {
+    let state = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: {
+        seq: 1,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:00Z",
+        event: {
+          type: "session_created",
+          provider_id: "openai",
+          model: "gpt-4.1",
+          preset_id: "standard",
+          workspace_root: "/workspace",
+        },
+      },
+    });
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: {
+          type: "turn_started",
+          turn_id: "turn-1",
+          user_message: {
+            role: "user",
+            parts: [{ type: "text", text: "hello" }],
+          },
+        },
+      },
+    });
+    state = chatReducer(state, {
+      type: "stream_delta",
+      delta: {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 0,
+        step: 1,
+        kind: "text",
+        delta: "half answer",
+      },
+    });
+
+    // Backend persists the partial assistant output before TurnCancelled.
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 3,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:02Z",
+        event: {
+          type: "message_added",
+          turn_id: "turn-1",
+          message: {
+            role: "assistant",
+            parts: [{ type: "text", text: "half answer" }],
+            turn_id: "turn-1",
+          },
+        },
+      },
+    });
+    expect(state.streams["turn-1"]).toBeUndefined();
+
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 4,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:03Z",
+        event: { type: "turn_cancelled", turn_id: "turn-1" },
+      },
+    });
+    expect(state.stoppedRuns.s1).toBeUndefined();
+    expect(state.sessions.s1?.active_turn_id).toBeNull();
+    expect(state.sessions.s1?.summary.turn_status).toBe("cancelled");
+    expect(state.sessions.s1?.messages).toHaveLength(2);
+    expect(state.sessions.s1?.messages[1]).toMatchObject({
+      role: "assistant",
+      turn_id: "turn-1",
     });
   });
 });

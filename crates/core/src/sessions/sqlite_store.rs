@@ -333,11 +333,13 @@ impl SqliteWorker {
             // the synthetic error results before closing the turn so the next
             // model request has a structurally valid history.
             for call in unresolved_tool_calls(&messages) {
+                let mut message = synthetic_tool_result(&call);
+                message.turn_id = Some(turn_id.clone());
                 self.append_event(
                     &session_id,
                     SessionEvent::MessageAdded {
                         turn_id: turn_id.clone(),
-                        message: synthetic_tool_result(&call),
+                        message,
                     },
                 )?;
             }
@@ -432,7 +434,7 @@ impl SqliteWorker {
         let row = self
             .conn
             .query_row(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, system_prompt_override
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, system_prompt_override, active_turn_id
                  FROM sessions
                  WHERE id = ?1",
                 params![id.as_str()],
@@ -453,6 +455,7 @@ impl SqliteWorker {
                         row.get::<_, Option<String>>(12)?,
                         row.get::<_, String>(13)?,
                         row.get::<_, Option<String>>(14)?,
+                        row.get::<_, Option<String>>(15)?,
                     ))
                 },
             )
@@ -475,6 +478,7 @@ impl SqliteWorker {
             compaction_json,
             workspace_root,
             system_prompt_override,
+            active_turn_id,
         )) = row
         else {
             return Ok(None);
@@ -503,6 +507,9 @@ impl SqliteWorker {
             messages: SqliteCodec::decode_messages(&messages_json)?,
             usage: SqliteCodec::decode_usage(usage_json.as_deref())?,
             compaction: SqliteCodec::decode_compaction(compaction_json.as_deref())?,
+            active_turn_id: active_turn_id
+                .map(|raw| TurnId::new(raw).map_err(backend_err))
+                .transpose()?,
             last_seq: u64::try_from(last_seq).map_err(backend_err)?,
         }))
     }
@@ -722,6 +729,17 @@ impl SqliteWorker {
             }
             SessionEvent::MessageAdded { message, .. } => {
                 projection.messages.push(message.clone());
+            }
+            SessionEvent::ConversationRewound { keep_messages } => {
+                projection.messages.truncate(*keep_messages);
+                let retained = projection.messages.len();
+                if projection
+                    .compaction
+                    .as_ref()
+                    .is_some_and(|compaction| compaction.compacted_messages > retained)
+                {
+                    projection.compaction = None;
+                }
             }
             SessionEvent::ModelUsageRecorded {
                 turn_id,

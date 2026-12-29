@@ -3,17 +3,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::stream;
+use futures::{StreamExt as _, stream};
 use harness_core::sessions::{
     EventHub, HubEvent, MemorySessionStore, SessionRuntime, SessionRuntimeError, SessionUpdate,
+    SqliteSessionStore,
 };
 use harness_core::title::{TitleError, TitleGenerator};
 use harness_core::{
-    Agent, AgentContext, ChatModel, ContentPart, FinishReason, Message, ModelError, ModelId,
-    ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, PresetId,
-    ProviderId, ReActExecutor, Role, SessionEvent, SessionId, SessionRecord, SessionStatus,
-    SessionStore, SessionStoreError, SessionSummary, StreamDelta, StreamDeltaKind, TokenUsage,
-    ToolRegistry, TurnId, TurnOutcome, TurnStatus, TurnSummary,
+    Agent, AgentContext, ChatModel, ContentPart, FinishReason, ImagePart, Message, ModelError,
+    ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent,
+    PresetId, ProviderId, ReActExecutor, Role, SessionEvent, SessionId, SessionRecord,
+    SessionStatus, SessionStore, SessionStoreError, SessionSummary, StreamDelta, StreamDeltaKind,
+    TokenUsage, ToolRegistry, TurnId, TurnOutcome, TurnStatus, TurnSummary,
 };
 use jiff::Timestamp;
 use tokio::sync::broadcast::error::RecvError;
@@ -317,6 +318,7 @@ fn simple_response_stream(text: &str) -> ModelStream {
             parts: vec![ContentPart::Text(text.clone())],
             provider_meta: None,
             usage: None,
+            turn_id: None,
         },
         usage: Some(TokenUsage {
             prompt_tokens: 2,
@@ -1064,5 +1066,735 @@ async fn runtime_preserves_manual_title_and_skips_title_generation() {
         generator.calls.load(Ordering::SeqCst),
         0,
         "manual titles must not be regenerated"
+    );
+}
+
+struct RecordingScriptedModel {
+    responses: std::sync::Mutex<std::collections::VecDeque<ModelResponse>>,
+    requests: std::sync::Mutex<Vec<ModelRequest>>,
+}
+
+impl RecordingScriptedModel {
+    fn new(responses: Vec<ModelResponse>) -> Self {
+        Self {
+            responses: std::sync::Mutex::new(responses.into()),
+            requests: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn requests(&self) -> Vec<ModelRequest> {
+        self.requests.lock().expect("lock").clone()
+    }
+}
+
+#[async_trait]
+impl ChatModel for RecordingScriptedModel {
+    async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
+        self.requests.lock().expect("lock").push(request);
+        let response = self
+            .responses
+            .lock()
+            .expect("lock")
+            .pop_front()
+            .expect("scripted response");
+        Ok(Box::pin(stream::iter(vec![Ok(ModelStreamEvent::End(
+            response,
+        ))])))
+    }
+}
+
+struct PartialHangingModel {
+    started: Arc<Notify>,
+}
+
+#[async_trait]
+impl ChatModel for PartialHangingModel {
+    async fn stream(&self, _request: ModelRequest) -> Result<ModelStream, ModelError> {
+        self.started.notify_one();
+        let prefix = stream::iter(vec![
+            Ok(ModelStreamEvent::ReasoningDelta("leaked ".to_owned())),
+            Ok(ModelStreamEvent::TextDelta("partial answer".to_owned())),
+        ]);
+        let tail = stream::pending::<Result<ModelStreamEvent, ModelError>>();
+        Ok(Box::pin(prefix.chain(tail)))
+    }
+}
+
+async fn wait_for_record(
+    runtime: &SessionRuntime,
+    id: &SessionId,
+    predicate: impl Fn(&SessionRecord) -> bool,
+) -> SessionRecord {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(record) = runtime.load_session(id).await.expect("load session")
+                && predicate(&record)
+            {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for session state")
+}
+
+async fn wait_for_hub_text_delta(
+    rx: &mut tokio::sync::broadcast::Receiver<HubEvent>,
+    expected: &str,
+) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match rx.recv().await.expect("hub event") {
+                HubEvent::Delta(delta) => {
+                    if let StreamDeltaKind::Text(text) = &delta.kind
+                        && text == expected
+                    {
+                        return;
+                    }
+                }
+                HubEvent::Durable(_) => {}
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for text delta");
+}
+
+#[tokio::test]
+async fn runtime_regenerate_latest_turn_rewinds_and_tags_messages_with_new_turn_id() {
+    let model = Arc::new(RecordingScriptedModel::new(vec![
+        plain_response("reply-1"),
+        plain_response("reply-2"),
+        plain_response("reply-2-new"),
+    ]));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(make_agent(model.clone()), Arc::clone(&store), EventHub::default());
+    let session_id = SessionId::new("regen-latest").expect("session id");
+    runtime
+        .create_session(summary("regen-latest"))
+        .await
+        .expect("create session");
+
+    let turn1 = runtime
+        .submit(&session_id, Message::user("first"), None)
+        .await
+        .expect("submit turn 1");
+    let first = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&turn1))
+    })
+    .await;
+    assert_eq!(first.messages.len(), 2);
+    assert_eq!(first.messages[0].turn_id.as_ref(), Some(&turn1));
+    assert_eq!(first.messages[1].turn_id.as_ref(), Some(&turn1));
+    assert!(first.active_turn_id.is_none());
+
+    let turn2 = runtime
+        .submit(&session_id, Message::user("second"), None)
+        .await
+        .expect("submit turn 2");
+    let second = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&turn2))
+    })
+    .await;
+    assert_eq!(second.messages.len(), 4);
+    assert_eq!(second.messages[2].turn_id.as_ref(), Some(&turn2));
+    assert_eq!(second.messages[3].turn_id.as_ref(), Some(&turn2));
+
+    let regenerated = runtime
+        .regenerate(&session_id, None)
+        .await
+        .expect("regenerate latest turn");
+    assert_ne!(regenerated, turn1);
+    assert_ne!(regenerated, turn2);
+    let after = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&regenerated))
+    })
+    .await;
+    assert_eq!(
+        after
+            .messages
+            .iter()
+            .map(Message::text)
+            .collect::<Vec<_>>(),
+        vec!["first", "reply-1", "second", "reply-2-new"]
+    );
+    assert_eq!(after.messages[0].turn_id.as_ref(), Some(&turn1));
+    assert_eq!(after.messages[1].turn_id.as_ref(), Some(&turn1));
+    assert_eq!(after.messages[2].turn_id.as_ref(), Some(&regenerated));
+    assert_eq!(after.messages[3].turn_id.as_ref(), Some(&regenerated));
+    assert!(after.active_turn_id.is_none());
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[2]
+            .messages
+            .iter()
+            .map(Message::text)
+            .collect::<Vec<_>>(),
+        vec!["first", "reply-1", "second"]
+    );
+
+    let events = store
+        .list_events(&session_id, 0, 50)
+        .await
+        .expect("events")
+        .events;
+    let rewind_index = events
+        .iter()
+        .position(|envelope| {
+            matches!(
+                envelope.event,
+                SessionEvent::ConversationRewound { keep_messages: 2 }
+            )
+        })
+        .expect("rewind event");
+    let started_index = events
+        .iter()
+        .position(|envelope| {
+            matches!(
+                &envelope.event,
+                SessionEvent::TurnStarted { turn_id, .. } if turn_id == &regenerated
+            )
+        })
+        .expect("regenerated turn start");
+    assert!(rewind_index < started_index);
+}
+
+#[tokio::test]
+async fn runtime_regenerate_historical_turn_truncates_later_turns_and_clears_compaction() {
+    let model = Arc::new(RecordingScriptedModel::new(vec![
+        plain_response("reply-1"),
+        plain_response("reply-2"),
+        plain_response("reply-1-new"),
+    ]));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(make_agent(model), Arc::clone(&store), EventHub::default());
+    let session_id = SessionId::new("regen-history").expect("session id");
+    runtime
+        .create_session(summary("regen-history"))
+        .await
+        .expect("create session");
+
+    let turn1 = runtime
+        .submit(&session_id, Message::user("first"), None)
+        .await
+        .expect("submit turn 1");
+    wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&turn1))
+    })
+    .await;
+    let turn2 = runtime
+        .submit(&session_id, Message::user("second"), None)
+        .await
+        .expect("submit turn 2");
+    wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&turn2))
+    })
+    .await;
+
+    store
+        .append_event(
+            &session_id,
+            SessionEvent::ContextCompacted {
+                summary: "old summary".to_owned(),
+                compacted_messages: 3,
+                tokens_before: 600,
+                tokens_after: 100,
+            },
+        )
+        .await
+        .expect("compact");
+    let before = runtime
+        .load_session(&session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(
+        before.compaction.as_ref().map(|c| c.compacted_messages),
+        Some(3)
+    );
+
+    let regenerated = runtime
+        .regenerate(&session_id, Some(&turn1))
+        .await
+        .expect("regenerate historical turn");
+    let after = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&regenerated))
+    })
+    .await;
+    assert_eq!(
+        after
+            .messages
+            .iter()
+            .map(Message::text)
+            .collect::<Vec<_>>(),
+        vec!["first", "reply-1-new"]
+    );
+    assert_eq!(after.messages[0].turn_id.as_ref(), Some(&regenerated));
+    assert_eq!(after.messages[1].turn_id.as_ref(), Some(&regenerated));
+    assert!(
+        after.compaction.is_none(),
+        "rewind below compacted prefix must clear compaction"
+    );
+    let events = store
+        .list_events(&session_id, 0, 50)
+        .await
+        .expect("events")
+        .events;
+    assert!(events.iter().any(|envelope| matches!(
+        envelope.event,
+        SessionEvent::ConversationRewound { keep_messages: 0 }
+    )));
+}
+
+#[tokio::test]
+async fn runtime_regenerate_legacy_messages_without_turn_ids_uses_last_user_message() {
+    let model = Arc::new(RecordingScriptedModel::new(vec![plain_response(
+        "legacy regenerated",
+    )]));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(make_agent(model.clone()), Arc::clone(&store), EventHub::default());
+    let session_id = SessionId::new("regen-legacy").expect("session id");
+    runtime
+        .create_session(summary("regen-legacy"))
+        .await
+        .expect("create session");
+
+    let legacy_turn = TurnId::new("turn-legacy").expect("legacy turn id");
+    store
+        .append_event(
+            &session_id,
+            SessionEvent::TurnStarted {
+                turn_id: legacy_turn.clone(),
+                user_message: Message::user("legacy question"),
+            },
+        )
+        .await
+        .expect("legacy start");
+    store
+        .append_event(
+            &session_id,
+            SessionEvent::MessageAdded {
+                turn_id: legacy_turn.clone(),
+                message: Message::assistant(vec![ContentPart::Text("legacy reply".to_owned())]),
+            },
+        )
+        .await
+        .expect("legacy reply");
+    store
+        .append_event(
+            &session_id,
+            SessionEvent::TurnCompleted {
+                turn_id: legacy_turn.clone(),
+                outcome: TurnOutcome::Completed(TurnSummary {
+                    final_text: "legacy reply".to_owned(),
+                    steps_executed: 1,
+                    usage: TokenUsage::default(),
+                }),
+            },
+        )
+        .await
+        .expect("legacy completion");
+
+    let legacy = runtime
+        .load_session(&session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert!(legacy.messages.iter().all(|message| message.turn_id.is_none()));
+    assert!(matches!(
+        runtime.regenerate(&session_id, Some(&legacy_turn)).await,
+        Err(SessionRuntimeError::InvalidTurn(_))
+    ));
+
+    let regenerated = runtime
+        .regenerate(&session_id, None)
+        .await
+        .expect("regenerate legacy session");
+    let after = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&regenerated))
+    })
+    .await;
+    assert_eq!(after.messages.len(), 2);
+    assert_eq!(after.messages[0].text(), "legacy question");
+    assert_eq!(after.messages[1].text(), "legacy regenerated");
+    assert_eq!(after.messages[0].turn_id.as_ref(), Some(&regenerated));
+    assert_eq!(after.messages[1].turn_id.as_ref(), Some(&regenerated));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]
+            .messages
+            .iter()
+            .map(Message::text)
+            .collect::<Vec<_>>(),
+        vec!["legacy question"]
+    );
+}
+
+#[tokio::test]
+async fn runtime_regenerate_preserves_target_user_parts_including_images() {
+    let model = Arc::new(RecordingScriptedModel::new(vec![
+        plain_response("reply-1"),
+        plain_response("reply-2"),
+    ]));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(make_agent(model), Arc::clone(&store), EventHub::default());
+    let session_id = SessionId::new("regen-image").expect("session id");
+    runtime
+        .create_session(summary("regen-image"))
+        .await
+        .expect("create session");
+
+    let image =
+        ImagePart::new("image/png", "aGVsbG8=", Some("pixel.png".to_owned())).expect("valid image");
+    let original = Message::user_with_images(Some("describe this"), vec![image]);
+    let original_parts = original.parts.clone();
+    let turn1 = runtime
+        .submit(&session_id, original, None)
+        .await
+        .expect("submit with image");
+    wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&turn1))
+    })
+    .await;
+
+    let regenerated = runtime
+        .regenerate(&session_id, None)
+        .await
+        .expect("regenerate image turn");
+    let after = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&regenerated))
+    })
+    .await;
+    assert_eq!(after.messages.len(), 2);
+    assert_eq!(after.messages[0].role, Role::User);
+    assert_eq!(after.messages[0].parts, original_parts);
+    assert_eq!(after.messages[0].turn_id.as_ref(), Some(&regenerated));
+    assert_eq!(after.messages[1].turn_id.as_ref(), Some(&regenerated));
+}
+
+#[tokio::test]
+async fn runtime_regenerate_rejects_missing_archived_busy_and_invalid_targets() {
+    let started = Arc::new(Notify::new());
+    let model = Arc::new(ControllableModel {
+        started: Arc::clone(&started),
+        hold_first: Arc::new(AtomicBool::new(true)),
+    });
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(make_agent(model), Arc::clone(&store), EventHub::default());
+
+    let missing = SessionId::new("regen-missing").expect("session id");
+    assert!(matches!(
+        runtime.regenerate(&missing, None).await,
+        Err(SessionRuntimeError::NotFound(_))
+    ));
+
+    let mut archived = summary("regen-archived");
+    archived.status = SessionStatus::Archived;
+    runtime
+        .create_session(archived)
+        .await
+        .expect("create archived");
+    let archived_id = SessionId::new("regen-archived").expect("session id");
+    assert!(matches!(
+        runtime.regenerate(&archived_id, None).await,
+        Err(SessionRuntimeError::Archived(_))
+    ));
+
+    let empty = SessionId::new("regen-empty").expect("session id");
+    runtime
+        .create_session(summary("regen-empty"))
+        .await
+        .expect("create empty");
+    assert!(matches!(
+        runtime.regenerate(&empty, None).await,
+        Err(SessionRuntimeError::InvalidTurn(_))
+    ));
+    let empty_events = store.list_events(&empty, 0, 10).await.expect("events").events;
+    assert!(
+        !empty_events
+            .iter()
+            .any(|envelope| matches!(envelope.event, SessionEvent::ConversationRewound { .. })),
+        "invalid regenerate must not append a rewind event"
+    );
+
+    let running = SessionId::new("regen-busy").expect("session id");
+    runtime
+        .create_session(summary("regen-busy"))
+        .await
+        .expect("create busy session");
+    let busy_turn = runtime
+        .submit(&running, Message::user("hold"), None)
+        .await
+        .expect("submit busy turn");
+    started.notified().await;
+    let busy = wait_for_turn_status(&runtime, &running, TurnStatus::Running).await;
+    assert_eq!(busy.active_turn_id.as_ref(), Some(&busy_turn));
+    assert!(matches!(
+        runtime.regenerate(&running, None).await,
+        Err(SessionRuntimeError::Busy(_))
+    ));
+    assert!(matches!(
+        runtime.regenerate(&running, Some(&busy_turn)).await,
+        Err(SessionRuntimeError::Busy(_))
+    ));
+    runtime.stop(&running).await.expect("stop busy turn");
+    wait_for_turn_status(&runtime, &running, TurnStatus::Cancelled).await;
+
+    // The second stream completes normally, then an unknown turn id is rejected.
+    runtime
+        .submit(&running, Message::user("complete"), None)
+        .await
+        .expect("submit completing turn");
+    wait_for_record(&runtime, &running, |record| {
+        record.summary.turn_status == TurnStatus::Completed && record.messages.len() == 4
+    })
+    .await;
+    let unknown_turn = TurnId::new("turn-unknown").expect("turn id");
+    assert!(matches!(
+        runtime.regenerate(&running, Some(&unknown_turn)).await,
+        Err(SessionRuntimeError::InvalidTurn(_))
+    ));
+    let events = store
+        .list_events(&running, 0, 50)
+        .await
+        .expect("events")
+        .events;
+    assert!(
+        !events
+            .iter()
+            .any(|envelope| matches!(envelope.event, SessionEvent::ConversationRewound { .. })),
+        "rejected regenerate must not rewind history"
+    );
+    let after = runtime
+        .load_session(&running)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(after.messages.len(), 4);
+}
+
+#[tokio::test]
+async fn runtime_partial_cancel_persists_assistant_deltas_before_terminal_event() {
+    let started = Arc::new(Notify::new());
+    let model = Arc::new(PartialHangingModel {
+        started: Arc::clone(&started),
+    });
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let hub = EventHub::default();
+    let mut rx = hub.subscribe();
+    let runtime = SessionRuntime::new(make_agent(model), Arc::clone(&store), hub);
+    let session_id = SessionId::new("partial-cancel").expect("session id");
+    runtime
+        .create_session(summary("partial-cancel"))
+        .await
+        .expect("create session");
+
+    let turn_id = runtime
+        .submit(&session_id, Message::user("go"), None)
+        .await
+        .expect("submit");
+    started.notified().await;
+    wait_for_hub_text_delta(&mut rx, "partial answer").await;
+    runtime.stop(&session_id).await.expect("stop");
+    let cancelled = wait_for_turn_status(&runtime, &session_id, TurnStatus::Cancelled).await;
+
+    assert!(cancelled.active_turn_id.is_none());
+    assert_eq!(cancelled.messages.len(), 2);
+    assert_eq!(cancelled.messages[0].role, Role::User);
+    assert_eq!(cancelled.messages[0].text(), "go");
+    assert_eq!(cancelled.messages[0].turn_id.as_ref(), Some(&turn_id));
+    let partial = &cancelled.messages[1];
+    assert_eq!(partial.role, Role::Assistant);
+    assert_eq!(partial.turn_id.as_ref(), Some(&turn_id));
+    assert!(partial.usage.is_none());
+    assert_eq!(
+        partial.parts,
+        vec![
+            ContentPart::Reasoning("leaked ".to_owned()),
+            ContentPart::Text("partial answer".to_owned()),
+        ]
+    );
+    assert!(harness_core::validate_sequence(&cancelled.messages).is_ok());
+
+    let events = store
+        .list_events(&session_id, 0, 50)
+        .await
+        .expect("events")
+        .events;
+    let partial_index = events
+        .iter()
+        .position(|envelope| {
+            matches!(
+                &envelope.event,
+                SessionEvent::MessageAdded { turn_id: event_turn, message }
+                    if event_turn == &turn_id && message.role == Role::Assistant
+            )
+        })
+        .expect("partial assistant message event");
+    let cancelled_index = events
+        .iter()
+        .position(|envelope| {
+            matches!(
+                &envelope.event,
+                SessionEvent::TurnCancelled { turn_id: event_turn } if event_turn == &turn_id
+            )
+        })
+        .expect("turn cancelled event");
+    assert!(partial_index < cancelled_index);
+    assert_eq!(
+        cancelled_index,
+        events.len() - 1,
+        "terminal event must be the last durable event"
+    );
+    let SessionEvent::MessageAdded { message, .. } = &events[partial_index].event else {
+        panic!("expected partial message event");
+    };
+    assert_eq!(message.turn_id.as_ref(), Some(&turn_id));
+}
+
+#[tokio::test]
+async fn runtime_partial_cancel_persists_to_sqlite_and_reloads() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("partial-cancel.db");
+    let session_id = SessionId::new("partial-sqlite").expect("session id");
+    let turn_id = {
+        let started = Arc::new(Notify::new());
+        let model = Arc::new(PartialHangingModel {
+            started: Arc::clone(&started),
+        });
+        let store: Arc<dyn SessionStore> = Arc::new(
+            SqliteSessionStore::open(&path)
+                .await
+                .expect("open sqlite store"),
+        );
+        let hub = EventHub::default();
+        let mut rx = hub.subscribe();
+        let runtime = SessionRuntime::new(make_agent(model), Arc::clone(&store), hub);
+        runtime
+            .create_session(summary("partial-sqlite"))
+            .await
+            .expect("create session");
+        let turn_id = runtime
+            .submit(&session_id, Message::user("go"), None)
+            .await
+            .expect("submit");
+        started.notified().await;
+        wait_for_hub_text_delta(&mut rx, "partial answer").await;
+        runtime.stop(&session_id).await.expect("stop");
+        let cancelled = wait_for_turn_status(&runtime, &session_id, TurnStatus::Cancelled).await;
+        assert_eq!(cancelled.messages.len(), 2);
+        assert!(cancelled.active_turn_id.is_none());
+        runtime.shutdown().await;
+        turn_id
+    };
+
+    let reopened = SqliteSessionStore::open(&path).await.expect("reopen sqlite");
+    let record = reopened
+        .load_session(&session_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(record.summary.turn_status, TurnStatus::Cancelled);
+    assert!(record.active_turn_id.is_none());
+    assert_eq!(record.messages.len(), 2);
+    assert_eq!(record.messages[0].turn_id.as_ref(), Some(&turn_id));
+    assert_eq!(record.messages[1].role, Role::Assistant);
+    assert_eq!(record.messages[1].turn_id.as_ref(), Some(&turn_id));
+    assert_eq!(
+        record.messages[1].parts,
+        vec![
+            ContentPart::Reasoning("leaked ".to_owned()),
+            ContentPart::Text("partial answer".to_owned()),
+        ]
+    );
+    let events = reopened
+        .list_events(&session_id, 0, 50)
+        .await
+        .expect("events")
+        .events;
+    assert!(matches!(
+        events.last().map(|envelope| &envelope.event),
+        Some(SessionEvent::TurnCancelled { .. })
+    ));
+    assert!(events.iter().any(|envelope| matches!(
+        &envelope.event,
+        SessionEvent::MessageAdded { message, .. }
+            if message.turn_id.as_ref() == Some(&turn_id)
+    )));
+}
+
+#[tokio::test]
+async fn runtime_normal_completion_does_not_duplicate_streamed_assistant_message() {
+    let model = Arc::new(ControllableModel {
+        started: Arc::new(Notify::new()),
+        hold_first: Arc::new(AtomicBool::new(false)),
+    });
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(make_agent(model), Arc::clone(&store), EventHub::default());
+    let session_id = SessionId::new("no-duplicate").expect("session id");
+    runtime
+        .create_session(summary("no-duplicate"))
+        .await
+        .expect("create session");
+
+    let turn_id = runtime
+        .submit(&session_id, Message::user("hi"), None)
+        .await
+        .expect("submit");
+    let completed = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&turn_id))
+    })
+    .await;
+    assert_eq!(completed.messages.len(), 2);
+    assert!(completed.active_turn_id.is_none());
+    assert_eq!(completed.messages[0].turn_id.as_ref(), Some(&turn_id));
+    assert_eq!(completed.messages[1].turn_id.as_ref(), Some(&turn_id));
+    assert_eq!(
+        completed.messages[1].parts,
+        vec![ContentPart::Text("recovered".to_owned())]
     );
 }

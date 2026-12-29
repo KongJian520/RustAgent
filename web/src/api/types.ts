@@ -49,6 +49,8 @@ export interface Message {
   role: MessageRole;
   parts: ContentPart[];
   usage?: TokenUsage | null;
+  /** Turn that persisted this durable message; absent on legacy records. */
+  turn_id?: string | null;
 }
 
 export interface SessionSummary {
@@ -60,6 +62,7 @@ export interface SessionSummary {
   model: string;
   preset_id: string;
   workspace_root: string;
+  workspace_managed?: boolean;
   system_prompt_override?: string;
   created_at: string;
   updated_at: string;
@@ -102,6 +105,8 @@ export interface SessionRecord {
   usage: SessionUsage;
   last_seq: number;
   compaction?: ContextCompaction | null;
+  /** In-flight turn id from the snapshot; absent/null when the session is idle. */
+  active_turn_id?: string | null;
 }
 
 export interface CreateSessionRequest {
@@ -136,6 +141,16 @@ export interface SubmitInboxResponse {
   session_id: string;
   turn_id: string;
 }
+
+/**
+ * `POST /api/sessions/{id}/regenerate`. Omitting `turn_id` rewinds the latest
+ * legacy (untagged) turn; the fresh turn is delivered asynchronously over SSE.
+ */
+export interface RegenerateSessionRequest {
+  turn_id?: string;
+}
+
+export type RegenerateSessionResponse = SubmitInboxResponse;
 
 export interface ControlSessionRequest {
   action: ControlAction;
@@ -253,6 +268,7 @@ export type SessionEvent =
     }
   | { type: "turn_cancelled"; turn_id: string }
   | { type: "turn_failed"; turn_id: string; error: string }
+  | { type: "conversation_rewound"; keep_messages: number }
   | {
       type: "context_compacted";
       summary: string;

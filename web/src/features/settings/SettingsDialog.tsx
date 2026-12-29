@@ -297,10 +297,8 @@ export function SettingsDialog({
 
       if (editingId) {
         await updateProvider(editingId, payload);
-        onToast("success", t("providerUpdated", { id: editingId }));
       } else {
         await createProvider({ id: trimmedProviderId, ...payload });
-        onToast("success", t("providerCreated", { id: trimmedProviderId }));
       }
       await onProvidersChanged();
       resetProviderForm();
@@ -401,7 +399,6 @@ export function SettingsDialog({
         resetProviderForm();
         setFormOpen(false);
       }
-      onToast("success", t("providerDeleted", { id }));
     } catch (err) {
       onToast("error", err instanceof Error ? err.message : String(err));
     }
@@ -627,7 +624,6 @@ export function SettingsDialog({
               }}
               className="space-y-1.5"
             >
-            <AnimatePresence initial={false}>
               {models.map((m) => {
                 const isModelOpen = expandedModelId === m.id;
                 const discoveredMeta = discoveredDetails[m.id];
@@ -646,14 +642,7 @@ export function SettingsDialog({
                   m.max_output_tokens > m.context_window;
 
                 return (
-                  <motion.div
-                    key={m.id}
-                    layout
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.14 }}
-                  >
+                  <div key={m.id}>
                     <Accordion.Item
                       value={m.id}
                       className="overflow-hidden rounded-lg border transition-colors"
@@ -664,91 +653,66 @@ export function SettingsDialog({
                         background: "var(--bg-surface)",
                       }}
                     >
-                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                      <div className="flex items-center gap-1 pr-2">
                         <Accordion.Header className="min-w-0 flex-1">
                           <Accordion.Trigger
                             type="button"
-                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none"
+                            className="flex w-full min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-[var(--bg-hover)]"
                           >
-                            <ChevronDown
-                              className="h-3.5 w-3.5 shrink-0 transition-transform duration-150"
-                              style={{
-                                color: "var(--text-muted)",
-                                transform: isModelOpen
-                                  ? "rotate(180deg)"
-                                  : "rotate(0deg)",
-                              }}
-                            />
-                            <span className="truncate font-mono text-[11.5px] font-medium">
-                              {m.id}
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <ChevronDown
+                                className="h-3.5 w-3.5 shrink-0 transition-transform duration-150"
+                                style={{
+                                  color: "var(--text-muted)",
+                                  transform: isModelOpen
+                                    ? "rotate(180deg)"
+                                    : "rotate(0deg)",
+                                }}
+                              />
+                              <span className="truncate font-mono text-[11.5px] font-medium">
+                                {m.id}
+                              </span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              {m.context_window !== null && (
+                                <span
+                                  className="font-mono text-[10.5px] tabular-nums"
+                                  style={{ color: "var(--text-muted)" }}
+                                >
+                                  {formatTokenShort(m.context_window)}
+                                </span>
+                              )}
+                              {m.max_output_tokens !== null && (
+                                <span
+                                  className="font-mono text-[10.5px] tabular-nums"
+                                  style={{
+                                    color: hasConflict
+                                      ? "#b45309"
+                                      : "var(--text-muted)",
+                                  }}
+                                >
+                                  / {formatTokenShort(m.max_output_tokens)}
+                                </span>
+                              )}
+                              {hasImage && (
+                                <ImageIcon
+                                  className="h-3 w-3 shrink-0"
+                                  style={{ color: "var(--text-muted)" }}
+                                  aria-label={t("imageModality")}
+                                />
+                              )}
                             </span>
                           </Accordion.Trigger>
                         </Accordion.Header>
-
-                        <div className="flex shrink-0 items-center gap-1.5">
-                        {m.context_window !== null && (
-                          <span
-                            className="rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums"
-                            style={{
-                              background: "var(--bg-subtle)",
-                              color: "var(--text-secondary)",
-                            }}
-                          >
-                            {formatTokenShort(m.context_window)} ctx
-                          </span>
-                        )}
-                        {m.max_output_tokens !== null && (
-                          <span
-                            className="rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums"
-                            style={{
-                              background: "var(--bg-subtle)",
-                              color: hasConflict
-                                ? "#b45309"
-                                : "var(--text-muted)",
-                            }}
-                          >
-                            {formatTokenShort(m.max_output_tokens)} out
-                          </span>
-                        )}
-                        {hasImage && (
-                          <span
-                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium"
-                            style={{
-                              background: "var(--bg-active)",
-                              color: "var(--text-primary)",
-                            }}
-                          >
-                            <ImageIcon className="h-2.5 w-2.5" />
-                            <span>{t("imageModality")}</span>
-                          </span>
-                        )}
-                        <Accordion.Trigger
-                          type="button"
-                          className="rounded border px-1.5 py-0.5 text-[10.5px] transition-colors hover:opacity-90"
-                          style={{
-                            borderColor: isModelOpen
-                              ? "var(--accent-solid)"
-                              : "var(--border-hairline)",
-                            background: isModelOpen
-                              ? "var(--accent-solid)"
-                              : "transparent",
-                            color: isModelOpen
-                              ? "var(--accent-solid-text)"
-                              : "var(--text-muted)",
-                          }}
-                        >
-                          {t("options")}
-                        </Accordion.Trigger>
                         <Button
                           type="button"
                           onClick={() => toggleModel(m.id)}
-                          className="p-0.5 opacity-60 hover:opacity-100"
+                          className="shrink-0 p-1 opacity-60 hover:opacity-100"
                           aria-label={t("removeModelLabel", { id: m.id })}
                         >
                           <X className="h-3.5 w-3.5" />
                         </Button>
                       </div>
-                    </div>
 
                     <Accordion.Panel className="h-[var(--accordion-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
                       <div
@@ -978,10 +942,9 @@ export function SettingsDialog({
                       </div>
                     </Accordion.Panel>
                   </Accordion.Item>
-                </motion.div>
+                </div>
                 );
               })}
-            </AnimatePresence>
             </Accordion.Root>
           </ScrollPane>
         )}
@@ -1512,68 +1475,56 @@ export function SettingsDialog({
                     }}
                     className="space-y-2"
                   >
-                    <AnimatePresence initial={false}>
-                      {providers.map((provider) => {
-                        const isOpen = editingId === provider.id && formOpen;
-                        return (
-                          <motion.div
-                            key={provider.id}
-                            layout
-                            initial={{ opacity: 0, y: 6 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, height: 0 }}
-                            transition={{ duration: 0.16 }}
+                    {providers.map((provider) => {
+                      const isOpen = editingId === provider.id && formOpen;
+                      return (
+                        <div key={provider.id}>
+                          <Accordion.Item
+                            value={provider.id}
+                            className="overflow-hidden rounded-xl border transition-colors"
+                            style={{
+                              borderColor: isOpen
+                                ? "var(--border-strong)"
+                                : "var(--border-hairline)",
+                              background: "var(--bg-surface)",
+                            }}
                           >
-                            <Accordion.Item
-                              value={provider.id}
-                              className="overflow-hidden rounded-xl border"
-                              style={{
-                                borderColor: isOpen
-                                  ? "var(--border-strong)"
-                                  : "var(--border-hairline)",
-                                background: "var(--bg-surface)",
-                              }}
-                            >
-                              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                                <Accordion.Header className="min-w-0 flex-1">
-                                  <Accordion.Trigger
-                                    type="button"
-                                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                  >
-                                <ChevronDown
-                                  className="h-4 w-4 shrink-0 transition-transform duration-150"
-                                  style={{
-                                    color: "var(--text-muted)",
-                                    transform: isOpen
-                                      ? "rotate(180deg)"
-                                      : "rotate(0deg)",
-                                  }}
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-2">
-                                    <span className="truncate text-[13px] font-medium">
-                                      {provider.name}
-                                    </span>
-                                    <span
-                                      className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]"
-                                      style={{
-                                        background: "var(--bg-subtle)",
-                                        color: "var(--text-muted)",
-                                      }}
+                            <div className="flex items-center gap-1 pr-2.5">
+                              <Accordion.Header className="min-w-0 flex-1">
+                                <Accordion.Trigger
+                                  type="button"
+                                  className="flex w-full min-w-0 items-center gap-2 px-3.5 py-2.5 text-left outline-none transition-colors hover:bg-[var(--bg-hover)]"
+                                >
+                                  <ChevronDown
+                                    className="h-4 w-4 shrink-0 transition-transform duration-150"
+                                    style={{
+                                      color: "var(--text-muted)",
+                                      transform: isOpen
+                                        ? "rotate(180deg)"
+                                        : "rotate(0deg)",
+                                    }}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2">
+                                      <span className="truncate text-[13px] font-medium">
+                                        {provider.name}
+                                      </span>
+                                      <span
+                                        className="shrink-0 font-mono text-[10.5px]"
+                                        style={{ color: "var(--text-muted)" }}
+                                      >
+                                        {provider.protocol}
+                                      </span>
+                                    </div>
+                                    <div
+                                      className="mt-0.5 truncate font-mono text-[11px]"
+                                      style={{ color: "var(--text-muted)" }}
                                     >
-                                      {provider.protocol}
-                                    </span>
+                                      {provider.models.length} models
+                                    </div>
                                   </div>
-                                  <div
-                                    className="mt-0.5 truncate font-mono text-[11px]"
-                                    style={{ color: "var(--text-muted)" }}
-                                  >
-                                    {provider.base_url} ·{" "}
-                                    {provider.models.length} models
-                                  </div>
-                                </div>
-                                  </Accordion.Trigger>
-                                </Accordion.Header>
+                                </Accordion.Trigger>
+                              </Accordion.Header>
                               <Button
                                 type="button"
                                 onClick={() =>
@@ -1597,11 +1548,10 @@ export function SettingsDialog({
                                 {renderProviderForm()}
                               </div>
                             </Accordion.Panel>
-                            </Accordion.Item>
-                          </motion.div>
-                        );
-                      })}
-                    </AnimatePresence>
+                          </Accordion.Item>
+                        </div>
+                      );
+                    })}
 
                     {providers.length === 0 && !formOpen && (
                       <div

@@ -56,6 +56,25 @@ pub struct SessionConfig {
     ///
     /// Relative paths are resolved against the config file's directory.
     pub database_path: PathBuf,
+    /// Optional root directory for per-session managed workspaces.
+    ///
+    /// When omitted, defaults to a `sessions` directory alongside
+    /// [`Self::database_path`].
+    pub workspaces_dir: Option<PathBuf>,
+}
+
+impl SessionConfig {
+    /// Returns the effective base directory for per-session managed workspaces.
+    #[must_use]
+    pub fn resolved_workspaces_dir(&self) -> PathBuf {
+        if let Some(dir) = &self.workspaces_dir {
+            return dir.clone();
+        }
+        self.database_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("sessions"), |parent| parent.join("sessions"))
+    }
 }
 
 /// Local credential store configuration.
@@ -106,6 +125,8 @@ struct FileConfig {
 #[serde(deny_unknown_fields)]
 struct FileSessionConfig {
     database_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspaces_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -576,6 +597,7 @@ impl Default for Config {
             presets_path: config_dir.join(PRESETS_FILE_NAME),
             session: SessionConfig {
                 database_path: data_dir.join("sessions.sqlite3"),
+                workspaces_dir: None,
             },
             agent: AgentConfig {
                 system_prompt: Some(
@@ -672,11 +694,19 @@ impl Config {
         )?);
         let presets_path =
             PathBuf::from(Self::required_string(&file.presets.path, "`presets.path`")?);
+        let workspaces_dir = file
+            .session
+            .workspaces_dir
+            .map(|value| {
+                Self::required_string(&value, "`session.workspaces_dir`").map(PathBuf::from)
+            })
+            .transpose()?;
         let session = SessionConfig {
             database_path: PathBuf::from(Self::required_string(
                 &file.session.database_path,
                 "`session.database_path`",
             )?),
+            workspaces_dir,
         };
         let max_steps = NonZeroUsize::new(file.agent.max_steps)
             .context("`agent.max_steps` must be greater than 0")?;
@@ -744,6 +774,11 @@ impl Config {
             },
             session: FileSessionConfig {
                 database_path: self.session.database_path.to_string_lossy().into_owned(),
+                workspaces_dir: self
+                    .session
+                    .workspaces_dir
+                    .as_ref()
+                    .map(|dir| dir.to_string_lossy().into_owned()),
             },
             agent: FileAgentConfig {
                 system_prompt: self.agent.system_prompt.clone(),
@@ -780,6 +815,11 @@ impl Config {
         self.presets_path = resolve_from(base, std::mem::take(&mut self.presets_path));
         self.session.database_path =
             resolve_from(base, std::mem::take(&mut self.session.database_path));
+        self.session.workspaces_dir = self
+            .session
+            .workspaces_dir
+            .take()
+            .map(|dir| resolve_from(base, dir));
     }
 
     fn required_string(value: &str, field: &str) -> Result<String> {

@@ -3,6 +3,7 @@ import type {
   CompactSessionResponse,
   ControlSessionRequest,
   CreateSessionRequest,
+  RegenerateSessionResponse,
   SessionRecord,
   SessionSummary,
   SubmitInboxRequest,
@@ -78,6 +79,18 @@ export function controlSession(
   return apiRequest<void>(`${sessionPath(id)}/control`, {
     method: "POST",
     body: input,
+    signal,
+  });
+}
+
+export function regenerateSession(
+  id: string,
+  turnId?: string,
+  signal?: AbortSignal,
+): Promise<RegenerateSessionResponse> {
+  return apiRequest<RegenerateSessionResponse>(`${sessionPath(id)}/regenerate`, {
+    method: "POST",
+    body: turnId ? { turn_id: turnId } : {},
     signal,
   });
 }

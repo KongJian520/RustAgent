@@ -31,6 +31,7 @@ const DURABLE_EVENT_TYPES = new Set([
   "turn_completed",
   "turn_cancelled",
   "turn_failed",
+  "conversation_rewound",
   "context_compacted",
   "model_changed",
   "session_updated",

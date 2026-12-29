@@ -23,6 +23,8 @@ pub(super) struct MessageDto {
     provider_meta: Option<ProviderMetaDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     usage: Option<TokenUsageDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -99,6 +101,9 @@ enum SessionEventDto {
     MessageAdded {
         turn_id: String,
         message: MessageDto,
+    },
+    ConversationRewound {
+        keep_messages: usize,
     },
     ModelUsageRecorded {
         turn_id: String,
@@ -199,6 +204,7 @@ impl From<&Message> for MessageDto {
                 replay_state: meta.replay_state.clone(),
             }),
             usage: message.usage.map(TokenUsageDto::from),
+            turn_id: message.turn_id.as_ref().map(|turn_id| turn_id.as_str().to_owned()),
         }
     }
 }
@@ -229,11 +235,16 @@ impl TryFrom<MessageDto> for Message {
             replay_state: meta.replay_state,
         });
         let usage = dto.usage.map(TokenUsage::from);
+        let turn_id = dto
+            .turn_id
+            .map(|raw| TurnId::new(raw).map_err(backend_err))
+            .transpose()?;
         Ok(Self {
             role,
             parts,
             provider_meta,
             usage,
+            turn_id,
         })
     }
 }
@@ -424,6 +435,7 @@ impl SqliteCodec {
             SessionEvent::ToolCallStarted { .. } => "tool_call_started",
             SessionEvent::ToolCallFinished { .. } => "tool_call_finished",
             SessionEvent::MessageAdded { .. } => "message_added",
+            SessionEvent::ConversationRewound { .. } => "conversation_rewound",
             SessionEvent::ModelUsageRecorded { .. } => "model_usage_recorded",
             SessionEvent::TurnCompleted { .. } => "turn_completed",
             SessionEvent::TurnCancelled { .. } => "turn_cancelled",
@@ -439,6 +451,7 @@ impl SqliteCodec {
             SessionEvent::SessionCreated { .. }
             | SessionEvent::SessionDeleted
             | SessionEvent::ContextCompacted { .. }
+            | SessionEvent::ConversationRewound { .. }
             | SessionEvent::ModelChanged { .. }
             | SessionEvent::SessionUpdated { .. } => None,
             SessionEvent::TurnStarted { turn_id, .. }
@@ -508,6 +521,11 @@ impl SqliteCodec {
                 turn_id: turn_id.as_str().to_owned(),
                 message: MessageDto::from(message),
             },
+            SessionEvent::ConversationRewound { keep_messages } => {
+                SessionEventDto::ConversationRewound {
+                    keep_messages: *keep_messages,
+                }
+            }
             SessionEvent::ModelUsageRecorded {
                 turn_id,
                 model,
@@ -633,6 +651,9 @@ impl SqliteCodec {
                 turn_id: TurnId::new(turn_id).map_err(backend_err)?,
                 message: Message::try_from(message)?,
             }),
+            SessionEventDto::ConversationRewound { keep_messages } => {
+                Ok(SessionEvent::ConversationRewound { keep_messages })
+            }
             SessionEventDto::ModelUsageRecorded {
                 turn_id,
                 provider_id,
@@ -832,8 +853,8 @@ impl TurnOutcomeDto {
 #[cfg(test)]
 mod tests {
     use crate::{
-        CompactionRecord, ContextUsage, ModelId, ModelRef, ProviderId, SessionEvent, SessionUsage,
-        TokenUsage, TurnId, TurnOutcome, TurnSummary,
+        CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, ProviderId,
+        SessionEvent, SessionUsage, TokenUsage, TurnId, TurnOutcome, TurnSummary,
     };
 
     use super::SqliteCodec;
@@ -1036,5 +1057,70 @@ mod tests {
                 ..TokenUsage::default()
             })
         );
+    }
+
+    #[test]
+    fn message_codec_roundtrips_turn_id_and_legacy_rows_decode_none() {
+        let turn_id = TurnId::new("turn-1").expect("turn id");
+        let mut message = Message::assistant(vec![ContentPart::Text("hi".to_owned())]);
+        message.turn_id = Some(turn_id);
+        let encoded =
+            SqliteCodec::encode_messages(std::slice::from_ref(&message)).expect("encode messages");
+        assert!(encoded.contains("\"turn_id\":\"turn-1\""));
+        assert_eq!(
+            SqliteCodec::decode_messages(&encoded).expect("decode messages"),
+            vec![message]
+        );
+
+        // Rows written before message turn ids existed must decode as `None`.
+        let legacy = r#"[{"role":"assistant","parts":[{"type":"text","text":"hi"}]}]"#;
+        let decoded = SqliteCodec::decode_messages(legacy).expect("decode legacy message");
+        assert_eq!(decoded.len(), 1);
+        assert!(decoded[0].turn_id.is_none());
+    }
+
+    #[test]
+    fn conversation_rewound_event_roundtrips_without_turn_id() {
+        let event = SessionEvent::ConversationRewound { keep_messages: 3 };
+        assert_eq!(SqliteCodec::event_type(&event), "conversation_rewound");
+        assert_eq!(SqliteCodec::event_turn_id(&event), None);
+
+        let encoded = SqliteCodec::encode_event(&event).expect("encode event");
+        assert!(encoded.contains("\"type\":\"conversation_rewound\""));
+        assert!(encoded.contains("\"keep_messages\":3"));
+        assert_eq!(
+            SqliteCodec::decode_event(&encoded).expect("decode event"),
+            event
+        );
+    }
+
+    #[test]
+    fn message_added_event_roundtrips_turn_id_and_legacy_event_decodes_none() {
+        let turn_id = TurnId::new("turn-1").expect("turn id");
+        let mut message = Message::user("hello");
+        message.turn_id = Some(turn_id.clone());
+        let event = SessionEvent::MessageAdded {
+            turn_id: turn_id.clone(),
+            message,
+        };
+        let encoded = SqliteCodec::encode_event(&event).expect("encode event");
+        assert_eq!(
+            SqliteCodec::decode_event(&encoded).expect("decode event"),
+            event
+        );
+
+        // Legacy events omitted the message-level turn id; the envelope turn id
+        // still decodes while the message stays `None`.
+        let legacy = r#"{"type":"message_added","turn_id":"turn-1","message":{"role":"user","parts":[{"type":"text","text":"legacy"}]}}"#;
+        let decoded = SqliteCodec::decode_event(legacy).expect("decode legacy event");
+        let SessionEvent::MessageAdded {
+            turn_id: decoded_turn_id,
+            message,
+        } = decoded
+        else {
+            panic!("expected message_added event");
+        };
+        assert_eq!(decoded_turn_id, turn_id);
+        assert!(message.turn_id.is_none());
     }
 }

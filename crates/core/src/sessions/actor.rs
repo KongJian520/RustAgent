@@ -41,6 +41,10 @@ struct ActorState {
     event_rx: Option<mpsc::Receiver<AgentEvent>>,
     /// Tool calls produced by the current turn that have no durable tool result yet.
     pending_tool_calls: BTreeMap<String, ToolCall>,
+    /// Assistant text streamed for the current step but not yet finalized.
+    partial_text: String,
+    /// Assistant reasoning streamed for the current step but not yet finalized.
+    partial_reasoning: String,
 }
 
 impl ActorState {
@@ -213,6 +217,12 @@ impl ActorState {
     /// durable `TurnFailed` terminal event.
     async fn start_turn(&mut self, queued: QueuedTurn) -> Result<(), SessionRuntimeError> {
         self.pending_tool_calls.clear();
+        self.partial_text.clear();
+        self.partial_reasoning.clear();
+        let mut queued = queued;
+        // Every durable message for this turn, including its opening user
+        // message, is tagged with the owning turn id.
+        queued.user_message.turn_id = Some(queued.turn_id.clone());
         let record = self
             .store
             .load_session(&self.session_id)

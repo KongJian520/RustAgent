@@ -6,6 +6,7 @@ import {
   deleteSession,
   getSession,
   listSessions,
+  regenerateSession,
   submitInbox,
   updateSession,
 } from "./sessions";
@@ -165,6 +166,37 @@ describe("sessions API", () => {
       }),
     );
 
+    const regenerateMock = stubJson(
+      { session_id: "s1", turn_id: "turn-3" },
+      202,
+    );
+    const regenerated = await regenerateSession("s1", "turn-2");
+    expect(regenerateMock).toHaveBeenCalledWith(
+      "/api/sessions/s1/regenerate",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ turn_id: "turn-2" }),
+      }),
+    );
+    expect(regenerated).toEqual({ session_id: "s1", turn_id: "turn-3" });
+
+    const legacyRegenerateMock = stubJson(
+      { session_id: "a/b", turn_id: "turn-9" },
+      202,
+    );
+    const legacyRegenerated = await regenerateSession("a/b");
+    expect(legacyRegenerateMock).toHaveBeenCalledWith(
+      "/api/sessions/a%2Fb/regenerate",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(legacyRegenerated).toEqual({
+      session_id: "a/b",
+      turn_id: "turn-9",
+    });
+
     const ctrlMock = stubJson(null, 204);
     await controlSession("s1", { action: "stop" });
     expect(ctrlMock).toHaveBeenCalledWith(
@@ -223,6 +255,29 @@ describe("sessions API", () => {
     });
     expect(busyMock).toHaveBeenCalledWith(
       "/api/sessions/s1/compact",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("surfaces session_busy when regenerating an active turn", async () => {
+    const busyMock = stubJson(
+      {
+        error: {
+          code: "session_busy",
+          message: "session has an active turn",
+          details: {},
+        },
+      },
+      409,
+    );
+    await expect(regenerateSession("s1", "turn-2")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      code: "session_busy",
+      message: "session has an active turn",
+    });
+    expect(busyMock).toHaveBeenCalledWith(
+      "/api/sessions/s1/regenerate",
       expect.objectContaining({ method: "POST" }),
     );
   });

@@ -331,6 +331,7 @@ mod tests {
                 parts: vec![ContentPart::Text(text.to_owned())],
                 provider_meta: None,
                 usage: None,
+                turn_id: None,
             },
             usage: Some(TokenUsage::default()),
             finish_reason: Some(FinishReason::Completed),

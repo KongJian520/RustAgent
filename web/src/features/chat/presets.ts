@@ -35,3 +35,17 @@ export function resolvePresetLabel(
   if (!presetId) return "";
   return findPreset(presets, presetId)?.name ?? presetId;
 }
+
+/**
+ * Counts how many optional pre-session overrides (workspace root and system
+ * prompt override) currently have non-whitespace values.
+ */
+export function countSessionOverrides(
+  workspaceRoot: string,
+  systemPromptOverride: string,
+): number {
+  return (
+    (workspaceRoot.trim().length > 0 ? 1 : 0) +
+    (systemPromptOverride.trim().length > 0 ? 1 : 0)
+  );
+}

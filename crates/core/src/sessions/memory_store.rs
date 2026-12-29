@@ -78,12 +78,27 @@ impl MemoryState {
         record.last_seq = envelope.seq;
         record.summary.updated_at = envelope.timestamp;
         match &envelope.event {
-            SessionEvent::TurnStarted { user_message, .. } => {
+            SessionEvent::TurnStarted {
+                turn_id,
+                user_message,
+            } => {
                 record.summary.turn_status = TurnStatus::Running;
+                record.active_turn_id = Some(turn_id.clone());
                 record.messages.push(user_message.clone());
             }
             SessionEvent::MessageAdded { message, .. } => {
                 record.messages.push(message.clone());
+            }
+            SessionEvent::ConversationRewound { keep_messages } => {
+                record.messages.truncate(*keep_messages);
+                let retained = record.messages.len();
+                if record
+                    .compaction
+                    .as_ref()
+                    .is_some_and(|compaction| compaction.compacted_messages > retained)
+                {
+                    record.compaction = None;
+                }
             }
             SessionEvent::ModelUsageRecorded {
                 turn_id,
@@ -99,12 +114,15 @@ impl MemoryState {
             }
             SessionEvent::TurnCompleted { .. } => {
                 record.summary.turn_status = TurnStatus::Completed;
+                record.active_turn_id = None;
             }
             SessionEvent::TurnCancelled { .. } => {
                 record.summary.turn_status = TurnStatus::Cancelled;
+                record.active_turn_id = None;
             }
             SessionEvent::TurnFailed { .. } => {
                 record.summary.turn_status = TurnStatus::Failed;
+                record.active_turn_id = None;
             }
             SessionEvent::ContextCompacted {
                 summary,
@@ -199,6 +217,7 @@ impl SessionStore for MemorySessionStore {
                 messages: Vec::new(),
                 usage: SessionUsage::default(),
                 compaction: None,
+                active_turn_id: None,
                 last_seq: envelope.seq,
             },
         );

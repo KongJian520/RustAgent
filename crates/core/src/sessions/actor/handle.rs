@@ -61,6 +61,8 @@ impl SessionHandle {
             active: None,
             event_rx: None,
             pending_tool_calls: BTreeMap::new(),
+            partial_text: String::new(),
+            partial_reasoning: String::new(),
         };
         tokio::spawn(actor.run(rx));
         Self {

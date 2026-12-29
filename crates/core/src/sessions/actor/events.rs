@@ -27,6 +27,7 @@ impl ActorState {
 
         match event {
             AgentEvent::TextDelta { step, delta } => {
+                self.partial_text.push_str(&delta);
                 publish_stream_delta(
                     &self.hub,
                     &self.session_id,
@@ -37,6 +38,7 @@ impl ActorState {
                 );
             }
             AgentEvent::ReasoningDelta { step, delta } => {
+                self.partial_reasoning.push_str(&delta);
                 publish_stream_delta(
                     &self.hub,
                     &self.session_id,
@@ -91,7 +93,8 @@ impl ActorState {
                     .await?;
                 self.hub.publish_durable(envelope);
             }
-            AgentEvent::MessageProduced { message } => {
+            AgentEvent::MessageProduced { mut message } => {
+                message.turn_id = Some(turn_id.clone());
                 let envelope = self
                     .store
                     .append_event(
@@ -103,6 +106,10 @@ impl ActorState {
                     )
                     .await?;
                 self.hub.publish_durable(envelope);
+                // The finalized message supersedes any streamed deltas; clearing
+                // here prevents a later cancellation from persisting a duplicate.
+                self.partial_text.clear();
+                self.partial_reasoning.clear();
                 self.track_tool_calls(&message);
             }
             AgentEvent::ModelUsageRecorded { model, usage, .. } => {
@@ -135,6 +142,9 @@ impl ActorState {
             Ok(TurnOutcome::MaxStepsReached { partial }) => Some(partial.final_text.clone()),
             Err(_) => None,
         };
+        if outcome.is_err() {
+            self.persist_partial_assistant(&turn_id).await?;
+        }
         let terminal_event = match outcome {
             Ok(outcome) => SessionEvent::TurnCompleted {
                 turn_id: turn_id.clone(),
@@ -170,6 +180,50 @@ impl ActorState {
         Ok(())
     }
 
+    /// Persists streamed text/reasoning as an assistant message when a turn
+    /// ends abnormally before the model finalized its message.
+    ///
+    /// Buffers are cleared whenever `MessageProduced` is durably recorded, so
+    /// turns that already committed their assistant message (for example while
+    /// executing tools) never produce a duplicate partial message here.
+    async fn persist_partial_assistant(
+        &mut self,
+        turn_id: &TurnId,
+    ) -> Result<(), SessionRuntimeError> {
+        let has_reasoning = !self.partial_reasoning.trim().is_empty();
+        let has_text = !self.partial_text.trim().is_empty();
+        if !has_reasoning && !has_text {
+            self.partial_text.clear();
+            self.partial_reasoning.clear();
+            return Ok(());
+        }
+        let mut parts = Vec::with_capacity(2);
+        if has_reasoning {
+            parts.push(ContentPart::Reasoning(std::mem::take(
+                &mut self.partial_reasoning,
+            )));
+        }
+        if has_text {
+            parts.push(ContentPart::Text(std::mem::take(&mut self.partial_text)));
+        }
+        self.partial_text.clear();
+        self.partial_reasoning.clear();
+        let mut message = Message::assistant(parts);
+        message.turn_id = Some(turn_id.clone());
+        let envelope = self
+            .store
+            .append_event(
+                &self.session_id,
+                SessionEvent::MessageAdded {
+                    turn_id: turn_id.clone(),
+                    message,
+                },
+            )
+            .await?;
+        self.hub.publish_durable(envelope);
+        Ok(())
+    }
+
     /// Tracks durable assistant tool calls and removes them as matching tool
     /// results are persisted, so incomplete groups can be repaired before a
     /// non-completed turn ends.
@@ -200,7 +254,8 @@ impl ActorState {
     ) -> Result<(), SessionRuntimeError> {
         let pending = std::mem::take(&mut self.pending_tool_calls);
         for (call_id, call) in pending {
-            let message = synthetic_tool_result(&call);
+            let mut message = synthetic_tool_result(&call);
+            message.turn_id = Some(turn_id.clone());
             let envelope = self
                 .store
                 .append_event(

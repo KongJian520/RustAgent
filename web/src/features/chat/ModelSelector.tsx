@@ -162,13 +162,6 @@ export function ModelSelector({
                 return t("noEnabledModels");
               }}
             </Select.Value>
-            {selectedOption?.hasVision && (
-              <span
-                role="img"
-                aria-label={t("visionSupported")}
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-run)]"
-              />
-            )}
             <Select.Icon className="flex shrink-0 items-center transition-transform duration-150 ease-out data-[popup-open]:rotate-180">
               <ChevronDown
                 className="h-3 w-3 shrink-0 opacity-65"

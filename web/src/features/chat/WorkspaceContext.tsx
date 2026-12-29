@@ -19,6 +19,7 @@ import {
   deleteSession,
   getSession,
   listSessions,
+  regenerateSession,
   submitInbox,
   updateSession as updateSessionApi,
 } from "../../api/sessions";
@@ -100,7 +101,7 @@ interface WorkspaceContextValue {
     images: ImageInput[],
     onSessionCreated: (createdId: string) => void,
   ) => Promise<void>;
-  regenerateMessage: (sessionId: string, content: string) => Promise<void>;
+  regenerateMessage: (sessionId: string, turnId?: string) => Promise<void>;
   dismissStoppedRun: (sessionId: string) => void;
   stopSession: (sessionId: string) => Promise<void>;
   compactSession: (sessionId: string) => Promise<boolean>;
@@ -684,21 +685,15 @@ export function WorkspaceProvider({
   );
 
   const regenerateMessage = useCallback(
-    async (sessionId: string, content: string) => {
+    async (sessionId: string, turnId?: string) => {
       if (sendingRef.current) return;
-      if (!selectedProviderId || !selectedModelId) {
-        setSettingsOpen(true);
-        return;
-      }
-
       sendingRef.current = true;
       setSending(true);
       try {
-        await submitInbox(sessionId, {
-          content,
-          provider_id: selectedProviderId,
-          model: selectedModelId,
-        });
+        await regenerateSession(sessionId, turnId);
+        // The rewind/new turn also arrives over SSE; clear any legacy
+        // stopped-run fallback as soon as the backend accepts the request.
+        dispatch({ type: "dismiss_stopped_run", sessionId });
       } catch (err) {
         onToast("error", err instanceof Error ? err.message : String(err));
       } finally {
@@ -706,7 +701,7 @@ export function WorkspaceProvider({
         setSending(false);
       }
     },
-    [selectedProviderId, selectedModelId, onToast],
+    [onToast],
   );
 
   const dismissStoppedRun = useCallback((sessionId: string) => {

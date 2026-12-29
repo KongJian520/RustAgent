@@ -13,6 +13,7 @@ use harness_core::title::ModelTitleGenerator;
 use harness_core::{Agent, ChatModel, CredentialStore, PresetId, SessionStore, WorkspaceRoot};
 
 use crate::config::Config;
+use crate::session_workspace::SessionWorkspaces;
 
 /// Shared HTTP application state.
 #[derive(Clone)]
@@ -22,7 +23,7 @@ pub struct AppState {
     pub(crate) providers: Arc<ProviderConfigStore>,
     pub(crate) credentials: Arc<dyn CredentialStore>,
     pub(crate) sessions: Arc<SessionRuntime>,
-    pub(crate) default_workspace_root: PathBuf,
+    pub(crate) workspaces: SessionWorkspaces,
 }
 
 impl AppState {
@@ -73,23 +74,30 @@ impl AppState {
         credentials: Arc<dyn CredentialStore>,
         sessions: Arc<SessionRuntime>,
     ) -> Self {
-        Self::with_default_workspace(
+        Self::with_workspaces(
             agent,
             presets,
             providers,
             credentials,
             sessions,
-            default_workspace_root(),
+            SessionWorkspaces::ephemeral(),
         )
     }
 
-    fn with_default_workspace(
+    /// Overrides the base directory used for per-session managed workspaces.
+    #[must_use]
+    pub fn with_workspaces_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.workspaces = SessionWorkspaces::new(dir);
+        self
+    }
+
+    fn with_workspaces(
         agent: Agent,
         presets: Arc<PresetRegistry>,
         providers: Arc<ProviderConfigStore>,
         credentials: Arc<dyn CredentialStore>,
         sessions: Arc<SessionRuntime>,
-        default_workspace_root: PathBuf,
+        workspaces: SessionWorkspaces,
     ) -> Self {
         Self {
             agent,
@@ -97,7 +105,7 @@ impl AppState {
             providers,
             credentials,
             sessions,
-            default_workspace_root,
+            workspaces,
         }
     }
 
@@ -170,17 +178,14 @@ impl AppState {
             sessions = sessions.with_title_generator(Arc::new(ModelTitleGenerator::new(model)));
         }
         let sessions = Arc::new(sessions);
-        Ok(Self::with_default_workspace(
+        let workspaces = SessionWorkspaces::new(session_config.resolved_workspaces_dir());
+        Ok(Self::with_workspaces(
             agent,
             presets,
             providers,
             credentials,
             sessions,
-            workspace_root,
+            workspaces,
         ))
     }
-}
-
-fn default_workspace_root() -> PathBuf {
-    WorkspaceRoot::resolve(".").map_or_else(|_| PathBuf::from("."), WorkspaceRoot::into_path)
 }

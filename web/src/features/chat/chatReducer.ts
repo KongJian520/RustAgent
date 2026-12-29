@@ -1,6 +1,7 @@
 import type {
   ContextCompaction,
   DurableEventEnvelope,
+  Message,
   ModelUsageRecordedEvent,
   SessionRecord,
   SessionSummary,
@@ -269,6 +270,7 @@ function applyDurableEvent(
       usage: EMPTY_SESSION_USAGE,
       last_seq: envelope.seq,
       compaction: null,
+      active_turn_id: null,
     };
     return {
       ...state,
@@ -294,6 +296,7 @@ function applyDurableEvent(
   let streams = state.streams;
   let stoppedRuns = state.stoppedRuns;
   let compaction = existing.compaction ?? null;
+  let activeTurnId = existing.active_turn_id ?? null;
   let closedTurnsBySession = state.closedTurnsBySession;
   const closeTurn = (turnId: string) => {
     closedTurnsBySession = {
@@ -306,17 +309,28 @@ function applyDurableEvent(
   };
 
   switch (event.type) {
-    case "turn_started":
+    case "turn_started": {
       turn_status = "running";
-      messages = [...messages, event.user_message];
+      activeTurnId = event.turn_id;
+      const userMessage: Message = {
+        ...event.user_message,
+        turn_id: event.user_message.turn_id ?? event.turn_id,
+      };
+      messages = [...messages, userMessage];
       stoppedRuns = removeStoppedRun(stoppedRuns, id);
       break;
-    case "message_added":
-      messages = [...messages, event.message];
-      if (event.message.role === "assistant") {
+    }
+    case "message_added": {
+      const message: Message = {
+        ...event.message,
+        turn_id: event.message.turn_id ?? event.turn_id,
+      };
+      messages = [...messages, message];
+      if (message.role === "assistant") {
         streams = removeStreamByTurn(streams, event.turn_id);
       }
       break;
+    }
     case "model_usage_recorded": {
       const callUsage = usageFromRecordedEvent(event);
       // The single-call snapshot always exposes all detail counters as
@@ -341,14 +355,23 @@ function applyDurableEvent(
     case "turn_completed":
       turn_status = "completed";
       streams = removeStreamByTurn(streams, event.turn_id);
+      if (activeTurnId === event.turn_id) activeTurnId = null;
       closeTurn(event.turn_id);
       break;
-    case "turn_cancelled":
+    case "turn_cancelled": {
       turn_status = "cancelled";
       {
         const partial = state.streams[event.turn_id];
+        // Cancelled turns persist partial output as a durable assistant
+        // message before this event. Only fall back to the transient stream
+        // snapshot when no durable partial exists, so the UI never shows both.
+        const hasDurablePartial = messages.some(
+          (message) =>
+            message.turn_id === event.turn_id &&
+            message.role === "assistant",
+        );
         stoppedRuns = removeStoppedRun(stoppedRuns, id);
-        if (partial) {
+        if (partial && !hasDurablePartial) {
           stoppedRuns = {
             ...stoppedRuns,
             [id]: {
@@ -361,13 +384,27 @@ function applyDurableEvent(
         }
       }
       streams = removeStreamByTurn(streams, event.turn_id);
+      if (activeTurnId === event.turn_id) activeTurnId = null;
       closeTurn(event.turn_id);
       break;
+    }
     case "turn_failed":
       turn_status = "failed";
       streams = removeStreamByTurn(streams, event.turn_id);
+      if (activeTurnId === event.turn_id) activeTurnId = null;
       closeTurn(event.turn_id);
       break;
+    case "conversation_rewound": {
+      const keep = Math.max(0, Math.min(event.keep_messages, messages.length));
+      messages = messages.slice(0, keep);
+      if (compaction && compaction.compacted_messages > keep) {
+        compaction = null;
+      }
+      stoppedRuns = removeStoppedRun(stoppedRuns, id);
+      streams = removeStreamForSession(streams, id);
+      activeTurnId = null;
+      break;
+    }
     case "tool_call_started":
     case "tool_call_finished":
       break;
@@ -409,6 +446,7 @@ function applyDurableEvent(
     usage,
     last_seq: Math.max(existing.last_seq, envelope.seq),
     compaction,
+    active_turn_id: activeTurnId,
   };
 
   return {
@@ -478,6 +516,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           usage: existing ? existing.usage : EMPTY_SESSION_USAGE,
           last_seq: existing ? existing.last_seq : 0,
           compaction: existing ? (existing.compaction ?? null) : null,
+          active_turn_id: existing ? (existing.active_turn_id ?? null) : null,
         };
         nextOrder.push(summary.id);
       }
@@ -495,12 +534,25 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (existing && existing.last_seq > action.record.last_seq) {
         return state;
       }
+      // Prefer the snapshot's explicit field (including null). A legacy
+      // snapshot without the field falls back to the live value only while it
+      // still reports a running turn; otherwise the session is idle.
+      const snapshotActiveTurnId =
+        action.record.active_turn_id !== undefined
+          ? action.record.active_turn_id
+          : action.record.summary.turn_status === "running"
+            ? (existing?.active_turn_id ?? null)
+            : null;
+      const record: SessionRecord = {
+        ...action.record,
+        active_turn_id: snapshotActiveTurnId ?? null,
+      };
       const nextOrder = state.sessionOrder.includes(id)
         ? state.sessionOrder
         : [...state.sessionOrder, id];
       return {
         ...state,
-        sessions: { ...state.sessions, [id]: action.record },
+        sessions: { ...state.sessions, [id]: record },
         sessionOrder: nextOrder,
         lastDurableSeqBySession: {
           ...state.lastDurableSeqBySession,
@@ -521,6 +573,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           [action.summary.id]: {
             ...existing,
             summary: action.summary,
+            active_turn_id: existing.active_turn_id ?? null,
           },
         },
       };
@@ -535,6 +588,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           [action.sessionId]: {
             ...existing,
             compaction: action.compaction,
+            active_turn_id: existing.active_turn_id ?? null,
           },
         },
       };

@@ -191,6 +191,7 @@ pub fn summary_message(summary: &str) -> Message {
         ))],
         provider_meta: None,
         usage: None,
+        turn_id: None,
     }
 }
 
