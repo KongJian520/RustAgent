@@ -66,6 +66,7 @@ export type ChatAction =
   | { type: "dismiss_stopped_run"; sessionId: string }
   | { type: "durable_event"; envelope: DurableEventEnvelope }
   | { type: "stream_delta"; delta: StreamDeltaPayload }
+  | { type: "stream_delta_batch"; deltas: StreamDeltaPayload[] }
   | { type: "resync_reset"; sessionId: string; highWaterSeq: number }
   | { type: "connection_changed"; status: ConnectionStatus };
 
@@ -620,6 +621,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return applyDurableEvent(state, action.envelope);
     case "stream_delta":
       return applyStreamDelta(state, action.delta);
+    case "stream_delta_batch": {
+      let next = state;
+      for (const delta of action.deltas) {
+        next = applyStreamDelta(next, delta);
+      }
+      return next;
+    }
     case "resync_reset":
       return {
         ...state,

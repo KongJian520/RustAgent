@@ -12,7 +12,9 @@ import {
 import { LoginGate } from "./features/auth/LoginGate";
 import {
   WorkspaceProvider,
-  useWorkspace,
+  useSessionList,
+  useWorkspaceActions,
+  useWorkspaceConfig,
 } from "./features/chat/WorkspaceContext";
 import { SessionSidebar } from "./features/sessions/SessionSidebar";
 import { SettingsDialog } from "./features/settings/SettingsDialog";
@@ -31,13 +33,10 @@ function RootChrome({
   onLock: () => Promise<void>;
 }) {
   const navigate = useNavigate();
+  const { orderedSessions, loadingList } = useSessionList();
+  const { providers, presets, availableTools, settingsOpen } =
+    useWorkspaceConfig();
   const {
-    orderedSessions,
-    providers,
-    presets,
-    availableTools,
-    loadingList,
-    settingsOpen,
     setSettingsOpen,
     syncModelFromSession,
     refreshProviders,
@@ -45,33 +44,57 @@ function RootChrome({
     removeSession,
     updateSession,
     onToast,
-  } = useWorkspace();
+  } = useWorkspaceActions();
 
-  const handleSelectSession = (id: string) => {
-    syncModelFromSession(id);
-    void navigate({ to: "/chat/$sessionId", params: { sessionId: id } });
-  };
+  const handleNewChat = useCallback(() => {
+    void navigate({ to: "/" });
+  }, [navigate]);
 
-  const handleDeleteSession = async (id: string) => {
-    const ok = await removeSession(id);
-    if (ok && activeSessionId === id) {
-      void navigate({ to: "/", replace: true });
-    }
-  };
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
+  }, [setSettingsOpen]);
 
-  const handleRenameSession = async (id: string, title: string) => {
-    return (await updateSession(id, { title })) !== null;
-  };
+  const handleCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+  }, [setSettingsOpen]);
 
-  const handleArchiveSession = async (id: string, archived: boolean) => {
-    const updated = await updateSession(id, {
-      status: archived ? "archived" : "active",
-    });
-    if (updated && archived && activeSessionId === id) {
-      void navigate({ to: "/", replace: true });
-    }
-    return updated !== null;
-  };
+  const handleSelectSession = useCallback(
+    (id: string) => {
+      syncModelFromSession(id);
+      void navigate({ to: "/chat/$sessionId", params: { sessionId: id } });
+    },
+    [navigate, syncModelFromSession],
+  );
+
+  const handleDeleteSession = useCallback(
+    async (id: string) => {
+      const ok = await removeSession(id);
+      if (ok && activeSessionId === id) {
+        void navigate({ to: "/", replace: true });
+      }
+    },
+    [activeSessionId, navigate, removeSession],
+  );
+
+  const handleRenameSession = useCallback(
+    async (id: string, title: string) => {
+      return (await updateSession(id, { title })) !== null;
+    },
+    [updateSession],
+  );
+
+  const handleArchiveSession = useCallback(
+    async (id: string, archived: boolean) => {
+      const updated = await updateSession(id, {
+        status: archived ? "archived" : "active",
+      });
+      if (updated && archived && activeSessionId === id) {
+        void navigate({ to: "/", replace: true });
+      }
+      return updated !== null;
+    },
+    [activeSessionId, navigate, updateSession],
+  );
 
   return (
     <AppShell
@@ -81,8 +104,8 @@ function RootChrome({
           activeSessionId={activeSessionId}
           hasProvider={providers.length > 0}
           loading={loadingList}
-          onNewChat={() => void navigate({ to: "/" })}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onNewChat={handleNewChat}
+          onOpenSettings={handleOpenSettings}
           onSelectSession={handleSelectSession}
           onDeleteSession={handleDeleteSession}
           onRenameSession={handleRenameSession}
@@ -101,7 +124,7 @@ function RootChrome({
         onSetTheme={onSetTheme}
         authRequired={authRequired}
         onLock={onLock}
-        onClose={() => setSettingsOpen(false)}
+        onClose={handleCloseSettings}
         onProvidersChanged={refreshProviders}
         onPresetsChanged={refreshPresets}
         onToast={onToast}

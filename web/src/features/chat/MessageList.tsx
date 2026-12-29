@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Message } from "../../api/types";
 import { ChatWidthResizeHandles } from "../../components/ChatWidthResizeHandles";
 import { ConversationMinimap } from "../../components/ConversationMinimap";
@@ -27,7 +28,7 @@ interface MessageListProps {
   onDismissStoppedRun: () => void;
 }
 
-export function MessageList({
+export const MessageList = memo(function MessageList({
   sessionId,
   messages,
   streams,
@@ -76,12 +77,104 @@ export function MessageList({
         .split(/\s+/)
         .filter(Boolean)
     : [];
-  const groupTurnIds = useMemo(() => {
-    let turnIndex = 0;
-    return groups.map((group) =>
-      group.kind === "user" ? `turn-${turnIndex++}` : null,
-    );
-  }, [groups]);
+  const { groupKeys, groupTurnIds, groupToTurnId, turnIdToGroupIndex, lastTurnId } =
+    useMemo(() => {
+      const seenKeys = new Map<string, number>();
+      const keys: string[] = [];
+      const turnIds: Array<string | null> = [];
+      const ownerTurnIds: Array<string | null> = [];
+      const indexByTurn = new Map<string, number>();
+      let turnIndex = 0;
+      let currentTurnId: string | null = null;
+
+      for (let i = 0; i < groups.length; i += 1) {
+        const group = groups[i];
+        const baseKey =
+          group.kind === "user"
+            ? group.message.turn_id
+              ? `u-${group.message.turn_id}`
+              : `u-legacy-${i}`
+            : group.turnId
+              ? `a-${group.turnId}`
+              : `a-legacy-${i}`;
+        const count = seenKeys.get(baseKey) ?? 0;
+        seenKeys.set(baseKey, count + 1);
+        keys.push(count === 0 ? baseKey : `${baseKey}-${count}`);
+
+        if (group.kind === "user") {
+          const turnId = `turn-${turnIndex++}`;
+          currentTurnId = turnId;
+          turnIds.push(turnId);
+          ownerTurnIds.push(turnId);
+          indexByTurn.set(turnId, i);
+        } else {
+          turnIds.push(null);
+          ownerTurnIds.push(currentTurnId);
+        }
+      }
+
+      return {
+        groupKeys: keys,
+        groupTurnIds: turnIds,
+        groupToTurnId: ownerTurnIds,
+        turnIdToGroupIndex: indexByTurn,
+        lastTurnId: currentTurnId,
+      };
+    }, [groups]);
+
+  const virtualizer = useVirtualizer({
+    count: groups.length,
+    getScrollElement: () => viewportEl,
+    estimateSize: (index) => (groups[index]?.kind === "user" ? 72 : 180),
+    getItemKey: (index) => groupKeys[index] ?? index,
+    overscan: 6,
+    gap: 24,
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
+
+  const activeMinimapTurnId = useMemo(() => {
+    if (!lastTurnId) return null;
+    if (!viewportEl || virtualItems.length === 0) return lastTurnId;
+    if (
+      viewportEl.scrollHeight - viewportEl.scrollTop - viewportEl.clientHeight <
+      28
+    ) {
+      return lastTurnId;
+    }
+    const anchorOffset = Math.min(140, viewportEl.clientHeight * 0.25);
+    const anchorScroll = viewportEl.scrollTop + anchorOffset;
+    let bestTurnId: string | null = null;
+    for (const item of virtualItems) {
+      const owner = groupToTurnId[item.index];
+      if (owner && bestTurnId === null) {
+        bestTurnId = owner;
+      }
+      if (item.start <= anchorScroll) {
+        if (owner) bestTurnId = owner;
+      } else {
+        break;
+      }
+    }
+    return bestTurnId ?? lastTurnId;
+  }, [viewportEl, virtualItems, groupToTurnId, lastTurnId]);
+
+  const handleJumpToTurn = useCallback(
+    (turnId: string, behavior: ScrollBehavior) => {
+      const groupIndex = turnIdToGroupIndex.get(turnId);
+      if (groupIndex === undefined) return;
+      if (turnId !== lastTurnId) {
+        stickToBottomRef.current = false;
+      }
+      virtualizer.scrollToIndex(groupIndex, {
+        align: "start",
+        behavior: behavior === "smooth" ? "smooth" : "auto",
+      });
+    },
+    [turnIdToGroupIndex, lastTurnId, virtualizer],
+  );
+
   const streamSignature = streams
     .map((s) => `${s.turn_id}:${s.last_stream_index}`)
     .join("|");
@@ -111,6 +204,9 @@ export function MessageList({
   useEffect(() => {
     if (!viewportEl || loading) return;
     if (needsInitialJumpRef.current) {
+      if (groups.length > 0 && streams.length === 0) {
+        virtualizer.scrollToIndex(groups.length - 1, { align: "end" });
+      }
       viewportEl.scrollTop = viewportEl.scrollHeight;
       needsInitialJumpRef.current = false;
       stickToBottomRef.current = true;
@@ -119,7 +215,16 @@ export function MessageList({
     if (stickToBottomRef.current) {
       viewportEl.scrollTop = viewportEl.scrollHeight;
     }
-  }, [viewportEl, loading, sessionId, messages.length, streamSignature]);
+  }, [
+    viewportEl,
+    loading,
+    sessionId,
+    groups.length,
+    streams.length,
+    streamSignature,
+    totalSize,
+    virtualizer,
+  ]);
 
   if (!hasSession) {
     return (
@@ -172,7 +277,12 @@ export function MessageList({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <ConversationMinimap messages={messages} viewportEl={viewportEl} />
+      <ConversationMinimap
+        messages={messages}
+        viewportEl={viewportEl}
+        activeTurnId={activeMinimapTurnId}
+        onJumpToTurn={handleJumpToTurn}
+      />
       <ScrollPane
         className="min-h-0 flex-1"
         viewportRef={setViewportEl}
@@ -182,95 +292,121 @@ export function MessageList({
       >
         <div ref={messagesColRef} className="chat-width-col relative">
           <ChatWidthResizeHandles containerRef={messagesColRef} />
-          <div className="chat-width-content flex flex-col gap-6">
-            {groups.map((group, index) => {
-              if (group.kind === "user") {
-                return (
-                  <div
-                    key={`u-${index}`}
-                    data-turn-id={groupTurnIds[index] ?? undefined}
-                    className="scroll-mt-6"
-                  >
-                    <UserMessageItem message={group.message} />
-                  </div>
-                );
-              }
-              const turnId = group.turnId;
-              // Explicit ids can always target their user turn; the latest
-              // legacy (untagged) group uses the backend's latest-turn
-              // fallback, while older legacy groups cannot be addressed.
-              const onRegenerateForTurn =
-                turnId !== null
-                  ? () => onRegenerate(turnId)
-                  : index === lastAssistantIndex
-                    ? () => onRegenerate()
-                    : undefined;
-              return (
-                <AssistantTurnItem
-                  key={`a-${index}`}
-                  group={group}
-                  hideActions={shouldHideAssistantActions(
-                    groups,
-                    index,
-                    { activeTurnId, turnRunning },
-                  )}
-                  providerLabel={providerLabel}
-                  modelLabel={modelLabel}
-                  regenerateDisabled={regenerateDisabled}
-                  onRegenerate={onRegenerateForTurn}
-                />
-              );
-            })}
-            {streams.map((stream) => {
-              // Streams restored from older state snapshots may lack the field.
-              const liveToolCalls = stream.tool_calls ?? [];
-              return (
-                <div
-                  key={stream.turn_id}
-                  className="fade-in flex flex-col gap-2"
-                >
-                  {stream.reasoning && (
-                    <div className="border-l-2 border-[var(--border-strong)] pl-3 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
-                      <div className="whitespace-pre-wrap break-words">
-                        {stream.reasoning}
+          <div className="chat-width-content flex flex-col">
+            {groups.length > 0 && (
+              <div
+                className="relative w-full"
+                style={{ height: `${totalSize}px` }}
+              >
+                {virtualItems.map((virtualItem) => {
+                  const index = virtualItem.index;
+                  const group = groups[index];
+                  if (!group) return null;
+                  const key = groupKeys[index] ?? String(virtualItem.key);
+
+                  if (group.kind === "user") {
+                    return (
+                      <div
+                        key={key}
+                        data-index={index}
+                        ref={virtualizer.measureElement}
+                        data-turn-id={groupTurnIds[index] ?? undefined}
+                        className="absolute left-0 top-0 w-full scroll-mt-6"
+                        style={{
+                          transform: `translateY(${virtualItem.start}px)`,
+                        }}
+                      >
+                        <UserMessageItem message={group.message} />
                       </div>
+                    );
+                  }
+
+                  const canRegenerate =
+                    group.turnId !== null || index === lastAssistantIndex;
+                  return (
+                    <div
+                      key={key}
+                      data-index={index}
+                      ref={virtualizer.measureElement}
+                      className="absolute left-0 top-0 w-full"
+                      style={{
+                        transform: `translateY(${virtualItem.start}px)`,
+                      }}
+                    >
+                      <AssistantTurnItem
+                        group={group}
+                        hideActions={shouldHideAssistantActions(groups, index, {
+                          activeTurnId,
+                          turnRunning,
+                        })}
+                        providerLabel={providerLabel}
+                        modelLabel={modelLabel}
+                        regenerateDisabled={regenerateDisabled}
+                        canRegenerate={canRegenerate}
+                        onRegenerate={onRegenerate}
+                      />
                     </div>
-                  )}
-                  {liveToolCalls.length > 0 && (
-                    <div className="space-y-1">
-                      {liveToolCalls.map((toolCall) => (
-                        <ToolCallStep
-                          key={toolCall.call_id}
-                          item={{
-                            kind: "tool",
-                            call_id: toolCall.call_id,
-                            name: toolCall.name,
-                            arguments: toolCall.arguments,
-                          }}
-                        />
-                      ))}
+                  );
+                })}
+              </div>
+            )}
+            {(streams.length > 0 || visibleStoppedRun) && (
+              <div
+                className={`flex flex-col gap-6 ${groups.length > 0 ? "mt-6" : ""}`}
+              >
+                {streams.map((stream) => {
+                  // Streams restored from older state snapshots may lack the field.
+                  const liveToolCalls = stream.tool_calls ?? [];
+                  return (
+                    <div
+                      key={stream.turn_id}
+                      className="fade-in flex flex-col gap-2"
+                    >
+                      {stream.reasoning && (
+                        <div className="border-l-2 border-[var(--border-strong)] pl-4">
+                          <MarkdownRenderer
+                            content={stream.reasoning}
+                            variant="compact"
+                          />
+                        </div>
+                      )}
+                      {liveToolCalls.length > 0 && (
+                        <div className="space-y-1">
+                          {liveToolCalls.map((toolCall) => (
+                            <ToolCallStep
+                              key={toolCall.call_id}
+                              item={{
+                                kind: "tool",
+                                call_id: toolCall.call_id,
+                                name: toolCall.name,
+                                arguments: toolCall.arguments,
+                              }}
+                            />
+                          ))}
+                        </div>
+                      )}
+                      {stream.text && <MarkdownRenderer content={stream.text} />}
                     </div>
-                  )}
-                  {stream.text && <MarkdownRenderer content={stream.text} />}
-                </div>
-              );
-            })}
-            {visibleStoppedRun && (
-              <StoppedRun
-                words={stoppedWords}
-                reason={t("stoppedReason")}
-                onContinue={
-                  !regenerateDisabled
-                    ? () => {
-                        // No prompt resend: regenerate rewinds the cancelled
-                        // turn through the dedicated endpoint. The fallback is
-                        // dismissed by the 202 handler or the new turn_started.
-                        void onRegenerate(visibleStoppedRun.turn_id);
-                      }
-                    : undefined
-                }
-                onDiscard={onDismissStoppedRun}
-              />
+                  );
+                })}
+                {visibleStoppedRun && (
+                  <StoppedRun
+                    words={stoppedWords}
+                    reason={t("stoppedReason")}
+                    onContinue={
+                      !regenerateDisabled
+                        ? () => {
+                            // No prompt resend: regenerate rewinds the cancelled
+                            // turn through the dedicated endpoint. The fallback is
+                            // dismissed by the 202 handler or the new turn_started.
+                            void onRegenerate(visibleStoppedRun.turn_id);
+                          }
+                        : undefined
+                    }
+                    onDiscard={onDismissStoppedRun}
+                  />
+                )}
+              </div>
             )}
           </div>
           <div ref={bottomRef} />
@@ -278,4 +414,4 @@ export function MessageList({
       </ScrollPane>
     </div>
   );
-}
+});

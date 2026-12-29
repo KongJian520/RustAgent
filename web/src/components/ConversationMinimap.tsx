@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -368,17 +369,29 @@ export function buildTurns(
 interface ConversationMinimapProps {
   messages: Message[];
   viewportEl: HTMLDivElement | null;
+  /** Controlled active turn id provided by a virtualized message list. */
+  activeTurnId?: string | null;
+  /** Custom jump handler for virtualized lists where off-screen turns are unmounted. */
+  onJumpToTurn?: (turnId: string, behavior: ScrollBehavior) => void;
 }
 
-export function ConversationMinimap({
+export const ConversationMinimap = memo(function ConversationMinimap({
   messages,
   viewportEl,
+  activeTurnId: controlledActiveTurnId,
+  onJumpToTurn,
 }: ConversationMinimapProps) {
   const { t } = useTranslation();
   const turns = useMemo(() => buildTurns(messages, t), [messages, t]);
   const turnsKey = useMemo(() => turns.map((turn) => turn.id).join("|"), [turns]);
 
-  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const isControlled = controlledActiveTurnId !== undefined;
+  const [uncontrolledActiveTurnId, setUncontrolledActiveTurnId] = useState<
+    string | null
+  >(null);
+  const activeTurnId = isControlled
+    ? controlledActiveTurnId
+    : uncontrolledActiveTurnId;
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [cardCenterY, setCardCenterY] = useState<number>(0);
   const [isDragging, setIsDragging] = useState(false);
@@ -387,23 +400,25 @@ export function ConversationMinimap({
   const tickRefs = useRef<Array<HTMLElement | null>>([]);
   const leaveTimerRef = useRef<number>(0);
 
-  // Keep activeTurnId valid when switching sessions or appending new turns.
+  // Keep uncontrolled activeTurnId valid when switching sessions or appending new turns.
   useEffect(() => {
+    if (isControlled) return;
     if (turns.length === 0) {
-      setActiveTurnId(null);
+      setUncontrolledActiveTurnId(null);
       return;
     }
-    setActiveTurnId((previous) => {
+    setUncontrolledActiveTurnId((previous) => {
       if (previous && turns.some((turn) => turn.id === previous)) {
         return previous;
       }
       return turns[turns.length - 1].id;
     });
-  }, [turnsKey, turns]);
+  }, [isControlled, turnsKey, turns]);
 
-  // Track the turn in the upper viewport band via IntersectionObserver + scroll fallback.
+  // Track the turn in the upper viewport band via IntersectionObserver + scroll fallback
+  // when not driven by a virtualized list.
   useEffect(() => {
-    if (!viewportEl || turns.length < 2) return;
+    if (isControlled || !viewportEl || turns.length < 2) return;
 
     const findElements = () =>
       Array.from(viewportEl.querySelectorAll<HTMLElement>("[data-turn-id]"));
@@ -422,7 +437,7 @@ export function ConversationMinimap({
         28
       ) {
         const lastId = elements[elements.length - 1].dataset.turnId ?? null;
-        if (lastId) setActiveTurnId(lastId);
+        if (lastId) setUncontrolledActiveTurnId(lastId);
         return;
       }
 
@@ -435,7 +450,7 @@ export function ConversationMinimap({
           break;
         }
       }
-      if (bestId) setActiveTurnId(bestId);
+      if (bestId) setUncontrolledActiveTurnId(bestId);
     };
 
     const elements = findElements();
@@ -471,7 +486,7 @@ export function ConversationMinimap({
       viewportEl.removeEventListener("scroll", onScroll);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [viewportEl, turnsKey, turns.length]);
+  }, [isControlled, viewportEl, turnsKey, turns.length]);
 
   useEffect(() => {
     return () => {
@@ -505,15 +520,19 @@ export function ConversationMinimap({
 
   const scrollToTurn = useCallback(
     (turnId: string, behavior: ScrollBehavior = "smooth") => {
+      if (onJumpToTurn) {
+        onJumpToTurn(turnId, behavior);
+        return;
+      }
       if (!viewportEl) return;
       const target = viewportEl.querySelector<HTMLElement>(
         `[data-turn-id="${CSS.escape(turnId)}"]`,
       );
       if (!target) return;
-      setActiveTurnId(turnId);
+      setUncontrolledActiveTurnId(turnId);
       target.scrollIntoView({ behavior, block: "start" });
     },
-    [viewportEl],
+    [onJumpToTurn, viewportEl],
   );
 
   const indexFromClientY = useCallback(
@@ -668,4 +687,4 @@ export function ConversationMinimap({
       </div>
     </div>
   );
-}
+});

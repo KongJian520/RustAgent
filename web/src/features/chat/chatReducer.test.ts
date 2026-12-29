@@ -1794,3 +1794,77 @@ describe("token usage helpers", () => {
     ]);
   });
 });
+
+describe("stream_delta_batch", () => {
+  it("coalesces multiple stream deltas identically to sequential dispatches while keeping session references stable", () => {
+    const base = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: {
+        seq: 1,
+        session_id: "s1",
+        timestamp: "2026-12-29T00:00:00Z",
+        event: {
+          type: "session_created",
+          provider_id: "openai",
+          model: "gpt-4o",
+          preset_id: "standard",
+          workspace_root: "/workspace",
+        },
+      },
+    });
+
+    const deltas = [
+      {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 0,
+        step: 1,
+        kind: "reasoning" as const,
+        delta: "think ",
+      },
+      {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 1,
+        step: 1,
+        kind: "text" as const,
+        delta: "Hello",
+      },
+      // Duplicate stream_index should be ignored inside the batch.
+      {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 1,
+        step: 1,
+        kind: "text" as const,
+        delta: "DUPLICATE",
+      },
+      {
+        session_id: "s1",
+        turn_id: "turn-1",
+        stream_index: 2,
+        step: 1,
+        kind: "text" as const,
+        delta: " world",
+      },
+    ];
+
+    const batched = chatReducer(base, {
+      type: "stream_delta_batch",
+      deltas,
+    });
+    const sequential = deltas.reduce(
+      (acc, delta) => chatReducer(acc, { type: "stream_delta", delta }),
+      base,
+    );
+
+    expect(batched).toEqual(sequential);
+    expect(batched.streams["turn-1"]?.reasoning).toBe("think ");
+    expect(batched.streams["turn-1"]?.text).toBe("Hello world");
+    expect(batched.streams["turn-1"]?.last_stream_index).toBe(2);
+    // Session map and order references remain unchanged so SessionListContext
+    // and orderedSessions memoization stay completely stable during streaming.
+    expect(batched.sessions).toBe(base.sessions);
+    expect(batched.sessionOrder).toBe(base.sessionOrder);
+  });
+});

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -31,6 +32,7 @@ import type {
   ProviderResponse,
   SessionRecord,
   SessionSummary,
+  StreamDeltaPayload,
   ToolInfo,
   UpdateSessionRequest,
 } from "../../api/types";
@@ -61,27 +63,39 @@ export type SessionLoadState =
   | { status: "not_found"; sessionId: string }
   | { status: "error"; sessionId: string; message: string };
 
-interface WorkspaceContextValue {
-  state: ChatState;
+export interface SessionListContextValue {
   orderedSessions: SessionSummary[];
+  loadingList: boolean;
+}
+
+export interface WorkspaceConfigContextValue {
   providers: ProviderResponse[];
   presets: PresetInfo[];
   availableTools: ToolInfo[];
   selectedProviderId: string;
   selectedModelId: string;
   selectedPresetId: string;
-  loadingList: boolean;
+  settingsOpen: boolean;
+}
+
+export interface ActiveChatContextValue {
+  state: ChatState;
   loadState: SessionLoadState;
   sending: boolean;
   stopping: boolean;
   compacting: boolean;
-  settingsOpen: boolean;
+}
+
+export interface ComposerDraftContextValue {
   workspaceRootDraft: string;
   systemPromptOverrideDraft: string;
-  setSettingsOpen: (open: boolean) => void;
   getDraft: (sessionId: string | null) => string;
-  setDraft: (sessionId: string | null, value: string) => void;
   getPendingImages: (sessionId: string | null) => PendingImage[];
+}
+
+export interface WorkspaceActionsContextValue {
+  setSettingsOpen: (open: boolean) => void;
+  setDraft: (sessionId: string | null, value: string) => void;
   attachImageFiles: (
     sessionId: string | null,
     files: File[],
@@ -137,7 +151,15 @@ function toImageErrorCode(raw: string): ImageValidationError | "read_failed" {
   }
 }
 
-const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+const SessionListContext = createContext<SessionListContextValue | null>(null);
+const WorkspaceConfigContext =
+  createContext<WorkspaceConfigContextValue | null>(null);
+const ActiveChatContext = createContext<ActiveChatContextValue | null>(null);
+const ComposerDraftContext = createContext<ComposerDraftContextValue | null>(
+  null,
+);
+const WorkspaceActionsContext =
+  createContext<WorkspaceActionsContextValue | null>(null);
 
 export function WorkspaceProvider({
   activeSessionId,
@@ -189,6 +211,69 @@ export function WorkspaceProvider({
   stateRef.current = state;
   const pendingImagesRef = useRef(pendingImagesByKey);
   pendingImagesRef.current = pendingImagesByKey;
+  const presetsRef = useRef(presets);
+  presetsRef.current = presets;
+  const selectedProviderIdRef = useRef(selectedProviderId);
+  selectedProviderIdRef.current = selectedProviderId;
+  const selectedModelIdRef = useRef(selectedModelId);
+  selectedModelIdRef.current = selectedModelId;
+  const selectedPresetIdRef = useRef(selectedPresetId);
+  selectedPresetIdRef.current = selectedPresetId;
+  const workspaceRootDraftRef = useRef(workspaceRootDraft);
+  workspaceRootDraftRef.current = workspaceRootDraft;
+  const systemPromptOverrideDraftRef = useRef(systemPromptOverrideDraft);
+  systemPromptOverrideDraftRef.current = systemPromptOverrideDraft;
+
+  // Coalesce bursty SSE stream_delta frames into at most one reducer commit
+  // per animation frame; flush synchronously before any durable event or resync
+  // so causal ordering is strictly preserved.
+  const pendingDeltasRef = useRef<StreamDeltaPayload[]>([]);
+  const deltaRafRef = useRef<number | null>(null);
+
+  const flushPendingDeltas = useCallback(() => {
+    if (deltaRafRef.current !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(deltaRafRef.current);
+      deltaRafRef.current = null;
+    }
+    const batch = pendingDeltasRef.current;
+    if (batch.length === 0) return;
+    pendingDeltasRef.current = [];
+    if (batch.length === 1) {
+      dispatch({ type: "stream_delta", delta: batch[0] });
+    } else {
+      dispatch({ type: "stream_delta_batch", deltas: batch });
+    }
+  }, []);
+
+  const enqueueStreamDelta = useCallback(
+    (delta: StreamDeltaPayload) => {
+      pendingDeltasRef.current.push(delta);
+      if (
+        typeof window === "undefined" ||
+        typeof window.requestAnimationFrame !== "function"
+      ) {
+        flushPendingDeltas();
+        return;
+      }
+      if (deltaRafRef.current === null) {
+        deltaRafRef.current = window.requestAnimationFrame(() => {
+          deltaRafRef.current = null;
+          flushPendingDeltas();
+        });
+      }
+    },
+    [flushPendingDeltas],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (deltaRafRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(deltaRafRef.current);
+        deltaRafRef.current = null;
+      }
+      pendingDeltasRef.current = [];
+    };
+  }, []);
 
   const getDraft = useCallback(
     (sessionId: string | null) => draftsByKey[draftKeyFor(sessionId)] ?? "",
@@ -385,10 +470,12 @@ export function WorkspaceProvider({
     const providerList = await listProviders();
     setProviders(providerList.providers);
     const current = providerList.providers.find(
-      (p) => p.id === selectedProviderId,
+      (p) => p.id === selectedProviderIdRef.current,
     );
     const modelStillValid = Boolean(
-      current?.models.some((m) => m.enabled && m.id === selectedModelId),
+      current?.models.some(
+        (m) => m.enabled && m.id === selectedModelIdRef.current,
+      ),
     );
     if (!current || !modelStillValid) {
       const first = providerList.providers.find((p) =>
@@ -399,7 +486,7 @@ export function WorkspaceProvider({
         first?.default_model ?? first?.models.find((m) => m.enabled)?.id ?? "",
       );
     }
-  }, [selectedProviderId, selectedModelId]);
+  }, []);
 
   /**
    * Reloads the preset catalogue after preset-editor mutations, keeping the
@@ -470,6 +557,7 @@ export function WorkspaceProvider({
 
   const handleResync = useCallback(
     async (sessionId: string, highWaterSeq: number) => {
+      flushPendingDeltas();
       if (activeSessionIdRef.current !== sessionId) return;
       let reloaded: SessionRecord | null = null;
       try {
@@ -495,7 +583,7 @@ export function WorkspaceProvider({
       setStreamAnchor({ sessionId, afterSeq });
       setStreamKey((prev) => prev + 1);
     },
-    [loadSessionDetail, onToast],
+    [flushPendingDeltas, loadSessionDetail, onToast],
   );
 
   const activeStreamAnchor =
@@ -510,6 +598,7 @@ export function WorkspaceProvider({
     onStatusChange: (status) =>
       dispatch({ type: "connection_changed", status }),
     onSessionEvent: (envelope) => {
+      flushPendingDeltas();
       if (envelope.session_id === activeSessionIdRef.current) {
         if (
           envelope.event.type === "model_changed" ||
@@ -529,7 +618,7 @@ export function WorkspaceProvider({
         onToast("error", errorToast);
       }
     },
-    onStreamDelta: (delta) => dispatch({ type: "stream_delta", delta }),
+    onStreamDelta: enqueueStreamDelta,
     onResync: (sessionId, payload) =>
       void handleResync(sessionId, payload.high_water_seq),
     onParseError: (sessionId) => void handleResync(sessionId, 0),
@@ -555,25 +644,19 @@ export function WorkspaceProvider({
     setSelectedModelId(modelId);
   }, []);
 
-  const selectPreset = useCallback(
-    (presetId: string) => {
-      if (presets.some((preset) => preset.id === presetId)) {
-        setSelectedPresetId(presetId);
-      }
-    },
-    [presets],
-  );
+  const selectPreset = useCallback((presetId: string) => {
+    if (presetsRef.current.some((preset) => preset.id === presetId)) {
+      setSelectedPresetId(presetId);
+    }
+  }, []);
 
-  const syncModelFromSession = useCallback(
-    (sessionId: string) => {
-      const existing = state.sessions[sessionId]?.summary;
-      if (existing) {
-        setSelectedProviderId(existing.provider_id);
-        setSelectedModelId(existing.model);
-      }
-    },
-    [state.sessions],
-  );
+  const syncModelFromSession = useCallback((sessionId: string) => {
+    const existing = stateRef.current.sessions[sessionId]?.summary;
+    if (existing) {
+      setSelectedProviderId(existing.provider_id);
+      setSelectedModelId(existing.model);
+    }
+  }, []);
 
   const sendMessage = useCallback(
     async (
@@ -583,7 +666,9 @@ export function WorkspaceProvider({
       onSessionCreated: (createdId: string) => void,
     ) => {
       if (sendingRef.current) return;
-      if (!selectedProviderId || !selectedModelId) {
+      const providerId = selectedProviderIdRef.current;
+      const modelId = selectedModelIdRef.current;
+      if (!providerId || !modelId) {
         setSettingsOpen(true);
         return;
       }
@@ -596,14 +681,14 @@ export function WorkspaceProvider({
 
       try {
         if (!targetSessionId) {
-          const workspaceRoot = workspaceRootDraft.trim();
-          const promptOverride = systemPromptOverrideDraft.trim();
+          const workspaceRoot = workspaceRootDraftRef.current.trim();
+          const promptOverride = systemPromptOverrideDraftRef.current.trim();
           const created = await createSession({
             id: generateSessionId(),
             title: deriveSessionTitle(content, images, t("imageTitleFallback")),
-            provider_id: selectedProviderId,
-            model: selectedModelId,
-            preset_id: selectedPresetId || undefined,
+            provider_id: providerId,
+            model: modelId,
+            preset_id: selectedPresetIdRef.current || undefined,
             workspace_root: workspaceRoot || undefined,
             system_prompt_override: promptOverride || undefined,
           });
@@ -629,8 +714,8 @@ export function WorkspaceProvider({
 
         await submitInbox(targetSessionId, {
           content,
-          provider_id: selectedProviderId,
-          model: selectedModelId,
+          provider_id: providerId,
+          model: modelId,
           ...(images.length > 0 ? { images } : {}),
         });
 
@@ -659,15 +744,7 @@ export function WorkspaceProvider({
         setSending(false);
       }
     },
-    [
-      selectedProviderId,
-      selectedModelId,
-      selectedPresetId,
-      workspaceRootDraft,
-      systemPromptOverrideDraft,
-      onToast,
-      t,
-    ],
+    [onToast, t],
   );
 
   const stopSession = useCallback(
@@ -800,62 +877,166 @@ export function WorkspaceProvider({
     [onToast],
   );
 
-  const orderedSessions = state.sessionOrder
-    .map((id) => state.sessions[id]?.summary)
-    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  const orderedSessions = useMemo(
+    () =>
+      state.sessionOrder
+        .map((id) => state.sessions[id]?.summary)
+        .filter((item): item is NonNullable<typeof item> => Boolean(item)),
+    [state.sessionOrder, state.sessions],
+  );
+
+  const sessionListValue = useMemo<SessionListContextValue>(
+    () => ({
+      orderedSessions,
+      loadingList,
+    }),
+    [orderedSessions, loadingList],
+  );
+
+  const configValue = useMemo<WorkspaceConfigContextValue>(
+    () => ({
+      providers,
+      presets,
+      availableTools,
+      selectedProviderId,
+      selectedModelId,
+      selectedPresetId,
+      settingsOpen,
+    }),
+    [
+      providers,
+      presets,
+      availableTools,
+      selectedProviderId,
+      selectedModelId,
+      selectedPresetId,
+      settingsOpen,
+    ],
+  );
+
+  const activeChatValue = useMemo<ActiveChatContextValue>(
+    () => ({
+      state,
+      loadState,
+      sending,
+      stopping,
+      compacting,
+    }),
+    [state, loadState, sending, stopping, compacting],
+  );
+
+  const composerDraftValue = useMemo<ComposerDraftContextValue>(
+    () => ({
+      workspaceRootDraft,
+      systemPromptOverrideDraft,
+      getDraft,
+      getPendingImages,
+    }),
+    [
+      workspaceRootDraft,
+      systemPromptOverrideDraft,
+      getDraft,
+      getPendingImages,
+    ],
+  );
+
+  const actionsValue = useMemo<WorkspaceActionsContextValue>(
+    () => ({
+      setSettingsOpen,
+      setDraft,
+      attachImageFiles,
+      removePendingImage,
+      setWorkspaceRootDraft,
+      setSystemPromptOverrideDraft,
+      selectModel,
+      selectPreset,
+      syncModelFromSession,
+      loadSessionDetail,
+      refreshProviders,
+      refreshPresets,
+      sendMessage,
+      regenerateMessage,
+      dismissStoppedRun,
+      stopSession,
+      compactSession,
+      removeSession,
+      updateSession,
+      onToast,
+    }),
+    [
+      setDraft,
+      attachImageFiles,
+      removePendingImage,
+      selectModel,
+      selectPreset,
+      syncModelFromSession,
+      loadSessionDetail,
+      refreshProviders,
+      refreshPresets,
+      sendMessage,
+      regenerateMessage,
+      dismissStoppedRun,
+      stopSession,
+      compactSession,
+      removeSession,
+      updateSession,
+      onToast,
+    ],
+  );
 
   return (
-    <WorkspaceContext.Provider
-      value={{
-        state,
-        orderedSessions,
-        providers,
-        presets,
-        availableTools,
-        selectedProviderId,
-        selectedModelId,
-        selectedPresetId,
-        loadingList,
-        loadState,
-        sending,
-        stopping,
-        compacting,
-        settingsOpen,
-        workspaceRootDraft,
-        systemPromptOverrideDraft,
-        setSettingsOpen,
-        getDraft,
-        setDraft,
-        getPendingImages,
-        attachImageFiles,
-        removePendingImage,
-        setWorkspaceRootDraft,
-        setSystemPromptOverrideDraft,
-        selectModel,
-        selectPreset,
-        syncModelFromSession,
-        loadSessionDetail,
-        refreshProviders,
-        refreshPresets,
-        sendMessage,
-        regenerateMessage,
-        dismissStoppedRun,
-        stopSession,
-        compactSession,
-        removeSession,
-        updateSession,
-        onToast,
-      }}
-    >
-      {children}
-    </WorkspaceContext.Provider>
+    <WorkspaceActionsContext.Provider value={actionsValue}>
+      <WorkspaceConfigContext.Provider value={configValue}>
+        <SessionListContext.Provider value={sessionListValue}>
+          <ActiveChatContext.Provider value={activeChatValue}>
+            <ComposerDraftContext.Provider value={composerDraftValue}>
+              {children}
+            </ComposerDraftContext.Provider>
+          </ActiveChatContext.Provider>
+        </SessionListContext.Provider>
+      </WorkspaceConfigContext.Provider>
+    </WorkspaceActionsContext.Provider>
   );
 }
 
-export function useWorkspace(): WorkspaceContextValue {
-  const ctx = useContext(WorkspaceContext);
+export function useSessionList(): SessionListContextValue {
+  const ctx = useContext(SessionListContext);
   if (!ctx) {
-    throw new Error("useWorkspace must be used inside WorkspaceProvider");
+    throw new Error("useSessionList must be used inside WorkspaceProvider");
+  }
+  return ctx;
+}
+
+export function useWorkspaceConfig(): WorkspaceConfigContextValue {
+  const ctx = useContext(WorkspaceConfigContext);
+  if (!ctx) {
+    throw new Error("useWorkspaceConfig must be used inside WorkspaceProvider");
+  }
+  return ctx;
+}
+
+export function useActiveChat(): ActiveChatContextValue {
+  const ctx = useContext(ActiveChatContext);
+  if (!ctx) {
+    throw new Error("useActiveChat must be used inside WorkspaceProvider");
+  }
+  return ctx;
+}
+
+export function useComposerDraft(): ComposerDraftContextValue {
+  const ctx = useContext(ComposerDraftContext);
+  if (!ctx) {
+    throw new Error("useComposerDraft must be used inside WorkspaceProvider");
+  }
+  return ctx;
+}
+
+export function useWorkspaceActions(): WorkspaceActionsContextValue {
+  const ctx = useContext(WorkspaceActionsContext);
+  if (!ctx) {
+    throw new Error(
+      "useWorkspaceActions must be used inside WorkspaceProvider",
+    );
   }
   return ctx;
 }

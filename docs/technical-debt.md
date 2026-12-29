@@ -21,7 +21,7 @@
 | TD-002 | P0 | 后端并发 | `SessionRuntime` 按需拉起跑完即退 + 有界 `inbox` 队列（默认 16） | `Fixed` | 同步消除 `too_many_arguments` |
 | TD-003 | P0 | 数据存储 | SQLite 按需列更新、有界 WAL 只读连接池、启动恢复单会话容错 | `Fixed` | 同步完成 TD-009 索引优化 |
 | TD-004 | P0 | 后端依赖 | `genai` `replay_state` 版本化信封 + 反序列化失败安全回退 | `Fixed` | 兼容 legacy v0 并保留原始状态 |
-| TD-005 | P0 | 前端性能 | 巨型 `WorkspaceContext` 未 memo 化 + 全项目零 `React.memo` 导致高频全局重渲染 | `Open` | |
+| TD-005 | P0 | 前端性能 | 拆分 `WorkspaceContext` + `React.memo` + `@tanstack/react-virtual` 虚拟滚动 + rAF 流式合帧 | `Fixed` | 历史消息 0 重渲染且支持长对话虚拟化 |
 | TD-006 | P0 | 前后端契约 | TS 类型纯手写无校验 + SSE `EventSource.CLOSED` 假死 / `seq` 缺口静默跳过 / resync 死循环 | `Open` | |
 | TD-007 | P1 | 后端并发 | `SessionRuntime` `update_session`/`regenerate`/`submit` TOCTOU 竞态与串行停机 | `Open` | |
 | TD-008 | P1 | 后端运行时 | `EventHub` 全局单通道广播易 Lagged + `closed_turns` 无限增长 + Tokio 线程阻塞 I/O + `read_utf8` 无上限 | `Open` | |
@@ -100,10 +100,13 @@
   - `decode_replay_state` 兼容旧版无信封 `SdkChatMessage`；遇到版本/SDK 不匹配、缺字段或畸形数据时记录 `tracing::warn!` 并安全回退到基于 `message.parts` 的重建路径，且绝不修改持久化中的原始 `replay_state`。
   - 补齐 3 组单元测试覆盖 v1 往返+未知字段、legacy v0 兼容与 7 种非法/不兼容数据回退。
 
-### TD-005：前端 `WorkspaceContext` 高频全局重渲染（`Open`）
-- **位置**：`web/src/features/chat/WorkspaceContext.tsx:140-185, 798-851`、`MessageList.tsx:184-249`、`MessageItem.tsx:54-164`、`MarkdownRenderer.tsx:254-264`
-- **问题**：单一未 `useMemo` Context 打包了草稿、SSE delta、会话列表与配置，且全项目零 `React.memo`、无虚拟滚动、使用索引 `key`。
-- **建议**：按更新频率拆分 Context（或引入 `zustand`）、memo 化 Provider value 与消息组件、为 `MessageList` 使用稳定 ID 作 `key` 并对流式 delta 做 rAF 批处理。
+### TD-005：前端 `WorkspaceContext` 高频全局重渲染（`Fixed`）
+- **位置**：`web/src/features/chat/{WorkspaceContext.tsx,ChatPage.tsx,MessageList.tsx,MessageItem.tsx,chatReducer.ts}`、`web/src/components/{ui/MarkdownRenderer.tsx,ConversationMinimap.tsx}`、`web/src/features/sessions/SessionListItem.tsx`、`web/src/App.tsx`
+- **已落地修复**：
+  - 将巨型 `WorkspaceContext` 按变更频率拆分为 5 个独立 `useMemo` Context（`WorkspaceActions` / `WorkspaceConfig` / `SessionList` / `ActiveChat` / `ComposerDraft`），并提取 `ChatComposer` 隔离草稿订阅。
+  - 为 `MessageList`、`UserMessageItem`、`AssistantTurnItem`、`MarkdownRenderer`、`CodeBlock`、`SessionListItem`、`ConversationMinimap` 全部补齐 `React.memo`，消除逐项内联回调闭包并使用基于 `turnId` 的稳定唯一 `key`。
+  - 引入 `@tanstack/react-virtual` 实现 `MessageList` 历史消息动态高度虚拟滚动，并打通 `ConversationMinimap` 的受控当前轮次高亮与任意跨屏跳转。
+  - 新增 `stream_delta_batch` reducer action 与基于 `requestAnimationFrame` 的流式合帧（在 durable event / resync / 卸载前同步 flush 保证严格顺序），补齐单元测试并通过 `typecheck`、`test`（98/98）与 `build`。
 
 ### TD-006：前后端契约纯手写 + SSE 可靠性缺陷（`Open`）
 - **位置**：`web/src/api/types.ts`、`client.ts:94`、`events.ts:40-49`、`useEventStream.ts:62-63`、`chatReducer.ts:226-230`、`WorkspaceContext.tsx:534`
@@ -162,6 +165,7 @@
 
 ## 变更日志
 
+- **2026-12-29**：完成 **TD-005** 实施：按更新频率拆分 `WorkspaceContext` 为 5 个独立 `useMemo` Context 并提取 `ChatComposer` 隔离打字状态；核心消息与列表组件全部补齐 `React.memo`、稳定回调与基于 `turnId` 的稳定唯一 `key`；接入 `@tanstack/react-virtual` 实现历史消息动态高度虚拟滚动并与 `ConversationMinimap` 打通；新增 `stream_delta_batch` 与 rAF 流式合帧。
 - **2026-12-29**：完成 **TD-004** 实施：`genai_bridge.rs` 引入 `VersionedReplayState`（`schema_version: 1`, `sdk: "genai-0.8"`），兼容 legacy 无版本状态，不兼容或畸形状态记录 `warn` 后自动回退至 `message.parts` 重建并保留原始 `replay_state`，补齐 3 组兼容性测试。
 - **2026-12-29**：完成 **TD-003**（及 TD-009 索引部分）：实现按需 JSON 列读写与独立 `UPDATE`、基于 `Mutex + Condvar` 的有界 WAL `SqliteReadPool`（上限 4 连接）、启动恢复单会话损坏容错（保留原损坏 JSON）、Schema v8 删除冗余索引并新增 `idx_sessions_updated_at_id`，补齐 5 项测试（隔离/恢复/并发/`EXPLAIN QUERY PLAN`）。
 - **2026-12-29**：完成 **TD-002** 实施：`SessionActor` 改为按需拉起、跑完即退（锁内原子关闭与 `generation` 摘除 + `ActorCleanupGuard`）、`inbox` 增加默认 16 条上限超限返 `Busy`、收拢 `ActorSpawnConfig` 消除 `too_many_arguments`，并补齐单元测试。

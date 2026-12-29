@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { motion } from "motion/react";
@@ -10,7 +10,7 @@ import { imageDataUrl } from "./images";
 import { MessageActions } from "./MessageActions";
 import { ToolCallStep } from "./ToolCallStep";
 
-function ReasoningStep({ text }: { text: string }) {
+const ReasoningStep = memo(function ReasoningStep({ text }: { text: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
 
@@ -42,18 +42,19 @@ function ReasoningStep({ text }: { text: string }) {
       </Collapsible.Trigger>
 
       <Collapsible.Panel className="h-[var(--collapsible-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
-        <div
-          className="mt-1 whitespace-pre-wrap break-words py-0.5 text-[12.5px] leading-relaxed"
-          style={{ color: "var(--text-secondary)" }}
-        >
-          {text}
+        <div className="mt-1 py-0.5 pl-3">
+          <MarkdownRenderer content={text} variant="compact" />
         </div>
       </Collapsible.Panel>
     </Collapsible.Root>
   );
-}
+});
 
-export function UserMessageItem({ message }: { message: Message }) {
+export const UserMessageItem = memo(function UserMessageItem({
+  message,
+}: {
+  message: Message;
+}) {
   const { t } = useTranslation();
   return (
     <motion.div
@@ -97,14 +98,15 @@ export function UserMessageItem({ message }: { message: Message }) {
       </div>
     </motion.div>
   );
-}
+});
 
-export function AssistantTurnItem({
+export const AssistantTurnItem = memo(function AssistantTurnItem({
   group,
   providerLabel,
   modelLabel,
   regenerateDisabled = false,
   hideActions = false,
+  canRegenerate = true,
   onRegenerate,
 }: {
   group: AssistantTurnGroup;
@@ -112,7 +114,8 @@ export function AssistantTurnItem({
   modelLabel?: string;
   regenerateDisabled?: boolean;
   hideActions?: boolean;
-  onRegenerate?: () => Promise<void> | void;
+  canRegenerate?: boolean;
+  onRegenerate?: (turnId?: string) => Promise<void> | void;
 }) {
   const copyText = group.items
     .flatMap((item) => (item.kind === "text" ? [item.text] : []))
@@ -121,6 +124,9 @@ export function AssistantTurnItem({
   // (e.g. pure tool loop or legacy messages) shows no usage chip.
   const turnUsage =
     group.totalUsage.total_tokens > 0 ? group.totalUsage : null;
+  const handleRegenerate = useCallback(() => {
+    return onRegenerate?.(group.turnId ?? undefined);
+  }, [onRegenerate, group.turnId]);
 
   return (
     <motion.div
@@ -154,11 +160,11 @@ export function AssistantTurnItem({
           usage={turnUsage}
           providerLabel={providerLabel}
           modelLabel={modelLabel}
-          onRegenerate={onRegenerate}
+          onRegenerate={canRegenerate && onRegenerate ? handleRegenerate : undefined}
           regenerateDisabled={regenerateDisabled}
           className="mt-1"
         />
       )}
     </motion.div>
   );
-}
+});

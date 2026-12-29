@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Input } from "@base-ui/react/input";
@@ -25,7 +25,7 @@ interface SessionListItemProps {
 const MENU_ITEM_CLASS =
   "flex cursor-default select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm leading-none text-[var(--text-secondary)] outline-none data-[highlighted]:bg-[var(--bg-hover)] data-[highlighted]:text-[var(--text-primary)]";
 
-export function SessionListItem({
+export const SessionListItem = memo(function SessionListItem({
   session,
   active,
   onSelect,
@@ -206,4 +206,4 @@ export function SessionListItem({
       </Menu.Root>
     </div>
   );
-}
+});

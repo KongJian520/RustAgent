@@ -1,15 +1,162 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { motion } from "motion/react";
 import { Plus, RefreshCw } from "lucide-react";
+import type { Message, TokenUsage } from "../../api/types";
 import { useInitChatWidth } from "../../components/ChatWidthResizeHandles";
 import { ChatHeader } from "./ChatHeader";
-import { EMPTY_SESSION_USAGE } from "./chatReducer";
+import { EMPTY_SESSION_USAGE, type StreamState } from "./chatReducer";
 import { Composer } from "./Composer";
 import { resolveContextUsageForModel } from "./ContextMeter";
 import { MessageList } from "./MessageList";
-import { useWorkspace } from "./WorkspaceContext";
+import {
+  useActiveChat,
+  useComposerDraft,
+  useWorkspaceActions,
+  useWorkspaceConfig,
+} from "./WorkspaceContext";
+
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_STREAMS: StreamState[] = [];
+
+interface ChatComposerProps {
+  sessionId: string | null;
+  isWelcome: boolean;
+  disabled: boolean;
+  sending: boolean;
+  compacting: boolean;
+  isRunning: boolean;
+  stopping: boolean;
+  contextUsedTokens: number | null;
+  contextWindow: number | null;
+  lastCallUsage: TokenUsage | null;
+  sessionTotalUsage: TokenUsage;
+  onNavigateToSession: (sessionId: string) => void;
+}
+
+/**
+ * Isolates high-frequency draft/image subscriptions so typing in the composer
+ * never triggers re-renders in ChatPage, ChatHeader, or MessageList.
+ */
+function ChatComposer({
+  sessionId,
+  isWelcome,
+  disabled,
+  sending,
+  compacting,
+  isRunning,
+  stopping,
+  contextUsedTokens,
+  contextWindow,
+  lastCallUsage,
+  sessionTotalUsage,
+  onNavigateToSession,
+}: ChatComposerProps) {
+  const {
+    providers,
+    presets,
+    selectedProviderId,
+    selectedModelId,
+    selectedPresetId,
+  } = useWorkspaceConfig();
+  const {
+    workspaceRootDraft,
+    systemPromptOverrideDraft,
+    getDraft,
+    getPendingImages,
+  } = useComposerDraft();
+  const {
+    setSettingsOpen,
+    setWorkspaceRootDraft,
+    setSystemPromptOverrideDraft,
+    setDraft,
+    attachImageFiles,
+    removePendingImage,
+    selectModel,
+    selectPreset,
+    sendMessage,
+    stopSession,
+    compactSession,
+  } = useWorkspaceActions();
+
+  const handleDraftChange = useCallback(
+    (value: string) => setDraft(sessionId, value),
+    [sessionId, setDraft],
+  );
+  const handleAttachImages = useCallback(
+    (files: File[]) => attachImageFiles(sessionId, files),
+    [sessionId, attachImageFiles],
+  );
+  const handleRemoveImage = useCallback(
+    (imageId: string) => removePendingImage(sessionId, imageId),
+    [sessionId, removePendingImage],
+  );
+  const handleOpenSettings = useCallback(
+    () => setSettingsOpen(true),
+    [setSettingsOpen],
+  );
+  const handleSend = useCallback(
+    (content: string, images: Parameters<typeof sendMessage>[2]) =>
+      sendMessage(sessionId, content, images, onNavigateToSession),
+    [sessionId, sendMessage, onNavigateToSession],
+  );
+  const handleCompact = useMemo(
+    () =>
+      sessionId
+        ? async () => {
+            await compactSession(sessionId);
+          }
+        : null,
+    [sessionId, compactSession],
+  );
+  const handleStop = useCallback(() => {
+    if (sessionId) void stopSession(sessionId);
+  }, [sessionId, stopSession]);
+
+  return (
+    <Composer
+      providers={providers}
+      presets={presets}
+      selectedProviderId={selectedProviderId}
+      selectedModelId={selectedModelId}
+      selectedPresetId={selectedPresetId}
+      workspaceRoot={workspaceRootDraft}
+      systemPromptOverride={systemPromptOverrideDraft}
+      draft={getDraft(sessionId)}
+      disabled={disabled}
+      sending={sending}
+      compacting={compacting}
+      isRunning={isRunning}
+      stopping={stopping}
+      showContextMeter={!isWelcome}
+      showPresetSelector={isWelcome}
+      contextUsedTokens={contextUsedTokens}
+      contextWindow={contextWindow}
+      lastCallUsage={lastCallUsage}
+      sessionTotalUsage={sessionTotalUsage}
+      pendingImages={getPendingImages(sessionId)}
+      onDraftChange={handleDraftChange}
+      onAttachImages={handleAttachImages}
+      onRemoveImage={handleRemoveImage}
+      onSelectModel={selectModel}
+      onSelectPreset={selectPreset}
+      onWorkspaceRootChange={setWorkspaceRootDraft}
+      onSystemPromptOverrideChange={setSystemPromptOverrideDraft}
+      onOpenSettings={handleOpenSettings}
+      onSend={handleSend}
+      onCompact={handleCompact}
+      onStop={handleStop}
+    />
+  );
+}
 
 interface ChatPageProps {
   sessionId: string | null;
@@ -30,36 +177,11 @@ export function ChatPage({
   onNavigateHome,
 }: ChatPageProps) {
   const { t } = useTranslation();
-  const {
-    state,
-    providers,
-    presets,
-    selectedProviderId,
-    selectedModelId,
-    selectedPresetId,
-    loadState,
-    sending,
-    stopping,
-    compacting,
-    workspaceRootDraft,
-    systemPromptOverrideDraft,
-    setSettingsOpen,
-    setWorkspaceRootDraft,
-    setSystemPromptOverrideDraft,
-    getDraft,
-    setDraft,
-    getPendingImages,
-    attachImageFiles,
-    removePendingImage,
-    selectModel,
-    selectPreset,
-    loadSessionDetail,
-    sendMessage,
-    regenerateMessage,
-    dismissStoppedRun,
-    stopSession,
-    compactSession,
-  } = useWorkspace();
+  const { state, loadState, sending, stopping, compacting } = useActiveChat();
+  const { providers, selectedProviderId, selectedModelId } =
+    useWorkspaceConfig();
+  const { loadSessionDetail, regenerateMessage, dismissStoppedRun } =
+    useWorkspaceActions();
 
   useInitChatWidth();
 
@@ -182,11 +304,25 @@ export function ChatPage({
   );
   const contextWindow = selectedModelMeta?.context_window ?? null;
   const contextUsedTokens = matchedLastCall?.total_tokens ?? null;
-  const activeStreams = sessionId
-    ? Object.values(state.streams).filter(
-        (stream) => stream.session_id === sessionId,
-      )
-    : [];
+  const activeStreams = useMemo(() => {
+    if (!sessionId) return EMPTY_STREAMS;
+    const filtered = Object.values(state.streams).filter(
+      (stream) => stream.session_id === sessionId,
+    );
+    return filtered.length > 0 ? filtered : EMPTY_STREAMS;
+  }, [sessionId, state.streams]);
+
+  const handleRegenerate = useCallback(
+    async (turnId?: string) => {
+      if (!sessionId) return;
+      await regenerateMessage(sessionId, turnId);
+    },
+    [sessionId, regenerateMessage],
+  );
+
+  const handleDismissStoppedRun = useCallback(() => {
+    if (sessionId) dismissStoppedRun(sessionId);
+  }, [sessionId, dismissStoppedRun]);
   const isRunning = activeRecord?.summary.turn_status === "running";
   const turnRunning = isRunning || activeStreams.length > 0;
   const isNotFound =
@@ -317,7 +453,7 @@ export function ChatPage({
           )}
           <MessageList
             sessionId={sessionId}
-            messages={activeRecord?.messages ?? []}
+            messages={activeRecord?.messages ?? EMPTY_MESSAGES}
             streams={activeStreams}
             hasSession={true}
             loading={isLoadingDetail}
@@ -336,28 +472,17 @@ export function ChatPage({
             stoppedRun={
               sessionId ? (state.stoppedRuns[sessionId] ?? null) : null
             }
-            onRegenerate={async (turnId) => {
-              if (!sessionId) return;
-              await regenerateMessage(sessionId, turnId);
-            }}
-            onDismissStoppedRun={() => {
-              if (sessionId) dismissStoppedRun(sessionId);
-            }}
+            onRegenerate={handleRegenerate}
+            onDismissStoppedRun={handleDismissStoppedRun}
           />
         </>
       )}
 
       {/* Single persistent Composer for silky GPU FLIP Welcome <-> Chat glide */}
       <div ref={composerWrapRef} className="w-full shrink-0">
-        <Composer
-          providers={providers}
-          presets={presets}
-          selectedProviderId={selectedProviderId}
-          selectedModelId={selectedModelId}
-          selectedPresetId={selectedPresetId}
-          workspaceRoot={workspaceRootDraft}
-          systemPromptOverride={systemPromptOverrideDraft}
-          draft={getDraft(sessionId)}
+        <ChatComposer
+          sessionId={sessionId}
+          isWelcome={isWelcome}
           disabled={
             (!isWelcome && activeRecord?.summary.status === "archived") ||
             isLoadError
@@ -366,36 +491,11 @@ export function ChatPage({
           compacting={compacting}
           isRunning={!isWelcome && isRunning}
           stopping={stopping}
-          showContextMeter={!isWelcome}
-          showPresetSelector={isWelcome}
           contextUsedTokens={contextUsedTokens}
           contextWindow={contextWindow}
           lastCallUsage={matchedLastCall}
           sessionTotalUsage={activeUsage.total}
-          pendingImages={getPendingImages(sessionId)}
-          onDraftChange={(value) => setDraft(sessionId, value)}
-          onAttachImages={(files) => attachImageFiles(sessionId, files)}
-          onRemoveImage={(imageId) =>
-            removePendingImage(sessionId, imageId)
-          }
-          onSelectModel={selectModel}
-          onSelectPreset={selectPreset}
-          onWorkspaceRootChange={setWorkspaceRootDraft}
-          onSystemPromptOverrideChange={setSystemPromptOverrideDraft}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onSend={(content, images) =>
-            sendMessage(sessionId, content, images, onNavigateToSession)
-          }
-          onCompact={
-            sessionId
-              ? async () => {
-                  await compactSession(sessionId);
-                }
-              : null
-          }
-          onStop={() => {
-            if (sessionId) void stopSession(sessionId);
-          }}
+          onNavigateToSession={onNavigateToSession}
         />
       </div>
 

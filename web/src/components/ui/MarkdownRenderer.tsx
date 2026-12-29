@@ -1,4 +1,4 @@
-import { isValidElement, useEffect, useState, type ReactNode } from "react";
+import { isValidElement, memo, useEffect, useState, type ReactNode } from "react";
 import { Button } from "@base-ui/react/button";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -13,9 +13,16 @@ import { ScrollPane } from "./ScrollPane";
 interface MarkdownRendererProps {
   content: string;
   className?: string;
+  variant?: "default" | "compact";
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+const CodeBlock = memo(function CodeBlock({
+  language,
+  code,
+}: {
+  language: string;
+  code: string;
+}) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const syncHtml = highlightCodeSync(code, language);
@@ -99,7 +106,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
       )}
     </div>
   );
-}
+});
 
 function extractText(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") {
@@ -145,8 +152,11 @@ const components: Components = {
       {children}
     </ul>
   ),
-  ol: ({ children }) => (
-    <ol className="my-2 list-decimal space-y-1 pl-5 text-[14.5px] leading-[1.7] text-[var(--text-primary)]">
+  ol: ({ children, start }) => (
+    <ol
+      start={start}
+      className="my-2 list-decimal space-y-1 pl-6 text-[14.5px] leading-[1.7] text-[var(--text-primary)]"
+    >
       {children}
     </ol>
   ),
@@ -252,13 +262,82 @@ const components: Components = {
   ),
 };
 
-export function MarkdownRenderer({ content, className }: MarkdownRendererProps) {
+const compactComponents: Components = {
+  ...components,
+  h1: ({ children }) => (
+    <h1 className="mt-2.5 mb-1 text-[14px] font-semibold tracking-tight text-[var(--text-secondary)] first:mt-0">
+      {children}
+    </h1>
+  ),
+  h2: ({ children }) => (
+    <h2 className="mt-2.5 mb-1 text-[13.5px] font-semibold tracking-tight text-[var(--text-secondary)] first:mt-0">
+      {children}
+    </h2>
+  ),
+  h3: ({ children }) => (
+    <h3 className="mt-2 mb-1 text-[13px] font-semibold text-[var(--text-secondary)] first:mt-0">
+      {children}
+    </h3>
+  ),
+  h4: ({ children }) => (
+    <h4 className="mt-2 mb-0.5 text-[12.5px] font-semibold text-[var(--text-secondary)] first:mt-0">
+      {children}
+    </h4>
+  ),
+  p: ({ children }) => (
+    <p className="break-words text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+      {children}
+    </p>
+  ),
+  ul: ({ children }) => (
+    <ul className="my-1.5 list-disc space-y-0.5 pl-5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+      {children}
+    </ul>
+  ),
+  ol: ({ children, start }) => (
+    <ol
+      start={start}
+      className="my-1.5 list-decimal space-y-0.5 pl-5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
+    >
+      {children}
+    </ol>
+  ),
+  blockquote: ({ children }) => (
+    <blockquote
+      className="my-1.5 space-y-1 border-l-2 py-0.5 pl-3 text-[12.5px] leading-relaxed"
+      style={{
+        borderColor: "var(--border-strong)",
+        color: "var(--text-muted)",
+      }}
+    >
+      {children}
+    </blockquote>
+  ),
+  hr: () => (
+    <hr
+      className="my-2.5 border-t"
+      style={{ borderColor: "var(--border-hairline)" }}
+    />
+  ),
+};
+
+export const MarkdownRenderer = memo(function MarkdownRenderer({
+  content,
+  className,
+  variant = "default",
+}: MarkdownRendererProps) {
   if (!content.trim()) return null;
+  const isCompact = variant === "compact";
   return (
-    <div className={`min-w-0 space-y-2.5 ${className ?? ""}`}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+    <div
+      className={`min-w-0 ${isCompact ? "space-y-1.5" : "space-y-2.5"} ${className ?? ""}`}
+    >
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={isCompact ? compactComponents : components}
+      >
         {content}
       </ReactMarkdown>
     </div>
   );
-}
+});
