@@ -20,7 +20,7 @@
 | TD-001 | P0 | 后端安全 | SSRF 凭据外泄、两级白名单与热重载、本地密码与 Host/Origin、凭据安全细节 | `Fixed` | TD-001a/b/c/d 全部完成 |
 | TD-002 | P0 | 后端并发 | `SessionRuntime` 按需拉起跑完即退 + 有界 `inbox` 队列（默认 16） | `Fixed` | 同步消除 `too_many_arguments` |
 | TD-003 | P0 | 数据存储 | SQLite 按需列更新、有界 WAL 只读连接池、启动恢复单会话容错 | `Fixed` | 同步完成 TD-009 索引优化 |
-| TD-004 | P0 | 后端依赖 | `genai` 0.8.0-alpha.2 内部 `ChatMessage` 直接落库 `replay_state` 且无回退 | `Open` | |
+| TD-004 | P0 | 后端依赖 | `genai` `replay_state` 版本化信封 + 反序列化失败安全回退 | `Fixed` | 兼容 legacy v0 并保留原始状态 |
 | TD-005 | P0 | 前端性能 | 巨型 `WorkspaceContext` 未 memo 化 + 全项目零 `React.memo` 导致高频全局重渲染 | `Open` | |
 | TD-006 | P0 | 前后端契约 | TS 类型纯手写无校验 + SSE `EventSource.CLOSED` 假死 / `seq` 缺口静默跳过 / resync 死循环 | `Open` | |
 | TD-007 | P1 | 后端并发 | `SessionRuntime` `update_session`/`regenerate`/`submit` TOCTOU 竞态与串行停机 | `Open` | |
@@ -93,10 +93,12 @@
   - `recover_interrupted_turns` 对单会话 `messages_json` 损坏记录 error 日志并保留原始损坏 JSON 不覆盖，直接追加 `TurnFailed` 收敛状态，不再阻断整体启动。
   - Schema v8 删除冗余 `idx_session_events_session_seq`，新增 `idx_sessions_updated_at_id` 并通过 `EXPLAIN QUERY PLAN` 验证命中。
 
-### TD-004：`genai` alpha SDK 类型直接持久化到 `replay_state`（`Open`）
-- **位置**：`Cargo.toml:20`、`crates/core/src/provider/genai_bridge.rs:444-459, 490-499`
-- **问题**：直接持久化 `genai::chat::ChatMessage`，反序列化失败不回退，升级 SDK 会导致存量会话不可续聊。
-- **建议**：为 `replay_state` 增加 schema 版本号，反序列化失败时记录 `warn` 并自动回退到基于 `message.parts` 重建。
+### TD-004：`genai` `replay_state` 版本化信封与安全回退（`Fixed`）
+- **位置**：`crates/core/src/provider/genai_bridge.rs`
+- **已完成修复**：
+  - `assistant_message_from_sdk` 使用私有 `VersionedReplayState { schema_version: 1, sdk: "genai-0.8", message: Value }` 信封写入 `ProviderMeta.replay_state`（容忍未知扩展字段）。
+  - `decode_replay_state` 兼容旧版无信封 `SdkChatMessage`；遇到版本/SDK 不匹配、缺字段或畸形数据时记录 `tracing::warn!` 并安全回退到基于 `message.parts` 的重建路径，且绝不修改持久化中的原始 `replay_state`。
+  - 补齐 3 组单元测试覆盖 v1 往返+未知字段、legacy v0 兼容与 7 种非法/不兼容数据回退。
 
 ### TD-005：前端 `WorkspaceContext` 高频全局重渲染（`Open`）
 - **位置**：`web/src/features/chat/WorkspaceContext.tsx:140-185, 798-851`、`MessageList.tsx:184-249`、`MessageItem.tsx:54-164`、`MarkdownRenderer.tsx:254-264`
@@ -160,6 +162,7 @@
 
 ## 变更日志
 
+- **2026-12-29**：完成 **TD-004** 实施：`genai_bridge.rs` 引入 `VersionedReplayState`（`schema_version: 1`, `sdk: "genai-0.8"`），兼容 legacy 无版本状态，不兼容或畸形状态记录 `warn` 后自动回退至 `message.parts` 重建并保留原始 `replay_state`，补齐 3 组兼容性测试。
 - **2026-12-29**：完成 **TD-003**（及 TD-009 索引部分）：实现按需 JSON 列读写与独立 `UPDATE`、基于 `Mutex + Condvar` 的有界 WAL `SqliteReadPool`（上限 4 连接）、启动恢复单会话损坏容错（保留原损坏 JSON）、Schema v8 删除冗余索引并新增 `idx_sessions_updated_at_id`，补齐 5 项测试（隔离/恢复/并发/`EXPLAIN QUERY PLAN`）。
 - **2026-12-29**：完成 **TD-002** 实施：`SessionActor` 改为按需拉起、跑完即退（锁内原子关闭与 `generation` 摘除 + `ActorCleanupGuard`）、`inbox` 增加默认 16 条上限超限返 `Busy`、收拢 `ActorSpawnConfig` 消除 `too_many_arguments`，并补齐单元测试。
 - **2026-12-29**：完成 **TD-001d** 与白名单外存在性探测修复：`SetCredentialRequest` / `CredentialsDocument` 脱敏 `Debug`、`FileCredentialStore::read_document` 改为打开句柄后先 `file.metadata()` 校验权限再读取、`tools/shared.rs` 优先按最长存在祖先校验白名单以消除文件存在性探测侧信道。至此 **TD-001** 全部闭环（`Fixed`）。

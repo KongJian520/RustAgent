@@ -20,9 +20,25 @@ use genai::chat::{
 };
 use genai::resolver::{AuthData, Endpoint};
 use genai::{ModelIden, ServiceTarget};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::provider::ProviderProtocol;
 use crate::provider::resolved_model::ResolvedModel;
+
+const REPLAY_STATE_SCHEMA_VERSION: u32 = 1;
+const REPLAY_STATE_SDK_TAG: &str = "genai-0.8";
+
+/// Versioned envelope wrapping a serialized `genai` `ChatMessage` in
+/// [`ProviderMeta::replay_state`].
+///
+/// Unknown envelope fields are intentionally ignored for forward compatibility.
+#[derive(Serialize, Deserialize)]
+struct VersionedReplayState {
+    schema_version: u32,
+    sdk: String,
+    message: Value,
+}
 
 /// Anti-corruption bridge namespace converting between `harness_core` and `genai`.
 pub(crate) struct GenaiBridge;
@@ -445,8 +461,14 @@ impl GenaiBridge {
         if !assistant_message.content.contains_reasoning_content() {
             assistant_message = assistant_message.with_reasoning_content(reasoning_content);
         }
-        let replay_state =
+        let raw_message =
             serde_json::to_value(&assistant_message).map_err(|_| ModelError::Internal)?;
+        let replay_state = serde_json::to_value(VersionedReplayState {
+            schema_version: REPLAY_STATE_SCHEMA_VERSION,
+            sdk: REPLAY_STATE_SDK_TAG.to_owned(),
+            message: raw_message,
+        })
+        .map_err(|_| ModelError::Internal)?;
         Ok(Message {
             role: Role::Assistant,
             parts,
@@ -488,6 +510,56 @@ impl GenaiBridge {
             || name.starts_with("ratelimit")
     }
 
+    fn decode_replay_state(replay_state: &Value) -> Option<SdkChatMessage> {
+        if replay_state.get("schema_version").is_some() {
+            let envelope =
+                match serde_json::from_value::<VersionedReplayState>(replay_state.clone()) {
+                    Ok(envelope) => envelope,
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            "malformed versioned replay_state; falling back to domain message parts"
+                        );
+                        return None;
+                    }
+                };
+            if envelope.schema_version != REPLAY_STATE_SCHEMA_VERSION
+                || envelope.sdk != REPLAY_STATE_SDK_TAG
+            {
+                tracing::warn!(
+                    schema_version = envelope.schema_version,
+                    expected_version = REPLAY_STATE_SCHEMA_VERSION,
+                    sdk = %envelope.sdk,
+                    expected_sdk = REPLAY_STATE_SDK_TAG,
+                    "incompatible replay_state version or SDK tag; falling back to domain message parts"
+                );
+                return None;
+            }
+            return match serde_json::from_value::<SdkChatMessage>(envelope.message) {
+                Ok(message) => Some(message),
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        "failed to decode versioned replay_state payload; falling back to domain message parts"
+                    );
+                    None
+                }
+            };
+        }
+
+        // Legacy unversioned `SdkChatMessage` persisted prior to schema v1 envelope.
+        match serde_json::from_value::<SdkChatMessage>(replay_state.clone()) {
+            Ok(message) => Some(message),
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "failed to decode legacy replay_state; falling back to domain message parts"
+                );
+                None
+            }
+        }
+    }
+
     fn message_to_sdk(
         resolved: &ResolvedModel,
         message: &Message,
@@ -496,9 +568,8 @@ impl GenaiBridge {
             && meta.provider == resolved.provider_id.as_str()
             && meta.model.as_deref() == Some(resolved.model_id.as_str())
             && let Some(replay_state) = &meta.replay_state
+            && let Some(replayed) = Self::decode_replay_state(replay_state)
         {
-            let replayed = serde_json::from_value::<SdkChatMessage>(replay_state.clone())
-                .map_err(|_| ModelError::InvalidConfiguration)?;
             return Ok(vec![replayed]);
         }
 
@@ -806,8 +877,8 @@ mod tests {
 
     use crate::{
         CacheControl, ContentPart, ImagePart, JsonSpec, Message, ModelError, ModelId, ModelOptions,
-        ModelRef, ModelRequest, ProviderId, ReasoningEffort, ResponseFormat, Role, SecretString,
-        ServiceTier, TokenUsage, ToolCall, ToolChoice, Verbosity,
+        ModelRef, ModelRequest, ProviderId, ProviderMeta, ReasoningEffort, ResponseFormat, Role,
+        SecretString, ServiceTier, TokenUsage, ToolCall, ToolChoice, Verbosity,
     };
     use genai::chat::{
         Binary as SdkBinary, BinarySource as SdkBinarySource, CacheControl as SdkCacheControl,
@@ -819,7 +890,9 @@ mod tests {
     };
     use serde_json::json;
 
-    use super::{GenaiBridge, StreamPartAccumulator};
+    use super::{
+        GenaiBridge, REPLAY_STATE_SCHEMA_VERSION, REPLAY_STATE_SDK_TAG, StreamPartAccumulator,
+    };
 
     fn test_resolved() -> crate::provider::ResolvedModel {
         crate::provider::ResolvedModel {
@@ -1318,5 +1391,113 @@ mod tests {
             GenaiBridge::safe_response_headers(None),
             Vec::<(String, String)>::new()
         );
+    }
+
+    #[test]
+    fn versioned_replay_state_roundtrips_and_tolerates_unknown_envelope_fields() {
+        let resolved = test_resolved();
+        let sdk_content = SdkMessageContent::from_parts(vec![
+            SdkContentPart::ThoughtSignature("sig-xyz-789".to_owned()),
+            SdkContentPart::from_text("hello"),
+        ]);
+        let mut msg = GenaiBridge::assistant_message_from_sdk(
+            sdk_content,
+            Some("thinking".to_owned()),
+            &resolved.provider_id,
+            &resolved.model_id,
+            vec![ContentPart::Text("hello".to_owned())],
+            None,
+        )
+        .expect("assistant message");
+
+        let meta = msg.provider_meta.as_mut().expect("provider meta");
+        let replay = meta.replay_state.as_mut().expect("replay state");
+        assert_eq!(replay["schema_version"], REPLAY_STATE_SCHEMA_VERSION);
+        assert_eq!(replay["sdk"], REPLAY_STATE_SDK_TAG);
+        // Unknown envelope extension field must be tolerated.
+        replay
+            .as_object_mut()
+            .expect("object")
+            .insert("future_extension".to_owned(), json!(true));
+
+        let replayed = GenaiBridge::message_to_sdk(&resolved, &msg).expect("replay v1");
+        assert_eq!(replayed.len(), 1);
+        let serialized = serde_json::to_string(&replayed[0]).expect("serialize replayed");
+        assert!(serialized.contains("sig-xyz-789"), "{serialized}");
+    }
+
+    #[test]
+    fn legacy_unversioned_replay_state_still_replays() {
+        let resolved = test_resolved();
+        let legacy_sdk = SdkChatMessage::assistant(SdkMessageContent::from_parts(vec![
+            SdkContentPart::ThoughtSignature("legacy-sig-42".to_owned()),
+            SdkContentPart::from_text("legacy reply"),
+        ]));
+        let legacy_value = serde_json::to_value(&legacy_sdk).expect("legacy json");
+        let msg = Message {
+            role: Role::Assistant,
+            parts: vec![ContentPart::Text("legacy reply".to_owned())],
+            provider_meta: Some(ProviderMeta {
+                provider: resolved.provider_id.as_str().to_owned(),
+                model: Some(resolved.model_id.as_str().to_owned()),
+                replay_state: Some(legacy_value),
+            }),
+            usage: None,
+            turn_id: None,
+        };
+
+        let replayed = GenaiBridge::message_to_sdk(&resolved, &msg).expect("legacy replay");
+        assert_eq!(replayed.len(), 1);
+        let serialized = serde_json::to_string(&replayed[0]).expect("serialize");
+        assert!(serialized.contains("legacy-sig-42"), "{serialized}");
+    }
+
+    #[test]
+    fn incompatible_or_malformed_replay_state_falls_back_to_domain_parts_without_mutating_meta() {
+        let resolved = test_resolved();
+        let bad_states = vec![
+            json!({ "schema_version": 99, "sdk": "genai-0.8", "message": {} }),
+            json!({ "schema_version": 1, "sdk": "genai-9.0", "message": {} }),
+            json!({ "schema_version": 1, "sdk": "genai-0.8" }),
+            json!({ "schema_version": "bad", "sdk": "genai-0.8", "message": {} }),
+            json!({ "schema_version": 1, "sdk": "genai-0.8", "message": "not-an-object" }),
+            json!("corrupted-legacy-string"),
+            json!({}),
+        ];
+
+        for bad_state in bad_states {
+            let msg = Message {
+                role: Role::Assistant,
+                parts: vec![
+                    ContentPart::Text("fallback text".to_owned()),
+                    ContentPart::ToolCall(ToolCall {
+                        call_id: "call-1".to_owned(),
+                        name: "read".to_owned(),
+                        arguments: json!({ "file_path": "README.md" }),
+                    }),
+                ],
+                provider_meta: Some(ProviderMeta {
+                    provider: resolved.provider_id.as_str().to_owned(),
+                    model: Some(resolved.model_id.as_str().to_owned()),
+                    replay_state: Some(bad_state.clone()),
+                }),
+                usage: None,
+                turn_id: None,
+            };
+
+            let reconstructed = GenaiBridge::message_to_sdk(&resolved, &msg)
+                .expect("malformed replay_state must fall back cleanly");
+            assert_eq!(reconstructed.len(), 1);
+            let serialized = serde_json::to_string(&reconstructed[0]).expect("serialize");
+            assert!(serialized.contains("fallback text"), "{serialized}");
+            assert!(serialized.contains("call-1"), "{serialized}");
+            // Original replay_state on the domain message must remain untouched.
+            assert_eq!(
+                msg.provider_meta
+                    .as_ref()
+                    .and_then(|meta| meta.replay_state.as_ref()),
+                Some(&bad_state)
+            );
+        }
     }
 }
