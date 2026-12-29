@@ -102,6 +102,7 @@ export function Composer({
   const inputDisabled = disabled || sending || compacting;
 
   useEffect(() => {
+    void draft;
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";

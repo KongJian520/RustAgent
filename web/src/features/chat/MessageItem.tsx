@@ -50,12 +50,47 @@ const ReasoningStep = memo(function ReasoningStep({ text }: { text: string }) {
   );
 });
 
+function buildKeyedParts(parts: Message["parts"]) {
+  let textCount = 0;
+  let imageCount = 0;
+  return parts.map((part) => {
+    if (part.type === "text") {
+      return { id: `text-${textCount++}`, part };
+    }
+    if (part.type === "image") {
+      return { id: `image-${imageCount++}`, part };
+    }
+    return { id: `other-${textCount++}`, part };
+  });
+}
+
+function buildKeyedItems(items: AssistantTurnGroup["items"]) {
+  let reasoningCount = 0;
+  let textCount = 0;
+  const seenToolCalls = new Map<string, number>();
+  return items.map((item) => {
+    if (item.kind === "reasoning") {
+      return { id: `r-${reasoningCount++}`, item };
+    }
+    if (item.kind === "tool") {
+      const dup = seenToolCalls.get(item.call_id) ?? 0;
+      seenToolCalls.set(item.call_id, dup + 1);
+      return {
+        id: dup === 0 ? `t-${item.call_id}` : `t-${item.call_id}-${dup}`,
+        item,
+      };
+    }
+    return { id: `p-${textCount++}`, item };
+  });
+}
+
 export const UserMessageItem = memo(function UserMessageItem({
   message,
 }: {
   message: Message;
 }) {
   const { t } = useTranslation();
+  const keyedParts = buildKeyedParts(message.parts);
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -70,12 +105,12 @@ export const UserMessageItem = memo(function UserMessageItem({
           background: "var(--bg-subtle)",
         }}
       >
-        {message.parts.map((part, index) => {
+        {keyedParts.map(({ id, part }) => {
           if (part.type === "text") {
             if (part.text.length === 0) return null;
             return (
               <div
-                key={`text-${index}`}
+                key={id}
                 className="whitespace-pre-wrap break-words text-[14.5px] leading-relaxed text-[var(--text-primary)]"
               >
                 {part.text}
@@ -85,7 +120,7 @@ export const UserMessageItem = memo(function UserMessageItem({
           if (part.type === "image") {
             return (
               <img
-                key={`image-${index}`}
+                key={id}
                 src={imageDataUrl(part)}
                 alt={part.name?.trim() || t("imageFallbackAlt")}
                 className="max-h-[320px] max-w-full self-start rounded-lg border object-contain"
@@ -128,6 +163,8 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
     return onRegenerate?.(group.turnId ?? undefined);
   }, [onRegenerate, group.turnId]);
 
+  const keyedItems = buildKeyedItems(group.items);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -136,20 +173,20 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
       className="flex flex-col gap-2"
     >
       <div className="space-y-1">
-        {group.items.map((item, index) => {
+        {keyedItems.map(({ id, item }) => {
           switch (item.kind) {
             case "reasoning":
-              return <ReasoningStep key={`r-${index}`} text={item.text} />;
+              return <ReasoningStep key={id} text={item.text} />;
             case "tool":
-              return (
-                <ToolCallStep key={`t-${item.call_id}-${index}`} item={item} />
-              );
+              return <ToolCallStep key={id} item={item} />;
             case "text":
               return (
-                <div key={`p-${index}`} className="pt-1">
+                <div key={id} className="pt-1">
                   <MarkdownRenderer content={item.text} />
                 </div>
               );
+            default:
+              return null;
           }
         })}
       </div>

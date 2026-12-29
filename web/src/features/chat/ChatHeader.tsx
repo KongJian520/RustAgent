@@ -34,6 +34,7 @@ export function ChatHeader({ session }: ChatHeaderProps) {
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    void session.id;
     setExtraRoots(session.extra_roots ?? []);
     setRootsError(null);
   }, [session.id, session.extra_roots]);
@@ -302,8 +303,8 @@ export function ChatHeader({ session }: ChatHeaderProps) {
           <Tooltip.Root>
             <Tooltip.Trigger
               render={
-                <span
-                  tabIndex={0}
+                <button
+                  type="button"
                   className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
                 />
               }

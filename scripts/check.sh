@@ -7,6 +7,7 @@ cargo test --workspace
 
 (
   cd web
+  pnpm lint
   pnpm typecheck
   pnpm test
   pnpm build

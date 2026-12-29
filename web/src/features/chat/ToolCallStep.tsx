@@ -151,7 +151,7 @@ function SwapLabel({
     >
       {children.map((layer, index) => (
         <span
-          key={index}
+          key={index === 0 ? "running" : "settled"}
           ref={layers[index]}
           aria-hidden={active !== index}
           className={`col-start-1 row-start-1 flex w-max items-center gap-1.5 leading-none transition-[opacity,filter] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none ${
@@ -206,7 +206,7 @@ export function ToolCallStep({ item }: { item: ToolStepItem }) {
           <span className={running ? "tool-label-shimmer inline-block" : "inline-block"}>
             {activeLabel}
           </span>
-          <>{label}</>
+          <span>{label}</span>
         </SwapLabel>
         {query && (
           <span className="min-w-0 truncate rounded-md bg-[var(--bg-hover)] px-1.5 py-0.5 font-mono text-[11px] tracking-tight text-[var(--text-secondary)]">

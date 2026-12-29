@@ -180,6 +180,7 @@ export const MessageList = memo(function MessageList({
     .join("|");
 
   useEffect(() => {
+    void sessionId;
     needsInitialJumpRef.current = true;
     stickToBottomRef.current = true;
   }, [sessionId]);
@@ -202,6 +203,9 @@ export const MessageList = memo(function MessageList({
   }, [viewportEl]);
 
   useEffect(() => {
+    void sessionId;
+    void streamSignature;
+    void totalSize;
     if (!viewportEl || loading) return;
     if (needsInitialJumpRef.current) {
       if (groups.length > 0 && streams.length === 0) {

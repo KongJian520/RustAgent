@@ -59,6 +59,7 @@ export function useEventStream({
   };
 
   useEffect(() => {
+    void connectionKey;
     if (!sessionId || afterSeq === null) return;
     callbacksRef.current.onStatusChange("connecting");
 

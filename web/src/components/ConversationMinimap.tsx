@@ -68,10 +68,13 @@ function renderCompactInline(text: string): ReactNode[] {
   const pattern =
     /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\[([^\]\n]+)\]\(([^)\n]+)\)|\*[^*\n]+\*)/g;
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
   let key = 0;
 
-  while ((match = pattern.exec(text)) !== null) {
+  for (
+    let match = pattern.exec(text);
+    match !== null;
+    match = pattern.exec(text)
+  ) {
     if (match.index > lastIndex) {
       nodes.push(text.slice(lastIndex, match.index));
     }
@@ -179,12 +182,25 @@ function CompactMarkdownPreview({ content }: { content: string }) {
       // GFM table block: header row + separator row + up to 3 preview body rows.
       const nextLine = rawLines[i + 1]?.trim() ?? "";
       if (line.includes("|") && TABLE_SEP_RE.test(nextLine)) {
-        const headers = splitTableRow(line);
-        const rows: string[][] = [];
+        const headers = splitTableRow(line).map((text, col) => ({
+          id: `h-${i}-${col}`,
+          text,
+        }));
+        const rows: Array<{
+          id: string;
+          cells: Array<{ id: string; text: string }>;
+        }> = [];
         let j = i + 2;
         while (j < rawLines.length && rawLines[j].trim().includes("|")) {
           if (rows.length < 3) {
-            rows.push(splitTableRow(rawLines[j]));
+            const rawCells = splitTableRow(rawLines[j]);
+            rows.push({
+              id: `r-${i}-${j}`,
+              cells: headers.map((header, col) => ({
+                id: `${header.id}-${j}`,
+                text: rawCells[col] ?? "",
+              })),
+            });
           }
           j++;
         }
@@ -197,32 +213,32 @@ function CompactMarkdownPreview({ content }: { content: string }) {
             <table className="w-full table-fixed border-collapse">
               <thead>
                 <tr style={{ background: "var(--bg-subtle)" }}>
-                  {headers.map((header, columnIndex) => (
+                  {headers.map((header) => (
                     <th
-                      key={columnIndex}
+                      key={header.id}
                       className="truncate px-1.5 py-0.5 text-left font-medium"
                       style={{ color: "var(--text-primary)" }}
                     >
-                      {renderCompactInline(header)}
+                      {renderCompactInline(header.text)}
                     </th>
                   ))}
                 </tr>
               </thead>
               {rows.length > 0 && (
                 <tbody>
-                  {rows.map((row, rowIndex) => (
+                  {rows.map((row) => (
                     <tr
-                      key={rowIndex}
+                      key={row.id}
                       className="border-t"
                       style={{ borderColor: "var(--border-hairline)" }}
                     >
-                      {headers.map((_, columnIndex) => (
+                      {row.cells.map((cell) => (
                         <td
-                          key={columnIndex}
+                          key={cell.id}
                           className="truncate px-1.5 py-0.5"
                           style={{ color: "var(--text-secondary)" }}
                         >
-                          {renderCompactInline(row[columnIndex] ?? "")}
+                          {renderCompactInline(cell.text)}
                         </td>
                       ))}
                     </tr>
@@ -413,11 +429,12 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       }
       return turns[turns.length - 1].id;
     });
-  }, [isControlled, turnsKey, turns]);
+  }, [isControlled, turns]);
 
   // Track the turn in the upper viewport band via IntersectionObserver + scroll fallback
   // when not driven by a virtualized list.
   useEffect(() => {
+    void turnsKey;
     if (isControlled || !viewportEl || turns.length < 2) return;
 
     const findElements = () =>
@@ -554,14 +571,11 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     hoveredIndex !== null ? (turns[hoveredIndex] ?? null) : null;
 
   return (
-    <div
-      className="absolute left-2.5 top-1/2 z-30 hidden -translate-y-1/2 select-none items-center md:flex"
-      onMouseLeave={scheduleHide}
-    >
-      <div
+    <div className="absolute left-2.5 top-1/2 z-30 hidden -translate-y-1/2 select-none items-center md:flex">
+      <nav
         ref={railRef}
-        role="navigation"
         aria-label={t("conversationNavigation")}
+        onMouseLeave={scheduleHide}
         className="relative flex max-h-[62vh] flex-col items-start overflow-y-auto py-1"
         style={{ scrollbarWidth: "none" }}
         onPointerDown={(event) => {
@@ -661,7 +675,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
             </Button>
           );
         })}
-      </div>
+      </nav>
 
       {/* Single floating preview card aligned to the hovered tick. */}
       <div

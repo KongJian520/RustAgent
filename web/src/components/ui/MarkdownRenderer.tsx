@@ -88,6 +88,7 @@ const CodeBlock = memo(function CodeBlock({
         >
           <div
             className="shiki-wrap"
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: Shiki generates syntax-highlighted HTML from code text
             dangerouslySetInnerHTML={{ __html: highlightedHtml }}
           />
         </ScrollPane>

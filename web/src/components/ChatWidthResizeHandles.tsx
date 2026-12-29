@@ -94,20 +94,24 @@ export function ChatWidthResizeHandles({
 
   const handleDoubleClick = () => {
     const cols = document.querySelectorAll<HTMLElement>(".chat-width-col");
-    cols.forEach((el) => el.classList.add("chat-width-col-reset"));
+    for (const el of cols) {
+      el.classList.add("chat-width-col-reset");
+    }
     applyChatWidthCss(DEFAULT_CHAT_WIDTH);
     saveChatWidth(DEFAULT_CHAT_WIDTH);
 
     if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
     resetTimerRef.current = window.setTimeout(() => {
-      cols.forEach((el) => el.classList.remove("chat-width-col-reset"));
+      for (const el of cols) {
+        el.classList.remove("chat-width-col-reset");
+      }
       resetTimerRef.current = 0;
     }, 200);
   };
 
   const startResize =
     (side: "left" | "right") =>
-    (event: ReactPointerEvent<HTMLDivElement>) => {
+    (event: ReactPointerEvent<HTMLButtonElement>) => {
       if (event.button !== 0) return;
       const container = containerRef.current;
       if (!container) return;
@@ -178,28 +182,26 @@ export function ChatWidthResizeHandles({
   return (
     <>
       <div className="chat-drag-guide hidden md:block" aria-hidden="true" />
-      <div
-        role="separator"
-        aria-orientation="vertical"
+      <button
+        type="button"
         aria-label={t("chatWidthResizeAria")}
-        className="chat-edge-handle chat-edge-handle-left hidden md:flex"
+        className="chat-edge-handle chat-edge-handle-left hidden border-0 bg-transparent p-0 md:flex"
         onPointerDown={startResize("left")}
         onDoubleClick={handleDoubleClick}
       >
         <div className="chat-edge-bar" />
         <div className="chat-edge-pill" />
-      </div>
-      <div
-        role="separator"
-        aria-orientation="vertical"
+      </button>
+      <button
+        type="button"
         aria-label={t("chatWidthResizeAria")}
-        className="chat-edge-handle chat-edge-handle-right hidden md:flex"
+        className="chat-edge-handle chat-edge-handle-right hidden border-0 bg-transparent p-0 md:flex"
         onPointerDown={startResize("right")}
         onDoubleClick={handleDoubleClick}
       >
         <div className="chat-edge-bar" />
         <div className="chat-edge-pill" />
-      </div>
+      </button>
       <div
         ref={hudRef}
         data-visible="false"

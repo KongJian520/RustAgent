@@ -43,9 +43,9 @@ const GROUP_LABEL_KEY: Record<
 function SidebarSkeleton({ label }: { label: string }) {
   return (
     <div role="status" aria-label={label} className="flex flex-col gap-0.5">
-      {Array.from({ length: 5 }, (_, index) => (
+      {["s1", "s2", "s3", "s4", "s5"].map((slot) => (
         <div
-          key={index}
+          key={slot}
           aria-hidden="true"
           className="flex h-8 items-center px-2.5"
         >

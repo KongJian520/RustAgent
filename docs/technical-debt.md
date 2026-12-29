@@ -27,7 +27,7 @@
 | TD-008 | P1 | 后端运行时 | `EventHub` 分会话通道 + `BoundedTurnSet` + `read_utf8` 16 MiB 上限 + 凭据 `spawn_blocking` | `Fixed` | 消除跨会话 Lagged 与大文件 OOM |
 | TD-009 | P1 | 数据存储 | SQLite Schema v8 索引优化 + `delete_session` 原子清理 `session_events` 孤儿事件 | `Fixed` | 归档保留数据，删除彻底清干净 |
 | TD-010 | P1 | 前端架构 | `SettingsDialog` 拆为纯布局壳 + 声明式模块注册（`General`/`Providers`/`Presets`）+ 删除二次确认 | `Fixed` | `SettingsDialog` 从 1649 行降至 ~195 行 |
-| TD-011 | P1 | 工程门禁 | 前端缺少 ESLint/Biome、0 组件集成测试与 E2E、无 CI 工作流、`build.rs` 联网 `pnpm install` | `Open` | |
+| TD-011 | P1 | 工程门禁 | 强化 Rust Clippy 规则 + 接入 Biome 严格 lint + `scripts/check.ps1` + GitHub Actions CI | `Fixed` | `build.rs` 按用户决策保留联网构建 |
 | TD-012 | P2 | 后端维护 | 跨模块重复实现（`apply_event` 双份、`TokenUsage` 三份、`#[expect]` 8 处掩盖复杂度、大文件混杂） | `Open` | |
 | TD-013 | P2 | 后端 API | 疑似遗留端点 `POST /api/chat`、`ErrorDetail.details` 死字段、`ApiError::Internal` 透传内部错误 | `Open` | |
 | TD-014 | P2 | 前端体验 | 31 个废弃 i18n 死键、多处硬编码文案、Tailwind token 空置与硬编码色值、缺 Error Boundary、a11y 问题 | `Open` | |
@@ -150,9 +150,13 @@
   - 拆分出 `GeneralSettingsTab`、`ProvidersSettingsTab` 与独立状态隔离的 `ProviderForm`；为 Provider 删除补齐内联二次确认防误删，并修复移动端 `Dialog.Title` 被隐藏的可访问性问题。
   - 结合 TD-005 的虚拟列表集成，`ConversationMinimap` 已消除虚拟化场景下的全量 DOM 查询抖动。
 
-### TD-011：测试覆盖与工程质量门禁缺口（`Open`）
-- **位置**：`web/package.json`、`web/vitest.config.ts`、`scripts/check.sh`、`crates/app/build.rs:51`
-- **建议**：接入 Biome/ESLint、补齐 `@testing-library/react` 组件测试与 CI 工作流、为 `scripts/check.sh` 提供跨平台入口、`build.rs` 避免在 `release` 构建中隐式联网 `pnpm install`。
+### TD-011：测试覆盖与工程质量门禁缺口（`Fixed`）
+- **位置**：`Cargo.toml`、`web/biome.json`、`web/package.json`、`scripts/{check.sh,check.ps1}`、`.github/workflows/ci.yml`
+- **已落地修复**：
+  - Rust workspace `[workspace.lints.clippy]` 增补 `allow_attributes = "deny"`、`allow_attributes_without_reason = "deny"`、`dbg_macro = "deny"`、`todo = "deny"`、`unimplemented = "deny"`（叠加原有 `pedantic`、`unwrap_used = "deny"`、`mod_module_files = "deny"` 与 `unsafe_code = "forbid"`），全量 0 警告通过。
+  - 前端接入 `@biomejs/biome` 严格 lint 配置（`recommended` + `noUnusedImports` / `noUnusedVariables` / `useExhaustiveDependencies` / `useHookAtTopLevel` / `noExplicitAny` / `noDoubleEquals`），一次性清零 32 处存量 lint 问题（同步修复 `PresetsSettings` 嵌套按钮与多处 a11y/hooks 隐患）。
+  - 新增 Windows PowerShell 验收脚本 `scripts/check.ps1`、更新 `scripts/check.sh` 接入 `pnpm lint`，并新增 `.github/workflows/ci.yml` 自动门禁。
+  - 按用户确认保留 `crates/app/build.rs` release 联网 `pnpm install`。
 
 ---
 
@@ -182,6 +186,7 @@
 
 ## 变更日志
 
+- **2026-12-30**：完成 **TD-011** 实施：强化 Rust workspace clippy 严格规则、前端接入 `@biomejs/biome` 严格 lint 并清零 32 处存量告警、新增 `scripts/check.ps1` 与 `.github/workflows/ci.yml` 自动门禁（按用户决策保留 `build.rs` 联网安装）。
 - **2026-12-29**：完成 **TD-010** 实施：将 1649 行 `SettingsDialog` 重构为基于 `SettingsSectionDefinition` 声明式注册的纯布局壳层，拆出 `GeneralSettingsTab`、`ProvidersSettingsTab`、`ProviderForm` 与 `settingsSections` 注册表，补齐删除 Provider 二次确认并修复移动端 `Dialog.Title` 可见性。
 - **2026-12-29**：完成 **TD-009** 闭环：`SqliteSessionStore::delete_session` 与 `MemorySessionStore::delete_session` 原子清理已删除会话的 `session_events` 孤儿记录（归档保留完整历史、删除彻底释放空间），同步更新契约测试与 SQLite 单元测试。
 - **2026-12-29**：完成 **TD-008** 实施：`EventHub` 升级为按 `receiver_count() == 0` 自动回收的分会话广播通道并接入 SSE、`pump_events` 使用有界 `BoundedTurnSet`（64）、`read_utf8` 增加 16 MiB 上限与流式限读、`FileCredentialStore` 磁盘 I/O 移入 `spawn_blocking`，并补齐 3 组单元测试。

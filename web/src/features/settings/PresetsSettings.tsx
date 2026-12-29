@@ -400,23 +400,10 @@ export function PresetsSettings({
           return (
             <div
               key={preset.id}
-              role={preset.builtin ? undefined : "button"}
-              tabIndex={preset.builtin ? undefined : 0}
-              onClick={preset.builtin ? undefined : () => openEdit(preset)}
-              onKeyDown={
-                preset.builtin
-                  ? undefined
-                  : (e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        openEdit(preset);
-                      }
-                    }
-              }
               className={`rounded-xl border transition-colors ${
                 preset.builtin
                   ? ""
-                  : "cursor-pointer hover:border-[var(--border-strong)]"
+                  : "hover:border-[var(--border-strong)]"
               }`}
               style={{
                 borderColor: isEditing
@@ -426,62 +413,108 @@ export function PresetsSettings({
               }}
             >
               <div className="flex items-start justify-between gap-2 px-3.5 py-2.5">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-[13px] font-medium">
-                      {displayName}
-                    </span>
-                    <span
-                      className="shrink-0 font-mono text-[10.5px]"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      {preset.id}
-                    </span>
-                    {preset.builtin && (
+                {preset.builtin ? (
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-[13px] font-medium">
+                        {displayName}
+                      </span>
+                      <span
+                        className="shrink-0 font-mono text-[10.5px]"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {preset.id}
+                      </span>
                       <span
                         className="shrink-0 text-[10.5px]"
                         style={{ color: "var(--text-muted)" }}
                       >
                         · {t("builtinBadge")}
                       </span>
-                    )}
-                  </div>
-                  {preset.description && (
-                    <div
-                      className="text-[11.5px] leading-snug"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      {preset.description}
                     </div>
-                  )}
-                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                    {preset.tools.length > 0 ? (
-                      preset.tools.map((toolName) => (
+                    {preset.description && (
+                      <div
+                        className="text-[11.5px] leading-snug"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {preset.description}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      {preset.tools.length > 0 ? (
+                        preset.tools.map((toolName) => (
+                          <span
+                            key={toolName}
+                            className="rounded px-1 py-0.5 font-mono text-[10px]"
+                            style={{
+                              background: "var(--bg-subtle)",
+                              color: "var(--text-secondary)",
+                            }}
+                          >
+                            {toolName}
+                          </span>
+                        ))
+                      ) : (
                         <span
-                          key={toolName}
-                          className="rounded px-1 py-0.5 font-mono text-[10px]"
-                          style={{
-                            background: "var(--bg-subtle)",
-                            color: "var(--text-secondary)",
-                          }}
+                          className="text-[10.5px]"
+                          style={{ color: "var(--text-muted)" }}
                         >
-                          {toolName}
+                          {t("presetNoTools")}
                         </span>
-                      ))
-                    ) : (
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openEdit(preset)}
+                    className="min-w-0 flex-1 space-y-1 text-left outline-none"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-[13px] font-medium">
+                        {displayName}
+                      </span>
                       <span
-                        className="text-[10.5px]"
+                        className="shrink-0 font-mono text-[10.5px]"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        {t("presetNoTools")}
+                        {preset.id}
                       </span>
+                    </div>
+                    {preset.description && (
+                      <div
+                        className="text-[11.5px] leading-snug"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {preset.description}
+                      </div>
                     )}
-                  </div>
-                </div>
-                <div
-                  className="flex shrink-0 items-center gap-1"
-                  onClick={(e) => e.stopPropagation()}
-                >
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      {preset.tools.length > 0 ? (
+                        preset.tools.map((toolName) => (
+                          <span
+                            key={toolName}
+                            className="rounded px-1 py-0.5 font-mono text-[10px]"
+                            style={{
+                              background: "var(--bg-subtle)",
+                              color: "var(--text-secondary)",
+                            }}
+                          >
+                            {toolName}
+                          </span>
+                        ))
+                      ) : (
+                        <span
+                          className="text-[10.5px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {t("presetNoTools")}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                )}
+                <div className="flex shrink-0 items-center gap-1">
                   {preset.builtin ? (
                     <Button
                       type="button"

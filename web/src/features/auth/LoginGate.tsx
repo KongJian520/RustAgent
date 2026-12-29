@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Lock } from "lucide-react";
@@ -13,6 +13,11 @@ export function LoginGate({ onUnlocked }: LoginGateProps) {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -78,9 +83,9 @@ export function LoginGate({ onUnlocked }: LoginGateProps) {
 
         <div className="space-y-2">
           <input
+            ref={inputRef}
             type="password"
             value={password}
-            autoFocus
             autoComplete="current-password"
             disabled={submitting}
             onChange={(e) => setPassword(e.target.value)}

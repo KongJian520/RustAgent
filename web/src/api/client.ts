@@ -79,7 +79,7 @@ export async function apiRequest<T>(
   }
 
   const rawText = await response.text();
-  let parsed: unknown = undefined;
+  let parsed: unknown;
   let parseFailed = false;
 
   if (rawText.length > 0) {

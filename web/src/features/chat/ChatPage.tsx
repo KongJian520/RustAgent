@@ -444,11 +444,13 @@ export function ChatPage({
             <ChatHeader session={activeRecord.summary} />
           ) : (
             <header
-              aria-hidden="true"
               className="flex h-12 shrink-0 items-center border-b px-5"
               style={{ borderColor: "var(--border-hairline)" }}
             >
-              <div className="skeleton-delayed h-3.5 w-36 animate-pulse rounded-md bg-[var(--bg-hover)] motion-reduce:animate-none" />
+              <div
+                aria-hidden="true"
+                className="skeleton-delayed h-3.5 w-36 animate-pulse rounded-md bg-[var(--bg-hover)] motion-reduce:animate-none"
+              />
             </header>
           )}
           <MessageList
