@@ -10,7 +10,7 @@ use harness_core::provider::{
     Modality, ModelDescriptor, Provider, ProviderDiagnostic, ProviderDiagnosticKind, ProviderError,
     ProviderProtocol, discover_models as provider_discover_models,
 };
-use harness_core::{CredentialId, ModelId, ProviderId};
+use harness_core::{CredentialId, ModelId, ProviderId, SecretString};
 use serde::{Deserialize, Serialize};
 
 use super::ApiError;
@@ -25,6 +25,10 @@ pub(super) fn router() -> Router<AppState> {
             get(get_provider)
                 .put(update_provider)
                 .delete(delete_provider),
+        )
+        .route(
+            "/{provider_id}/discover-models",
+            post(discover_provider_models),
         )
 }
 
@@ -297,14 +301,15 @@ pub(super) async fn update_provider(
     Ok(Json(ProviderResponse::from(&persisted)))
 }
 
-/// Request body for probing upstream models.
+/// Request body for probing upstream models of an unsaved draft provider.
+///
+/// Only accepts an explicit inline `api_key`; stored credentials are never
+/// resolved against caller-supplied URLs.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DiscoverModelsRequest {
     protocol: String,
     base_url: String,
-    #[serde(default)]
-    credential_id: Option<String>,
     #[serde(default)]
     api_key: Option<String>,
 }
@@ -331,7 +336,6 @@ pub(super) struct DiscoverModelsResponse {
 }
 
 pub(super) async fn discover_models(
-    State(state): State<AppState>,
     payload: Result<Json<DiscoverModelsRequest>, JsonRejection>,
 ) -> Result<Json<DiscoverModelsResponse>, ApiError> {
     let Json(request) = payload.map_err(ApiError::from)?;
@@ -348,31 +352,49 @@ pub(super) async fn discover_models(
         )));
     }
 
-    let inline_key = request
+    let api_key = request
         .api_key
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-        .map(harness_core::SecretString::from);
+        .map(SecretString::from);
 
-    let api_key = if inline_key.is_some() {
-        inline_key
-    } else if let Some(cred_id_raw) = request
-        .credential_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let credential_id = CredentialId::new(cred_id_raw).map_err(ApiError::from)?;
-        state
+    discover_models_response(protocol, url.as_str(), api_key.as_ref()).await
+}
+
+pub(super) async fn discover_provider_models(
+    State(state): State<AppState>,
+    provider_id: Result<Path<String>, PathRejection>,
+) -> Result<Json<DiscoverModelsResponse>, ApiError> {
+    let provider_id = ApiError::parse_provider_id(provider_id)?;
+    let snapshot = state.providers.snapshot().map_err(ApiError::from)?;
+    let provider = snapshot
+        .providers
+        .get(&provider_id)
+        .ok_or_else(|| ApiError::from(ProviderError::NotFound(provider_id)))?;
+
+    let api_key = match provider.credential_id.as_ref() {
+        Some(credential_id) => state
             .credentials
-            .resolve(&credential_id)
+            .resolve(credential_id)
             .await
-            .map_err(ApiError::from)?
-    } else {
-        None
+            .map_err(ApiError::from)?,
+        None => None,
     };
 
-    let discovered = provider_discover_models(protocol, url.as_str(), api_key.as_ref())
+    discover_models_response(
+        provider.protocol,
+        provider.base_url.as_str(),
+        api_key.as_ref(),
+    )
+    .await
+}
+
+async fn discover_models_response(
+    protocol: ProviderProtocol,
+    base_url: &str,
+    api_key: Option<&SecretString>,
+) -> Result<Json<DiscoverModelsResponse>, ApiError> {
+    let discovered = provider_discover_models(protocol, base_url, api_key)
         .await
         .map_err(|error| ApiError::Agent(harness_core::AgentError::Model(error)))?;
     let models = discovered.iter().map(|item| item.id.clone()).collect();

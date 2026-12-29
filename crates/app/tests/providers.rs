@@ -639,3 +639,138 @@ fn content_length(headers: &str) -> Option<usize> {
             .flatten()
     })
 }
+
+fn spawn_json_server(body: &'static str) -> (u16, Arc<std::sync::Mutex<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock discovery server");
+    let port = listener
+        .local_addr()
+        .expect("mock discovery address")
+        .port();
+    let captured = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_for_thread = Arc::clone(&captured);
+
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept mock discovery request");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        let request = read_http_request(&mut stream);
+        *captured_for_thread.lock().expect("capture lock") = request;
+
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("write mock json response");
+        let _ = stream.shutdown(Shutdown::Both);
+    });
+
+    (port, captured)
+}
+
+#[tokio::test]
+async fn draft_discover_models_rejects_credential_id_and_uses_inline_api_key() {
+    let app = test_app();
+    let credential_body = format!(r#"{{"value":"{SECRET}"}}"#);
+    let (status, _, _) = send(
+        &app,
+        Method::PUT,
+        "/api/credentials/local-ai",
+        Some(&credential_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Passing `credential_id` to the draft discovery endpoint must be rejected
+    // so stored secrets can never be forwarded to arbitrary caller-supplied URLs.
+    let bad_body = r#"{
+        "protocol": "openai_responses",
+        "base_url": "http://127.0.0.1:1/v1/",
+        "credential_id": "local-ai"
+    }"#;
+    let (status, error, _) = send(
+        &app,
+        Method::POST,
+        "/api/providers/discover-models",
+        Some(bad_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_error_body(&error, "invalid_request_body");
+
+    let (port, captured) = spawn_json_server(r#"{"data":[{"id":"draft-model"}]}"#);
+    let inline_body = format!(
+        r#"{{"protocol":"openai_responses","base_url":"http://127.0.0.1:{port}/v1/","api_key":"sk-inline-draft"}}"#
+    );
+    let (status, body, _) = send(
+        &app,
+        Method::POST,
+        "/api/providers/discover-models",
+        Some(&inline_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["models"], serde_json::json!(["draft-model"]));
+    assert!(
+        captured
+            .lock()
+            .expect("capture lock")
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-inline-draft")
+    );
+}
+
+#[tokio::test]
+async fn saved_provider_discover_models_uses_persisted_config_and_credential() {
+    let (port, captured) = spawn_json_server(
+        r#"{"data":[{"id":"saved-model","name":"Saved Model","context_window":65536}]}"#,
+    );
+    let app = test_app();
+    let credential_body = format!(r#"{{"value":"{SECRET}"}}"#);
+    let (status, _, _) = send(
+        &app,
+        Method::PUT,
+        "/api/credentials/local-ai",
+        Some(&credential_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut payload = provider_payload(Some("saved-provider"));
+    payload.protocol = "openai_responses".to_owned();
+    payload.base_url = format!("http://127.0.0.1:{port}/v1/");
+    let create_body = json_body(&payload);
+    let (status, _, _) = send(&app, Method::POST, "/api/providers", Some(&create_body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, body, _) = send(
+        &app,
+        Method::POST,
+        "/api/providers/saved-provider/discover-models",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["models"], serde_json::json!(["saved-model"]));
+    assert_eq!(body["details"][0]["context_window"], 65_536);
+    assert!(
+        captured
+            .lock()
+            .expect("capture lock")
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-test-provider-secret-sentinel-1234567890")
+    );
+
+    let (status, error, _) = send(
+        &app,
+        Method::POST,
+        "/api/providers/missing-provider/discover-models",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_error_body(&error, "provider_not_found");
+}

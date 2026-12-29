@@ -122,25 +122,33 @@ impl DiscoveredModel {
     }
 }
 
+/// Maximum response body size accepted from an upstream `/models` endpoint (2 MiB).
+const MAX_DISCOVERY_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
 /// Lists models and any advertised metadata from an upstream OpenAI-compatible
 /// `/models` endpoint.
 ///
 /// # Errors
 ///
 /// Returns [`ModelError`] when the protocol is unsupported, authentication fails,
-/// the upstream request fails, or the response JSON cannot be parsed.
+/// the upstream request fails, redirects, exceeds the response size limit, or
+/// the response JSON cannot be parsed.
 pub async fn discover_models(
     protocol: ProviderProtocol,
     base_url: &str,
     api_key: Option<&SecretString>,
 ) -> Result<Vec<DiscoveredModel>, ModelError> {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    let client = CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(12))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    });
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(12))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()
+        })
+        .as_ref()
+        .ok_or(ModelError::Internal)?;
 
     let _ = GenaiBridge::protocol_to_adapter_kind(protocol)?;
     let endpoint = format!("{}models", GenaiBridge::normalize_endpoint(base_url));
@@ -167,14 +175,120 @@ pub async fn discover_models(
         });
     }
 
-    let body = response.text().await.map_err(|_| ModelError::Transport)?;
+    let body = read_bounded_text(response, MAX_DISCOVERY_RESPONSE_BYTES).await?;
     DiscoveredModel::parse_models_json(&body)
+}
+
+async fn read_bounded_text(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, ModelError> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(ModelError::Upstream);
+    }
+
+    let mut buffer = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ModelError::Transport)? {
+        if buffer.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ModelError::Upstream);
+        }
+        buffer.extend_from_slice(&chunk);
+    }
+
+    String::from_utf8(buffer).map_err(|_| ModelError::Upstream)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DiscoveredModel;
-    use crate::provider::Modality;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    use super::{DiscoveredModel, MAX_DISCOVERY_RESPONSE_BYTES, discover_models};
+    use crate::provider::{Modality, ProviderProtocol};
+    use crate::{ModelError, SecretString};
+
+    async fn spawn_http_once(response: Vec<u8>) -> (u16, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test server");
+        let port = listener.local_addr().expect("local addr").port();
+        let hit = Arc::new(AtomicBool::new(false));
+        let hit_for_task = Arc::clone(&hit);
+
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                hit_for_task.store(true, Ordering::SeqCst);
+                let mut buf = [0_u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(&response).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        (port, hit)
+    }
+
+    #[tokio::test]
+    async fn discover_models_does_not_follow_redirects() {
+        let (target_port, target_hit) = spawn_http_once(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}"
+                .to_vec(),
+        )
+        .await;
+        let redirect_response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/v1/models\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let (redirect_port, redirect_hit) = spawn_http_once(redirect_response.into_bytes()).await;
+
+        let secret = SecretString::from("sk-redirect-secret".to_owned());
+        let error = discover_models(
+            ProviderProtocol::OpenAiResponses,
+            &format!("http://127.0.0.1:{redirect_port}/v1/"),
+            Some(&secret),
+        )
+        .await
+        .expect_err("redirect response must be rejected");
+
+        assert!(
+            matches!(error, ModelError::Upstream),
+            "expected ModelError::Upstream, got {error:?}"
+        );
+        assert!(redirect_hit.load(Ordering::SeqCst));
+        assert!(
+            !target_hit.load(Ordering::SeqCst),
+            "redirect target must never receive the request"
+        );
+    }
+
+    #[tokio::test]
+    async fn discover_models_rejects_oversized_response_body() {
+        let oversized_len = MAX_DISCOVERY_RESPONSE_BYTES + 64;
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {oversized_len}\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        response.resize(response.len() + oversized_len, b' ');
+
+        let (port, _) = spawn_http_once(response).await;
+        let error = discover_models(
+            ProviderProtocol::OpenAiResponses,
+            &format!("http://127.0.0.1:{port}/v1/"),
+            None,
+        )
+        .await
+        .expect_err("oversized discovery body must be rejected");
+
+        assert!(
+            matches!(error, ModelError::Upstream),
+            "expected ModelError::Upstream, got {error:?}"
+        );
+    }
 
     #[test]
     fn parses_capacity_and_modality_metadata_across_gateway_formats() {
