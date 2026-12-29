@@ -40,10 +40,16 @@ import type { ToastKind } from "../../components/ui/Toaster";
 import { useEventStream } from "../../hooks/useEventStream";
 import {
   chatReducer,
+  hasDurableSeqGap,
   initialChatState,
   shouldNotifyTurnFailure,
   type ChatState,
 } from "./chatReducer";
+import {
+  canAttemptReconnect,
+  computeReconnectDelayMs,
+  isParseErrorCircuitOpen,
+} from "./streamRecovery";
 import {
   createPendingImage,
   fileToImageInput,
@@ -229,6 +235,17 @@ export function WorkspaceProvider({
   // so causal ordering is strictly preserved.
   const pendingDeltasRef = useRef<StreamDeltaPayload[]>([]);
   const deltaRafRef = useRef<number | null>(null);
+  const resyncInFlightRef = useRef<Set<string>>(new Set());
+  const reconnectAttemptsRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const parseErrorStreakRef = useRef(0);
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
 
   const flushPendingDeltas = useCallback(() => {
     if (deltaRafRef.current !== null && typeof window !== "undefined") {
@@ -271,9 +288,10 @@ export function WorkspaceProvider({
         window.cancelAnimationFrame(deltaRafRef.current);
         deltaRafRef.current = null;
       }
+      clearReconnectTimer();
       pendingDeltasRef.current = [];
     };
-  }, []);
+  }, [clearReconnectTimer]);
 
   const getDraft = useCallback(
     (sessionId: string | null) => draftsByKey[draftKeyFor(sessionId)] ?? "",
@@ -451,6 +469,9 @@ export function WorkspaceProvider({
 
   // Sync URL sessionId -> load detail / abort stale request
   useEffect(() => {
+    clearReconnectTimer();
+    reconnectAttemptsRef.current = 0;
+    parseErrorStreakRef.current = 0;
     setStreamAnchor((prev) =>
       prev && prev.sessionId === activeSessionId ? prev : null,
     );
@@ -464,7 +485,7 @@ export function WorkspaceProvider({
     return () => {
       detailAbortRef.current?.abort();
     };
-  }, [activeSessionId, loadSessionDetail]);
+  }, [activeSessionId, clearReconnectTimer, loadSessionDetail]);
 
   const refreshProviders = useCallback(async () => {
     const providerList = await listProviders();
@@ -559,6 +580,8 @@ export function WorkspaceProvider({
     async (sessionId: string, highWaterSeq: number) => {
       flushPendingDeltas();
       if (activeSessionIdRef.current !== sessionId) return;
+      if (resyncInFlightRef.current.has(sessionId)) return;
+      resyncInFlightRef.current.add(sessionId);
       let reloaded: SessionRecord | null = null;
       try {
         const sessionList = await listSessions();
@@ -567,6 +590,8 @@ export function WorkspaceProvider({
         reloaded = await loadSessionDetail(sessionId, { anchorStream: false });
       } catch (err) {
         onToast("error", err instanceof Error ? err.message : String(err));
+      } finally {
+        resyncInFlightRef.current.delete(sessionId);
       }
       if (activeSessionIdRef.current !== sessionId) return;
       const cachedSeq = stateRef.current.sessions[sessionId]?.last_seq ?? 0;
@@ -586,6 +611,43 @@ export function WorkspaceProvider({
     [flushPendingDeltas, loadSessionDetail, onToast],
   );
 
+  const handleStreamClosed = useCallback(
+    (sessionId: string) => {
+      if (activeSessionIdRef.current !== sessionId) return;
+      clearReconnectTimer();
+      const attempt = reconnectAttemptsRef.current;
+      if (!canAttemptReconnect(attempt)) {
+        dispatch({ type: "connection_changed", status: "disconnected" });
+        onToast("error", t("streamDisconnected"));
+        return;
+      }
+      reconnectAttemptsRef.current = attempt + 1;
+      dispatch({ type: "connection_changed", status: "reconnecting" });
+      const delayMs = computeReconnectDelayMs(attempt);
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        void handleResync(sessionId, 0);
+      }, delayMs);
+    },
+    [clearReconnectTimer, handleResync, onToast, t],
+  );
+
+  const handleStreamParseError = useCallback(
+    (sessionId: string) => {
+      if (activeSessionIdRef.current !== sessionId) return;
+      parseErrorStreakRef.current += 1;
+      if (isParseErrorCircuitOpen(parseErrorStreakRef.current)) {
+        clearReconnectTimer();
+        setStreamAnchor(null);
+        dispatch({ type: "connection_changed", status: "disconnected" });
+        onToast("error", t("streamParseCircuitOpen"));
+        return;
+      }
+      void handleResync(sessionId, 0);
+    },
+    [clearReconnectTimer, handleResync, onToast, t],
+  );
+
   const activeStreamAnchor =
     activeSessionId && streamAnchor?.sessionId === activeSessionId
       ? streamAnchor
@@ -595,10 +657,22 @@ export function WorkspaceProvider({
     sessionId: activeStreamAnchor?.sessionId ?? null,
     connectionKey: streamKey,
     afterSeq: activeStreamAnchor?.afterSeq ?? null,
-    onStatusChange: (status) =>
-      dispatch({ type: "connection_changed", status }),
+    onStatusChange: (status) => {
+      if (status === "open") {
+        clearReconnectTimer();
+        reconnectAttemptsRef.current = 0;
+        parseErrorStreakRef.current = 0;
+      }
+      dispatch({ type: "connection_changed", status });
+    },
+    onClosed: handleStreamClosed,
     onSessionEvent: (envelope) => {
       flushPendingDeltas();
+      parseErrorStreakRef.current = 0;
+      if (hasDurableSeqGap(stateRef.current, envelope)) {
+        void handleResync(envelope.session_id, envelope.seq);
+        return;
+      }
       if (envelope.session_id === activeSessionIdRef.current) {
         if (
           envelope.event.type === "model_changed" ||
@@ -621,7 +695,7 @@ export function WorkspaceProvider({
     onStreamDelta: enqueueStreamDelta,
     onResync: (sessionId, payload) =>
       void handleResync(sessionId, payload.high_water_seq),
-    onParseError: (sessionId) => void handleResync(sessionId, 0),
+    onParseError: (sessionId) => handleStreamParseError(sessionId),
   });
 
   const hasRunningSessions = state.sessionOrder.some(

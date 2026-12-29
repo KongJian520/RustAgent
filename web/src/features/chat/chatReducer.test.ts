@@ -9,6 +9,7 @@ import {
   accumulateTokenUsage,
   chatReducer,
   EMPTY_SESSION_USAGE,
+  hasDurableSeqGap,
   initialChatState,
   shouldNotifyTurnFailure,
   upsertToolCall,
@@ -1866,5 +1867,48 @@ describe("stream_delta_batch", () => {
     // and orderedSessions memoization stay completely stable during streaming.
     expect(batched.sessions).toBe(base.sessions);
     expect(batched.sessionOrder).toBe(base.sessionOrder);
+  });
+
+  it("detects durable sequence gaps without flagging initial, contiguous, or duplicate events", () => {
+    const firstEnvelope: DurableEventEnvelope = {
+      seq: 1,
+      session_id: "s1",
+      timestamp: "2026-12-29T00:00:00Z",
+      event: {
+        type: "session_created",
+        provider_id: "openai",
+        model: "gpt-4o",
+        preset_id: "standard",
+        workspace_root: "/workspace",
+      },
+    };
+    expect(hasDurableSeqGap(initialChatState, firstEnvelope)).toBe(false);
+
+    const afterSeq1 = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: firstEnvelope,
+    });
+    const contiguous: DurableEventEnvelope = {
+      seq: 2,
+      session_id: "s1",
+      timestamp: "2026-12-29T00:00:01Z",
+      event: { type: "turn_cancelled", turn_id: "t1" },
+    };
+    const duplicate: DurableEventEnvelope = {
+      seq: 1,
+      session_id: "s1",
+      timestamp: "2026-12-29T00:00:01Z",
+      event: { type: "turn_cancelled", turn_id: "t1" },
+    };
+    const gapped: DurableEventEnvelope = {
+      seq: 4,
+      session_id: "s1",
+      timestamp: "2026-12-29T00:00:02Z",
+      event: { type: "turn_cancelled", turn_id: "t1" },
+    };
+
+    expect(hasDurableSeqGap(afterSeq1, contiguous)).toBe(false);
+    expect(hasDurableSeqGap(afterSeq1, duplicate)).toBe(false);
+    expect(hasDurableSeqGap(afterSeq1, gapped)).toBe(true);
   });
 });

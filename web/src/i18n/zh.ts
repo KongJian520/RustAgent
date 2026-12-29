@@ -267,6 +267,8 @@ const zh = {
   authInvalidPassword: "密码错误，请重试。",
   authSessionLockLabel: "本地会话保护",
   authSessionLockButton: "立即锁定",
+  streamDisconnected: "实时连接已断开且重连失败，请刷新页面或切换会话重试。",
+  streamParseCircuitOpen: "收到多次无法解析的事件流数据，已暂停自动重连。",
 };
 
 export default zh;

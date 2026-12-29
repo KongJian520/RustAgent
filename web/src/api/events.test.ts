@@ -2,8 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildEventsUrl, openEventStream } from "./events";
 
 class FakeEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
   static lastInstance: FakeEventSource | null = null;
   url: string;
+  readyState = FakeEventSource.CONNECTING;
   closed = false;
   onopen: (() => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
@@ -315,6 +319,76 @@ describe("events API", () => {
     }
     expect(onStreamDelta).toHaveBeenCalledTimes(3);
     expect(onParseError).toHaveBeenCalledTimes(malformed.length);
+    close();
+  });
+
+  it("distinguishes EventSource.CLOSED from transient reconnect errors", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const onError = vi.fn();
+    const onClosed = vi.fn();
+    const close = openEventStream({
+      sessionId: "s1",
+      onError,
+      onClosed,
+    });
+    const source = FakeEventSource.lastInstance;
+    expect(source).not.toBeNull();
+
+    // Transient drop (readyState === CONNECTING) reports onError only.
+    source!.readyState = FakeEventSource.CONNECTING;
+    source!.onerror?.(new Event("error"));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onClosed).not.toHaveBeenCalled();
+
+    // Terminal closure (readyState === CLOSED) reports onClosed instead.
+    source!.readyState = FakeEventSource.CLOSED;
+    source!.onerror?.(new Event("error"));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    close();
+  });
+
+  it("rejects durable events missing variant-specific required fields", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const onSessionEvent = vi.fn();
+    const onParseError = vi.fn();
+    const close = openEventStream({
+      sessionId: "s1",
+      onSessionEvent,
+      onParseError,
+    });
+    const source = FakeEventSource.lastInstance;
+
+    const malformedEvents = [
+      { type: "turn_started", turn_id: "t1" }, // missing user_message
+      { type: "message_added", turn_id: "t1", message: { role: "assistant" } }, // missing parts array
+      { type: "turn_failed", turn_id: "t1" }, // missing error string
+      { type: "conversation_rewound", keep_messages: "2" }, // non-number
+      {
+        type: "session_updated",
+        title: null,
+        status: "unknown",
+        provider_id: "openai",
+        model: "gpt-4o",
+        preset_id: "standard",
+        workspace_root: "/w",
+      },
+    ];
+
+    for (let i = 0; i < malformedEvents.length; i += 1) {
+      source?.emit(
+        "session_event",
+        JSON.stringify({
+          seq: i + 1,
+          session_id: "s1",
+          timestamp: "2026-12-29T00:00:00Z",
+          event: malformedEvents[i],
+        }),
+      );
+    }
+
+    expect(onSessionEvent).not.toHaveBeenCalled();
+    expect(onParseError).toHaveBeenCalledTimes(malformedEvents.length);
     close();
   });
 });

@@ -20,7 +20,11 @@ export const EMPTY_SESSION_USAGE: SessionUsage = {
   last_context: null,
 };
 
-export type ConnectionStatus = "connecting" | "open" | "reconnecting";
+export type ConnectionStatus =
+  | "connecting"
+  | "open"
+  | "reconnecting"
+  | "disconnected";
 
 export interface StreamState {
   session_id: string;
@@ -79,6 +83,23 @@ export const initialChatState: ChatState = {
   closedTurnsBySession: {},
   connectionStatus: "connecting",
 };
+
+/**
+ * Detects a durable sequence gap (`envelope.seq > seenSeq + 1`) for an
+ * already-initialized session. When true, the caller must resync from the
+ * session snapshot instead of silently dropping intermediate events.
+ */
+export function hasDurableSeqGap(
+  state: ChatState,
+  envelope: DurableEventEnvelope,
+): boolean {
+  const id = envelope.session_id;
+  const seenSeq = Math.max(
+    state.lastDurableSeqBySession[id] ?? 0,
+    state.sessions[id]?.last_seq ?? 0,
+  );
+  return seenSeq > 0 && envelope.seq > seenSeq + 1;
+}
 
 /**
  * Pure policy deciding whether a durable event should surface a live error toast.

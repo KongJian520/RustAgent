@@ -10,6 +10,8 @@ export interface EventStreamOptions {
   afterSeq?: number;
   onOpen?: () => void;
   onError?: (event: Event) => void;
+  /** Fired when `EventSource` enters `CLOSED` (readyState === 2) and will not auto-reconnect. */
+  onClosed?: (event: Event) => void;
   onSessionEvent?: (envelope: DurableEventEnvelope) => void;
   onStreamDelta?: (delta: StreamDeltaPayload) => void;
   onResync?: (payload: ResyncPayload) => void;
@@ -20,32 +22,119 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-const DURABLE_EVENT_TYPES = new Set([
-  "session_created",
-  "session_deleted",
-  "turn_started",
-  "tool_call_started",
-  "tool_call_finished",
-  "message_added",
-  "model_usage_recorded",
-  "turn_completed",
-  "turn_cancelled",
-  "turn_failed",
-  "conversation_rewound",
-  "context_compacted",
-  "model_changed",
-  "session_updated",
-]);
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isMessageLike(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  const role = value.role;
+  return (
+    (role === "system" ||
+      role === "user" ||
+      role === "assistant" ||
+      role === "tool") &&
+    Array.isArray(value.parts)
+  );
+}
+
+function isSessionStatus(value: unknown): boolean {
+  return value === "active" || value === "archived";
+}
+
+function isSessionEvent(value: unknown): boolean {
+  if (!isObject(value) || typeof value.type !== "string") return false;
+  switch (value.type) {
+    case "session_created":
+      return (
+        typeof value.provider_id === "string" &&
+        typeof value.model === "string" &&
+        typeof value.workspace_root === "string"
+      );
+    case "session_deleted":
+      return true;
+    case "turn_started":
+      return (
+        typeof value.turn_id === "string" && isMessageLike(value.user_message)
+      );
+    case "tool_call_started":
+      return (
+        typeof value.turn_id === "string" &&
+        isFiniteNumber(value.step) &&
+        typeof value.call_id === "string" &&
+        typeof value.name === "string"
+      );
+    case "tool_call_finished":
+      return (
+        typeof value.turn_id === "string" &&
+        isFiniteNumber(value.step) &&
+        typeof value.call_id === "string" &&
+        typeof value.content === "string" &&
+        typeof value.is_error === "boolean"
+      );
+    case "message_added":
+      return typeof value.turn_id === "string" && isMessageLike(value.message);
+    case "model_usage_recorded":
+      return (
+        typeof value.turn_id === "string" &&
+        typeof value.provider_id === "string" &&
+        typeof value.model_id === "string" &&
+        isFiniteNumber(value.prompt_tokens) &&
+        isFiniteNumber(value.completion_tokens) &&
+        isFiniteNumber(value.total_tokens)
+      );
+    case "turn_completed":
+      return (
+        typeof value.turn_id === "string" &&
+        (value.outcome === "completed" ||
+          value.outcome === "max_steps_reached") &&
+        typeof value.final_text === "string" &&
+        isFiniteNumber(value.steps_executed) &&
+        isFiniteNumber(value.prompt_tokens) &&
+        isFiniteNumber(value.completion_tokens) &&
+        isFiniteNumber(value.total_tokens)
+      );
+    case "turn_cancelled":
+      return typeof value.turn_id === "string";
+    case "turn_failed":
+      return (
+        typeof value.turn_id === "string" && typeof value.error === "string"
+      );
+    case "conversation_rewound":
+      return isFiniteNumber(value.keep_messages);
+    case "context_compacted":
+      return (
+        typeof value.summary === "string" &&
+        isFiniteNumber(value.compacted_messages) &&
+        isFiniteNumber(value.tokens_before) &&
+        isFiniteNumber(value.tokens_after)
+      );
+    case "model_changed":
+      return (
+        typeof value.provider_id === "string" &&
+        typeof value.model === "string"
+      );
+    case "session_updated":
+      return (
+        (value.title === null || typeof value.title === "string") &&
+        isSessionStatus(value.status) &&
+        typeof value.provider_id === "string" &&
+        typeof value.model === "string" &&
+        typeof value.preset_id === "string" &&
+        typeof value.workspace_root === "string"
+      );
+    default:
+      return false;
+  }
+}
 
 function isDurableEnvelope(value: unknown): value is DurableEventEnvelope {
   return (
     isObject(value) &&
-    typeof value.seq === "number" &&
+    isFiniteNumber(value.seq) &&
     typeof value.session_id === "string" &&
     typeof value.timestamp === "string" &&
-    isObject(value.event) &&
-    typeof value.event.type === "string" &&
-    DURABLE_EVENT_TYPES.has(value.event.type)
+    isSessionEvent(value.event)
   );
 }
 
@@ -119,6 +208,15 @@ export function openEventStream(options: EventStreamOptions): () => void {
   };
 
   source.onerror = (event) => {
+    const closedState =
+      typeof EventSource !== "undefined" &&
+      typeof EventSource.CLOSED === "number"
+        ? EventSource.CLOSED
+        : 2;
+    if (source.readyState === closedState) {
+      options.onClosed?.(event);
+      return;
+    }
     options.onError?.(event);
   };
 

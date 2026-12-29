@@ -277,6 +277,10 @@ const en: typeof zh = {
   authInvalidPassword: "Invalid password. Please try again.",
   authSessionLockLabel: "Local Session Lock",
   authSessionLockButton: "Lock Now",
+  streamDisconnected:
+    "Live event stream disconnected after retries. Refresh or reopen the session.",
+  streamParseCircuitOpen:
+    "Event stream paused after repeated malformed payloads.",
 };
 
 export default en;

@@ -22,7 +22,7 @@
 | TD-003 | P0 | 数据存储 | SQLite 按需列更新、有界 WAL 只读连接池、启动恢复单会话容错 | `Fixed` | 同步完成 TD-009 索引优化 |
 | TD-004 | P0 | 后端依赖 | `genai` `replay_state` 版本化信封 + 反序列化失败安全回退 | `Fixed` | 兼容 legacy v0 并保留原始状态 |
 | TD-005 | P0 | 前端性能 | 拆分 `WorkspaceContext` + `React.memo` + `@tanstack/react-virtual` 虚拟滚动 + rAF 流式合帧 | `Fixed` | 历史消息 0 重渲染且支持长对话虚拟化 |
-| TD-006 | P0 | 前后端契约 | TS 类型纯手写无校验 + SSE `EventSource.CLOSED` 假死 / `seq` 缺口静默跳过 / resync 死循环 | `Open` | |
+| TD-006 | P0 | 前后端契约 | SSE 可靠性与事件校验（TD-006a 已完成）；Rust → TS 自动类型生成（TD-006b 待做） | `In Progress` | TD-006a 已完成，待做 TD-006b (`ts-rs`) |
 | TD-007 | P1 | 后端并发 | `SessionRuntime` `update_session`/`regenerate`/`submit` TOCTOU 竞态与串行停机 | `Open` | |
 | TD-008 | P1 | 后端运行时 | `EventHub` 全局单通道广播易 Lagged + `closed_turns` 无限增长 + Tokio 线程阻塞 I/O + `read_utf8` 无上限 | `Open` | |
 | TD-009 | P1 | 数据存储 | SQLite `delete_session` 遗留孤儿事件（待评估）；冗余索引已删 + 已增 `updated_at_ms` 索引 | `In Progress` | Schema v8 已完成索引优化 |
@@ -108,10 +108,13 @@
   - 引入 `@tanstack/react-virtual` 实现 `MessageList` 历史消息动态高度虚拟滚动，并打通 `ConversationMinimap` 的受控当前轮次高亮与任意跨屏跳转。
   - 新增 `stream_delta_batch` reducer action 与基于 `requestAnimationFrame` 的流式合帧（在 durable event / resync / 卸载前同步 flush 保证严格顺序），补齐单元测试并通过 `typecheck`、`test`（98/98）与 `build`。
 
-### TD-006：前后端契约纯手写 + SSE 可靠性缺陷（`Open`）
-- **位置**：`web/src/api/types.ts`、`client.ts:94`、`events.ts:40-49`、`useEventStream.ts:62-63`、`chatReducer.ts:226-230`、`WorkspaceContext.tsx:534`
-- **问题**：无类型生成/运行时校验；`EventSource.CLOSED` 永久卡在 `"reconnecting"`；`seq` 断层静默跳过；`onParseError` 无熔断可能触发无限 resync。
-- **建议**：引入 `ts-rs`/OpenAPI 或边界 schema 校验；完善 `useEventStream` 退避重连与终态报错；检测 `seq` 断层并限制 resync 重试次数。
+### TD-006：前后端契约纯手写 + SSE 可靠性缺陷（`In Progress`）
+- **位置**：`web/src/api/{types.ts,events.ts}`、`web/src/hooks/useEventStream.ts`、`web/src/features/chat/{chatReducer.ts,WorkspaceContext.tsx,streamRecovery.ts}`
+- **TD-006a（已完成）**：
+  - `openEventStream` 识别 `EventSource.CLOSED (2)` 触发 `onClosed`；`WorkspaceContext` 按指数退避（1s→15s，上限 5 次）通过 `handleResync` 恢复（401 自动触发 `onUnauthorized` 锁屏），超限进入 `"disconnected"` 终态。
+  - 新增 `hasDurableSeqGap` 检测 `seq > seenSeq + 1` 断层并自动拉快照 resync；`handleResync` 增加会话级防重入锁与 `parseError` 连续 3 次熔断保护。
+  - `events.ts` 补齐 14 种 `SessionEvent` 变体的字段级运行时校验；补齐 `events.test.ts`、`chatReducer.test.ts` 与 `streamRecovery.test.ts`。
+- **TD-006b（待做）**：引入 `ts-rs` 从 Rust DTO 自动生成前端 TypeScript 类型，并在 `scripts/check.sh` 校验同步漂移。
 
 ---
 
@@ -165,6 +168,7 @@
 
 ## 变更日志
 
+- **2026-12-29**：完成 **TD-006a**（SSE 可靠性根治）：识别 `EventSource.CLOSED` 并实施指数退避重连与 401 感知、检测 durable `seq` 断层自动 resync、为 resync 加防重入锁与解析错误熔断、补齐全部 14 种 `SessionEvent` 变体的字段级运行时校验及单元测试。
 - **2026-12-29**：完成 **TD-005** 实施：按更新频率拆分 `WorkspaceContext` 为 5 个独立 `useMemo` Context 并提取 `ChatComposer` 隔离打字状态；核心消息与列表组件全部补齐 `React.memo`、稳定回调与基于 `turnId` 的稳定唯一 `key`；接入 `@tanstack/react-virtual` 实现历史消息动态高度虚拟滚动并与 `ConversationMinimap` 打通；新增 `stream_delta_batch` 与 rAF 流式合帧。
 - **2026-12-29**：完成 **TD-004** 实施：`genai_bridge.rs` 引入 `VersionedReplayState`（`schema_version: 1`, `sdk: "genai-0.8"`），兼容 legacy 无版本状态，不兼容或畸形状态记录 `warn` 后自动回退至 `message.parts` 重建并保留原始 `replay_state`，补齐 3 组兼容性测试。
 - **2026-12-29**：完成 **TD-003**（及 TD-009 索引部分）：实现按需 JSON 列读写与独立 `UPDATE`、基于 `Mutex + Condvar` 的有界 WAL `SqliteReadPool`（上限 4 连接）、启动恢复单会话损坏容错（保留原损坏 JSON）、Schema v8 删除冗余索引并新增 `idx_sessions_updated_at_id`，补齐 5 项测试（隔离/恢复/并发/`EXPLAIN QUERY PLAN`）。

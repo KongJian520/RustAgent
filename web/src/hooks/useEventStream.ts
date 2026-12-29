@@ -12,6 +12,7 @@ interface UseEventStreamOptions {
   connectionKey: number;
   afterSeq: number | null;
   onStatusChange: (status: ConnectionStatus) => void;
+  onClosed?: (sessionId: string) => void;
   onSessionEvent: (envelope: DurableEventEnvelope) => void;
   onStreamDelta: (delta: StreamDeltaPayload) => void;
   onResync: (sessionId: string, payload: ResyncPayload) => void;
@@ -34,6 +35,7 @@ export function useEventStream({
   connectionKey,
   afterSeq,
   onStatusChange,
+  onClosed,
   onSessionEvent,
   onStreamDelta,
   onResync,
@@ -41,6 +43,7 @@ export function useEventStream({
 }: UseEventStreamOptions) {
   const callbacksRef = useRef({
     onStatusChange,
+    onClosed,
     onSessionEvent,
     onStreamDelta,
     onResync,
@@ -48,6 +51,7 @@ export function useEventStream({
   });
   callbacksRef.current = {
     onStatusChange,
+    onClosed,
     onSessionEvent,
     onStreamDelta,
     onResync,
@@ -63,6 +67,7 @@ export function useEventStream({
       afterSeq,
       onOpen: () => callbacksRef.current.onStatusChange("open"),
       onError: () => callbacksRef.current.onStatusChange("reconnecting"),
+      onClosed: () => callbacksRef.current.onClosed?.(sessionId),
       onSessionEvent: (envelope) =>
         callbacksRef.current.onSessionEvent(envelope),
       onStreamDelta: (delta) => callbacksRef.current.onStreamDelta(delta),
