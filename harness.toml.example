@@ -7,6 +7,12 @@
 ip = "127.0.0.1"
 port = 8080
 
+# [auth]
+# Optional local password required to unlock the web UI and HTTP API.
+# You can also set the HARNESS_PASSWORD environment variable (takes precedence).
+# When omitted, a random password is generated and printed once on startup.
+# password = "change-me"
+
 [log]
 filter = "info"
 
@@ -26,6 +32,8 @@ database_path = "data/sessions.sqlite3"
 # Optional base directory for per-session managed empty workspaces.
 # When omitted, defaults to a `sessions` directory alongside `database_path`.
 # workspaces_dir = "data/sessions"
+# Hot-reloading TOML file storing system-wide global allowed workspace roots.
+# workspace_policy_path = "workspace_policy.toml"
 
 [agent]
 system_prompt = "You are a helpful assistant. Use tools when needed."

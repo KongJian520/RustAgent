@@ -10,10 +10,16 @@ use harness_core::presets::PresetRegistry;
 use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime, SqliteSessionStore};
 use harness_core::title::ModelTitleGenerator;
-use harness_core::{Agent, ChatModel, CredentialStore, PresetId, SessionStore, WorkspaceRoot};
+use harness_core::{
+    Agent, ChatModel, CredentialStore, ExposeSecret as _, PresetId, SecretString, SessionStore,
+    WorkspacePolicyStore, WorkspaceRoot,
+};
 
+use crate::auth::AuthManager;
 use crate::config::Config;
 use crate::session_workspace::SessionWorkspaces;
+
+const PASSWORD_ENV: &str = "HARNESS_PASSWORD";
 
 /// Shared HTTP application state.
 #[derive(Clone)]
@@ -24,6 +30,8 @@ pub struct AppState {
     pub(crate) credentials: Arc<dyn CredentialStore>,
     pub(crate) sessions: Arc<SessionRuntime>,
     pub(crate) workspaces: SessionWorkspaces,
+    pub(crate) workspace_policy: Arc<WorkspacePolicyStore>,
+    pub(crate) auth: AuthManager,
 }
 
 impl AppState {
@@ -43,11 +51,22 @@ impl AppState {
     ) -> Self {
         let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
         let presets = Arc::new(PresetRegistry::single_standard(agent.clone()));
+        let workspace_policy = Arc::new(WorkspacePolicyStore::default());
         let sessions = Arc::new(
             SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
-                .with_providers(Arc::clone(&providers)),
+                .with_providers(Arc::clone(&providers))
+                .with_workspace_policy(Arc::clone(&workspace_policy)),
         );
-        Self::with_presets(agent, presets, providers, credentials, sessions)
+        Self::with_workspaces(
+            agent,
+            presets,
+            providers,
+            credentials,
+            sessions,
+            SessionWorkspaces::ephemeral(),
+            workspace_policy,
+            AuthManager::disabled(),
+        )
     }
 
     /// Creates application state with an explicit [`SessionRuntime`].
@@ -81,6 +100,8 @@ impl AppState {
             credentials,
             sessions,
             SessionWorkspaces::ephemeral(),
+            Arc::new(WorkspacePolicyStore::default()),
+            AuthManager::disabled(),
         )
     }
 
@@ -91,6 +112,24 @@ impl AppState {
         self
     }
 
+    /// Overrides the hot-reloading system-wide workspace allowlist store.
+    #[must_use]
+    pub fn with_workspace_policy(mut self, workspace_policy: Arc<WorkspacePolicyStore>) -> Self {
+        self.workspace_policy = workspace_policy;
+        self
+    }
+
+    /// Overrides the HTTP authentication and browser-boundary manager.
+    #[must_use]
+    pub fn with_auth(mut self, auth: AuthManager) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal constructor wires AppState dependencies"
+    )]
     fn with_workspaces(
         agent: Agent,
         presets: Arc<PresetRegistry>,
@@ -98,6 +137,8 @@ impl AppState {
         credentials: Arc<dyn CredentialStore>,
         sessions: Arc<SessionRuntime>,
         workspaces: SessionWorkspaces,
+        workspace_policy: Arc<WorkspacePolicyStore>,
+        auth: AuthManager,
     ) -> Self {
         Self {
             agent,
@@ -106,6 +147,8 @@ impl AppState {
             credentials,
             sessions,
             workspaces,
+            workspace_policy,
+            auth,
         }
     }
 
@@ -118,6 +161,7 @@ impl AppState {
     /// provider client cannot be built, the preset store cannot be loaded, or
     /// the SQLite session store cannot be opened.
     pub async fn from_config(config: Config) -> Result<Self> {
+        let auth = Self::build_auth_manager(config.ip, config.auth.password)?;
         let credentials_config = config.credentials;
         let providers_dir = config.providers_dir;
         let presets_path = config.presets_path;
@@ -168,9 +212,20 @@ impl AppState {
                 )
             })?,
         );
+        let workspace_policy = Arc::new(
+            WorkspacePolicyStore::open(&session_config.workspace_policy_path).with_context(
+                || {
+                    format!(
+                        "failed to load workspace policy `{}`",
+                        session_config.workspace_policy_path.display()
+                    )
+                },
+            )?,
+        );
         let mut sessions =
             SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
                 .with_providers(Arc::clone(&providers))
+                .with_workspace_policy(Arc::clone(&workspace_policy))
                 .with_compactor(compactor)
                 .with_compaction_config(compaction_config)
                 .with_turn_timeout(turn_timeout);
@@ -186,6 +241,47 @@ impl AppState {
             credentials,
             sessions,
             workspaces,
+            workspace_policy,
+            auth,
         ))
+    }
+
+    fn build_auth_manager(
+        listen_ip: std::net::IpAddr,
+        configured_password: Option<SecretString>,
+    ) -> Result<AuthManager> {
+        let effective = std::env::var(PASSWORD_ENV)
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(SecretString::from)
+            .or(configured_password);
+        if let Some(password) = effective {
+            return Ok(AuthManager::with_password(password, listen_ip));
+        }
+        let (manager, generated) =
+            AuthManager::with_generated_password(listen_ip).map_err(anyhow::Error::msg)?;
+        tracing::warn!(
+            "no local password configured (set {PASSWORD_ENV} or `[auth] password`); \
+             generated a one-time startup password"
+        );
+        print_startup_password_notice(generated.expose_secret());
+        Ok(manager)
+    }
+}
+
+fn print_startup_password_notice(password: &str) {
+    use std::io::IsTerminal as _;
+
+    if std::io::stderr().is_terminal() {
+        eprintln!(
+            "\x1b[1;33m  WARN\x1b[0m  One-time startup password: \x1b[1;36m{password}\x1b[0m\n\
+             \x1b[2m        Set {PASSWORD_ENV} or `[auth] password` in harness.toml to fix it.\x1b[0m"
+        );
+    } else {
+        eprintln!(
+            "  WARN  One-time startup password: {password}\n\
+             Set {PASSWORD_ENV} or `[auth] password` in harness.toml to fix it."
+        );
     }
 }

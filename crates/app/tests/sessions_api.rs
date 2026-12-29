@@ -581,6 +581,7 @@ async fn submit_error_mappings_for_missing_and_archived_sessions() {
             id: SessionId::new("archived-1").expect("id"),
             preset_id: PresetId::default(),
             workspace_root: std::path::PathBuf::from("."),
+            extra_roots: Vec::new(),
             system_prompt_override: None,
             title: None,
             status: SessionStatus::Archived,

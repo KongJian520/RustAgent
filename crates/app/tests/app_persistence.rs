@@ -334,6 +334,7 @@ async fn app_start_recovers_interrupted_turn_via_durable_event_idempotently() {
                 id: session_id.clone(),
                 preset_id: PresetId::default(),
                 workspace_root: std::path::PathBuf::from("."),
+                extra_roots: Vec::new(),
                 system_prompt_override: None,
                 title: Some("Interrupted".to_owned()),
                 status: SessionStatus::Active,

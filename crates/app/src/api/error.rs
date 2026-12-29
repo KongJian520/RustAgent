@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use harness_core::presets::PresetError;
 use harness_core::provider::{ProviderError, ProviderStoreError};
-use harness_core::{AgentError, CredentialError, ModelError};
+use harness_core::{AgentError, CredentialError, ModelError, WorkspacePolicyError};
 use serde::Serialize;
 
 use harness_core::sessions::SessionRuntimeError;
@@ -56,6 +56,7 @@ pub(crate) enum ApiError {
     Agent(AgentError),
     Credential(CredentialError),
     Session(SessionRuntimeError),
+    WorkspacePolicy(WorkspacePolicyError),
 }
 
 /// Error response body.
@@ -93,6 +94,12 @@ impl From<CredentialError> for ApiError {
 impl From<SessionRuntimeError> for ApiError {
     fn from(error: SessionRuntimeError) -> Self {
         Self::Session(error)
+    }
+}
+
+impl From<WorkspacePolicyError> for ApiError {
+    fn from(error: WorkspacePolicyError) -> Self {
+        Self::WorkspacePolicy(error)
     }
 }
 
@@ -155,6 +162,25 @@ impl ApiError {
             Self::Agent(error) => Self::agent_error_parts(error),
             Self::Credential(error) => Self::credential_error_parts(error),
             Self::Session(error) => Self::session_error_parts(error),
+            Self::WorkspacePolicy(error) => Self::workspace_policy_error_parts(error),
+        }
+    }
+
+    fn workspace_policy_error_parts(
+        error: WorkspacePolicyError,
+    ) -> (StatusCode, &'static str, String) {
+        match error {
+            WorkspacePolicyError::InvalidPath(message) => {
+                (StatusCode::BAD_REQUEST, "invalid_workspace_policy", message)
+            }
+            WorkspacePolicyError::Store(message) => {
+                tracing::error!(error = %message, "workspace policy store operation failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "workspace_policy_store_error",
+                    "workspace policy store operation failed".to_owned(),
+                )
+            }
         }
     }
 

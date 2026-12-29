@@ -463,6 +463,7 @@ async fn sqlite_persists_workspace_prompt_override_and_image_parts() {
                 id: id.clone(),
                 preset_id: PresetId::default(),
                 workspace_root: root.clone(),
+                extra_roots: Vec::new(),
                 system_prompt_override: Some("Session prompt".to_owned()),
                 title: None,
                 status: SessionStatus::Active,
@@ -593,4 +594,103 @@ async fn default_session_workspace_is_provisioned_empty_and_cleaned_up_on_delete
     let (status, _) = send_json(&app, Method::DELETE, "/api/sessions/custom-1", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(custom_file.exists(), "custom workspace files must remain intact");
+}
+
+#[tokio::test]
+async fn workspace_policy_api_and_session_extra_roots_roundtrip() {
+    let policy_dir = tempfile::tempdir().expect("policy dir");
+    let policy_path = policy_dir.path().join("workspace_policy.toml");
+    let global_dir = tempfile::tempdir().expect("global dir");
+    let extra_dir = tempfile::tempdir().expect("extra dir");
+    let canonical_global = std::fs::canonicalize(global_dir.path()).expect("canonical global");
+    let canonical_extra = std::fs::canonicalize(extra_dir.path()).expect("canonical extra");
+
+    let policy_store =
+        Arc::new(harness_core::WorkspacePolicyStore::open(&policy_path).expect("open policy"));
+    let model: Arc<dyn ChatModel> = Arc::new(WriteOnceModel);
+    let presets = Arc::new(PresetRegistry::new(
+        Arc::clone(&model),
+        ModelOptions::default(),
+        None,
+        NonZeroUsize::new(8).expect("non-zero"),
+    ));
+    let agent = presets
+        .agent_for(&PresetId::default())
+        .expect("standard preset");
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = Arc::new(
+        SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
+            .with_workspace_policy(Arc::clone(&policy_store)),
+    );
+    let providers = Arc::new(ProviderConfigStore::new(
+        tempfile::tempdir().expect("providers dir").path(),
+    ));
+    let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+    let state =
+        AppState::with_presets(agent, presets, providers, credentials, Arc::clone(&runtime))
+            .with_workspace_policy(Arc::clone(&policy_store));
+    let app = router(state);
+
+    // Default global policy is empty.
+    let (status, initial) = send_json(&app, Method::GET, "/api/workspace-policy", None).await;
+    assert_eq!(status, StatusCode::OK, "{initial}");
+    assert_eq!(initial["global_allowed_roots"], json!([]));
+
+    // Update global policy via HTTP API.
+    let (status, updated) = send_json(
+        &app,
+        Method::PUT,
+        "/api/workspace-policy",
+        Some(&json!({
+            "global_allowed_roots": [global_dir.path(), global_dir.path()]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(
+        updated["global_allowed_roots"],
+        json!([canonical_global.to_string_lossy()])
+    );
+
+    // Invalid directory is rejected with 400.
+    let (status, err) = send_json(
+        &app,
+        Method::PUT,
+        "/api/workspace-policy",
+        Some(&json!({
+            "global_allowed_roots": [policy_dir.path().join("missing-dir")]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert_eq!(err["error"]["code"], "invalid_workspace_policy");
+
+    // Session extra_roots can be set at creation and updated via PATCH.
+    let (status, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/sessions",
+        Some(&json!({
+            "id": "extra-roots-1",
+            "provider_id": "openai",
+            "model": "test-model",
+            "extra_roots": [extra_dir.path()],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        created["extra_roots"],
+        json!([canonical_extra.to_string_lossy()])
+    );
+
+    let (status, patched) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/sessions/extra-roots-1",
+        Some(&json!({ "extra_roots": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["extra_roots"], json!([]));
 }

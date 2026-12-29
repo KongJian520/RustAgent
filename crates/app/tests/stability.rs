@@ -36,6 +36,7 @@ fn summary(id: &str) -> SessionSummary {
         id: SessionId::new(id).expect("session id"),
         preset_id: PresetId::default(),
         workspace_root: std::path::PathBuf::from("."),
+        extra_roots: Vec::new(),
         system_prompt_override: None,
         title: Some(format!("Session {id}")),
         status: SessionStatus::Active,

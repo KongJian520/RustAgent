@@ -69,6 +69,9 @@ pub(crate) struct CreateSessionRequest {
     /// Optional workspace root directory; defaults to the configured workspace.
     #[serde(default)]
     pub(crate) workspace_root: Option<String>,
+    /// Optional additional host directories authorized for this session.
+    #[serde(default)]
+    pub(crate) extra_roots: Vec<String>,
     /// Optional system prompt override for this session.
     #[serde(default)]
     pub(crate) system_prompt_override: Option<String>,
@@ -151,6 +154,9 @@ pub(crate) struct UpdateSessionRequest {
     /// New workspace root directory.
     #[serde(default)]
     pub(crate) workspace_root: Option<String>,
+    /// Replacement list of additional host directories authorized for this session.
+    #[serde(default)]
+    pub(crate) extra_roots: Option<Vec<String>>,
     /// New system prompt override; an empty string clears it.
     #[serde(default)]
     pub(crate) system_prompt_override: Option<String>,
@@ -169,6 +175,7 @@ pub(crate) struct SessionSummaryResponse {
     pub(crate) model: String,
     pub(crate) workspace_root: String,
     pub(crate) workspace_managed: bool,
+    pub(crate) extra_roots: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) system_prompt_override: Option<String>,
     pub(crate) created_at: String,
@@ -188,6 +195,11 @@ impl SessionSummaryResponse {
             model: summary.model.model_id.as_str().to_owned(),
             workspace_root: summary.workspace_root.to_string_lossy().into_owned(),
             workspace_managed,
+            extra_roots: summary
+                .extra_roots
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
             system_prompt_override: summary.system_prompt_override,
             created_at: summary.created_at.to_string(),
             updated_at: summary.updated_at.to_string(),
@@ -504,29 +516,29 @@ pub(crate) async fn create_session(
         .title
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
-    let (workspace_root, provisioned) = match request
+    let (workspace_root, provisioned) = if let Some(raw) = request
         .workspace_root
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
     {
-        Some(raw) => {
-            let resolved = SessionWorkspaces::resolve_custom(&raw).map_err(|error| {
-                ApiError::BadRequest(format!("invalid `workspace_root`: {error}"))
-            })?;
-            (resolved, None)
-        }
-        None => {
-            let provisioned = state.workspaces.provision_default(&id).map_err(|error| {
-                ApiError::Internal(format!("failed to create default session workspace: {error}"))
-            })?;
-            let path = provisioned.path().to_path_buf();
-            (path, Some(provisioned))
-        }
+        let resolved = SessionWorkspaces::resolve_custom(&raw)
+            .map_err(|error| ApiError::BadRequest(format!("invalid `workspace_root`: {error}")))?;
+        (resolved, None)
+    } else {
+        let provisioned = state.workspaces.provision_default(&id).map_err(|error| {
+            ApiError::Internal(format!(
+                "failed to create default session workspace: {error}"
+            ))
+        })?;
+        let path = provisioned.path().to_path_buf();
+        (path, Some(provisioned))
     };
+    let extra_roots = resolve_extra_roots(request.extra_roots)?;
     let summary = SessionSummary {
         id: id.clone(),
         preset_id,
         workspace_root,
+        extra_roots,
         system_prompt_override: normalize_prompt(request.system_prompt_override),
         title,
         status: SessionStatus::Active,
@@ -633,9 +645,13 @@ pub(crate) async fn update_session(
                 "`workspace_root` must not be empty".to_owned(),
             ));
         }
-        update.workspace_root = Some(SessionWorkspaces::resolve_custom(raw).map_err(|error| {
-            ApiError::BadRequest(format!("invalid `workspace_root`: {error}"))
-        })?);
+        update.workspace_root =
+            Some(SessionWorkspaces::resolve_custom(raw).map_err(|error| {
+                ApiError::BadRequest(format!("invalid `workspace_root`: {error}"))
+            })?);
+    }
+    if let Some(raw_roots) = request.extra_roots {
+        update.extra_roots = Some(resolve_extra_roots(raw_roots)?);
     }
     if let Some(system_prompt_override) = request.system_prompt_override {
         update.system_prompt_override = Some(normalize_prompt(Some(system_prompt_override)));
@@ -645,6 +661,24 @@ pub(crate) async fn update_session(
         summary,
         &state.workspaces,
     )))
+}
+
+fn resolve_extra_roots(raw_roots: Vec<String>) -> Result<Vec<std::path::PathBuf>, ApiError> {
+    let mut resolved = Vec::with_capacity(raw_roots.len());
+    for raw in raw_roots {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError::BadRequest(
+                "`extra_roots` entries must not be empty".to_owned(),
+            ));
+        }
+        let path = SessionWorkspaces::resolve_custom(trimmed)
+            .map_err(|error| ApiError::BadRequest(format!("invalid `extra_roots`: {error}")))?;
+        if !resolved.contains(&path) {
+            resolved.push(path);
+        }
+    }
+    Ok(resolved)
 }
 
 pub(crate) async fn submit_inbox(

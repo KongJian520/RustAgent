@@ -73,6 +73,8 @@ enum SessionEventPayload {
         model: String,
         preset_id: String,
         workspace_root: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        extra_roots: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         system_prompt_override: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,6 +153,8 @@ enum SessionEventPayload {
         model: String,
         preset_id: String,
         workspace_root: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        extra_roots: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         system_prompt_override: Option<String>,
     },
@@ -167,6 +171,7 @@ impl From<&SessionEvent> for SessionEventPayload {
                 model,
                 preset_id,
                 workspace_root,
+                extra_roots,
                 system_prompt_override,
                 title,
             } => Self::SessionCreated {
@@ -174,6 +179,10 @@ impl From<&SessionEvent> for SessionEventPayload {
                 model: model.model_id.as_str().to_owned(),
                 preset_id: preset_id.as_str().to_owned(),
                 workspace_root: workspace_root.to_string_lossy().into_owned(),
+                extra_roots: extra_roots
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
                 system_prompt_override: system_prompt_override.clone(),
                 title: title.clone(),
             },
@@ -277,6 +286,7 @@ impl From<&SessionEvent> for SessionEventPayload {
                 model,
                 preset_id,
                 workspace_root,
+                extra_roots,
                 system_prompt_override,
             } => Self::SessionUpdated {
                 title: title.clone(),
@@ -285,6 +295,10 @@ impl From<&SessionEvent> for SessionEventPayload {
                 model: model.model_id.as_str().to_owned(),
                 preset_id: preset_id.as_str().to_owned(),
                 workspace_root: workspace_root.to_string_lossy().into_owned(),
+                extra_roots: extra_roots
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
                 system_prompt_override: system_prompt_override.clone(),
             },
         }

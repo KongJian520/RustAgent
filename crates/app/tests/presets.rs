@@ -93,6 +93,7 @@ fn session_summary(id: &SessionId, preset_id: PresetId) -> SessionSummary {
         id: id.clone(),
         preset_id,
         workspace_root: std::path::PathBuf::from("."),
+        extra_roots: Vec::new(),
         system_prompt_override: None,
         title: Some(format!("Session {id}")),
         status: SessionStatus::Active,

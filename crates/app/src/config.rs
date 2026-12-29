@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use axum::http::{HeaderName, HeaderValue};
 pub use harness_core::compaction::CompactionConfig;
 use harness_core::{
-    CacheControl, ModelOptions, ReasoningEffort, ServiceTier, ToolChoice, Verbosity,
+    CacheControl, ModelOptions, ReasoningEffort, SecretString, ServiceTier, ToolChoice, Verbosity,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,7 @@ const CONFIG_PATH_ENV: &str = "HARNESS_CONFIG";
 const APP_DIR_NAME: &str = "ai-harness";
 const CONFIG_FILE_NAME: &str = "harness.toml";
 const PRESETS_FILE_NAME: &str = "presets.toml";
+const WORKSPACE_POLICY_FILE_NAME: &str = "workspace_policy.toml";
 const DEFAULT_MAX_STEPS: usize = 32;
 const DEFAULT_TURN_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_GENERATE_TITLES: bool = true;
@@ -31,6 +32,8 @@ pub struct Config {
     pub ip: IpAddr,
     /// HTTP listen port.
     pub port: u16,
+    /// Optional local password authentication settings.
+    pub auth: AuthConfig,
     /// `tracing` filter directive.
     pub log_filter: String,
     /// Credential store configuration.
@@ -49,6 +52,27 @@ pub struct Config {
     pub compaction: CompactionConfig,
 }
 
+/// Local password authentication configuration.
+#[derive(Clone, Default)]
+pub struct AuthConfig {
+    /// Optional password for unlocking the HTTP API and web UI.
+    ///
+    /// Can also be supplied via the `HARNESS_PASSWORD` environment variable.
+    /// When neither is set, a random password is generated on startup.
+    pub password: Option<SecretString>,
+}
+
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field(
+                "password",
+                &self.password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
 /// Session persistence configuration.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -61,6 +85,10 @@ pub struct SessionConfig {
     /// When omitted, defaults to a `sessions` directory alongside
     /// [`Self::database_path`].
     pub workspaces_dir: Option<PathBuf>,
+    /// Path to the hot-reloading system-wide workspace allowlist policy file.
+    ///
+    /// Relative paths are resolved against the config file's directory.
+    pub workspace_policy_path: PathBuf,
 }
 
 impl SessionConfig {
@@ -110,6 +138,8 @@ const DEFAULT_COMPACTION_KEEP_RECENT_TURNS: usize = 2;
 struct FileConfig {
     ip: String,
     port: u16,
+    #[serde(default, skip_serializing_if = "FileAuthConfig::is_empty")]
+    auth: FileAuthConfig,
     log: FileLogConfig,
     credentials: FileCredentialsConfig,
     providers: FileProvidersConfig,
@@ -121,12 +151,39 @@ struct FileConfig {
     compaction: FileCompactionConfig,
 }
 
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FileAuthConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password: Option<String>,
+}
+
+impl std::fmt::Debug for FileAuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileAuthConfig")
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+impl FileAuthConfig {
+    const fn is_empty(&self) -> bool {
+        self.password.is_none()
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileSessionConfig {
     database_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspaces_dir: Option<String>,
+    #[serde(default = "default_workspace_policy_path")]
+    workspace_policy_path: String,
+}
+
+fn default_workspace_policy_path() -> String {
+    WORKSPACE_POLICY_FILE_NAME.to_owned()
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -589,6 +646,7 @@ impl Default for Config {
         Self {
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: 8080,
+            auth: AuthConfig::default(),
             log_filter: "info".to_owned(),
             credentials: CredentialsConfig {
                 path: config_dir.join("credentials.toml"),
@@ -598,6 +656,7 @@ impl Default for Config {
             session: SessionConfig {
                 database_path: data_dir.join("sessions.sqlite3"),
                 workspaces_dir: None,
+                workspace_policy_path: config_dir.join(WORKSPACE_POLICY_FILE_NAME),
             },
             agent: AgentConfig {
                 system_prompt: Some(
@@ -701,12 +760,17 @@ impl Config {
                 Self::required_string(&value, "`session.workspaces_dir`").map(PathBuf::from)
             })
             .transpose()?;
+        let workspace_policy_path = PathBuf::from(Self::required_string(
+            &file.session.workspace_policy_path,
+            "`session.workspace_policy_path`",
+        )?);
         let session = SessionConfig {
             database_path: PathBuf::from(Self::required_string(
                 &file.session.database_path,
                 "`session.database_path`",
             )?),
             workspaces_dir,
+            workspace_policy_path,
         };
         let max_steps = NonZeroUsize::new(file.agent.max_steps)
             .context("`agent.max_steps` must be greater than 0")?;
@@ -743,9 +807,18 @@ impl Config {
             threshold_percent: file.compaction.threshold_percent,
             keep_recent_turns: file.compaction.keep_recent_turns,
         };
+        let auth = AuthConfig {
+            password: file
+                .auth
+                .password
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .map(SecretString::from),
+        };
         Ok(Self {
             ip,
             port: file.port,
+            auth,
             log_filter,
             credentials,
             providers_dir,
@@ -760,6 +833,7 @@ impl Config {
         let file = FileConfig {
             ip: self.ip.to_string(),
             port: self.port,
+            auth: FileAuthConfig::default(),
             log: FileLogConfig {
                 filter: self.log_filter.clone(),
             },
@@ -779,6 +853,11 @@ impl Config {
                     .workspaces_dir
                     .as_ref()
                     .map(|dir| dir.to_string_lossy().into_owned()),
+                workspace_policy_path: self
+                    .session
+                    .workspace_policy_path
+                    .to_string_lossy()
+                    .into_owned(),
             },
             agent: FileAgentConfig {
                 system_prompt: self.agent.system_prompt.clone(),
@@ -820,6 +899,8 @@ impl Config {
             .workspaces_dir
             .take()
             .map(|dir| resolve_from(base, dir));
+        self.session.workspace_policy_path =
+            resolve_from(base, std::mem::take(&mut self.session.workspace_policy_path));
     }
 
     fn required_string(value: &str, field: &str) -> Result<String> {

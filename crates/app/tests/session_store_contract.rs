@@ -19,6 +19,7 @@ fn make_summary_with_preset(id: &str, preset_id: PresetId) -> SessionSummary {
         id: SessionId::new(id).expect("session id"),
         preset_id,
         workspace_root: std::path::PathBuf::from("."),
+        extra_roots: Vec::new(),
         system_prompt_override: None,
         title: Some(format!("Title {id}")),
         status: SessionStatus::Active,
@@ -628,6 +629,7 @@ async fn assert_session_update_projection<S: SessionStore>(store: &S) {
         model: new_model.clone(),
         preset_id: preset.clone(),
         workspace_root: std::path::PathBuf::from("."),
+        extra_roots: Vec::new(),
         system_prompt_override: None,
     };
     let envelope = store
@@ -654,6 +656,7 @@ async fn assert_session_update_projection<S: SessionStore>(store: &S) {
         model: new_model.clone(),
         preset_id: PresetId::default(),
         workspace_root: std::path::PathBuf::from("."),
+        extra_roots: Vec::new(),
         system_prompt_override: None,
     };
     store.append_event(&id, cleared).await.expect("clear title");

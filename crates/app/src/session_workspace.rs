@@ -175,7 +175,9 @@ impl SessionWorkspaces {
         base.join(session_id.as_str()).join(WORKSPACE_LEAF)
     }
 
-    fn expand_user_path(raw: &str) -> PathBuf {
+    /// Expands a leading `~` to the current user's home directory.
+    #[must_use]
+    pub fn expand_user_path(raw: &str) -> PathBuf {
         if raw == "~" {
             return dirs::home_dir().unwrap_or_else(|| PathBuf::from(raw));
         }
