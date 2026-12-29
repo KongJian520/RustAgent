@@ -260,6 +260,8 @@ function applyDurableEvent(
         provider_id: event.provider_id,
         model: event.model,
         preset_id: event.preset_id ?? "standard",
+        workspace_root: event.workspace_root,
+        system_prompt_override: event.system_prompt_override,
         created_at: timestamp,
         updated_at: timestamp,
       },
@@ -392,6 +394,8 @@ function applyDurableEvent(
             provider_id: event.provider_id,
             model: event.model,
             preset_id: event.preset_id,
+            workspace_root: event.workspace_root,
+            system_prompt_override: event.system_prompt_override,
           }
         : {};
   const updated: SessionRecord = {

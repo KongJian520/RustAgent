@@ -11,6 +11,8 @@ const minimal: PresetInfo = {
   name: "Minimal",
   description: "Files only",
   tools: ["read", "write", "edit"],
+  system_prompt: "You are a helpful software engineer assistant.",
+  builtin: true,
 };
 
 const standard: PresetInfo = {
@@ -18,6 +20,8 @@ const standard: PresetInfo = {
   name: "Standard",
   description: "Full toolset",
   tools: ["current_time", "read", "write", "edit"],
+  system_prompt: null,
+  builtin: true,
 };
 
 describe("preset selection helpers", () => {

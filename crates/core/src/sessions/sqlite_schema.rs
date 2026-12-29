@@ -3,7 +3,7 @@
 use crate::SessionStoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
-const CURRENT_SCHEMA_VERSION: i64 = 5;
+const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_V1: &str = r"
 CREATE TABLE IF NOT EXISTS sessions (
@@ -45,7 +45,14 @@ pub(super) fn configure_connection(conn: &Connection) -> Result<(), SessionStore
 }
 
 /// Applies idempotent schema migrations using `PRAGMA user_version`.
-pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionStoreError> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "sequential schema migrations are clearer in one versioned function"
+)]
+pub(super) fn migrate(
+    conn: &mut Connection,
+    legacy_workspace_root: &str,
+) -> Result<(), SessionStoreError> {
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .map_err(backend_err)?;
@@ -135,6 +142,25 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionStoreError> {
                   WHERE session_events.session_id = sessions.id),
                  0
              );",
+        )
+        .map_err(backend_err)?;
+        tx.pragma_update(None, "user_version", 5_i64)
+            .map_err(backend_err)?;
+        tx.commit().map_err(backend_err)?;
+    }
+
+    if version < 6 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backend_err)?;
+        tx.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN workspace_root TEXT NOT NULL DEFAULT '';
+             ALTER TABLE sessions ADD COLUMN system_prompt_override TEXT;",
+        )
+        .map_err(backend_err)?;
+        tx.execute(
+            "UPDATE sessions SET workspace_root = ?1 WHERE workspace_root = ''",
+            [legacy_workspace_root],
         )
         .map_err(backend_err)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)

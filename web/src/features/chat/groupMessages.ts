@@ -84,6 +84,10 @@ export function groupMessages(messages: Message[]): ConversationGroup[] {
             current.items.push({ kind: "text", text: part.text });
           }
           break;
+        case "image":
+          // Inline images are user-input parts; assistant turns never render
+          // them, but skipping keeps text/reasoning/tool ordering intact.
+          break;
         case "tool_call": {
           const item: Extract<AssistantStepItem, { kind: "tool" }> = {
             kind: "tool",

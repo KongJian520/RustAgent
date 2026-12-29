@@ -8,7 +8,7 @@ use super::shared::{
     Access, optional_positive_usize, parse_arguments, read_utf8, reject_unknown_keys,
     required_string, resolve_workspace_path,
 };
-use crate::tools::{Tool, ToolOutput, ToolSpec};
+use crate::tools::{Tool, ToolContext, ToolOutput, ToolSpec};
 
 /// Default and maximum number of lines returned by a single `read` call.
 pub const READ_LIMIT: usize = 2000;
@@ -23,18 +23,10 @@ pub const READ_MAX_BYTES: usize = 50 * 1024;
 /// `limit` bounds. Output is a line-numbered `<content>` envelope with a
 /// continuation or end-of-file footer, capped by [`READ_LIMIT`],
 /// [`READ_MAX_LINE_LENGTH`], and [`READ_MAX_BYTES`].
-pub struct ReadFileTool {
-    root: std::path::PathBuf,
-}
+pub struct ReadFileTool;
 
 impl ReadFileTool {
-    /// Creates a read tool rooted at the supplied workspace directory.
-    #[must_use]
-    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-
-    fn read(&self, arguments: &Value) -> Result<String, String> {
+    fn read(context: &ToolContext, arguments: &Value) -> Result<String, String> {
         let map = parse_arguments(arguments)?;
         reject_unknown_keys(map, &["file_path", "offset", "limit"])?;
         let raw = required_string(map, "file_path")?;
@@ -47,10 +39,10 @@ impl ReadFileTool {
             return Err(format!("limit must be less than or equal to {READ_LIMIT}"));
         }
 
-        let path = resolve_workspace_path(&self.root, raw, Access::Existing)?;
-        let content = read_utf8(&path, raw)?;
+        let path = resolve_workspace_path(&context.workspace_root, raw, Access::Existing)?;
+        let file_text = read_utf8(&path, raw)?;
         let display = path.display();
-        let lines: Vec<&str> = content.lines().collect();
+        let lines: Vec<&str> = file_text.lines().collect();
         let total_lines = lines.len();
         if offset > total_lines && !(total_lines == 0 && offset == 1) {
             return Err(format!(
@@ -131,9 +123,9 @@ impl Tool for ReadFileTool {
         }
     }
 
-    async fn call(&self, arguments: Value) -> ToolOutput {
-        match self.read(&arguments) {
-            Ok(content) => ToolOutput::success(content),
+    async fn call(&self, context: &ToolContext, arguments: Value) -> ToolOutput {
+        match Self::read(context, &arguments) {
+            Ok(output) => ToolOutput::success(output),
             Err(error) => ToolOutput::error(error),
         }
     }

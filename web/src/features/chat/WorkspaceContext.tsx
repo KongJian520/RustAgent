@@ -24,11 +24,13 @@ import {
 } from "../../api/sessions";
 import type {
   ContextCompaction,
+  ImageInput,
   PresetInfo,
   PresetListResponse,
   ProviderResponse,
   SessionRecord,
   SessionSummary,
+  ToolInfo,
   UpdateSessionRequest,
 } from "../../api/types";
 import type { ToastKind } from "../../components/ui/Toaster";
@@ -39,7 +41,17 @@ import {
   shouldNotifyTurnFailure,
   type ChatState,
 } from "./chatReducer";
+import {
+  createPendingImage,
+  fileToImageInput,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_IMAGE_BYTES,
+  validateImageSelection,
+  type ImageValidationError,
+  type PendingImage,
+} from "./images";
 import { resolveDefaultPresetId } from "./presets";
+import { deriveSessionTitle } from "./sessionTitle";
 
 export type SessionLoadState =
   | { status: "idle" }
@@ -53,6 +65,7 @@ interface WorkspaceContextValue {
   orderedSessions: SessionSummary[];
   providers: ProviderResponse[];
   presets: PresetInfo[];
+  availableTools: ToolInfo[];
   selectedProviderId: string;
   selectedModelId: string;
   selectedPresetId: string;
@@ -62,17 +75,29 @@ interface WorkspaceContextValue {
   stopping: boolean;
   compacting: boolean;
   settingsOpen: boolean;
+  workspaceRootDraft: string;
+  systemPromptOverrideDraft: string;
   setSettingsOpen: (open: boolean) => void;
   getDraft: (sessionId: string | null) => string;
   setDraft: (sessionId: string | null, value: string) => void;
+  getPendingImages: (sessionId: string | null) => PendingImage[];
+  attachImageFiles: (
+    sessionId: string | null,
+    files: File[],
+  ) => Promise<void>;
+  removePendingImage: (sessionId: string | null, imageId: string) => void;
+  setWorkspaceRootDraft: (value: string) => void;
+  setSystemPromptOverrideDraft: (value: string) => void;
   selectModel: (providerId: string, modelId: string) => void;
   selectPreset: (presetId: string) => void;
   syncModelFromSession: (sessionId: string) => void;
   loadSessionDetail: (sessionId: string) => Promise<SessionRecord | null>;
   refreshProviders: () => Promise<void>;
+  refreshPresets: () => Promise<void>;
   sendMessage: (
     sessionId: string | null,
     content: string,
+    images: ImageInput[],
     onSessionCreated: (createdId: string) => void,
   ) => Promise<void>;
   regenerateMessage: (sessionId: string, content: string) => Promise<void>;
@@ -88,6 +113,7 @@ interface WorkspaceContextValue {
 }
 
 const WELCOME_DRAFT_KEY = "__welcome__";
+const EMPTY_PENDING_IMAGES: PendingImage[] = [];
 
 function draftKeyFor(sessionId: string | null): string {
   return sessionId ?? WELCOME_DRAFT_KEY;
@@ -99,9 +125,15 @@ function generateSessionId(): string {
   return `s-${ts}-${rand}`;
 }
 
-function deriveSessionTitle(content: string): string {
-  const firstLine = content.trim().split(/\r?\n/)[0] ?? "";
-  return firstLine.length > 40 ? `${firstLine.slice(0, 40)}…` : firstLine;
+function toImageErrorCode(raw: string): ImageValidationError | "read_failed" {
+  switch (raw) {
+    case "unsupported_type":
+    case "too_large":
+    case "empty":
+      return raw;
+    default:
+      return "read_failed";
+  }
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -119,6 +151,7 @@ export function WorkspaceProvider({
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
   const [providers, setProviders] = useState<ProviderResponse[]>([]);
   const [presets, setPresets] = useState<PresetInfo[]>([]);
+  const [availableTools, setAvailableTools] = useState<ToolInfo[]>([]);
   const [selectedProviderId, setSelectedProviderId] = useState("");
   const [selectedModelId, setSelectedModelId] = useState("");
   const [selectedPresetId, setSelectedPresetId] = useState("");
@@ -127,6 +160,12 @@ export function WorkspaceProvider({
     status: "idle",
   });
   const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
+  const [pendingImagesByKey, setPendingImagesByKey] = useState<
+    Record<string, PendingImage[]>
+  >({});
+  const [workspaceRootDraft, setWorkspaceRootDraft] = useState("");
+  const [systemPromptOverrideDraft, setSystemPromptOverrideDraft] =
+    useState("");
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [compacting, setCompacting] = useState(false);
@@ -147,6 +186,8 @@ export function WorkspaceProvider({
   activeSessionIdRef.current = activeSessionId;
   const stateRef = useRef<ChatState>(state);
   stateRef.current = state;
+  const pendingImagesRef = useRef(pendingImagesByKey);
+  pendingImagesRef.current = pendingImagesByKey;
 
   const getDraft = useCallback(
     (sessionId: string | null) => draftsByKey[draftKeyFor(sessionId)] ?? "",
@@ -160,6 +201,120 @@ export function WorkspaceProvider({
       return { ...prev, [key]: value };
     });
   }, []);
+
+  const getPendingImages = useCallback(
+    (sessionId: string | null) =>
+      pendingImagesByKey[draftKeyFor(sessionId)] ?? EMPTY_PENDING_IMAGES,
+    [pendingImagesByKey],
+  );
+
+  const notifyImageIssue = useCallback(
+    (error: ImageValidationError | "read_failed", name?: string) => {
+      const label = name?.trim() || t("imageFallbackName");
+      switch (error) {
+        case "unsupported_type":
+          onToast("error", t("imageUnsupportedType", { name: label }));
+          break;
+        case "too_large":
+          onToast(
+            "error",
+            t("imageTooLarge", {
+              name: label,
+              maxMb: Math.floor(MAX_IMAGE_BYTES / (1024 * 1024)),
+            }),
+          );
+          break;
+        case "empty":
+          onToast("error", t("imageEmpty", { name: label }));
+          break;
+        case "too_many":
+          onToast(
+            "error",
+            t("imageTooMany", { max: MAX_IMAGES_PER_MESSAGE }),
+          );
+          break;
+        case "read_failed":
+          onToast("error", t("imageReadFailed", { name: label }));
+          break;
+      }
+    },
+    [onToast, t],
+  );
+
+  const attachImageFiles = useCallback(
+    async (sessionId: string | null, files: File[]) => {
+      if (files.length === 0) return;
+      const key = draftKeyFor(sessionId);
+      const existing = pendingImagesRef.current[key] ?? EMPTY_PENDING_IMAGES;
+      const { accepted, issues } = validateImageSelection(
+        existing.length,
+        files,
+      );
+      // One toast per distinct problem keeps bulk selections from spamming.
+      const reported = new Set<string>();
+      for (const issue of issues) {
+        if (reported.has(issue.error)) continue;
+        reported.add(issue.error);
+        notifyImageIssue(issue.error, issue.name);
+      }
+      if (accepted.length === 0) return;
+
+      const results = await Promise.all(
+        accepted.map(async (file) => {
+          try {
+            return { file, input: await fileToImageInput(file) };
+          } catch (error) {
+            const raw =
+              error instanceof Error ? error.message : "read_failed";
+            return {
+              file,
+              error: toImageErrorCode(raw),
+            };
+          }
+        }),
+      );
+      const inputs: ImageInput[] = [];
+      for (const result of results) {
+        if ("input" in result && result.input) {
+          inputs.push(result.input);
+        } else if ("error" in result && result.error) {
+          if (!reported.has(result.error)) {
+            reported.add(result.error);
+            notifyImageIssue(result.error, result.file.name);
+          }
+        }
+      }
+      if (inputs.length === 0) return;
+
+      setPendingImagesByKey((prev) => {
+        const current = prev[key] ?? EMPTY_PENDING_IMAGES;
+        const room = Math.max(
+          0,
+          MAX_IMAGES_PER_MESSAGE - current.length,
+        );
+        const additions = inputs
+          .slice(0, room)
+          .map((input) => createPendingImage(input));
+        if (additions.length === 0) return prev;
+        return { ...prev, [key]: [...current, ...additions] };
+      });
+    },
+    [notifyImageIssue],
+  );
+
+  const removePendingImage = useCallback(
+    (sessionId: string | null, imageId: string) => {
+      const key = draftKeyFor(sessionId);
+      setPendingImagesByKey((prev) => {
+        const current = prev[key];
+        if (!current) return prev;
+        const next = current.filter((image) => image.id !== imageId);
+        if (next.length === current.length) return prev;
+        return { ...prev, [key]: next };
+      });
+    },
+    [],
+  );
 
   const loadSessionDetail = useCallback(
     async (
@@ -245,6 +400,25 @@ export function WorkspaceProvider({
     }
   }, [selectedProviderId, selectedModelId]);
 
+  /**
+   * Reloads the preset catalogue after preset-editor mutations, keeping the
+   * current selection when it still exists and falling back to the default.
+   */
+  const refreshPresets = useCallback(async () => {
+    try {
+      const presetList = await listPresets();
+      setPresets(presetList.presets);
+      setAvailableTools(presetList.available_tools ?? []);
+      setSelectedPresetId((prev) =>
+        presetList.presets.some((preset) => preset.id === prev)
+          ? prev
+          : resolveDefaultPresetId(presetList.presets),
+      );
+    } catch (err) {
+      onToast("error", err instanceof Error ? err.message : String(err));
+    }
+  }, [onToast]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -254,13 +428,18 @@ export function WorkspaceProvider({
           listSessions(),
           listProviders(),
           listPresets().catch(
-            () => ({ presets: [] }) as PresetListResponse,
+            () =>
+              ({
+                presets: [],
+                available_tools: [],
+              }) as PresetListResponse,
           ),
         ]);
         if (cancelled) return;
         dispatch({ type: "sessions_loaded", sessions: sessionList });
         setProviders(providerList.providers);
         setPresets(presetList.presets);
+        setAvailableTools(presetList.available_tools ?? []);
         setSelectedPresetId(resolveDefaultPresetId(presetList.presets));
         const first = providerList.providers.find((p) =>
           p.models.some((m) => m.enabled),
@@ -399,6 +578,7 @@ export function WorkspaceProvider({
     async (
       sessionId: string | null,
       content: string,
+      images: ImageInput[],
       onSessionCreated: (createdId: string) => void,
     ) => {
       if (sendingRef.current) return;
@@ -406,6 +586,7 @@ export function WorkspaceProvider({
         setSettingsOpen(true);
         return;
       }
+      if (content.trim().length === 0 && images.length === 0) return;
 
       sendingRef.current = true;
       setSending(true);
@@ -414,21 +595,33 @@ export function WorkspaceProvider({
 
       try {
         if (!targetSessionId) {
+          const workspaceRoot = workspaceRootDraft.trim();
+          const promptOverride = systemPromptOverrideDraft.trim();
           const created = await createSession({
             id: generateSessionId(),
-            title: deriveSessionTitle(content),
+            title: deriveSessionTitle(content, images, t("imageTitleFallback")),
             provider_id: selectedProviderId,
             model: selectedModelId,
             preset_id: selectedPresetId || undefined,
+            workspace_root: workspaceRoot || undefined,
+            system_prompt_override: promptOverride || undefined,
           });
           targetSessionId = created.id;
           createdNewSession = true;
-          // Move the pending draft to the new session before navigating so it is
-          // preserved if submitInbox fails.
+          // Creation persisted both setup fields; reset the welcome drafts.
+          setWorkspaceRootDraft("");
+          setSystemPromptOverrideDraft("");
+          // Move the pending draft and images to the new session before
+          // navigating so they are preserved if submitInbox fails.
           setDraftsByKey((prev) => ({
             ...prev,
             [WELCOME_DRAFT_KEY]: "",
             [created.id]: content,
+          }));
+          setPendingImagesByKey((prev) => ({
+            ...prev,
+            [WELCOME_DRAFT_KEY]: EMPTY_PENDING_IMAGES,
+            [created.id]: prev[WELCOME_DRAFT_KEY] ?? EMPTY_PENDING_IMAGES,
           }));
           onSessionCreated(created.id);
         }
@@ -437,17 +630,24 @@ export function WorkspaceProvider({
           content,
           provider_id: selectedProviderId,
           model: selectedModelId,
+          ...(images.length > 0 ? { images } : {}),
         });
 
-        // Clear draft only after inbox submission succeeds.
+        // Clear draft and pending images only after inbox submission succeeds.
         setDraftsByKey((prev) => ({
           ...prev,
           [draftKeyFor(targetSessionId)]: "",
         }));
+        setPendingImagesByKey((prev) => {
+          const key = draftKeyFor(targetSessionId);
+          if (!(key in prev)) return prev;
+          return { ...prev, [key]: EMPTY_PENDING_IMAGES };
+        });
       } catch (err) {
         onToast("error", err instanceof Error ? err.message : String(err));
         if (!createdNewSession) {
-          // Preserve draft in current session/welcome on failure.
+          // Preserve draft in current session/welcome on failure. Pending
+          // images were never removed, so they also persist.
           setDraftsByKey((prev) => ({
             ...prev,
             [draftKeyFor(sessionId)]: content,
@@ -458,7 +658,15 @@ export function WorkspaceProvider({
         setSending(false);
       }
     },
-    [selectedProviderId, selectedModelId, selectedPresetId, onToast],
+    [
+      selectedProviderId,
+      selectedModelId,
+      selectedPresetId,
+      workspaceRootDraft,
+      systemPromptOverrideDraft,
+      onToast,
+      t,
+    ],
   );
 
   const stopSession = useCallback(
@@ -565,6 +773,12 @@ export function WorkspaceProvider({
           delete next[sessionId];
           return next;
         });
+        setPendingImagesByKey((prev) => {
+          if (!(sessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
         return true;
       } catch (err) {
         onToast("error", err instanceof Error ? err.message : String(err));
@@ -602,6 +816,7 @@ export function WorkspaceProvider({
         orderedSessions,
         providers,
         presets,
+        availableTools,
         selectedProviderId,
         selectedModelId,
         selectedPresetId,
@@ -611,14 +826,22 @@ export function WorkspaceProvider({
         stopping,
         compacting,
         settingsOpen,
+        workspaceRootDraft,
+        systemPromptOverrideDraft,
         setSettingsOpen,
         getDraft,
         setDraft,
+        getPendingImages,
+        attachImageFiles,
+        removePendingImage,
+        setWorkspaceRootDraft,
+        setSystemPromptOverrideDraft,
         selectModel,
         selectPreset,
         syncModelFromSession,
         loadSessionDetail,
         refreshProviders,
+        refreshPresets,
         sendMessage,
         regenerateMessage,
         dismissStoppedRun,

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 const CONFIG_PATH_ENV: &str = "HARNESS_CONFIG";
 const APP_DIR_NAME: &str = "ai-harness";
 const CONFIG_FILE_NAME: &str = "harness.toml";
+const PRESETS_FILE_NAME: &str = "presets.toml";
 const DEFAULT_MAX_STEPS: usize = 32;
 const DEFAULT_TURN_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_GENERATE_TITLES: bool = true;
@@ -36,6 +37,10 @@ pub struct Config {
     pub credentials: CredentialsConfig,
     /// Directory containing provider configuration fragments.
     pub providers_dir: PathBuf,
+    /// Path to the custom agent preset store.
+    ///
+    /// Relative paths are resolved against the config file's directory.
+    pub presets_path: PathBuf,
     /// Session persistence configuration.
     pub session: SessionConfig,
     /// Agent execution configuration.
@@ -49,7 +54,7 @@ pub struct Config {
 pub struct SessionConfig {
     /// Path to the SQLite session database file.
     ///
-    /// Relative paths are resolved against the process current working directory.
+    /// Relative paths are resolved against the config file's directory.
     pub database_path: PathBuf,
 }
 
@@ -89,6 +94,8 @@ struct FileConfig {
     log: FileLogConfig,
     credentials: FileCredentialsConfig,
     providers: FileProvidersConfig,
+    #[serde(default)]
+    presets: FilePresetsConfig,
     session: FileSessionConfig,
     agent: FileAgentConfig,
     #[serde(default)]
@@ -117,6 +124,21 @@ struct FileLogConfig {
 #[serde(deny_unknown_fields)]
 struct FileProvidersConfig {
     dir: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FilePresetsConfig {
+    #[serde(default = "default_presets_path")]
+    path: String,
+}
+
+impl Default for FilePresetsConfig {
+    fn default() -> Self {
+        Self {
+            path: default_presets_path(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -170,6 +192,10 @@ const fn default_compaction_keep_recent_turns() -> usize {
 
 fn default_workspace_root() -> String {
     ".".to_owned()
+}
+
+fn default_presets_path() -> String {
+    PRESETS_FILE_NAME.to_owned()
 }
 
 const fn default_generate_titles() -> bool {
@@ -547,6 +573,7 @@ impl Default for Config {
                 path: config_dir.join("credentials.toml"),
             },
             providers_dir: config_dir.join("providers.d"),
+            presets_path: config_dir.join(PRESETS_FILE_NAME),
             session: SessionConfig {
                 database_path: data_dir.join("sessions.sqlite3"),
             },
@@ -643,6 +670,8 @@ impl Config {
             &file.providers.dir,
             "`providers.dir`",
         )?);
+        let presets_path =
+            PathBuf::from(Self::required_string(&file.presets.path, "`presets.path`")?);
         let session = SessionConfig {
             database_path: PathBuf::from(Self::required_string(
                 &file.session.database_path,
@@ -690,6 +719,7 @@ impl Config {
             log_filter,
             credentials,
             providers_dir,
+            presets_path,
             session,
             agent,
             compaction,
@@ -708,6 +738,9 @@ impl Config {
             },
             providers: FileProvidersConfig {
                 dir: self.providers_dir.to_string_lossy().into_owned(),
+            },
+            presets: FilePresetsConfig {
+                path: self.presets_path.to_string_lossy().into_owned(),
             },
             session: FileSessionConfig {
                 database_path: self.session.database_path.to_string_lossy().into_owned(),
@@ -744,6 +777,7 @@ impl Config {
     fn resolve_relative_paths(&mut self, base: &Path) {
         self.credentials.path = resolve_from(base, std::mem::take(&mut self.credentials.path));
         self.providers_dir = resolve_from(base, std::mem::take(&mut self.providers_dir));
+        self.presets_path = resolve_from(base, std::mem::take(&mut self.presets_path));
         self.session.database_path =
             resolve_from(base, std::mem::take(&mut self.session.database_path));
     }

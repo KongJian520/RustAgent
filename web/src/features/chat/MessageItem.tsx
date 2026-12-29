@@ -6,6 +6,7 @@ import { Brain, ChevronDown } from "lucide-react";
 import type { Message, TokenUsage } from "../../api/types";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
 import type { AssistantTurnGroup } from "./groupMessages";
+import { imageDataUrl } from "./images";
 import { MessageActions } from "./MessageActions";
 import { ToolCallStep } from "./ToolCallStep";
 
@@ -53,6 +54,7 @@ function ReasoningStep({ text }: { text: string }) {
 }
 
 export function UserMessageItem({ message }: { message: Message }) {
+  const { t } = useTranslation();
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -61,22 +63,37 @@ export function UserMessageItem({ message }: { message: Message }) {
       className="flex justify-end"
     >
       <div
-        className="max-w-[82%] rounded-2xl border px-4 py-2.5"
+        className="flex max-w-[82%] flex-col gap-2 rounded-2xl border px-4 py-2.5"
         style={{
           borderColor: "var(--border-hairline)",
           background: "var(--bg-subtle)",
         }}
       >
-        {message.parts.map((part, index) =>
-          part.type === "text" ? (
-            <div
-              key={index}
-              className="whitespace-pre-wrap break-words text-[14.5px] leading-relaxed text-[var(--text-primary)]"
-            >
-              {part.text}
-            </div>
-          ) : null,
-        )}
+        {message.parts.map((part, index) => {
+          if (part.type === "text") {
+            if (part.text.length === 0) return null;
+            return (
+              <div
+                key={`text-${index}`}
+                className="whitespace-pre-wrap break-words text-[14.5px] leading-relaxed text-[var(--text-primary)]"
+              >
+                {part.text}
+              </div>
+            );
+          }
+          if (part.type === "image") {
+            return (
+              <img
+                key={`image-${index}`}
+                src={imageDataUrl(part)}
+                alt={part.name?.trim() || t("imageFallbackAlt")}
+                className="max-h-[320px] max-w-full self-start rounded-lg border object-contain"
+                style={{ borderColor: "var(--border-hairline)" }}
+              />
+            );
+          }
+          return null;
+        })}
       </div>
     </motion.div>
   );

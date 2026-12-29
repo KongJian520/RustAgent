@@ -3,13 +3,14 @@
 use axum::Json;
 use axum::Router;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use harness_core::sessions::{CompactionOutcome, SessionUpdate};
 use harness_core::{
-    CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId,
-    SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage, TurnStatus,
+    CompactionRecord, ContentPart, ContextUsage, ImagePart, Message, ModelId, ModelRef, PresetId,
+    ProviderId, SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage,
+    TurnStatus, WorkspaceRoot,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use crate::api::ApiError;
 use crate::state::AppState;
 
 pub(super) fn router() -> Router<AppState> {
+    const INBOX_BODY_LIMIT_BYTES: usize = 48 * 1024 * 1024;
     Router::new()
         .route("/", get(list_sessions).post(create_session))
         .route(
@@ -27,7 +29,10 @@ pub(super) fn router() -> Router<AppState> {
                 .patch(update_session)
                 .delete(delete_session),
         )
-        .route("/{id}/inbox", post(submit_inbox))
+        .route(
+            "/{id}/inbox",
+            post(submit_inbox).layer(DefaultBodyLimit::max(INBOX_BODY_LIMIT_BYTES)),
+        )
         .route("/{id}/events", get(events::stream_events))
         .route("/{id}/compact", post(compact_session))
         .route("/{id}/control", post(control_session))
@@ -59,6 +64,12 @@ pub(crate) struct CreateSessionRequest {
     pub(crate) provider_id: String,
     /// Default model identifier within the provider.
     pub(crate) model: String,
+    /// Optional workspace root directory; defaults to the configured workspace.
+    #[serde(default)]
+    pub(crate) workspace_root: Option<String>,
+    /// Optional system prompt override for this session.
+    #[serde(default)]
+    pub(crate) system_prompt_override: Option<String>,
 }
 
 /// Request body for `POST /api/sessions/{id}/inbox`.
@@ -72,6 +83,22 @@ pub(crate) struct SubmitInboxRequest {
     /// Optional model override for this turn.
     #[serde(default)]
     pub(crate) model: Option<String>,
+    /// Optional image attachments appended after the user text.
+    #[serde(default)]
+    pub(crate) images: Vec<ImageInputRequest>,
+}
+
+/// Request body for one inline image attachment.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageInputRequest {
+    /// Image MIME type (`image/png`, `image/jpeg`, `image/webp`, or `image/gif`).
+    pub(crate) mime_type: String,
+    /// Base64-encoded image bytes without a data URL prefix.
+    pub(crate) data_base64: String,
+    /// Optional original filename.
+    #[serde(default)]
+    pub(crate) name: Option<String>,
 }
 
 /// Response body for `POST /api/sessions/{id}/inbox`.
@@ -110,6 +137,12 @@ pub(crate) struct UpdateSessionRequest {
     /// New default model identifier; must be paired with `provider_id`.
     #[serde(default)]
     pub(crate) model: Option<String>,
+    /// New workspace root directory.
+    #[serde(default)]
+    pub(crate) workspace_root: Option<String>,
+    /// New system prompt override; an empty string clears it.
+    #[serde(default)]
+    pub(crate) system_prompt_override: Option<String>,
 }
 
 /// Serialized session summary.
@@ -123,6 +156,9 @@ pub(crate) struct SessionSummaryResponse {
     pub(crate) turn_status: &'static str,
     pub(crate) provider_id: String,
     pub(crate) model: String,
+    pub(crate) workspace_root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) system_prompt_override: Option<String>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
 }
@@ -137,6 +173,8 @@ impl From<SessionSummary> for SessionSummaryResponse {
             turn_status: summary.turn_status.as_str(),
             provider_id: summary.model.provider_id.as_str().to_owned(),
             model: summary.model.model_id.as_str().to_owned(),
+            workspace_root: summary.workspace_root.to_string_lossy().into_owned(),
+            system_prompt_override: summary.system_prompt_override,
             created_at: summary.created_at.to_string(),
             updated_at: summary.updated_at.to_string(),
         }
@@ -187,6 +225,12 @@ pub(crate) enum ContentPartResponse {
         content: String,
         is_error: bool,
     },
+    Image {
+        mime_type: String,
+        data_base64: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
 }
 
 impl From<ContentPart> for ContentPartResponse {
@@ -209,6 +253,11 @@ impl From<ContentPart> for ContentPartResponse {
                 name,
                 content,
                 is_error,
+            },
+            ContentPart::Image(image) => Self::Image {
+                mime_type: image.mime_type,
+                data_base64: image.data_base64,
+                name: image.name,
             },
         }
     }
@@ -322,6 +371,27 @@ impl From<CompactionOutcome> for CompactSessionResponse {
     }
 }
 
+fn normalize_prompt(prompt: Option<String>) -> Option<String> {
+    prompt
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn build_images(inputs: &[ImageInputRequest]) -> Result<Vec<ImagePart>, ApiError> {
+    harness_core::validate_image_count(inputs.len()).map_err(ApiError::BadRequest)?;
+    inputs
+        .iter()
+        .map(|input| {
+            ImagePart::new(
+                &input.mime_type,
+                input.data_base64.clone(),
+                input.name.clone(),
+            )
+            .map_err(ApiError::BadRequest)
+        })
+        .collect()
+}
+
 /// Serialized full session snapshot returned by `GET /api/sessions/{id}`.
 #[derive(Debug, Serialize)]
 pub(crate) struct SessionRecordResponse {
@@ -412,9 +482,21 @@ pub(crate) async fn create_session(
         .title
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
+    let workspace_root = match request
+        .workspace_root
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    {
+        Some(raw) => WorkspaceRoot::resolve(&raw)
+            .map_err(|error| ApiError::BadRequest(format!("invalid `workspace_root`: {error}")))?
+            .into_path(),
+        None => state.default_workspace_root.clone(),
+    };
     let summary = SessionSummary {
         id,
         preset_id,
+        workspace_root,
+        system_prompt_override: normalize_prompt(request.system_prompt_override),
         title,
         status: SessionStatus::Active,
         turn_status: TurnStatus::Idle,
@@ -491,6 +573,24 @@ pub(crate) async fn update_session(
             ));
         }
     }
+    if let Some(raw) = request.workspace_root {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err(ApiError::BadRequest(
+                "`workspace_root` must not be empty".to_owned(),
+            ));
+        }
+        update.workspace_root = Some(
+            WorkspaceRoot::resolve(raw)
+                .map_err(|error| {
+                    ApiError::BadRequest(format!("invalid `workspace_root`: {error}"))
+                })?
+                .into_path(),
+        );
+    }
+    if let Some(system_prompt_override) = request.system_prompt_override {
+        update.system_prompt_override = Some(normalize_prompt(Some(system_prompt_override)));
+    }
     let summary = state.sessions.update_session(&id, update).await?;
     Ok(Json(SessionSummaryResponse::from(summary)))
 }
@@ -502,9 +602,9 @@ pub(crate) async fn submit_inbox(
 ) -> Result<(StatusCode, Json<SubmitInboxResponse>), ApiError> {
     let id = ApiError::parse_session_path(path)?;
     let Json(request) = payload.map_err(ApiError::from)?;
-    if request.content.trim().is_empty() {
+    if request.content.trim().is_empty() && request.images.is_empty() {
         return Err(ApiError::BadRequest(
-            "`content` must not be empty".to_owned(),
+            "`content` must not be empty when no images are attached".to_owned(),
         ));
     }
     let model_override = match (request.provider_id, request.model) {
@@ -516,10 +616,30 @@ pub(crate) async fn submit_inbox(
             ));
         }
     };
-    let turn_id = state
-        .sessions
-        .submit(&id, Message::user(request.content), model_override)
-        .await?;
+    let images = build_images(&request.images)?;
+    if !images.is_empty() {
+        let target_model = match &model_override {
+            Some(model) => model.clone(),
+            None => {
+                state
+                    .sessions
+                    .load_session(&id)
+                    .await?
+                    .ok_or_else(|| {
+                        harness_core::sessions::SessionRuntimeError::NotFound(id.clone())
+                    })?
+                    .summary
+                    .model
+            }
+        };
+        if state.providers.model_supports_images(&target_model) == Some(false) {
+            return Err(ApiError::BadRequest(
+                "selected model does not support image input".to_owned(),
+            ));
+        }
+    }
+    let message = Message::user_with_images(Some(&request.content), images);
+    let turn_id = state.sessions.submit(&id, message, model_override).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(SubmitInboxResponse {

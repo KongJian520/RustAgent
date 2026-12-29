@@ -1,6 +1,7 @@
 //! Session domain contracts and durable event store boundary.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -245,6 +246,10 @@ pub struct SessionSummary {
     pub id: SessionId,
     /// Agent preset bound to the session.
     pub preset_id: PresetId,
+    /// Canonical workspace root that file tools are confined to for this session.
+    pub workspace_root: PathBuf,
+    /// Optional per-session system prompt override; when absent the preset prompt is used.
+    pub system_prompt_override: Option<String>,
     /// Optional human-readable title.
     pub title: Option<String>,
     /// Session lifecycle state.
@@ -335,6 +340,10 @@ pub enum SessionEvent {
         preset_id: PresetId,
         /// Default model for the session.
         model: ModelRef,
+        /// Workspace root that file tools are confined to for this session.
+        workspace_root: PathBuf,
+        /// Optional per-session system prompt override.
+        system_prompt_override: Option<String>,
         /// Optional title.
         title: Option<String>,
     },
@@ -369,6 +378,10 @@ pub enum SessionEvent {
         model: ModelRef,
         /// Agent preset bound to the session.
         preset_id: PresetId,
+        /// Workspace root that file tools are confined to for this session.
+        workspace_root: PathBuf,
+        /// Optional per-session system prompt override; `None` uses the preset prompt.
+        system_prompt_override: Option<String>,
     },
     /// A new turn began with the supplied user message.
     TurnStarted {

@@ -53,6 +53,8 @@ fn session_summary(id: &str) -> SessionSummary {
     SessionSummary {
         id: SessionId::new(id).expect("session id"),
         preset_id: PresetId::default(),
+        workspace_root: std::path::PathBuf::from("."),
+        system_prompt_override: None,
         title: Some(format!("Session {id}")),
         status: SessionStatus::Active,
         turn_status: TurnStatus::Idle,
@@ -190,7 +192,6 @@ fn build_fixture(
     let workspace = tempfile::tempdir().expect("workspace");
     let presets = Arc::new(PresetRegistry::new(
         as_chat_model(model),
-        workspace.path(),
         ModelOptions::default(),
         Some("preset system prompt".to_owned()),
         NonZeroUsize::new(4).expect("max steps"),
@@ -559,10 +560,8 @@ async fn repeated_compaction_advances_cutoff_and_passes_previous_summary() {
 #[tokio::test]
 async fn manual_compact_requires_compactor_and_existing_compactable_turns() {
     let model = Arc::new(TestModel::new(&["summary"]));
-    let workspace = tempfile::tempdir().expect("workspace");
     let presets = Arc::new(PresetRegistry::new(
         as_chat_model(&model),
-        workspace.path(),
         ModelOptions::default(),
         Some("preset system prompt".to_owned()),
         NonZeroUsize::new(4).expect("max steps"),
@@ -643,7 +642,6 @@ async fn auto_scenario() -> (
     let workspace = tempfile::tempdir().expect("workspace");
     let presets = Arc::new(PresetRegistry::new(
         as_chat_model(&model),
-        workspace.path(),
         ModelOptions::default(),
         Some("preset system prompt".to_owned()),
         NonZeroUsize::new(4).expect("max steps"),
@@ -795,10 +793,8 @@ async fn stop_cancels_hanging_manual_compaction() {
     let model: Arc<dyn ChatModel> = Arc::new(HangingModel {
         started: Arc::clone(&started),
     });
-    let workspace = tempfile::tempdir().expect("workspace");
     let presets = Arc::new(PresetRegistry::new(
         Arc::clone(&model),
-        workspace.path(),
         ModelOptions::default(),
         Some("preset system prompt".to_owned()),
         NonZeroUsize::new(4).expect("max steps"),
@@ -924,7 +920,6 @@ fn make_app(model: Arc<TestModel>, with_compactor: bool, config: CompactionConfi
     let workspace = tempfile::tempdir().expect("workspace");
     let presets = Arc::new(PresetRegistry::new(
         as_chat_model(&model),
-        workspace.path(),
         ModelOptions::default(),
         Some("preset system prompt".to_owned()),
         NonZeroUsize::new(4).expect("max steps"),
@@ -980,7 +975,6 @@ fn make_hanging_app() -> HangingApp {
     let workspace = tempfile::tempdir().expect("workspace");
     let presets = Arc::new(PresetRegistry::new(
         Arc::clone(&model),
-        workspace.path(),
         ModelOptions::default(),
         Some("preset system prompt".to_owned()),
         NonZeroUsize::new(4).expect("max steps"),
@@ -1274,6 +1268,10 @@ fn config_with_compaction(dir: &Path, db_path: &Path) -> Config {
         .to_string_lossy()
         .replace('\\', "\\\\");
     let database_path = db_path.to_string_lossy().replace('\\', "\\\\");
+    let presets_path = dir
+        .join("presets.toml")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
     let raw = format!(
         r#"
 ip = "127.0.0.1"
@@ -1287,6 +1285,9 @@ path = "{credential_path}"
 
 [providers]
 dir = "{providers_dir}"
+
+[presets]
+path = "{presets_path}"
 
 [session]
 database_path = "{database_path}"

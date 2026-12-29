@@ -28,6 +28,7 @@ impl ActiveRun {
         turn_id: TurnId,
         model: ModelRef,
         messages: Vec<Message>,
+        workspace_root: std::path::PathBuf,
         context_budget: Option<ContextBudget>,
         deadline: Option<Instant>,
     ) -> (Self, mpsc::Receiver<AgentEvent>) {
@@ -37,7 +38,9 @@ impl ActiveRun {
             deadline,
         };
         let (tx, rx) = mpsc::channel(AGENT_EVENT_BUFFER);
-        let mut input = AgentInput::new(messages, model).with_events(AgentEventSender::new(tx));
+        let mut input = AgentInput::new(messages, model)
+            .with_workspace_root(workspace_root)
+            .with_events(AgentEventSender::new(tx));
         if let Some(budget) = context_budget {
             input = input.with_context_budget(budget);
         }

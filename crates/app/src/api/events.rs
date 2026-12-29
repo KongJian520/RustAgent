@@ -72,6 +72,9 @@ enum SessionEventPayload {
         provider_id: String,
         model: String,
         preset_id: String,
+        workspace_root: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        system_prompt_override: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
@@ -144,6 +147,9 @@ enum SessionEventPayload {
         provider_id: String,
         model: String,
         preset_id: String,
+        workspace_root: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        system_prompt_override: Option<String>,
     },
 }
 
@@ -157,11 +163,15 @@ impl From<&SessionEvent> for SessionEventPayload {
             SessionEvent::SessionCreated {
                 model,
                 preset_id,
+                workspace_root,
+                system_prompt_override,
                 title,
             } => Self::SessionCreated {
                 provider_id: model.provider_id.as_str().to_owned(),
                 model: model.model_id.as_str().to_owned(),
                 preset_id: preset_id.as_str().to_owned(),
+                workspace_root: workspace_root.to_string_lossy().into_owned(),
+                system_prompt_override: system_prompt_override.clone(),
                 title: title.clone(),
             },
             SessionEvent::SessionDeleted => Self::SessionDeleted,
@@ -260,12 +270,16 @@ impl From<&SessionEvent> for SessionEventPayload {
                 status,
                 model,
                 preset_id,
+                workspace_root,
+                system_prompt_override,
             } => Self::SessionUpdated {
                 title: title.clone(),
                 status: status.as_str(),
                 provider_id: model.provider_id.as_str().to_owned(),
                 model: model.model_id.as_str().to_owned(),
                 preset_id: preset_id.as_str().to_owned(),
+                workspace_root: workspace_root.to_string_lossy().into_owned(),
+                system_prompt_override: system_prompt_override.clone(),
             },
         }
     }

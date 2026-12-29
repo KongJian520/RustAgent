@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::schema::ObjectSchema;
-use crate::tools::{Tool, ToolOutput, ToolSpec};
+use crate::tools::{Tool, ToolContext, ToolOutput, ToolSpec};
 
 /// Built-in tool that returns the current UTC time as an RFC 3339 timestamp.
 pub struct CurrentTimeTool;
@@ -20,7 +20,7 @@ impl Tool for CurrentTimeTool {
         }
     }
 
-    async fn call(&self, _arguments: Value) -> ToolOutput {
+    async fn call(&self, _context: &ToolContext, _arguments: Value) -> ToolOutput {
         ToolOutput::success(format!("{:.0}", Timestamp::now()))
     }
 }

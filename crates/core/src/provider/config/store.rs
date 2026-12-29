@@ -15,9 +15,9 @@ use tempfile::Builder as TempFileBuilder;
 
 use super::fragment::ProviderFragment;
 use super::snapshot::ProviderSnapshot;
-use crate::provider::Provider;
 use crate::provider::diagnostic::{ProviderDiagnostic, ProviderDiagnosticKind};
 use crate::provider::error::{ProviderError, ProviderStoreError};
+use crate::provider::{Modality, Provider};
 
 /// Runtime store backed by a directory of `*.toml` provider fragments.
 pub struct ProviderConfigStore {
@@ -99,6 +99,23 @@ impl ProviderConfigStore {
             context_window,
             descriptor.max_output_tokens,
         ))
+    }
+
+    /// Reports whether the configured model advertises image input support.
+    ///
+    /// Returns `None` when the provider/model is unknown or the model does not
+    /// declare input modalities; callers should treat that as unknown rather
+    /// than unsupported.
+    #[must_use]
+    pub fn model_supports_images(&self, model: &ModelRef) -> Option<bool> {
+        let snapshot = self.snapshot().ok()?;
+        let provider = snapshot.providers.get(&model.provider_id)?;
+        let descriptor = provider
+            .models
+            .iter()
+            .find(|candidate| candidate.id == model.model_id)?;
+        let modalities = descriptor.input_modalities.as_ref()?;
+        Some(modalities.contains(&Modality::Image))
     }
 
     /// Returns the current provider snapshot, refreshing changed fragments.

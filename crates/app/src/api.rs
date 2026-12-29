@@ -22,7 +22,7 @@ use crate::state::AppState;
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/chat", post(chat::chat))
-        .route("/presets", get(presets::list_presets))
+        .nest("/presets", presets::router())
         .nest("/sessions", sessions::router())
         .nest("/providers", providers::router())
         .nest("/credentials", credentials::router())

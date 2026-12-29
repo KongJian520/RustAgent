@@ -40,7 +40,6 @@ fn make_app(model: Arc<dyn ChatModel>, hub_capacity: usize) -> TestApp {
     let workspace = tempfile::tempdir().expect("workspace");
     let presets = Arc::new(PresetRegistry::new(
         model,
-        workspace.path(),
         ModelOptions::default(),
         Some("test system prompt".to_owned()),
         NonZeroUsize::new(4).expect("max steps"),
@@ -580,6 +579,8 @@ async fn submit_error_mappings_for_missing_and_archived_sessions() {
         .create_session(SessionSummary {
             id: SessionId::new("archived-1").expect("id"),
             preset_id: PresetId::default(),
+            workspace_root: std::path::PathBuf::from("."),
+            system_prompt_override: None,
             title: None,
             status: SessionStatus::Archived,
             turn_status: TurnStatus::Idle,

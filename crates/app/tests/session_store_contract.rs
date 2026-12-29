@@ -18,6 +18,8 @@ fn make_summary_with_preset(id: &str, preset_id: PresetId) -> SessionSummary {
     SessionSummary {
         id: SessionId::new(id).expect("session id"),
         preset_id,
+        workspace_root: std::path::PathBuf::from("."),
+        system_prompt_override: None,
         title: Some(format!("Title {id}")),
         status: SessionStatus::Active,
         turn_status: TurnStatus::Idle,
@@ -442,6 +444,8 @@ async fn assert_session_update_projection<S: SessionStore>(store: &S) {
         status: SessionStatus::Archived,
         model: new_model.clone(),
         preset_id: preset.clone(),
+        workspace_root: std::path::PathBuf::from("."),
+        system_prompt_override: None,
     };
     let envelope = store
         .append_event(&id, event.clone())
@@ -466,6 +470,8 @@ async fn assert_session_update_projection<S: SessionStore>(store: &S) {
         status: SessionStatus::Active,
         model: new_model.clone(),
         preset_id: PresetId::default(),
+        workspace_root: std::path::PathBuf::from("."),
+        system_prompt_override: None,
     };
     store.append_event(&id, cleared).await.expect("clear title");
     let record = store
@@ -956,7 +962,7 @@ async fn sqlite_migrates_v2_schema_and_preserves_preset_ids_across_restart() {
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .expect("user_version");
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[tokio::test]
@@ -1034,10 +1040,14 @@ async fn sqlite_migrates_v3_schema_and_persists_compaction_across_restart() {
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .expect("user_version");
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "authentic legacy schema fixture and migration assertions belong together"
+)]
 async fn sqlite_migrates_v4_global_seq_to_per_session_seq() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("legacy-v4.db");
@@ -1122,6 +1132,20 @@ INSERT INTO session_events (session_id, turn_id, created_at_ms, event_type, even
             .last_seq,
         2
     );
+    let migrated_a = store
+        .load_session(&a)
+        .await
+        .expect("load a")
+        .expect("a exists");
+    assert_eq!(
+        migrated_a.summary.workspace_root,
+        std::fs::canonicalize(".").expect("canonical cwd")
+    );
+    assert_eq!(migrated_a.summary.system_prompt_override, None);
+    assert!(matches!(
+        &a_events.events[0].event,
+        SessionEvent::SessionCreated { workspace_root, .. } if workspace_root.as_path() == std::path::Path::new(".")
+    ));
 
     let next = store
         .append_event(

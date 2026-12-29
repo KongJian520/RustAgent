@@ -11,8 +11,8 @@ use harness_core::{
     Agent, AgentContext, AgentError, AgentInput, BudgetExceededScope, ChatModel, ContentPart,
     ContextBudget, FinishReason, Message, ModelError, ModelId, ModelOptions, ModelRef,
     ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, ProviderId, ReActExecutor, Role,
-    TokenCalibrator, TokenUsage, Tool, ToolCall, ToolOutput, ToolRegistry, ToolSpec, TurnOutcome,
-    TurnScope, trim_messages_for_budget, validate_sequence,
+    TokenCalibrator, TokenUsage, Tool, ToolCall, ToolContext, ToolOutput, ToolRegistry, ToolSpec,
+    TurnOutcome, TurnScope, trim_messages_for_budget, validate_sequence,
 };
 use serde_json::{Value, json};
 
@@ -499,7 +499,7 @@ impl Tool for BigPayloadTool {
         }
     }
 
-    async fn call(&self, _args: Value) -> ToolOutput {
+    async fn call(&self, _context: &ToolContext, _args: Value) -> ToolOutput {
         ToolOutput::success("payload ".repeat(200))
     }
 }

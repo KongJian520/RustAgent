@@ -8,35 +8,27 @@ use super::shared::{
     Access, atomic_write, parse_arguments, reject_unknown_keys, required_string,
     resolve_workspace_path,
 };
-use crate::tools::{Tool, ToolOutput, ToolSpec};
+use crate::tools::{Tool, ToolContext, ToolOutput, ToolSpec};
 
 /// Workspace-scoped file writing tool with atomic replacement.
 ///
 /// The `write` tool takes `file_path` and `content`, creates missing parent
 /// directories, writes through a temporary file in the destination directory,
 /// and persists it over the target.
-pub struct WriteFileTool {
-    root: std::path::PathBuf,
-}
+pub struct WriteFileTool;
 
 impl WriteFileTool {
-    /// Creates a write tool rooted at the supplied workspace directory.
-    #[must_use]
-    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-
-    fn write(&self, arguments: &Value) -> Result<String, String> {
+    fn write(context: &ToolContext, arguments: &Value) -> Result<String, String> {
         let map = parse_arguments(arguments)?;
         reject_unknown_keys(map, &["file_path", "content"])?;
         let raw = required_string(map, "file_path")?;
         if raw.trim().is_empty() {
             return Err("file_path must be a non-empty string".to_owned());
         }
-        let content = required_string(map, "content")?;
-        let path = resolve_workspace_path(&self.root, raw, Access::Create)?;
+        let body = required_string(map, "content")?;
+        let path = resolve_workspace_path(&context.workspace_root, raw, Access::Create)?;
         let existed = path.exists();
-        atomic_write(&path, content, raw)?;
+        atomic_write(&path, body, raw)?;
         let verb = if existed { "Updated" } else { "Created" };
         Ok(format!(
             "<path>{}</path>\n<type>file</type>\n<content>\n{verb} file\n</content>",
@@ -68,8 +60,8 @@ impl Tool for WriteFileTool {
         }
     }
 
-    async fn call(&self, arguments: Value) -> ToolOutput {
-        match self.write(&arguments) {
+    async fn call(&self, context: &ToolContext, arguments: Value) -> ToolOutput {
+        match Self::write(context, &arguments) {
             Ok(message) => ToolOutput::success(message),
             Err(error) => ToolOutput::error(error),
         }

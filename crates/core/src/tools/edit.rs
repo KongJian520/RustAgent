@@ -8,7 +8,7 @@ use super::shared::{
     Access, atomic_write, optional_bool, parse_arguments, read_utf8, reject_unknown_keys,
     required_string, resolve_workspace_path,
 };
-use crate::tools::{Tool, ToolOutput, ToolSpec};
+use crate::tools::{Tool, ToolContext, ToolOutput, ToolSpec};
 
 /// Edit an existing UTF-8 text file by replacing literal text.
 ///
@@ -16,18 +16,10 @@ use crate::tools::{Tool, ToolOutput, ToolSpec};
 /// optional `replace_all` flag (default `false`). It fails when `old_string`
 /// is empty, equals `new_string`, is missing, or is ambiguous unless
 /// `replace_all` is enabled.
-pub struct EditFileTool {
-    root: std::path::PathBuf,
-}
+pub struct EditFileTool;
 
 impl EditFileTool {
-    /// Creates an edit tool rooted at the supplied workspace directory.
-    #[must_use]
-    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-
-    fn edit(&self, arguments: &Value) -> Result<String, String> {
+    fn edit(context: &ToolContext, arguments: &Value) -> Result<String, String> {
         let map = parse_arguments(arguments)?;
         reject_unknown_keys(
             map,
@@ -47,9 +39,9 @@ impl EditFileTool {
             return Err("old_string and new_string must differ".to_owned());
         }
 
-        let path = resolve_workspace_path(&self.root, raw, Access::Existing)?;
-        let content = read_utf8(&path, raw)?;
-        let matches = content.matches(old_string).count();
+        let path = resolve_workspace_path(&context.workspace_root, raw, Access::Existing)?;
+        let existing = read_utf8(&path, raw)?;
+        let matches = existing.matches(old_string).count();
         if matches == 0 {
             return Err(format!("old_string was not found in `{raw}`"));
         }
@@ -61,9 +53,9 @@ impl EditFileTool {
         }
 
         let updated = if replace_all {
-            content.replace(old_string, new_string)
+            existing.replace(old_string, new_string)
         } else {
-            content.replacen(old_string, new_string, 1)
+            existing.replacen(old_string, new_string, 1)
         };
         atomic_write(&path, &updated, raw)?;
         let display = path.display();
@@ -113,8 +105,8 @@ impl Tool for EditFileTool {
         }
     }
 
-    async fn call(&self, arguments: Value) -> ToolOutput {
-        match self.edit(&arguments) {
+    async fn call(&self, context: &ToolContext, arguments: Value) -> ToolOutput {
+        match Self::edit(context, &arguments) {
             Ok(message) => ToolOutput::success(message),
             Err(error) => ToolOutput::error(error),
         }

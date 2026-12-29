@@ -166,6 +166,48 @@ describe("events API", () => {
     close();
   });
 
+  it("passes through session_created and session_updated workspace fields", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const onSessionEvent = vi.fn();
+    const close = openEventStream({ sessionId: "s1", onSessionEvent });
+    const source = FakeEventSource.lastInstance;
+
+    const created = {
+      seq: 1,
+      session_id: "s1",
+      timestamp: "2026-12-28T00:00:00Z",
+      event: {
+        type: "session_created",
+        provider_id: "openai",
+        model: "gpt-4o",
+        preset_id: "standard",
+        workspace_root: "/tmp/work",
+        system_prompt_override: "Be terse.",
+        title: "Hello",
+      },
+    };
+    source?.emit("session_event", JSON.stringify(created));
+    expect(onSessionEvent).toHaveBeenLastCalledWith(created);
+
+    const updated = {
+      seq: 2,
+      session_id: "s1",
+      timestamp: "2026-12-28T00:00:01Z",
+      event: {
+        type: "session_updated",
+        title: null,
+        status: "archived",
+        provider_id: "openai",
+        model: "gpt-4o",
+        preset_id: "minimal",
+        workspace_root: "/tmp/work-2",
+      },
+    };
+    source?.emit("session_event", JSON.stringify(updated));
+    expect(onSessionEvent).toHaveBeenLastCalledWith(updated);
+    close();
+  });
+
   it("accepts well-formed tool_call deltas and rejects malformed ones", () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     const onStreamDelta = vi.fn();

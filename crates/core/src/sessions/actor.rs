@@ -219,7 +219,9 @@ impl ActorState {
             .await?
             .ok_or_else(|| SessionRuntimeError::NotFound(self.session_id.clone()))?;
         let preset_id = record.summary.preset_id.clone();
-        let agent = self.presets.agent_for(&preset_id);
+        let agent = self
+            .presets
+            .agent_for_with_prompt(&preset_id, record.summary.system_prompt_override.as_deref());
 
         if record.summary.status == SessionStatus::Archived {
             let envelope = self
@@ -303,6 +305,7 @@ impl ActorState {
             queued.turn_id,
             queued.model,
             messages,
+            record.summary.workspace_root.clone(),
             context_budget,
             self.turn_timeout.map(|timeout| Instant::now() + timeout),
         );

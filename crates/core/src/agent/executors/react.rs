@@ -13,7 +13,7 @@ use crate::agent::{
     prepare_model_request,
 };
 use crate::model::{FinishReason, Message, ModelError, ModelRequest, ModelStreamEvent, TokenUsage};
-use crate::tools::{ToolOutput, ToolStatus};
+use crate::tools::{ToolContext, ToolOutput, ToolStatus};
 
 /// Default maximum number of model calls in a `ReAct` turn.
 pub const DEFAULT_MAX_STEPS: usize = 32;
@@ -88,13 +88,18 @@ impl ReActExecutor {
         scope: TurnScope,
         input: AgentInput,
     ) -> Result<TurnOutcome, AgentError> {
-        let events = input.events;
-        let context_budget = input.context_budget;
+        let AgentInput {
+            messages,
+            model,
+            context_budget,
+            events,
+            tool_context,
+        } = input;
         let max_steps = self.max_steps.get();
         let mut request = ModelRequest {
-            model: input.model,
+            model,
             system: context.system_prompt.as_deref().map(str::to_owned),
-            messages: input.messages,
+            messages,
             tools: context.tools.specs(),
             options: context.model_options.clone(),
         };
@@ -172,6 +177,7 @@ impl ReActExecutor {
             request.messages.push(message);
             Self::execute_tool_calls(
                 &context,
+                &tool_context,
                 &scope,
                 events.as_ref(),
                 step,
@@ -271,6 +277,7 @@ impl ReActExecutor {
 
     async fn execute_tool_calls(
         context: &AgentContext,
+        tool_context: &ToolContext,
         scope: &TurnScope,
         events: Option<&AgentEventSender>,
         step: usize,
@@ -290,7 +297,7 @@ impl ReActExecutor {
                 Some(tool) => tokio::select! {
                     biased;
                     error = scope.cancelled_or_expired() => return Err(error),
-                    output = tool.call(call.arguments.clone()) => output,
+                    output = tool.call(tool_context, call.arguments.clone()) => output,
                 },
                 None => ToolOutput::error(format!("unknown tool `{}`", call.name)),
             };

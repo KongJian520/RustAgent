@@ -1,6 +1,7 @@
 //! Session runtime coordinating [`SessionStore`], [`EventHub`], and per-session actors.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -106,6 +107,11 @@ pub struct SessionUpdate {
     pub preset_id: Option<PresetId>,
     /// New default model.
     pub model: Option<ModelRef>,
+    /// New per-session workspace root.
+    pub workspace_root: Option<PathBuf>,
+    /// `None` leaves the override unchanged, `Some(None)` clears it, and
+    /// `Some(Some(prompt))` replaces the preset prompt for this session.
+    pub system_prompt_override: Option<Option<String>>,
 }
 
 /// Manages the lifecycle of session actors decoupled from durable storage.
@@ -269,6 +275,8 @@ impl SessionRuntime {
             && update.status.is_none()
             && update.preset_id.is_none()
             && update.model.is_none()
+            && update.workspace_root.is_none()
+            && update.system_prompt_override.is_none()
         {
             return Err(SessionRuntimeError::InvalidUpdate(
                 "at least one field must be provided".to_owned(),
@@ -316,6 +324,26 @@ impl SessionRuntime {
             summary.model = model;
             changed = true;
         }
+        if let Some(workspace_root) = update.workspace_root {
+            let resolved = crate::WorkspaceRoot::resolve(workspace_root)
+                .map_err(|error| {
+                    SessionRuntimeError::InvalidUpdate(format!("invalid `workspace_root`: {error}"))
+                })?
+                .into_path();
+            if summary.workspace_root != resolved {
+                summary.workspace_root = resolved;
+                changed = true;
+            }
+        }
+        if let Some(system_prompt_override) = update.system_prompt_override {
+            let normalized = system_prompt_override
+                .map(|prompt| prompt.trim().to_owned())
+                .filter(|prompt| !prompt.is_empty());
+            if summary.system_prompt_override != normalized {
+                summary.system_prompt_override = normalized;
+                changed = true;
+            }
+        }
 
         if !changed {
             return Ok(summary);
@@ -330,6 +358,8 @@ impl SessionRuntime {
                     status: summary.status,
                     model: summary.model.clone(),
                     preset_id: summary.preset_id.clone(),
+                    workspace_root: summary.workspace_root.clone(),
+                    system_prompt_override: summary.system_prompt_override.clone(),
                 },
             )
             .await?;
@@ -345,8 +375,17 @@ impl SessionRuntime {
     /// Returns [`SessionRuntimeError`] if the session already exists or persistence fails.
     pub async fn create_session(
         &self,
-        summary: SessionSummary,
+        mut summary: SessionSummary,
     ) -> Result<SessionSummary, SessionRuntimeError> {
+        summary.workspace_root = crate::WorkspaceRoot::resolve(&summary.workspace_root)
+            .map_err(|error| {
+                SessionRuntimeError::InvalidUpdate(format!("invalid `workspace_root`: {error}"))
+            })?
+            .into_path();
+        summary.system_prompt_override = summary
+            .system_prompt_override
+            .map(|prompt| prompt.trim().to_owned())
+            .filter(|prompt| !prompt.is_empty());
         let envelope = self.store.create_session(summary.clone()).await?;
         self.hub.publish_durable(envelope);
         Ok(summary)

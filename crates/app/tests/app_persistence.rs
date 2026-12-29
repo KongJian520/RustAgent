@@ -31,6 +31,10 @@ fn config_for_dir(dir: &Path, db_path: &Path) -> Config {
         .to_string_lossy()
         .replace('\\', "\\\\");
     let database_path = db_path.to_string_lossy().replace('\\', "\\\\");
+    let presets_path = dir
+        .join("presets.toml")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
     let raw = format!(
         r#"
 ip = "127.0.0.1"
@@ -44,6 +48,9 @@ path = "{credential_path}"
 
 [providers]
 dir = "{providers_dir}"
+
+[presets]
+path = "{presets_path}"
 
 [session]
 database_path = "{database_path}"
@@ -326,6 +333,8 @@ async fn app_start_recovers_interrupted_turn_via_durable_event_idempotently() {
             .create_session(SessionSummary {
                 id: session_id.clone(),
                 preset_id: PresetId::default(),
+                workspace_root: std::path::PathBuf::from("."),
+                system_prompt_override: None,
                 title: Some("Interrupted".to_owned()),
                 status: SessionStatus::Active,
                 turn_status: TurnStatus::Idle,

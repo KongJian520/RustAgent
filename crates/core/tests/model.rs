@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use futures::stream;
+use harness_core::model::ImagePart;
 use harness_core::{
     ChatModel, ContentPart, FinishReason, Message, ModelError, ModelId, ModelOptions, ModelRef,
     ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, ProviderId, TokenUsage,
@@ -135,4 +136,65 @@ async fn default_complete_fails_with_internal_when_stream_has_no_end() {
         .await
         .expect_err("missing End must fail");
     assert!(matches!(error, ModelError::Internal));
+}
+
+fn test_image(name: &str, data_base64: &str) -> ImagePart {
+    ImagePart {
+        mime_type: "image/png".to_owned(),
+        data_base64: data_base64.to_owned(),
+        name: Some(name.to_owned()),
+    }
+}
+
+#[test]
+fn user_with_images_builds_text_then_images_in_order() {
+    let first = test_image("first.png", "iVBORw0KGgo=");
+    let second = test_image("second.png", "iVBORw0KGgo=");
+    let message =
+        Message::user_with_images(Some("compare these"), vec![first.clone(), second.clone()]);
+
+    assert_eq!(message.role, harness_core::Role::User);
+    assert_eq!(
+        message.parts,
+        vec![
+            ContentPart::Text("compare these".to_owned()),
+            ContentPart::Image(first.clone()),
+            ContentPart::Image(second.clone()),
+        ]
+    );
+    assert_eq!(message.text(), "compare these");
+    assert_eq!(message.images(), vec![&first, &second]);
+    assert!(message.has_images());
+    assert_eq!(message.tool_calls().len(), 0);
+}
+
+#[test]
+fn user_with_images_without_text_omits_text_part() {
+    let first = test_image("first.png", "iVBORw0KGgo=");
+    let message = Message::user_with_images(None, vec![first.clone()]);
+
+    assert_eq!(message.parts, vec![ContentPart::Image(first)]);
+    assert_eq!(message.text(), "");
+    assert!(message.has_images());
+    assert_eq!(message.images().len(), 1);
+
+    let second = test_image("second.png", "iVBORw0KGgo=");
+    let empty_text = Message::user_with_images(Some(""), vec![second.clone()]);
+    assert_eq!(empty_text.parts, vec![ContentPart::Image(second)]);
+}
+
+#[test]
+fn messages_without_image_parts_report_no_images() {
+    let user = Message::user("hello");
+    assert!(!user.has_images());
+    assert_eq!(user.images().len(), 0);
+
+    let empty = Message::user_with_images(None, Vec::new());
+    assert_eq!(empty.parts.len(), 0);
+    assert!(!empty.has_images());
+    assert_eq!(empty.images().len(), 0);
+
+    let assistant = Message::assistant(vec![ContentPart::Text("reply".to_owned())]);
+    assert!(!assistant.has_images());
+    assert_eq!(assistant.images().len(), 0);
 }

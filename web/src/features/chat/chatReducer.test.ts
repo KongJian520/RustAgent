@@ -22,6 +22,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "gpt-4.1",
           preset_id: "standard",
+          workspace_root: "/workspace",
         },
       },
     });
@@ -41,6 +42,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "gpt-4.1",
           preset_id: "standard",
+          workspace_root: "/workspace",
         },
       },
     });
@@ -107,6 +109,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "gpt-4.1",
           preset_id: "standard",
+          workspace_root: "/workspace",
         },
       },
     });
@@ -181,6 +184,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "gpt-4.1",
           preset_id: "standard",
+          workspace_root: "/workspace",
         },
       },
     });
@@ -277,6 +281,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "gpt-4.1",
           preset_id: "standard",
+          workspace_root: "/workspace",
         },
       },
     });
@@ -347,7 +352,7 @@ describe("chatReducer", () => {
     expect(afterTerminal).toBe(state);
   });
 
-  it("applies session metadata updates including cleared titles", () => {
+  it("applies session metadata updates including workspace and prompt override", () => {
     let state = chatReducer(initialChatState, {
       type: "durable_event",
       envelope: {
@@ -359,10 +364,16 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "gpt-4.1",
           preset_id: "standard",
+          workspace_root: "/workspace",
+          system_prompt_override: "Original prompt",
           title: "Old title",
         },
       },
     });
+    expect(state.sessions.s1?.summary.workspace_root).toBe("/workspace");
+    expect(state.sessions.s1?.summary.system_prompt_override).toBe(
+      "Original prompt",
+    );
     state = chatReducer(state, {
       type: "durable_event",
       envelope: {
@@ -376,6 +387,8 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "gpt-other",
           preset_id: "minimal",
+          workspace_root: "/workspace/next",
+          system_prompt_override: "New prompt",
         },
       },
     });
@@ -383,6 +396,10 @@ describe("chatReducer", () => {
     expect(state.sessions.s1?.summary.status).toBe("archived");
     expect(state.sessions.s1?.summary.model).toBe("gpt-other");
     expect(state.sessions.s1?.summary.preset_id).toBe("minimal");
+    expect(state.sessions.s1?.summary.workspace_root).toBe("/workspace/next");
+    expect(state.sessions.s1?.summary.system_prompt_override).toBe(
+      "New prompt",
+    );
 
     state = chatReducer(state, {
       type: "durable_event",
@@ -397,11 +414,59 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "gpt-other",
           preset_id: "minimal",
+          workspace_root: "/workspace/next",
         },
       },
     });
     expect(state.sessions.s1?.summary.title).toBeUndefined();
     expect(state.sessions.s1?.summary.status).toBe("active");
+    expect(state.sessions.s1?.summary.workspace_root).toBe("/workspace/next");
+    expect(state.sessions.s1?.summary.system_prompt_override).toBeUndefined();
+  });
+
+  it("preserves user image parts when a turn starts", () => {
+    let state = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: {
+        seq: 1,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:00Z",
+        event: {
+          type: "session_created",
+          provider_id: "openai",
+          model: "gpt-4.1",
+          preset_id: "standard",
+          workspace_root: "/workspace",
+        },
+      },
+    });
+    const userMessage = {
+      role: "user" as const,
+      parts: [
+        { type: "text" as const, text: "look" },
+        {
+          type: "image" as const,
+          mime_type: "image/png",
+          data_base64: "QUJD",
+          name: "shot.png",
+        },
+      ],
+    };
+    state = chatReducer(state, {
+      type: "durable_event",
+      envelope: {
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2026-12-28T00:00:01Z",
+        event: {
+          type: "turn_started",
+          turn_id: "turn-1",
+          user_message: userMessage,
+        },
+      },
+    });
+    expect(state.sessions.s1?.messages).toEqual([userMessage]);
+    expect(state.sessions.s1?.summary.turn_status).toBe("running");
   });
 
   it("tracks last_context separately from cumulative total and deduplicates replay", () => {
@@ -415,6 +480,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "model-a",
           preset_id: "standard",
+          workspace_root: "/workspace",
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -494,6 +560,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "model-a",
           preset_id: "standard",
+          workspace_root: "/workspace",
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -512,6 +579,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "model-a",
           preset_id: "standard",
+          workspace_root: "/workspace",
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -613,6 +681,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "model-a",
           preset_id: "minimal",
+          workspace_root: "/workspace",
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -702,6 +771,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "model-a",
           preset_id: "standard",
+          workspace_root: "/workspace",
         },
       },
     });
@@ -733,6 +803,7 @@ describe("chatReducer", () => {
         provider_id: "openai",
         model: "model-a",
         preset_id: "standard",
+        workspace_root: "/workspace",
       },
     };
     state = chatReducer(state, {
@@ -847,6 +918,7 @@ describe("chatReducer", () => {
         provider_id: "openai",
         model: "model-a",
         preset_id: "standard",
+        workspace_root: "/workspace",
         created_at: "2026-12-28T00:00:00Z",
         updated_at: "2026-12-28T00:00:00Z",
       },
@@ -903,6 +975,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "model-a",
           preset_id: "standard",
+          workspace_root: "/workspace",
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -928,6 +1001,7 @@ describe("chatReducer", () => {
         provider_id: "openai",
         model: "model-a",
         preset_id: "standard",
+        workspace_root: "/workspace",
         created_at: "2026-12-28T00:00:00Z",
         updated_at: "2026-12-28T00:01:00Z",
       },
@@ -1027,6 +1101,7 @@ describe("chatReducer", () => {
           provider_id: "openai",
           model: "model-a",
           preset_id: "standard",
+          workspace_root: "/workspace",
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },

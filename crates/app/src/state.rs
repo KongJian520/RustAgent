@@ -1,5 +1,6 @@
 //! Shared application state construction.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -9,7 +10,7 @@ use harness_core::presets::PresetRegistry;
 use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistry};
 use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime, SqliteSessionStore};
 use harness_core::title::ModelTitleGenerator;
-use harness_core::{Agent, ChatModel, CredentialStore, PresetId, SessionStore};
+use harness_core::{Agent, ChatModel, CredentialStore, PresetId, SessionStore, WorkspaceRoot};
 
 use crate::config::Config;
 
@@ -21,6 +22,7 @@ pub struct AppState {
     pub(crate) providers: Arc<ProviderConfigStore>,
     pub(crate) credentials: Arc<dyn CredentialStore>,
     pub(crate) sessions: Arc<SessionRuntime>,
+    pub(crate) default_workspace_root: PathBuf,
 }
 
 impl AppState {
@@ -71,12 +73,31 @@ impl AppState {
         credentials: Arc<dyn CredentialStore>,
         sessions: Arc<SessionRuntime>,
     ) -> Self {
+        Self::with_default_workspace(
+            agent,
+            presets,
+            providers,
+            credentials,
+            sessions,
+            default_workspace_root(),
+        )
+    }
+
+    fn with_default_workspace(
+        agent: Agent,
+        presets: Arc<PresetRegistry>,
+        providers: Arc<ProviderConfigStore>,
+        credentials: Arc<dyn CredentialStore>,
+        sessions: Arc<SessionRuntime>,
+        default_workspace_root: PathBuf,
+    ) -> Self {
         Self {
             agent,
             presets,
             providers,
             credentials,
             sessions,
+            default_workspace_root,
         }
     }
 
@@ -86,14 +107,18 @@ impl AppState {
     /// # Errors
     ///
     /// Returns an error when the credentials document is invalid, the
-    /// provider client cannot be built, or the SQLite session store cannot be
-    /// opened.
+    /// provider client cannot be built, the preset store cannot be loaded, or
+    /// the SQLite session store cannot be opened.
     pub async fn from_config(config: Config) -> Result<Self> {
         let credentials_config = config.credentials;
         let providers_dir = config.providers_dir;
+        let presets_path = config.presets_path;
         let session_config = config.session;
         let agent_config = config.agent;
         let compaction_config = config.compaction;
+        let workspace_root = WorkspaceRoot::resolve(&agent_config.workspace_root)
+            .context("invalid `agent.workspace_root`")?
+            .into_path();
         let turn_timeout = agent_config.turn_timeout;
         let credentials: Arc<dyn CredentialStore> = Arc::new(
             FileCredentialStore::open(credentials_config.path)
@@ -109,25 +134,31 @@ impl AppState {
         let compactor: Arc<dyn harness_core::compaction::ConversationCompactor> =
             Arc::new(ModelCompactor::new(Arc::clone(&model)));
         let generate_titles = agent_config.generate_titles;
-        let presets = Arc::new(PresetRegistry::new(
-            Arc::clone(&model),
-            agent_config.workspace_root,
-            agent_config.model_options,
-            agent_config.system_prompt,
-            agent_config.max_steps,
-        ));
+        let presets = Arc::new(
+            PresetRegistry::new(
+                Arc::clone(&model),
+                agent_config.model_options,
+                agent_config.system_prompt,
+                agent_config.max_steps,
+            )
+            .with_store_path(&presets_path)
+            .with_context(|| format!("failed to load preset store `{}`", presets_path.display()))?,
+        );
         let agent = presets
             .agent_for(&PresetId::default())
             .context("standard preset must be registered")?;
         let store: Arc<dyn SessionStore> = Arc::new(
-            SqliteSessionStore::open(&session_config.database_path)
-                .await
-                .with_context(|| {
-                    format!(
-                        "failed to open session database `{}`",
-                        session_config.database_path.display()
-                    )
-                })?,
+            SqliteSessionStore::open_with_legacy_workspace(
+                &session_config.database_path,
+                &workspace_root,
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to open session database `{}`",
+                    session_config.database_path.display()
+                )
+            })?,
         );
         let mut sessions =
             SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
@@ -139,12 +170,17 @@ impl AppState {
             sessions = sessions.with_title_generator(Arc::new(ModelTitleGenerator::new(model)));
         }
         let sessions = Arc::new(sessions);
-        Ok(Self::with_presets(
+        Ok(Self::with_default_workspace(
             agent,
             presets,
             providers,
             credentials,
             sessions,
+            workspace_root,
         ))
     }
+}
+
+fn default_workspace_root() -> PathBuf {
+    WorkspaceRoot::resolve(".").map_or_else(|_| PathBuf::from("."), WorkspaceRoot::into_path)
 }

@@ -5,6 +5,8 @@ use std::fmt;
 use std::pin::Pin;
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use futures::{Stream, StreamExt as _};
 use serde_json::Value;
 use thiserror::Error;
@@ -80,6 +82,150 @@ impl Role {
     }
 }
 
+/// Maximum decoded size of a single inline image, in bytes (8 MiB).
+pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum number of inline images accepted in a single [`Message`].
+pub const MAX_IMAGES_PER_MESSAGE: usize = 4;
+
+/// Conservative pre-flight token estimate for one image attachment.
+///
+/// Images are billed by the provider according to resolution, not by the
+/// length of their base64 payload, so the context budget assigns every image
+/// this fixed estimate instead of scaling raw bytes.
+pub const IMAGE_TOKEN_ESTIMATE: u64 = 1024;
+
+/// Image MIME types accepted for inline [`ImagePart`] attachments.
+pub const SUPPORTED_IMAGE_MIME_TYPES: &[&str] =
+    &["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/// Largest canonical padded base64 string that can still decode to
+/// [`MAX_IMAGE_BYTES`]. Checked before decoding so oversized payloads are
+/// rejected without allocating their decoded form.
+const MAX_IMAGE_BASE64_LEN: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
+
+/// An inline image attachment carried by a user message.
+///
+/// `mime_type` is the canonical lowercase MIME type (for example `image/png`)
+/// and `data_base64` is standard, padded base64 without a `data:` URL prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImagePart {
+    /// Image media type, one of [`SUPPORTED_IMAGE_MIME_TYPES`].
+    pub mime_type: String,
+    /// Standard padded base64 encoding of the image bytes.
+    pub data_base64: String,
+    /// Optional display name or filename supplied by the client.
+    pub name: Option<String>,
+}
+
+impl ImagePart {
+    /// Creates a validated image part, normalizing the MIME type to lowercase.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable message when the MIME type is unsupported, the
+    /// base64 payload is invalid, or the decoded image is empty or larger than
+    /// [`MAX_IMAGE_BYTES`]. See [`validate_image_part`].
+    pub fn new(
+        mime_type: impl AsRef<str>,
+        data_base64: impl Into<String>,
+        name: Option<String>,
+    ) -> Result<Self, String> {
+        let mime_type = normalize_image_mime_type(mime_type.as_ref());
+        let data_base64 = data_base64.into();
+        validate_image_part(&mime_type, &data_base64)?;
+        Ok(Self {
+            mime_type,
+            data_base64,
+            name,
+        })
+    }
+
+    /// Validates this part against the inline image limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same human-readable messages as [`validate_image_part`].
+    pub fn validate(&self) -> Result<(), String> {
+        validate_image_part(&self.mime_type, &self.data_base64)
+    }
+}
+
+/// Normalizes an image MIME type to lowercase without surrounding whitespace.
+///
+/// Callers should store the normalized value in [`ImagePart::mime_type`]; the
+/// validator itself accepts case-insensitive MIME types.
+#[must_use]
+pub fn normalize_image_mime_type(mime_type: &str) -> String {
+    mime_type.trim().to_ascii_lowercase()
+}
+
+/// Validates one inline image attachment before it enters a [`Message`].
+///
+/// The MIME type is compared case-insensitively after trimming whitespace
+/// against [`SUPPORTED_IMAGE_MIME_TYPES`]. `data_base64` must be canonical
+/// standard base64 (padded, no whitespace, no `data:` URL prefix) whose decoded
+/// length is in `1..=MAX_IMAGE_BYTES`.
+///
+/// # Errors
+///
+/// Returns a human-readable message that never echoes the base64 payload when:
+///
+/// - the MIME type is not in [`SUPPORTED_IMAGE_MIME_TYPES`];
+/// - the base64 payload is empty or malformed;
+/// - the decoded image is empty or exceeds [`MAX_IMAGE_BYTES`].
+pub fn validate_image_part(mime_type: &str, data_base64: &str) -> Result<(), String> {
+    let normalized_mime = normalize_image_mime_type(mime_type);
+    if !SUPPORTED_IMAGE_MIME_TYPES.contains(&normalized_mime.as_str()) {
+        let alias_hint = if normalized_mime == "image/jpg" {
+            " (use `image/jpeg` instead of `image/jpg`)"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "unsupported image MIME type `{}`{alias_hint}; supported types: {}",
+            mime_type.trim(),
+            SUPPORTED_IMAGE_MIME_TYPES.join(", ")
+        ));
+    }
+    if data_base64.is_empty() {
+        return Err("image data is empty".to_owned());
+    }
+    if data_base64.len() > MAX_IMAGE_BASE64_LEN {
+        return Err(format!(
+            "image data is too large: {} base64 characters exceed the maximum of {MAX_IMAGE_BYTES} decoded bytes",
+            data_base64.len()
+        ));
+    }
+    let decoded = BASE64_STANDARD
+        .decode(data_base64)
+        .map_err(|error| format!("invalid base64 image data: {error}"))?;
+    if decoded.is_empty() {
+        return Err("image data is empty".to_owned());
+    }
+    if decoded.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "image data is too large: {} bytes exceeds the maximum of {MAX_IMAGE_BYTES} bytes",
+            decoded.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Validates that a message carries at most [`MAX_IMAGES_PER_MESSAGE`] images.
+///
+/// # Errors
+///
+/// Returns a human-readable message when `count` exceeds the per-message limit.
+pub fn validate_image_count(count: usize) -> Result<(), String> {
+    if count > MAX_IMAGES_PER_MESSAGE {
+        return Err(format!(
+            "too many images: {count} exceeds the maximum of {MAX_IMAGES_PER_MESSAGE} images per message"
+        ));
+    }
+    Ok(())
+}
+
 /// A tool call received from a model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
@@ -96,6 +242,8 @@ pub struct ToolCall {
 pub enum ContentPart {
     /// User-visible text.
     Text(String),
+    /// An inline image attachment (only valid on user messages).
+    Image(ImagePart),
     /// Model reasoning text.
     Reasoning(String),
     /// A model tool call.
@@ -144,6 +292,28 @@ impl Message {
         Self {
             role: Role::User,
             parts: vec![ContentPart::Text(content.into())],
+            provider_meta: None,
+            usage: None,
+        }
+    }
+
+    /// Creates a user message carrying optional text and inline images.
+    ///
+    /// `Some("")` and `None` both omit the text part. Parts preserve the
+    /// supplied order: text first (when non-empty), then images in `images`
+    /// order. The caller is responsible for validating each [`ImagePart`] and
+    /// enforcing [`MAX_IMAGES_PER_MESSAGE`] before calling this constructor.
+    #[must_use]
+    pub fn user_with_images(text: Option<&str>, images: Vec<ImagePart>) -> Self {
+        let text = text.filter(|value| !value.is_empty());
+        let mut parts = Vec::with_capacity(images.len() + usize::from(text.is_some()));
+        if let Some(text) = text {
+            parts.push(ContentPart::Text(text.to_owned()));
+        }
+        parts.extend(images.into_iter().map(ContentPart::Image));
+        Self {
+            role: Role::User,
+            parts,
             provider_meta: None,
             usage: None,
         }
@@ -199,6 +369,26 @@ impl Message {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Returns all image attachments contained in this message, in part order.
+    #[must_use]
+    pub fn images(&self) -> Vec<&ImagePart> {
+        self.parts
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::Image(image) => Some(image),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Returns `true` when this message contains at least one image attachment.
+    #[must_use]
+    pub fn has_images(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, ContentPart::Image(_)))
     }
 }
 

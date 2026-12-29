@@ -10,13 +10,13 @@ use crate::{
 };
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    CacheControl as SdkCacheControl, ChatFrameSink, ChatMessage as SdkChatMessage, ChatOptions,
-    ChatRequest, ChatResponse, ChatResponseFormat, ChatStreamEvent, ContentPart as SdkContentPart,
-    FrameCtx, JsonSpec as SdkJsonSpec, MessageContent as SdkMessageContent, RawFrameRef,
-    ReasoningEffort as SdkReasoningEffort, ServiceTier as SdkServiceTier,
-    StopReason as SdkStopReason, StreamEnd as SdkStreamEnd, Tool as SdkTool,
-    ToolCall as SdkToolCall, ToolChoice as SdkToolChoice, ToolResponse as SdkToolResponse,
-    Usage as SdkUsage, Verbosity as SdkVerbosity,
+    Binary as SdkBinary, CacheControl as SdkCacheControl, ChatFrameSink,
+    ChatMessage as SdkChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatResponseFormat,
+    ChatStreamEvent, ContentPart as SdkContentPart, FrameCtx, JsonSpec as SdkJsonSpec,
+    MessageContent as SdkMessageContent, RawFrameRef, ReasoningEffort as SdkReasoningEffort,
+    ServiceTier as SdkServiceTier, StopReason as SdkStopReason, StreamEnd as SdkStreamEnd,
+    Tool as SdkTool, ToolCall as SdkToolCall, ToolChoice as SdkToolChoice,
+    ToolResponse as SdkToolResponse, Usage as SdkUsage, Verbosity as SdkVerbosity,
 };
 use genai::resolver::{AuthData, Endpoint};
 use genai::{ModelIden, ServiceTarget};
@@ -505,9 +505,19 @@ impl GenaiBridge {
             Role::System => Ok(vec![SdkChatMessage::system(Self::text_content(
                 &message.parts,
             )?)]),
-            Role::User => Ok(vec![SdkChatMessage::user(Self::text_content(
-                &message.parts,
-            )?)]),
+            Role::User => {
+                if message.has_images() {
+                    let parts = Self::user_content_parts(&message.parts)?;
+                    Ok(vec![SdkChatMessage::user(SdkMessageContent::from_parts(
+                        parts,
+                    ))])
+                } else {
+                    // Text-only user messages keep the plain string content path.
+                    Ok(vec![SdkChatMessage::user(Self::text_content(
+                        &message.parts,
+                    )?)])
+                }
+            }
             Role::Assistant => {
                 let mut parts = Vec::with_capacity(message.parts.len());
                 for part in &message.parts {
@@ -519,7 +529,7 @@ impl GenaiBridge {
                         ContentPart::ToolCall(call) => {
                             parts.push(SdkContentPart::ToolCall(Self::tool_call_to_sdk(call)));
                         }
-                        ContentPart::ToolResult { .. } => {
+                        ContentPart::Image(_) | ContentPart::ToolResult { .. } => {
                             return Err(ModelError::InvalidConfiguration);
                         }
                     }
@@ -570,6 +580,32 @@ impl GenaiBridge {
             }
         }
         Ok(text)
+    }
+
+    /// Converts a user message that carries at least one image into ordered
+    /// `genai` content parts. Text and images keep their original relative
+    /// order; every other part type is rejected because only user messages may
+    /// carry images and non-text/non-image parts are invalid in that role.
+    fn user_content_parts(parts: &[ContentPart]) -> Result<Vec<SdkContentPart>, ModelError> {
+        let mut content = Vec::with_capacity(parts.len());
+        for part in parts {
+            match part {
+                ContentPart::Text(text) => content.push(SdkContentPart::Text(text.clone())),
+                ContentPart::Image(image) => {
+                    content.push(SdkContentPart::Binary(SdkBinary::from_base64(
+                        image.mime_type.clone(),
+                        image.data_base64.clone(),
+                        image.name.clone(),
+                    )));
+                }
+                ContentPart::Reasoning(_)
+                | ContentPart::ToolCall(_)
+                | ContentPart::ToolResult { .. } => {
+                    return Err(ModelError::InvalidConfiguration);
+                }
+            }
+        }
+        Ok(content)
     }
 
     fn tool_spec_to_sdk(spec: &ToolSpec) -> SdkTool {
@@ -768,18 +804,233 @@ mod tests {
     use std::time::Duration;
 
     use crate::{
-        CacheControl, ContentPart, JsonSpec, ModelOptions, ReasoningEffort, ResponseFormat,
+        CacheControl, ContentPart, ImagePart, JsonSpec, Message, ModelError, ModelId, ModelOptions,
+        ModelRef, ModelRequest, ProviderId, ReasoningEffort, ResponseFormat, Role, SecretString,
         ServiceTier, TokenUsage, ToolCall, ToolChoice, Verbosity,
     };
     use genai::chat::{
-        CacheControl as SdkCacheControl, ChatResponseFormat, ChatStreamEvent,
-        CompletionTokensDetails, PromptTokensDetails, ReasoningEffort as SdkReasoningEffort,
-        ServiceTier as SdkServiceTier, StreamAccumulation, StreamChunk,
-        ToolChoice as SdkToolChoice, Usage as SdkUsage, Verbosity as SdkVerbosity,
+        Binary as SdkBinary, BinarySource as SdkBinarySource, CacheControl as SdkCacheControl,
+        ChatMessage as SdkChatMessage, ChatResponseFormat, ChatStreamEvent,
+        CompletionTokensDetails, ContentPart as SdkContentPart,
+        MessageContent as SdkMessageContent, PromptTokensDetails,
+        ReasoningEffort as SdkReasoningEffort, ServiceTier as SdkServiceTier, StreamAccumulation,
+        StreamChunk, ToolChoice as SdkToolChoice, Usage as SdkUsage, Verbosity as SdkVerbosity,
     };
     use serde_json::json;
 
     use super::{GenaiBridge, StreamPartAccumulator};
+
+    fn test_resolved() -> crate::provider::ResolvedModel {
+        crate::provider::ResolvedModel {
+            provider_id: ProviderId::new("test-provider").expect("provider id"),
+            model_id: ModelId::new("test-model").expect("model id"),
+            protocol: crate::provider::ProviderProtocol::OpenAiResponses,
+            endpoint: "http://127.0.0.1:9/v1".to_owned(),
+            api_key: SecretString::from("test-api-key".to_owned()),
+        }
+    }
+
+    fn test_request(messages: Vec<Message>) -> ModelRequest {
+        ModelRequest {
+            model: ModelRef::new(
+                ProviderId::new("test-provider").expect("provider id"),
+                ModelId::new("test-model").expect("model id"),
+            ),
+            system: None,
+            messages,
+            tools: Vec::new(),
+            options: ModelOptions::default(),
+        }
+    }
+
+    fn png_image() -> ImagePart {
+        ImagePart {
+            mime_type: "image/png".to_owned(),
+            data_base64: "iVBORw0KGgo=".to_owned(),
+            name: Some("shot.png".to_owned()),
+        }
+    }
+
+    #[test]
+    fn user_message_with_images_maps_to_ordered_binary_sdk_parts() {
+        let webp = ImagePart {
+            mime_type: "image/webp".to_owned(),
+            data_base64: "UklGRg==".to_owned(),
+            name: None,
+        };
+        let message = Message::user_with_images(
+            Some("what is in these screenshots?"),
+            vec![png_image(), webp],
+        );
+        let request = test_request(vec![message]);
+
+        let chat_request = GenaiBridge::build_chat_request(&test_resolved(), &request)
+            .expect("build chat request");
+        assert_eq!(chat_request.messages.len(), 1);
+        let parts = chat_request.messages[0].content.parts();
+        assert_eq!(parts.len(), 3);
+        assert!(matches!(
+            &parts[0],
+            SdkContentPart::Text(text) if text == "what is in these screenshots?"
+        ));
+        match &parts[1] {
+            SdkContentPart::Binary(binary) => {
+                assert_eq!(binary.content_type, "image/png");
+                assert_eq!(binary.name.as_deref(), Some("shot.png"));
+                match &binary.source {
+                    SdkBinarySource::Base64(data) => assert_eq!(data.as_ref(), "iVBORw0KGgo="),
+                    other @ SdkBinarySource::Url(_) => {
+                        panic!("expected base64 binary source, got {other:?}")
+                    }
+                }
+            }
+            other => panic!("expected binary part, got {other:?}"),
+        }
+        match &parts[2] {
+            SdkContentPart::Binary(binary) => {
+                assert_eq!(binary.content_type, "image/webp");
+                assert_eq!(binary.name, None);
+                match &binary.source {
+                    SdkBinarySource::Base64(data) => assert_eq!(data.as_ref(), "UklGRg=="),
+                    other @ SdkBinarySource::Url(_) => {
+                        panic!("expected base64 binary source, got {other:?}")
+                    }
+                }
+            }
+            other => panic!("expected binary part, got {other:?}"),
+        }
+
+        let serialized = serde_json::to_value(&chat_request).expect("serialize chat request");
+        let content = &serialized["messages"][0]["content"];
+        assert_eq!(content[0]["Text"], "what is in these screenshots?");
+        assert_eq!(content[1]["Binary"]["content_type"], "image/png");
+        assert_eq!(content[1]["Binary"]["source"]["Base64"], "iVBORw0KGgo=");
+        assert_eq!(content[1]["Binary"]["name"], "shot.png");
+        assert_eq!(content[2]["Binary"]["content_type"], "image/webp");
+        assert_eq!(content[2]["Binary"]["source"]["Base64"], "UklGRg==");
+        assert!(content[2]["Binary"].get("name").is_none());
+    }
+
+    #[test]
+    fn user_message_with_only_images_maps_to_binary_parts_without_text() {
+        let message = Message::user_with_images(None, vec![png_image()]);
+        let request = test_request(vec![message]);
+
+        let chat_request = GenaiBridge::build_chat_request(&test_resolved(), &request)
+            .expect("build chat request");
+        let parts = chat_request.messages[0].content.parts();
+        assert_eq!(parts.len(), 1);
+        assert!(
+            matches!(&parts[0], SdkContentPart::Binary(binary) if binary.content_type == "image/png")
+        );
+
+        let serialized = serde_json::to_value(&chat_request).expect("serialize chat request");
+        assert_eq!(
+            serialized["messages"][0]["content"][0]["Binary"]["source"]["Base64"],
+            "iVBORw0KGgo="
+        );
+    }
+
+    #[test]
+    fn text_only_user_message_keeps_the_string_content_path() {
+        let message = Message::user("hello");
+        let request = test_request(vec![message]);
+
+        let chat_request = GenaiBridge::build_chat_request(&test_resolved(), &request)
+            .expect("build chat request");
+        let converted = chat_request
+            .messages
+            .first()
+            .expect("converted user message");
+        assert!(
+            converted
+                .content
+                .parts()
+                .iter()
+                .all(|part| matches!(part, SdkContentPart::Text(_)))
+        );
+        assert_eq!(
+            serde_json::to_value(converted).expect("serialize converted message"),
+            serde_json::to_value(SdkChatMessage::user("hello"))
+                .expect("serialize string-path message")
+        );
+    }
+
+    #[test]
+    fn images_outside_user_messages_are_rejected() {
+        let image = png_image();
+        let cases: Vec<(&str, Message)> = vec![
+            (
+                "user mixed with reasoning",
+                Message {
+                    role: Role::User,
+                    parts: vec![
+                        ContentPart::Text("hi".to_owned()),
+                        ContentPart::Image(image.clone()),
+                        ContentPart::Reasoning("hidden".to_owned()),
+                    ],
+                    provider_meta: None,
+                    usage: None,
+                },
+            ),
+            (
+                "system",
+                Message {
+                    role: Role::System,
+                    parts: vec![
+                        ContentPart::Text("you are helpful".to_owned()),
+                        ContentPart::Image(image.clone()),
+                    ],
+                    provider_meta: None,
+                    usage: None,
+                },
+            ),
+            (
+                "assistant",
+                Message::assistant(vec![
+                    ContentPart::Text("look".to_owned()),
+                    ContentPart::Image(image.clone()),
+                ]),
+            ),
+            (
+                "tool",
+                Message {
+                    role: Role::Tool,
+                    parts: vec![
+                        ContentPart::ToolResult {
+                            call_id: "call-1".to_owned(),
+                            name: "read".to_owned(),
+                            content: "ok".to_owned(),
+                            is_error: false,
+                        },
+                        ContentPart::Image(image),
+                    ],
+                    provider_meta: None,
+                    usage: None,
+                },
+            ),
+        ];
+
+        for (label, message) in cases {
+            let request = test_request(vec![Message::user("please look"), message]);
+            let error = GenaiBridge::build_chat_request(&test_resolved(), &request)
+                .expect_err("image outside user text/image content must be rejected");
+            assert!(
+                matches!(error, ModelError::InvalidConfiguration),
+                "{label}: expected InvalidConfiguration, got {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn binary_parts_in_sdk_model_responses_are_ignored() {
+        let content = SdkMessageContent::from_parts(vec![
+            SdkContentPart::Text("caption".to_owned()),
+            SdkContentPart::Binary(SdkBinary::from_base64("image/png", "AAAA", None)),
+        ]);
+        let parts = GenaiBridge::parts_from_sdk_content(&content, None);
+        assert_eq!(parts, vec![ContentPart::Text("caption".to_owned())]);
+    }
 
     #[test]
     fn normalize_endpoint_appends_trailing_slash() {

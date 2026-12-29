@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
-use harness_core::{CurrentTimeTool, Tool as _, ToolRegistry, ToolStatus};
+use harness_core::{CurrentTimeTool, Tool as _, ToolContext, ToolRegistry, ToolStatus};
 use serde_json::{Map, Value};
 
 #[tokio::test]
 async fn current_time_tool_returns_rfc3339_utc() {
-    let output = CurrentTimeTool.call(Value::Object(Map::new())).await;
+    let context = ToolContext::new(".");
+    let output = CurrentTimeTool
+        .call(&context, Value::Object(Map::new()))
+        .await;
     assert_eq!(output.status, ToolStatus::Success);
     assert!(
         output.content.ends_with('Z'),

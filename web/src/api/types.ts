@@ -23,6 +23,12 @@ export type ControlAction = "stop";
 export type ContentPart =
   | { type: "text"; text: string }
   | { type: "reasoning"; text: string }
+  | {
+      type: "image";
+      mime_type: string;
+      data_base64: string;
+      name?: string;
+    }
   | { type: "tool_call"; call_id: string; name: string; arguments: unknown }
   | {
       type: "tool_result";
@@ -31,6 +37,13 @@ export type ContentPart =
       content: string;
       is_error: boolean;
     };
+
+/** Inline image attachment accepted by `POST /api/sessions/{id}/inbox`. */
+export interface ImageInput {
+  mime_type: string;
+  data_base64: string;
+  name?: string;
+}
 
 export interface Message {
   role: MessageRole;
@@ -46,6 +59,8 @@ export interface SessionSummary {
   provider_id: string;
   model: string;
   preset_id: string;
+  workspace_root: string;
+  system_prompt_override?: string;
   created_at: string;
   updated_at: string;
 }
@@ -95,6 +110,8 @@ export interface CreateSessionRequest {
   provider_id: string;
   model: string;
   preset_id?: string;
+  workspace_root?: string;
+  system_prompt_override?: string;
 }
 
 export interface UpdateSessionRequest {
@@ -103,12 +120,16 @@ export interface UpdateSessionRequest {
   preset_id?: string;
   provider_id?: string;
   model?: string;
+  workspace_root?: string;
+  /** Empty string clears the override on the server. */
+  system_prompt_override?: string;
 }
 
 export interface SubmitInboxRequest {
   content: string;
   provider_id?: string;
   model?: string;
+  images?: ImageInput[];
 }
 
 export interface SubmitInboxResponse {
@@ -137,10 +158,33 @@ export interface PresetInfo {
   name: string;
   description: string;
   tools: string[];
+  system_prompt?: string | null;
+  builtin: boolean;
+}
+
+export interface ToolInfo {
+  name: string;
+  description: string;
 }
 
 export interface PresetListResponse {
   presets: PresetInfo[];
+  available_tools: ToolInfo[];
+}
+
+export interface CreatePresetRequest {
+  id: string;
+  name: string;
+  description: string;
+  system_prompt: string | null;
+  tools: string[];
+}
+
+export interface UpdatePresetRequest {
+  name: string;
+  description: string;
+  system_prompt: string | null;
+  tools: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -154,6 +198,8 @@ export type SessionEvent =
       provider_id: string;
       model: string;
       preset_id: string;
+      workspace_root: string;
+      system_prompt_override?: string;
       title?: string;
     }
   | { type: "session_deleted" }
@@ -222,6 +268,8 @@ export type SessionEvent =
       provider_id: string;
       model: string;
       preset_id: string;
+      workspace_root: string;
+      system_prompt_override?: string;
     };
 
 export type ModelUsageRecordedEvent = Extract<

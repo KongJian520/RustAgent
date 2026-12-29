@@ -61,4 +61,44 @@ describe("groupMessages", () => {
       ]);
     }
   });
+
+  it("keeps text and reasoning intact when image parts are present", () => {
+    const image = {
+      type: "image" as const,
+      mime_type: "image/png",
+      data_base64: "QUJD",
+      name: "shot.png",
+    };
+    const groups = groupMessages([
+      {
+        role: "user",
+        parts: [{ type: "text", text: "what is this?" }, image],
+      },
+      {
+        role: "assistant",
+        parts: [
+          { type: "reasoning", text: "Let me look." },
+          { ...image, name: undefined },
+          { type: "text", text: "It is a screenshot." },
+        ],
+      },
+    ]);
+
+    expect(groups).toHaveLength(2);
+    expect(groups[0]?.kind).toBe("user");
+    if (groups[0]?.kind === "user") {
+      expect(groups[0].message.parts).toEqual([
+        { type: "text", text: "what is this?" },
+        image,
+      ]);
+    }
+    const turn = groups[1];
+    expect(turn?.kind).toBe("assistant_turn");
+    if (turn?.kind === "assistant_turn") {
+      expect(turn.items).toEqual([
+        { kind: "reasoning", text: "Let me look." },
+        { kind: "text", text: "It is a screenshot." },
+      ]);
+    }
+  });
 });

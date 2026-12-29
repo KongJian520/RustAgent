@@ -18,6 +18,7 @@ function makeSession(
     provider_id: "acme",
     model: "acme-fast",
     preset_id: "standard",
+    workspace_root: "/workspace/acme",
     created_at: "2026-12-01T00:00:00.000Z",
     updated_at:
       updatedAt instanceof Date ? updatedAt.toISOString() : updatedAt,

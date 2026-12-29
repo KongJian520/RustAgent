@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
+import { Field } from "@base-ui/react/field";
+import { Input } from "@base-ui/react/input";
 import { motion } from "motion/react";
 import { Plus, RefreshCw } from "lucide-react";
 import { useInitChatWidth } from "../../components/ChatWidthResizeHandles";
@@ -42,9 +44,16 @@ export function ChatPage({
     sending,
     stopping,
     compacting,
+    workspaceRootDraft,
+    systemPromptOverrideDraft,
     setSettingsOpen,
+    setWorkspaceRootDraft,
+    setSystemPromptOverrideDraft,
     getDraft,
     setDraft,
+    getPendingImages,
+    attachImageFiles,
+    removePendingImage,
     selectModel,
     selectPreset,
     loadSessionDetail,
@@ -162,6 +171,8 @@ export function ChatPage({
   }, [isWelcome]);
 
   const activeRecord = sessionId ? (state.sessions[sessionId] ?? null) : null;
+  const selectedPreset = findPreset(presets, selectedPresetId);
+  const selectedPresetPrompt = selectedPreset?.system_prompt?.trim() ?? "";
   const activeUsage = activeRecord?.usage ?? EMPTY_SESSION_USAGE;
   const sessionProviderLabel = providers.find(
     (provider) => provider.id === activeRecord?.summary.provider_id,
@@ -264,11 +275,84 @@ export function ChatPage({
             initial={prefersReducedMotion() ? false : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            className="chat-width-col mb-6 px-4 text-center"
+            className="chat-width-col mb-4 px-4 text-center"
           >
             <h1 className="editorial-title text-[34px] text-[var(--text-primary)]">
               {t("welcomeGreeting")}
             </h1>
+          </motion.div>
+          <motion.div
+            initial={prefersReducedMotion() ? false : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{
+              duration: 0.24,
+              delay: 0.04,
+              ease: [0.22, 1, 0.36, 1],
+            }}
+            className="chat-width-col mb-3 px-4"
+          >
+            <div
+              className="space-y-2 rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--border-hairline)",
+                background: "var(--bg-surface)",
+              }}
+            >
+              <div
+                className="text-[10.5px] font-medium uppercase tracking-wider"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {t("sessionSetupTitle")}
+              </div>
+              <Field.Root
+                className="space-y-1 text-[11px] font-medium"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <Field.Label>{t("workspaceRootLabel")}</Field.Label>
+                <Input
+                  value={workspaceRootDraft}
+                  onChange={(e) => setWorkspaceRootDraft(e.target.value)}
+                  placeholder={t("workspaceRootPlaceholder")}
+                  spellCheck={false}
+                  autoComplete="off"
+                  className="h-8 w-full rounded-lg border px-2.5 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)]"
+                  style={{
+                    borderColor: "var(--border-strong)",
+                    background: "var(--bg-canvas)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <Field.Description className="block text-[10.5px] font-normal leading-relaxed">
+                  {t("workspaceRootHint")}
+                </Field.Description>
+              </Field.Root>
+              <Field.Root
+                className="space-y-1 text-[11px] font-medium"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <Field.Label>{t("systemPromptOverrideLabel")}</Field.Label>
+                <textarea
+                  rows={2}
+                  value={systemPromptOverrideDraft}
+                  onChange={(e) =>
+                    setSystemPromptOverrideDraft(e.target.value)
+                  }
+                  placeholder={
+                    selectedPresetPrompt ||
+                    t("systemPromptOverridePlaceholder")
+                  }
+                  className="thin-scroll max-h-32 min-h-[52px] w-full resize-y rounded-lg border px-2.5 py-1.5 text-[12px] leading-relaxed outline-none placeholder:text-[var(--text-muted)]"
+                  style={{
+                    borderColor: "var(--border-strong)",
+                    background: "var(--bg-canvas)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <Field.Description className="block text-[10.5px] font-normal leading-relaxed">
+                  {t("systemPromptOverrideHint")}
+                </Field.Description>
+              </Field.Root>
+            </div>
           </motion.div>
         </>
       ) : isLoadError && sessionId ? (
@@ -356,12 +440,17 @@ export function ChatPage({
           contextWindow={contextWindow}
           lastCallUsage={matchedLastCall}
           sessionTotalUsage={activeUsage.total}
+          pendingImages={getPendingImages(sessionId)}
           onDraftChange={(value) => setDraft(sessionId, value)}
+          onAttachImages={(files) => attachImageFiles(sessionId, files)}
+          onRemoveImage={(imageId) =>
+            removePendingImage(sessionId, imageId)
+          }
           onSelectModel={selectModel}
           onSelectPreset={selectPreset}
           onOpenSettings={() => setSettingsOpen(true)}
-          onSend={(content) =>
-            sendMessage(sessionId, content, onNavigateToSession)
+          onSend={(content, images) =>
+            sendMessage(sessionId, content, images, onNavigateToSession)
           }
           onCompact={
             sessionId

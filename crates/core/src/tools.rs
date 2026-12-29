@@ -3,6 +3,29 @@
 use async_trait::async_trait;
 use serde_json::Value;
 
+use std::path::PathBuf;
+
+/// Per-turn execution context shared by every tool call.
+///
+/// Tools resolve relative paths and enforce containment against
+/// [`Self::workspace_root`], which lets each turn target a different
+/// workspace without rebuilding the tool registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolContext {
+    /// Workspace directory that bounds file tool access for this turn.
+    pub workspace_root: PathBuf,
+}
+
+impl ToolContext {
+    /// Creates a tool context rooted at the supplied workspace directory.
+    #[must_use]
+    pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
+        Self {
+            workspace_root: workspace_root.into(),
+        }
+    }
+}
+
 /// Provider-neutral description of a tool exposed to a model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolSpec {
@@ -58,8 +81,9 @@ pub trait Tool: Send + Sync {
     /// Returns the model-facing tool specification.
     fn spec(&self) -> ToolSpec;
 
-    /// Executes the tool with JSON arguments supplied by the model.
-    async fn call(&self, arguments: Value) -> ToolOutput;
+    /// Executes the tool with per-turn context and JSON arguments supplied by
+    /// the model.
+    async fn call(&self, context: &ToolContext, arguments: Value) -> ToolOutput;
 }
 
 mod current_time;

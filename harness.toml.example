@@ -1,3 +1,9 @@
+# Relative paths in this file resolve against the directory containing this
+# config file (not the process working directory). The generated default
+# config keeps credentials, providers, and custom presets in the platform user
+# config directory and the session database in the user data directory; this
+# example uses paths relative to the config file, so adjust them if you copy it
+# somewhere other than your user config directory.
 ip = "127.0.0.1"
 port = 8080
 
@@ -10,14 +16,22 @@ path = ".credentials.toml"
 [providers]
 dir = "providers.d"
 
+[presets]
+# Custom agent presets are persisted atomically to this TOML file.
+path = "presets.toml"
+
 [session]
-# Relative paths are resolved against the process current working directory.
+# Relative paths resolve against the directory containing this config file.
 database_path = "data/sessions.sqlite3"
 
 [agent]
 system_prompt = "You are a helpful assistant. Use tools when needed."
+# Workspace root for file tools. Relative paths resolve against the process
+# working directory ("." is where the server was started).
+workspace_root = "."
 max_steps = 32
-# Optional per-turn timeout in seconds (default config uses 600).
+# Optional per-turn timeout in seconds. Omitted means no timeout; the
+# generated default config sets 600.
 # turn_timeout_secs = 600
 # Generate a short structured-output title after the first successful turn.
 # Titles still equal to the legacy first-line fallback are replaced; custom and

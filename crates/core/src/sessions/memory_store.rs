@@ -127,11 +127,18 @@ impl MemoryState {
                 status,
                 model,
                 preset_id,
+                workspace_root,
+                system_prompt_override,
             } => {
                 record.summary.title.clone_from(title);
                 record.summary.status = *status;
                 record.summary.model = model.clone();
                 record.summary.preset_id = preset_id.clone();
+                record.summary.workspace_root.clone_from(workspace_root);
+                record
+                    .summary
+                    .system_prompt_override
+                    .clone_from(system_prompt_override);
             }
             SessionEvent::SessionCreated { .. }
             | SessionEvent::SessionDeleted
@@ -178,6 +185,8 @@ impl SessionStore for MemorySessionStore {
         let event = SessionEvent::SessionCreated {
             preset_id: session.preset_id.clone(),
             model: session.model.clone(),
+            workspace_root: session.workspace_root.clone(),
+            system_prompt_override: session.system_prompt_override.clone(),
             title: session.title.clone(),
         };
         let timestamp = session.created_at;

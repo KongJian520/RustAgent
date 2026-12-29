@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { Tooltip } from "@base-ui/react/tooltip";
+import { FileText, Folder } from "lucide-react";
 import type { PresetInfo, SessionSummary } from "../../api/types";
 
 interface ChatHeaderProps {
@@ -66,6 +67,62 @@ export function ChatHeader({ session, preset }: ChatHeaderProps) {
               <Tooltip.Positioner sideOffset={6} className="z-[80]">
                 <Tooltip.Popup className="popover-surface max-w-[280px] rounded-md px-2 py-1 text-[11px]">
                   {preset?.description || t("presetLabel", { name: presetName })}
+                </Tooltip.Popup>
+              </Tooltip.Positioner>
+            </Tooltip.Portal>
+          </Tooltip.Root>
+        )}
+        {session.workspace_root && (
+          <Tooltip.Root>
+            <Tooltip.Trigger
+              render={
+                <span
+                  tabIndex={0}
+                  className="hidden min-w-0 max-w-[220px] items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] sm:inline-flex"
+                  style={{
+                    borderColor: "var(--border-hairline)",
+                    background: "var(--bg-subtle)",
+                    color: "var(--text-muted)",
+                  }}
+                />
+              }
+            >
+              <Folder className="h-3 w-3 shrink-0" />
+              <span className="truncate font-mono">
+                {session.workspace_root}
+              </span>
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+              <Tooltip.Positioner sideOffset={6} className="z-[80]">
+                <Tooltip.Popup className="popover-surface max-w-[360px] break-all rounded-md px-2 py-1 font-mono text-[11px]">
+                  {session.workspace_root}
+                </Tooltip.Popup>
+              </Tooltip.Positioner>
+            </Tooltip.Portal>
+          </Tooltip.Root>
+        )}
+        {session.system_prompt_override && (
+          <Tooltip.Root>
+            <Tooltip.Trigger
+              render={
+                <span
+                  tabIndex={0}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px]"
+                  style={{
+                    borderColor: "var(--border-strong)",
+                    background: "var(--bg-active)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              }
+            >
+              <FileText className="h-3 w-3 shrink-0" />
+              <span>{t("promptOverrideBadge")}</span>
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+              <Tooltip.Positioner sideOffset={6} className="z-[80]">
+                <Tooltip.Popup className="popover-surface max-h-[240px] max-w-[340px] overflow-y-auto whitespace-pre-wrap break-words rounded-md px-2 py-1 text-[11px]">
+                  {session.system_prompt_override}
                 </Tooltip.Popup>
               </Tooltip.Positioner>
             </Tooltip.Portal>

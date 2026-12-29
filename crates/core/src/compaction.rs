@@ -238,10 +238,13 @@ pub fn build_effective_messages(
 /// 1. when `previous_summary` is `Some` and non-blank, a user message carrying
 ///    the existing summary as context for an incremental update;
 /// 2. a user message with a plain-text transcript of `messages_to_summarize`
-///    (role, text, tool call name/arguments/`call_id`, and tool result
-///    name/status/content) followed by instructions to produce the standalone
+///    (role, text, tool call name/arguments/`call_id`, tool result
+///    name/status/content, and an `[image]` marker with the MIME type and
+///    optional name) followed by instructions to produce the standalone
 ///    updated summary. Reasoning parts are omitted because they are verbose,
 ///    provider-internal, and not needed to preserve user-visible outcomes.
+///    Image base64 payloads are omitted as well: a text-only summary request
+///    cannot forward them to the model and they would only waste context.
 ///
 /// An empty transcript is rendered as an explicit placeholder rather than
 /// producing a malformed request. `max_output_tokens` is applied to
@@ -343,6 +346,17 @@ impl TranscriptRenderer {
                 } else {
                     Some(text.clone())
                 }
+            }
+            ContentPart::Image(image) => {
+                let details = match image.name.as_deref().map(str::trim) {
+                    Some(name) if !name.is_empty() => {
+                        format!("mime_type={} name={name}", image.mime_type)
+                    }
+                    _ => format!("mime_type={}", image.mime_type),
+                };
+                Some(format!(
+                    "[image] {details} (base64 payload omitted from text transcript)"
+                ))
             }
             // Reasoning traces are intentionally omitted: they are verbose, provider
             // specific, and not required to preserve user-visible outcomes.

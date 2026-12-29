@@ -3,10 +3,12 @@
 //! Keeping these DTOs private to the sessions module keeps storage details out
 //! of the session domain model.
 
+use std::path::PathBuf;
+
 use crate::{
-    CompactionRecord, ContentPart, ContextUsage, Message, ModelId, ModelRef, PresetId, ProviderId,
-    ProviderMeta, Role, SessionEvent, SessionStoreError, SessionUsage, TokenUsage, ToolCall,
-    TurnId, TurnOutcome, TurnSummary,
+    CompactionRecord, ContentPart, ContextUsage, ImagePart, Message, ModelId, ModelRef, PresetId,
+    ProviderId, ProviderMeta, Role, SessionEvent, SessionStoreError, SessionUsage, TokenUsage,
+    ToolCall, TurnId, TurnOutcome, TurnSummary,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,6 +45,12 @@ enum ContentPartDto {
         content: String,
         is_error: bool,
     },
+    Image {
+        mime_type: String,
+        data_base64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -62,6 +70,10 @@ enum SessionEventDto {
         model_id: String,
         #[serde(default = "default_preset_id")]
         preset_id: String,
+        #[serde(default = "default_workspace_root")]
+        workspace_root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system_prompt_override: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
@@ -130,11 +142,19 @@ enum SessionEventDto {
         provider_id: String,
         model_id: String,
         preset_id: String,
+        #[serde(default = "default_workspace_root")]
+        workspace_root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system_prompt_override: Option<String>,
     },
 }
 
 fn default_preset_id() -> String {
     PresetId::default().to_string()
+}
+
+fn default_workspace_root() -> String {
+    ".".to_owned()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -239,6 +259,11 @@ impl From<&ContentPart> for ContentPartDto {
                 content: content.clone(),
                 is_error: *is_error,
             },
+            ContentPart::Image(image) => Self::Image {
+                mime_type: image.mime_type.clone(),
+                data_base64: image.data_base64.clone(),
+                name: image.name.clone(),
+            },
         }
     }
 }
@@ -268,6 +293,15 @@ impl From<ContentPartDto> for ContentPart {
                 content,
                 is_error,
             },
+            ContentPartDto::Image {
+                mime_type,
+                data_base64,
+                name,
+            } => Self::Image(ImagePart {
+                mime_type,
+                data_base64,
+                name,
+            }),
         }
     }
 }
@@ -427,11 +461,15 @@ impl SqliteCodec {
             SessionEvent::SessionCreated {
                 preset_id,
                 model,
+                workspace_root,
+                system_prompt_override,
                 title,
             } => SessionEventDto::SessionCreated {
                 provider_id: model.provider_id.as_str().to_owned(),
                 model_id: model.model_id.as_str().to_owned(),
                 preset_id: preset_id.as_str().to_owned(),
+                workspace_root: workspace_root.to_string_lossy().into_owned(),
+                system_prompt_override: system_prompt_override.clone(),
                 title: title.clone(),
             },
             SessionEvent::SessionDeleted => SessionEventDto::SessionDeleted,
@@ -516,12 +554,16 @@ impl SqliteCodec {
                 status,
                 model,
                 preset_id,
+                workspace_root,
+                system_prompt_override,
             } => SessionEventDto::SessionUpdated {
                 title: title.clone(),
                 status: status.as_str().to_owned(),
                 provider_id: model.provider_id.as_str().to_owned(),
                 model_id: model.model_id.as_str().to_owned(),
                 preset_id: preset_id.as_str().to_owned(),
+                workspace_root: workspace_root.to_string_lossy().into_owned(),
+                system_prompt_override: system_prompt_override.clone(),
             },
         };
         serde_json::to_string(&dto).map_err(backend_err)
@@ -538,6 +580,8 @@ impl SqliteCodec {
                 provider_id,
                 model_id,
                 preset_id,
+                workspace_root,
+                system_prompt_override,
                 title,
             } => Ok(SessionEvent::SessionCreated {
                 preset_id: PresetId::new(preset_id).map_err(backend_err)?,
@@ -545,6 +589,8 @@ impl SqliteCodec {
                     ProviderId::new(provider_id).map_err(backend_err)?,
                     ModelId::new(model_id).map_err(backend_err)?,
                 ),
+                workspace_root: PathBuf::from(workspace_root),
+                system_prompt_override,
                 title,
             }),
             SessionEventDto::SessionDeleted => Ok(SessionEvent::SessionDeleted),
@@ -651,6 +697,8 @@ impl SqliteCodec {
                 provider_id,
                 model_id,
                 preset_id,
+                workspace_root,
+                system_prompt_override,
             } => Ok(SessionEvent::SessionUpdated {
                 title,
                 status: status
@@ -661,6 +709,8 @@ impl SqliteCodec {
                     ModelId::new(model_id).map_err(backend_err)?,
                 ),
                 preset_id: PresetId::new(preset_id).map_err(backend_err)?,
+                workspace_root: PathBuf::from(workspace_root),
+                system_prompt_override,
             }),
         }
     }

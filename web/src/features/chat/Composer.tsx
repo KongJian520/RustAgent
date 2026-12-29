@@ -1,15 +1,29 @@
-import { useEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Form } from "@base-ui/react/form";
-import { ArrowUp, Loader2, Square } from "lucide-react";
+import { ArrowUp, Loader2, Paperclip, Square, X } from "lucide-react";
 import type {
+  ImageInput,
   PresetInfo,
   ProviderResponse,
   TokenUsage,
 } from "../../api/types";
 import { parseComposerCommand } from "./commands";
 import { ContextMeter } from "./ContextMeter";
+import {
+  imageDataUrl,
+  pendingImageToInput,
+  SUPPORTED_IMAGE_MIME_TYPES,
+  type PendingImage,
+} from "./images";
 import { ModelSelector } from "./ModelSelector";
 import { PresetSelector } from "./PresetSelector";
 
@@ -31,11 +45,14 @@ interface ComposerProps {
   contextWindow: number | null;
   lastCallUsage: TokenUsage | null;
   sessionTotalUsage: TokenUsage;
+  pendingImages: PendingImage[];
   onDraftChange: (value: string) => void;
+  onAttachImages: (files: File[]) => void | Promise<void>;
+  onRemoveImage: (imageId: string) => void;
   onSelectModel: (providerId: string, modelId: string) => void;
   onSelectPreset: (presetId: string) => void;
   onOpenSettings: () => void;
-  onSend: (content: string) => Promise<void>;
+  onSend: (content: string, images: ImageInput[]) => Promise<void>;
   onCompact: (() => Promise<void>) | null;
   onStop: () => void;
 }
@@ -58,7 +75,10 @@ export function Composer({
   contextWindow,
   lastCallUsage,
   sessionTotalUsage,
+  pendingImages,
   onDraftChange,
+  onAttachImages,
+  onRemoveImage,
   onSelectModel,
   onSelectPreset,
   onOpenSettings,
@@ -68,8 +88,10 @@ export function Composer({
 }: ComposerProps) {
   const { t } = useTranslation();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const hasModel = Boolean(selectedProviderId && selectedModelId);
+  const inputDisabled = disabled || sending || compacting;
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -80,13 +102,19 @@ export function Composer({
 
   const submit = async () => {
     const content = draft.trim();
-    if (!content || disabled || sending || compacting) return;
-    if (parseComposerCommand(content) === "compact" && onCompact) {
+    const images = pendingImages.map(pendingImageToInput);
+    if ((!content && images.length === 0) || inputDisabled) return;
+    // `/compact` is only a command when no images are attached.
+    if (
+      images.length === 0 &&
+      parseComposerCommand(content) === "compact" &&
+      onCompact
+    ) {
       await onCompact();
       return;
     }
     if (!hasModel) return;
-    await onSend(content);
+    await onSend(content, images);
   };
 
   const handleSubmit = (event: FormEvent) => {
@@ -95,34 +123,112 @@ export function Composer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      event.keyCode !== 229 &&
+      !event.nativeEvent.isComposing
+    ) {
       event.preventDefault();
       void submit();
+    }
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    // Reset so picking the same file again still fires `change`.
+    event.target.value = "";
+    if (files.length > 0) {
+      void onAttachImages(files);
+    }
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    const files: File[] = [];
+    for (const item of Array.from(clipboard.items ?? [])) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length === 0) {
+      for (const file of Array.from(clipboard.files ?? [])) {
+        if (file.type.startsWith("image/")) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      void onAttachImages(files);
     }
   };
 
   const isCompactCommand =
     parseComposerCommand(draft) === "compact" && onCompact !== null;
   const canSend =
-    !disabled &&
-    !sending &&
-    !compacting &&
-    draft.trim().length > 0 &&
-    (hasModel || isCompactCommand);
+    !inputDisabled &&
+    (draft.trim().length > 0 || pendingImages.length > 0) &&
+    (hasModel || (isCompactCommand && pendingImages.length === 0));
 
   return (
     <div className="w-full shrink-0 px-5 pb-5 pt-2">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept={SUPPORTED_IMAGE_MIME_TYPES.join(",")}
+        multiple
+        className="hidden"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={handleFileInputChange}
+      />
       <Form
         onSubmit={handleSubmit}
         className="v1-composer chat-width-col flex flex-col gap-2 px-3.5 pb-2.5 pt-3"
       >
+        {pendingImages.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 px-1.5 pb-1">
+            {pendingImages.map((image) => {
+              const label =
+                image.name?.trim() || t("imageFallbackName");
+              return (
+                <div
+                  key={image.id}
+                  className="relative h-16 w-16 overflow-hidden rounded-lg border"
+                  style={{
+                    borderColor: "var(--border-hairline)",
+                    background: "var(--bg-subtle)",
+                  }}
+                >
+                  <img
+                    src={imageDataUrl(image)}
+                    alt={image.name?.trim() || t("imageFallbackAlt")}
+                    className="h-full w-full object-cover"
+                  />
+                  <Button
+                    type="button"
+                    disabled={inputDisabled}
+                    onClick={() => onRemoveImage(image.id)}
+                    aria-label={t("removeImage", { name: label })}
+                    className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 disabled:opacity-40"
+                  >
+                    <X className="h-3 w-3" />
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         <textarea
           ref={textareaRef}
           rows={1}
           value={draft}
-          disabled={disabled || sending || compacting}
+          disabled={inputDisabled}
+          aria-label={t("messageInputAria")}
           onChange={(e) => onDraftChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           placeholder={
             hasModel
               ? onCompact
@@ -136,6 +242,17 @@ export function Composer({
         {/* V1 Pill-Free Bottom Toolbar */}
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <div className="flex min-w-0 items-center gap-1">
+            <Button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={inputDisabled}
+              aria-label={t("attachImages")}
+              title={t("attachImages")}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <Paperclip className="h-4 w-4" />
+            </Button>
             {showContextMeter && (
               <ContextMeter
                 usedTokens={contextUsedTokens}
@@ -148,7 +265,7 @@ export function Composer({
               <PresetSelector
                 presets={presets}
                 selectedPresetId={selectedPresetId}
-                disabled={disabled || sending || compacting}
+                disabled={inputDisabled}
                 onSelect={onSelectPreset}
               />
             )}

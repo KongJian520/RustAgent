@@ -70,7 +70,13 @@ impl ActorState {
         let mut effective =
             build_effective_messages(&record.messages, existing_summary, existing_cutoff);
         effective.push(queued.user_message.clone());
-        let fixed_tokens = self.presets.fixed_context_tokens(preset_id).unwrap_or(0);
+        let fixed_tokens = self
+            .presets
+            .fixed_context_tokens_with_prompt(
+                preset_id,
+                record.summary.system_prompt_override.as_deref(),
+            )
+            .unwrap_or(0);
         let estimated_tokens = estimate_messages_tokens(&effective).saturating_add(fixed_tokens);
         let usable_input_budget = compute_usable_input_budget(&budget, &model_options);
         if u128::from(estimated_tokens).saturating_mul(100)

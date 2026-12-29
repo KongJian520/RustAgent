@@ -16,7 +16,12 @@ import {
   listProviders,
   updateProvider,
 } from "./providers";
-import { listPresets } from "./presets";
+import {
+  createPreset,
+  deletePreset,
+  listPresets,
+  updatePreset,
+} from "./presets";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -74,6 +79,28 @@ describe("sessions API", () => {
       }),
     );
 
+    const workspaceCreateMock = stubJson({ id: "s3" }, 201);
+    await createSession({
+      id: "s3",
+      provider_id: "openai",
+      model: "gpt-4o",
+      workspace_root: "/tmp/project",
+      system_prompt_override: "Be terse.",
+    });
+    expect(workspaceCreateMock).toHaveBeenCalledWith(
+      "/api/sessions",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          id: "s3",
+          provider_id: "openai",
+          model: "gpt-4o",
+          workspace_root: "/tmp/project",
+          system_prompt_override: "Be terse.",
+        }),
+      }),
+    );
+
     const getMock = stubJson({ last_seq: 1 });
     await getSession("a/b");
     expect(getMock).toHaveBeenCalledWith("/api/sessions/a%2Fb", expect.objectContaining({ method: "GET" }));
@@ -96,6 +123,22 @@ describe("sessions API", () => {
       status: "archived",
     });
 
+    const workspaceUpdateMock = stubJson({ id: "s1" });
+    await updateSession("s1", {
+      workspace_root: "/tmp/next",
+      system_prompt_override: "",
+    });
+    expect(workspaceUpdateMock).toHaveBeenCalledWith(
+      "/api/sessions/s1",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({
+          workspace_root: "/tmp/next",
+          system_prompt_override: "",
+        }),
+      }),
+    );
+
     const submitMock = stubJson({ session_id: "s1", turn_id: "turn-1" }, 202);
     await submitInbox("s1", { content: "hi" });
     expect(submitMock).toHaveBeenCalledWith(
@@ -103,6 +146,22 @@ describe("sessions API", () => {
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({ content: "hi" }),
+      }),
+    );
+
+    const imageSubmitMock = stubJson(
+      { session_id: "s1", turn_id: "turn-2" },
+      202,
+    );
+    const images = [
+      { mime_type: "image/png", data_base64: "QUJD", name: "shot.png" },
+    ];
+    await submitInbox("s1", { content: "", images });
+    expect(imageSubmitMock).toHaveBeenCalledWith(
+      "/api/sessions/s1/inbox",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ content: "", images }),
       }),
     );
 
@@ -170,26 +229,90 @@ describe("sessions API", () => {
 });
 
 describe("presets API", () => {
-  it("fetches /api/presets and unwraps the preset list", async () => {
+  it("fetches /api/presets with available tools", async () => {
     const presets = [
       {
         id: "standard",
         name: "Standard",
         description: "Full toolset",
         tools: ["current_time", "read", "write", "edit"],
+        system_prompt: "You are helpful.",
+        builtin: true,
       },
       {
         id: "minimal",
         name: "Minimal",
         description: "Files only",
         tools: ["read", "write", "edit"],
+        system_prompt: null,
+        builtin: true,
       },
     ];
-    const listMock = stubJson({ presets });
-    await expect(listPresets()).resolves.toEqual({ presets });
+    const available_tools = [
+      { name: "read", description: "Read a workspace file" },
+      { name: "write", description: "Write a workspace file" },
+    ];
+    const listMock = stubJson({ presets, available_tools });
+    await expect(listPresets()).resolves.toEqual({ presets, available_tools });
     expect(listMock).toHaveBeenCalledWith(
       "/api/presets",
       expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("creates, updates, and deletes custom presets", async () => {
+    const createPayload = {
+      id: "my-preset",
+      name: "My Preset",
+      description: "Custom instructions",
+      system_prompt: "Be terse.",
+      tools: ["read"],
+    };
+    const createMock = stubJson(
+      { ...createPayload, builtin: false },
+      201,
+    );
+    await expect(createPreset(createPayload)).resolves.toEqual({
+      ...createPayload,
+      builtin: false,
+    });
+    expect(createMock).toHaveBeenCalledWith(
+      "/api/presets",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify(createPayload),
+      }),
+    );
+
+    const updatePayload = {
+      name: "My Preset Updated",
+      description: "",
+      system_prompt: null,
+      tools: [],
+    };
+    const updateMock = stubJson({
+      id: "my-preset",
+      ...updatePayload,
+      builtin: false,
+    });
+    await expect(updatePreset("my-preset", updatePayload)).resolves.toEqual({
+      id: "my-preset",
+      ...updatePayload,
+      builtin: false,
+    });
+    expect(updateMock).toHaveBeenCalledWith(
+      "/api/presets/my-preset",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify(updatePayload),
+      }),
+    );
+
+    const deleteMock = stubJson(null, 204);
+    await deletePreset("my/preset");
+    expect(deleteMock).toHaveBeenCalledWith(
+      "/api/presets/my%2Fpreset",
+      expect.objectContaining({ method: "DELETE" }),
     );
   });
 });

@@ -27,11 +27,14 @@ function RootChrome({
   const {
     orderedSessions,
     providers,
+    presets,
+    availableTools,
     loadingList,
     settingsOpen,
     setSettingsOpen,
     syncModelFromSession,
     refreshProviders,
+    refreshPresets,
     removeSession,
     updateSession,
     onToast,
@@ -85,10 +88,13 @@ function RootChrome({
       <SettingsDialog
         open={settingsOpen}
         providers={providers}
+        presets={presets}
+        availableTools={availableTools}
         theme={theme}
         onSetTheme={onSetTheme}
         onClose={() => setSettingsOpen(false)}
         onProvidersChanged={refreshProviders}
+        onPresetsChanged={refreshPresets}
         onToast={onToast}
       />
     </AppShell>

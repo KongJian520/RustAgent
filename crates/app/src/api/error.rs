@@ -6,6 +6,7 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use harness_core::presets::PresetError;
 use harness_core::provider::{ProviderError, ProviderStoreError};
 use harness_core::{AgentError, CredentialError, ModelError};
 use serde::Serialize;
@@ -45,6 +46,7 @@ pub(super) async fn method_not_allowed() -> Response {
 pub(crate) enum ApiError {
     BadRequest(String),
     InvalidPreset(String),
+    Preset(PresetError),
     Provider(ProviderError),
     ProviderStore(ProviderStoreError),
     RequestBody(JsonRejection),
@@ -72,6 +74,12 @@ struct ErrorDetail {
 impl From<AgentError> for ApiError {
     fn from(error: AgentError) -> Self {
         Self::Agent(error)
+    }
+}
+
+impl From<PresetError> for ApiError {
+    fn from(error: PresetError) -> Self {
+        Self::Preset(error)
     }
 }
 
@@ -122,6 +130,7 @@ impl ApiError {
         match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, "bad_request", message),
             Self::InvalidPreset(message) => (StatusCode::BAD_REQUEST, "invalid_preset", message),
+            Self::Preset(error) => Self::preset_error_parts(error),
             Self::Provider(error) => Self::provider_error_parts(error),
             Self::ProviderStore(error) => {
                 tracing::error!(error = %error, "provider snapshot failed");
@@ -235,6 +244,35 @@ impl ApiError {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "provider_store_error",
                     "provider store operation failed".to_owned(),
+                )
+            }
+        }
+    }
+
+    fn preset_error_parts(error: PresetError) -> (StatusCode, &'static str, String) {
+        match error {
+            PresetError::Invalid(message) => (StatusCode::BAD_REQUEST, "invalid_preset", message),
+            PresetError::AlreadyExists(id) => (
+                StatusCode::CONFLICT,
+                "preset_exists",
+                format!("preset `{id}` already exists"),
+            ),
+            PresetError::NotFound(id) => (
+                StatusCode::NOT_FOUND,
+                "preset_not_found",
+                format!("preset `{id}` not found"),
+            ),
+            PresetError::Builtin(id) => (
+                StatusCode::CONFLICT,
+                "preset_builtin",
+                format!("built-in preset `{id}` is read-only"),
+            ),
+            PresetError::Store(message) => {
+                tracing::error!(error = %message, "preset store operation failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "preset_store_error",
+                    "preset store operation failed".to_owned(),
                 )
             }
         }

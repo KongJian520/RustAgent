@@ -4,7 +4,7 @@
 //! single `rusqlite::Connection`. Async callers communicate over bounded
 //! `mpsc` + `oneshot` channels so blocking SQL never runs on Tokio workers.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use crate::{
@@ -74,23 +74,41 @@ impl SqliteSessionStore {
     /// Returns [`SessionStoreError`] when the database thread cannot be spawned
     /// or initialization fails.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, SessionStoreError> {
+        let fallback = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        Self::open_with_legacy_workspace(path, fallback).await
+    }
+
+    /// Opens a SQLite database and backfills legacy sessions with the supplied
+    /// workspace root when migrating from schema v5 or earlier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionStoreError`] when the database cannot be opened,
+    /// migrated, or recovered.
+    pub async fn open_with_legacy_workspace(
+        path: impl AsRef<Path>,
+        legacy_workspace_root: impl AsRef<Path>,
+    ) -> Result<Self, SessionStoreError> {
         let path = path.as_ref().to_path_buf();
+        let legacy_workspace_root = legacy_workspace_root.as_ref().to_path_buf();
         let (ready_tx, ready_rx) = oneshot::channel();
         let (tx, rx) = mpsc::channel(DB_COMMAND_BUFFER);
 
         thread::Builder::new()
             .name("sqlite-session-store".to_owned())
-            .spawn(move || match SqliteWorker::open(&path) {
-                Ok(worker) => {
-                    if ready_tx.send(Ok(())).is_err() {
-                        return;
+            .spawn(
+                move || match SqliteWorker::open(&path, &legacy_workspace_root) {
+                    Ok(worker) => {
+                        if ready_tx.send(Ok(())).is_err() {
+                            return;
+                        }
+                        worker.run(rx);
                     }
-                    worker.run(rx);
-                }
-                Err(error) => {
-                    let _ = ready_tx.send(Err(error));
-                }
-            })
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                    }
+                },
+            )
             .map_err(backend_err)?;
 
         ready_rx.await.map_err(|_| {
@@ -208,6 +226,8 @@ struct StoredSessionRow {
     provider_id: String,
     model_id: String,
     preset_id: String,
+    workspace_root: String,
+    system_prompt_override: Option<String>,
 }
 
 struct SessionProjection {
@@ -221,10 +241,12 @@ struct SessionProjection {
     provider_id: String,
     model_id: String,
     preset_id: PresetId,
+    workspace_root: String,
+    system_prompt_override: Option<String>,
 }
 
 impl SqliteWorker {
-    fn open(path: &Path) -> Result<Self, SessionStoreError> {
+    fn open(path: &Path, legacy_workspace_root: &Path) -> Result<Self, SessionStoreError> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -232,7 +254,7 @@ impl SqliteWorker {
         }
         let mut conn = Connection::open(path).map_err(backend_err)?;
         configure_connection(&conn)?;
-        migrate(&mut conn)?;
+        migrate(&mut conn, &legacy_workspace_root.to_string_lossy())?;
         let mut worker = Self { conn };
         worker.recover_interrupted_turns()?;
         Ok(worker)
@@ -344,7 +366,7 @@ impl SqliteWorker {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, preset_id
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, preset_id, workspace_root, system_prompt_override
                  FROM sessions
                  ORDER BY updated_at_ms DESC, id ASC
                  LIMIT ?1 OFFSET ?2",
@@ -362,6 +384,8 @@ impl SqliteWorker {
                     row.get::<_, i64>(6)?,
                     row.get::<_, i64>(7)?,
                     row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             })
             .map_err(backend_err)?;
@@ -378,10 +402,14 @@ impl SqliteWorker {
                 created_ms,
                 updated_ms,
                 preset_id,
+                workspace_root,
+                system_prompt_override,
             ) = row.map_err(backend_err)?;
             sessions.push(SessionSummary {
                 id: SessionId::new(id).map_err(backend_err)?,
                 preset_id: PresetId::new(preset_id).map_err(backend_err)?,
+                workspace_root: PathBuf::from(workspace_root),
+                system_prompt_override,
                 title,
                 status: status
                     .parse::<SessionStatus>()
@@ -404,7 +432,7 @@ impl SqliteWorker {
         let row = self
             .conn
             .query_row(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, system_prompt_override
                  FROM sessions
                  WHERE id = ?1",
                 params![id.as_str()],
@@ -423,6 +451,8 @@ impl SqliteWorker {
                         row.get::<_, Option<String>>(10)?,
                         row.get::<_, String>(11)?,
                         row.get::<_, Option<String>>(12)?,
+                        row.get::<_, String>(13)?,
+                        row.get::<_, Option<String>>(14)?,
                     ))
                 },
             )
@@ -443,6 +473,8 @@ impl SqliteWorker {
             usage_json,
             preset_id,
             compaction_json,
+            workspace_root,
+            system_prompt_override,
         )) = row
         else {
             return Ok(None);
@@ -452,6 +484,8 @@ impl SqliteWorker {
             summary: SessionSummary {
                 id: SessionId::new(id).map_err(backend_err)?,
                 preset_id: PresetId::new(preset_id).map_err(backend_err)?,
+                workspace_root: PathBuf::from(workspace_root),
+                system_prompt_override,
                 title,
                 status: status
                     .parse::<SessionStatus>()
@@ -485,6 +519,8 @@ impl SqliteWorker {
         let event = SessionEvent::SessionCreated {
             preset_id: session.preset_id.clone(),
             model: session.model.clone(),
+            workspace_root: session.workspace_root.clone(),
+            system_prompt_override: session.system_prompt_override.clone(),
             title: session.title.clone(),
         };
         let created_ms = session.created_at.as_millisecond();
@@ -493,8 +529,8 @@ impl SqliteWorker {
         let empty_usage = SqliteCodec::encode_usage(&SessionUsage::default())?;
 
         match tx.execute(
-            "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, NULL)",
+            "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, system_prompt_override)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, NULL, ?12, ?13)",
             params![
                 session.id.as_str(),
                 session.title.as_deref(),
@@ -507,6 +543,8 @@ impl SqliteWorker {
                 empty_messages,
                 empty_usage,
                 session.preset_id.as_str(),
+                session.workspace_root.to_string_lossy(),
+                session.system_prompt_override.as_deref(),
             ],
         ) {
             Ok(_) => {}
@@ -576,7 +614,7 @@ impl SqliteWorker {
 
         let row = tx
             .query_row(
-                "SELECT title, status, turn_status, active_turn_id, messages_json, usage_json, compaction_json, provider_id, model_id, preset_id
+                "SELECT title, status, turn_status, active_turn_id, messages_json, usage_json, compaction_json, provider_id, model_id, preset_id, workspace_root, system_prompt_override
                  FROM sessions
                  WHERE id = ?1",
                 params![id.as_str()],
@@ -592,6 +630,8 @@ impl SqliteWorker {
                         provider_id: row.get(7)?,
                         model_id: row.get(8)?,
                         preset_id: row.get(9)?,
+                        workspace_root: row.get(10)?,
+                        system_prompt_override: row.get(11)?,
                     })
                 },
             )
@@ -619,6 +659,8 @@ impl SqliteWorker {
             provider_id: row.provider_id,
             model_id: row.model_id,
             preset_id: PresetId::new(row.preset_id).map_err(backend_err)?,
+            workspace_root: row.workspace_root,
+            system_prompt_override: row.system_prompt_override,
         };
 
         let timestamp = Timestamp::now();
@@ -636,8 +678,8 @@ impl SqliteWorker {
             .transpose()?;
         tx.execute(
             "UPDATE sessions
-             SET title = ?1, status = ?2, turn_status = ?3, active_turn_id = ?4, updated_at_ms = ?5, last_seq = ?6, messages_json = ?7, usage_json = ?8, compaction_json = ?9, provider_id = ?10, model_id = ?11, preset_id = ?12
-             WHERE id = ?13",
+             SET title = ?1, status = ?2, turn_status = ?3, active_turn_id = ?4, updated_at_ms = ?5, last_seq = ?6, messages_json = ?7, usage_json = ?8, compaction_json = ?9, provider_id = ?10, model_id = ?11, preset_id = ?12, workspace_root = ?13, system_prompt_override = ?14
+             WHERE id = ?15",
             params![
                 projection.title.as_deref(),
                 projection.status.as_str(),
@@ -651,6 +693,8 @@ impl SqliteWorker {
                 projection.provider_id,
                 projection.model_id,
                 projection.preset_id.as_str(),
+                projection.workspace_root,
+                projection.system_prompt_override.as_deref(),
                 id.as_str(),
             ],
         )
@@ -727,6 +771,8 @@ impl SqliteWorker {
                 status,
                 model,
                 preset_id,
+                workspace_root,
+                system_prompt_override,
             } => {
                 projection.title.clone_from(title);
                 projection.status = *status;
@@ -735,6 +781,13 @@ impl SqliteWorker {
                 projection.model_id.clear();
                 projection.model_id.push_str(model.model_id.as_str());
                 projection.preset_id = preset_id.clone();
+                projection.workspace_root.clear();
+                projection
+                    .workspace_root
+                    .push_str(&workspace_root.to_string_lossy());
+                projection
+                    .system_prompt_override
+                    .clone_from(system_prompt_override);
             }
             SessionEvent::SessionCreated { .. }
             | SessionEvent::SessionDeleted

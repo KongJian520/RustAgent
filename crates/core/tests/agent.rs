@@ -10,8 +10,8 @@ use harness_core::{
     Agent, AgentContext, AgentError, AgentEvent, AgentEventSender, AgentInput, ChatModel,
     ContentPart, CurrentTimeTool, FinishReason, Message, ModelError, ModelId, ModelOptions,
     ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, ProviderId,
-    ReActExecutor, Role, TokenUsage, Tool, ToolCall, ToolOutput, ToolRegistry, ToolSpec,
-    TurnOutcome, TurnScope, TurnSummary,
+    ReActExecutor, Role, TokenUsage, Tool, ToolCall, ToolContext, ToolOutput, ToolRegistry,
+    ToolSpec, TurnOutcome, TurnScope, TurnSummary,
 };
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -237,7 +237,7 @@ impl Tool for CountingTool {
         }
     }
 
-    async fn call(&self, _arguments: Value) -> ToolOutput {
+    async fn call(&self, _context: &ToolContext, _arguments: Value) -> ToolOutput {
         self.calls.fetch_add(1, Ordering::SeqCst);
         ToolOutput::success("counted")
     }
@@ -284,6 +284,84 @@ async fn agent_reports_max_steps_without_executing_tools_on_last_step() {
         0,
         "tools must not run after the step budget is exhausted"
     );
+}
+
+struct ContextRecordingTool {
+    seen_root: Arc<Mutex<Option<std::path::PathBuf>>>,
+}
+
+#[async_trait]
+impl Tool for ContextRecordingTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "record_context".to_owned(),
+            description: "Records the workspace root from the tool context.".to_owned(),
+            schema: Value::Object(Map::new()),
+        }
+    }
+
+    async fn call(&self, context: &ToolContext, _arguments: Value) -> ToolOutput {
+        *self.seen_root.lock().expect("seen root lock") = Some(context.workspace_root.clone());
+        ToolOutput::success("recorded")
+    }
+}
+
+#[tokio::test]
+async fn agent_passes_input_tool_context_to_tool_calls() {
+    let seen_root = Arc::new(Mutex::new(None));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(ContextRecordingTool {
+        seen_root: Arc::clone(&seen_root),
+    }));
+    let backend = Arc::new(SequenceModel {
+        responses: Mutex::new(VecDeque::from([
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                    call_id: "call-1".to_owned(),
+                    name: "record_context".to_owned(),
+                    arguments: Value::Object(Map::new()),
+                })]),
+                usage: None,
+                finish_reason: Some(FinishReason::ToolCall),
+            },
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("done".to_owned())]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            },
+        ])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let agent = test_agent(backend, tools, 2);
+    let workspace = std::path::PathBuf::from("/tmp/agent-context-root");
+
+    let outcome = agent
+        .run(
+            TurnScope::default(),
+            AgentInput::user("record", test_model()).with_workspace_root(workspace.as_path()),
+        )
+        .await
+        .expect("turn");
+
+    assert!(matches!(outcome, TurnOutcome::Completed(_)));
+    assert_eq!(
+        seen_root.lock().expect("seen root lock").as_deref(),
+        Some(workspace.as_path())
+    );
+}
+
+#[test]
+fn agent_input_builders_set_tool_context() {
+    let default_input = AgentInput::user("hello", test_model());
+    assert_eq!(default_input.tool_context, ToolContext::new("."));
+    assert_eq!(
+        AgentInput::new(Vec::new(), test_model()).tool_context,
+        ToolContext::new(".")
+    );
+
+    let context = ToolContext::new("/tmp/custom-root");
+    let input = AgentInput::new(Vec::new(), test_model()).with_tool_context(context.clone());
+    assert_eq!(input.tool_context, context);
 }
 
 struct FlakyModel {

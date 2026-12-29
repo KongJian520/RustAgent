@@ -1,6 +1,7 @@
 use harness_app::config::{CompactionConfig, Config};
 use harness_core::{CacheControl, ReasoningEffort, ServiceTier, ToolChoice, Verbosity};
 use std::fs;
+use std::path::PathBuf;
 use std::time::Duration;
 
 const VALID_CONFIG: &str = r#"
@@ -42,6 +43,7 @@ fn parses_valid_config() {
         ".credentials.toml"
     );
     assert_eq!(config.providers_dir.to_string_lossy(), "providers.d");
+    assert_eq!(config.presets_path, PathBuf::from("presets.toml"));
     assert_eq!(
         config.session.database_path.to_string_lossy(),
         "data/sessions.sqlite3"
@@ -219,6 +221,8 @@ fn load_creates_default_config_when_missing() {
     assert_eq!(config.agent.turn_timeout, Some(Duration::from_secs(600)));
     assert!(config.agent.generate_titles);
     assert_eq!(config.compaction, CompactionConfig::default());
+    assert!(config.presets_path.ends_with("presets.toml"));
+    assert_ne!(config.presets_path, PathBuf::from("presets.toml"));
 
     let raw = fs::read_to_string(&path).expect("read generated config");
     let parsed = Config::from_toml(&raw).expect("generated config must parse");
@@ -226,8 +230,10 @@ fn load_creates_default_config_when_missing() {
     assert_eq!(parsed.agent.max_steps, config.agent.max_steps);
     assert_eq!(parsed.agent.generate_titles, config.agent.generate_titles);
     assert_eq!(parsed.compaction, config.compaction);
+    assert_eq!(parsed.presets_path, config.presets_path);
     let reloaded = Config::load_or_create_from_path(&path).expect("reload config");
     assert_eq!(reloaded.port, config.port);
+    assert_eq!(reloaded.presets_path, config.presets_path);
 }
 
 #[test]
@@ -241,6 +247,7 @@ fn default_paths_are_outside_the_workspace_and_relative_paths_resolve_from_confi
         default.credentials.path,
         std::path::PathBuf::from(".credentials.toml")
     );
+    assert_ne!(default.presets_path, PathBuf::from("presets.toml"));
 
     let directory = tempfile::tempdir().expect("temp directory");
     let path = directory.path().join("harness.toml");
@@ -251,11 +258,42 @@ fn default_paths_are_outside_the_workspace_and_relative_paths_resolve_from_confi
         directory.path().join(".credentials.toml")
     );
     assert_eq!(loaded.providers_dir, directory.path().join("providers.d"));
+    assert_eq!(loaded.presets_path, directory.path().join("presets.toml"));
     assert_eq!(
         loaded.session.database_path,
         directory.path().join("data/sessions.sqlite3")
     );
     assert_eq!(loaded.agent.workspace_root, std::path::PathBuf::from("."));
+}
+
+#[test]
+fn parses_presets_path_section_and_resolves_it_against_config_directory() {
+    let raw = format!("{VALID_CONFIG}\n[presets]\npath = \"custom/presets.toml\"\n");
+    let config = Config::from_toml(&raw).expect("presets section must parse");
+    assert_eq!(config.presets_path, PathBuf::from("custom/presets.toml"));
+
+    let directory = tempfile::tempdir().expect("temp directory");
+    let path = directory.path().join("harness.toml");
+    fs::write(&path, raw).expect("write config");
+    let loaded = Config::load_from_path(&path).expect("load config");
+    assert_eq!(
+        loaded.presets_path,
+        directory.path().join("custom/presets.toml")
+    );
+
+    let raw = format!("{VALID_CONFIG}\n[presets]\npath = \"   \"\n");
+    let error = Config::from_toml(&raw).expect_err("empty presets path must fail");
+    assert!(
+        format!("{error:#}").contains("`presets.path` must not be empty"),
+        "unexpected error: {error:#}"
+    );
+
+    let raw = format!("{VALID_CONFIG}\n[presets]\nunknown = 1\n");
+    let error = Config::from_toml(&raw).expect_err("unknown presets field must fail");
+    assert!(
+        format!("{error:#}").contains("unknown field"),
+        "unexpected error: {error:#}"
+    );
 }
 
 #[test]
@@ -510,6 +548,8 @@ fn documented_example_config_parses_with_defaults() {
     assert_eq!(config.agent.max_steps.get(), 32);
     assert_eq!(config.agent.turn_timeout, None);
     assert!(config.agent.generate_titles);
+    assert_eq!(config.agent.workspace_root, PathBuf::from("."));
+    assert_eq!(config.presets_path, PathBuf::from("presets.toml"));
     assert_eq!(config.compaction, CompactionConfig::default());
     assert_eq!(config.agent.model_options.reasoning_effort, None);
     assert!(config.agent.model_options.extra_headers.is_empty());

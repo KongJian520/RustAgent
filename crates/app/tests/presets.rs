@@ -9,6 +9,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header::CONTENT_TYPE};
 use futures::stream;
 use harness_app::api::router;
+use harness_app::config::Config;
 use harness_app::state::AppState;
 use harness_core::presets::PresetRegistry;
 use harness_core::provider::ProviderConfigStore;
@@ -90,6 +91,8 @@ fn session_summary(id: &SessionId, preset_id: PresetId) -> SessionSummary {
     SessionSummary {
         id: id.clone(),
         preset_id,
+        workspace_root: std::path::PathBuf::from("."),
+        system_prompt_override: None,
         title: Some(format!("Session {id}")),
         status: SessionStatus::Active,
         turn_status: TurnStatus::Idle,
@@ -99,19 +102,24 @@ fn session_summary(id: &SessionId, preset_id: PresetId) -> SessionSummary {
     }
 }
 
-fn build_registry(
-    model: Arc<RecordingModel>,
-    workspace: &Path,
-    system_prompt: Option<String>,
-) -> PresetRegistry {
+fn build_registry(model: Arc<RecordingModel>, system_prompt: Option<String>) -> PresetRegistry {
     let chat_model: Arc<dyn ChatModel> = model;
     PresetRegistry::new(
         chat_model,
-        workspace,
         ModelOptions::default(),
         system_prompt,
         NonZeroUsize::new(4).expect("max steps"),
     )
+}
+
+fn build_stored_registry(
+    model: Arc<RecordingModel>,
+    system_prompt: Option<String>,
+    presets_path: &Path,
+) -> PresetRegistry {
+    build_registry(model, system_prompt)
+        .with_store_path(presets_path)
+        .expect("load preset store")
 }
 
 struct TestApp {
@@ -119,16 +127,27 @@ struct TestApp {
     model: Arc<RecordingModel>,
     _providers_dir: TempDir,
     _workspace_dir: TempDir,
+    _presets_dir: Option<TempDir>,
 }
 
 fn make_app() -> TestApp {
+    let presets_dir = tempfile::tempdir().expect("presets dir");
+    let presets_path = presets_dir.path().join("presets.toml");
+    make_app_at(&presets_path, Some(presets_dir))
+}
+
+fn make_app_with_store(presets_path: &Path) -> TestApp {
+    make_app_at(presets_path, None)
+}
+
+fn make_app_at(presets_path: &Path, presets_dir: Option<TempDir>) -> TestApp {
     let providers_dir = tempfile::tempdir().expect("providers dir");
     let workspace_dir = tempfile::tempdir().expect("workspace dir");
     let model = Arc::new(RecordingModel::default());
-    let presets = Arc::new(build_registry(
+    let presets = Arc::new(build_stored_registry(
         Arc::clone(&model),
-        workspace_dir.path(),
         Some(CONFIGURED_PROMPT.to_owned()),
+        presets_path,
     ));
     let agent = presets
         .agent_for(&PresetId::default())
@@ -148,6 +167,7 @@ fn make_app() -> TestApp {
         model,
         _providers_dir: providers_dir,
         _workspace_dir: workspace_dir,
+        _presets_dir: presets_dir,
     }
 }
 
@@ -249,13 +269,8 @@ fn preset_id_validation_roundtrips_and_rejects_invalid_forms() {
 
 #[tokio::test]
 async fn preset_registry_exposes_metadata_and_distinct_tool_whitelists() {
-    let workspace = tempfile::tempdir().expect("workspace");
     let model = Arc::new(RecordingModel::default());
-    let registry = build_registry(
-        Arc::clone(&model),
-        workspace.path(),
-        Some(CONFIGURED_PROMPT.to_owned()),
-    );
+    let registry = build_registry(Arc::clone(&model), Some(CONFIGURED_PROMPT.to_owned()));
 
     let definitions = registry.definitions();
     let ids: Vec<&str> = definitions.iter().map(|info| info.id.as_str()).collect();
@@ -265,9 +280,24 @@ async fn preset_registry_exposes_metadata_and_distinct_tool_whitelists() {
         definitions[0].tools,
         vec!["current_time", "edit", "read", "write"]
     );
+    assert_eq!(
+        definitions[0].system_prompt.as_deref(),
+        Some(CONFIGURED_PROMPT)
+    );
+    assert!(definitions[0].builtin);
     assert_eq!(definitions[1].name, "Minimal");
     assert_eq!(definitions[1].tools, vec!["edit", "read", "write"]);
+    assert_eq!(
+        definitions[1].system_prompt.as_deref(),
+        Some(MINIMAL_PROMPT)
+    );
+    assert!(definitions[1].builtin);
     assert!(definitions.iter().all(|info| !info.description.is_empty()));
+
+    let tools = registry.available_tools();
+    let tool_names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(tool_names, vec!["current_time", "edit", "read", "write"]);
+    assert!(tools.iter().all(|tool| !tool.description.is_empty()));
 
     let standard_id = PresetId::new("standard").expect("preset id");
     let minimal_id = PresetId::new("minimal").expect("preset id");
@@ -320,16 +350,35 @@ async fn presets_api_lists_builtins_and_sessions_bind_selected_preset() {
     assert_eq!(presets.len(), 2);
     assert_eq!(presets[0]["id"], "standard");
     assert_eq!(presets[0]["name"], "Standard");
+    assert_eq!(presets[0]["system_prompt"], CONFIGURED_PROMPT);
+    assert_eq!(presets[0]["builtin"], true);
     assert_eq!(
         presets[0]["tools"],
         serde_json::json!(["current_time", "edit", "read", "write"])
     );
     assert_eq!(presets[1]["id"], "minimal");
     assert_eq!(presets[1]["name"], "Minimal");
+    assert_eq!(presets[1]["system_prompt"], MINIMAL_PROMPT);
+    assert_eq!(presets[1]["builtin"], true);
     assert_eq!(
         presets[1]["tools"],
         serde_json::json!(["edit", "read", "write"])
     );
+    let tools = body["available_tools"]
+        .as_array()
+        .expect("available tools array");
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("tool name"))
+            .collect::<Vec<_>>(),
+        vec!["current_time", "edit", "read", "write"]
+    );
+    assert!(tools.iter().all(|tool| {
+        tool["description"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    }));
 
     let (status, created) = send_json(
         &app.router,
@@ -418,9 +467,8 @@ async fn create_session_rejects_unknown_and_malformed_preset_ids() {
 
 #[tokio::test]
 async fn runtime_turn_fails_clearly_when_session_preset_is_missing() {
-    let workspace = tempfile::tempdir().expect("workspace");
     let model = Arc::new(RecordingModel::default());
-    let presets = build_registry(Arc::clone(&model), workspace.path(), None);
+    let presets = build_registry(Arc::clone(&model), None);
     let standard_agent = presets
         .agent_for(&PresetId::default())
         .expect("standard agent");
@@ -454,4 +502,398 @@ async fn runtime_turn_fails_clearly_when_session_preset_is_missing() {
         ),
         other => panic!("expected TurnFailed, got {other:?}"),
     }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises create, validation, update, delete, and restart persistence as one API workflow"
+)]
+async fn presets_api_crud_validates_persists_and_protects_builtins() {
+    let presets_dir = tempfile::tempdir().expect("presets dir");
+    let presets_path = presets_dir.path().join("presets.toml");
+    let app = make_app_with_store(&presets_path);
+
+    let (status, created) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/presets",
+        Some(
+            r#"{
+                "id":"reviewer",
+                "name":"  Code Reviewer  ",
+                "description":"  Reviews code.  ",
+                "system_prompt":"  You are a strict reviewer.  ",
+                "tools":["read","edit","read"]
+            }"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["id"], "reviewer");
+    assert_eq!(created["name"], "Code Reviewer");
+    assert_eq!(created["description"], "Reviews code.");
+    assert_eq!(created["system_prompt"], "You are a strict reviewer.");
+    assert_eq!(created["tools"], serde_json::json!(["edit", "read"]));
+    assert_eq!(created["builtin"], false);
+
+    let raw = std::fs::read_to_string(&presets_path).expect("preset store exists");
+    assert!(
+        raw.contains("version = 1"),
+        "store must be versioned: {raw}"
+    );
+    assert!(
+        raw.contains("[[presets]]"),
+        "store must contain presets: {raw}"
+    );
+    assert!(
+        raw.contains("id = \"reviewer\""),
+        "store missing custom: {raw}"
+    );
+    assert!(
+        !raw.contains("standard"),
+        "builtin must not be persisted: {raw}"
+    );
+    assert!(
+        !raw.contains("minimal"),
+        "builtin must not be persisted: {raw}"
+    );
+
+    for body in [
+        r#"{"id":"reviewer","name":"Duplicate"}"#,
+        r#"{"id":"standard","name":"Collision"}"#,
+    ] {
+        let (status, error) =
+            send_json(&app.router, Method::POST, "/api/presets", Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+        assert_eq!(error["error"]["code"], "preset_exists");
+    }
+
+    for body in [
+        r#"{"id":"bad id","name":"Bad"}"#,
+        r#"{"id":"blank","name":"   "}"#,
+        r#"{"id":"bad-tool","name":"Bad","tools":["shell"]}"#,
+        r#"{"id":"empty-tool","name":"Bad","tools":["read",""]}"#,
+    ] {
+        let (status, error) =
+            send_json(&app.router, Method::POST, "/api/presets", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+        assert_eq!(error["error"]["code"], "invalid_preset");
+    }
+
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/presets",
+        Some(r#"{"id":"extra","name":"Extra","unknown":true}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, updated) = send_json(
+        &app.router,
+        Method::PUT,
+        "/api/presets/reviewer",
+        Some(
+            r#"{"name":"Reviewer","description":"d","system_prompt":"Updated prompt","tools":["write"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["id"], "reviewer");
+    assert_eq!(updated["name"], "Reviewer");
+    assert_eq!(updated["description"], "d");
+    assert_eq!(updated["system_prompt"], "Updated prompt");
+    assert_eq!(updated["tools"], serde_json::json!(["write"]));
+    assert_eq!(updated["builtin"], false);
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::PUT,
+        "/api/presets/reviewer",
+        Some(r#"{"name":"   "}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "invalid_preset");
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::PUT,
+        "/api/presets/standard",
+        Some(r#"{"name":"Standard"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["code"], "preset_builtin");
+
+    let (status, error) =
+        send_json(&app.router, Method::DELETE, "/api/presets/standard", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["code"], "preset_builtin");
+
+    for method in [Method::PUT, Method::DELETE] {
+        let body = (method == Method::PUT).then_some(r#"{"name":"Ghost"}"#);
+        let (status, error) = send_json(&app.router, method, "/api/presets/ghost", body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(error["error"]["code"], "preset_not_found");
+    }
+
+    let (status, error) = send_json(
+        &app.router,
+        Method::PUT,
+        "/api/presets/bad%20id",
+        Some(r#"{"name":"Bad"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "invalid_preset");
+
+    drop(app);
+    let restarted = make_app_with_store(&presets_path);
+    let (status, body) = send_json(&restarted.router, Method::GET, "/api/presets", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let presets = body["presets"].as_array().expect("presets array");
+    assert_eq!(presets.len(), 3);
+    assert_eq!(presets[0]["id"], "standard");
+    assert_eq!(presets[1]["id"], "minimal");
+    assert_eq!(presets[2]["id"], "reviewer");
+    assert_eq!(presets[2]["system_prompt"], "Updated prompt");
+    assert_eq!(presets[2]["tools"], serde_json::json!(["write"]));
+    assert_eq!(presets[2]["builtin"], false);
+
+    let (status, body) = send_json(
+        &restarted.router,
+        Method::DELETE,
+        "/api/presets/reviewer",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(body, Value::Null);
+
+    let (status, body) = send_json(&restarted.router, Method::GET, "/api/presets", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["presets"].as_array().expect("presets array").len(), 2);
+
+    drop(restarted);
+    let reloaded = make_app_with_store(&presets_path);
+    let (status, body) = send_json(&reloaded.router, Method::GET, "/api/presets", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["presets"].as_array().expect("presets array").len(), 2);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises custom preset updates and the prompt override lifecycle in one scenario"
+)]
+async fn custom_preset_and_session_prompt_override_drive_turns() {
+    let app = make_app();
+
+    let (status, created) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/presets",
+        Some(
+            r#"{"id":"reviewer","name":"Reviewer","system_prompt":"You are a strict reviewer.","tools":["read"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["id"], "reviewer");
+
+    let (status, created) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions",
+        Some(
+            r#"{"id":"custom-1","preset_id":"reviewer","provider_id":"openai","model":"gpt-test"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["preset_id"], "reviewer");
+
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions/custom-1/inbox",
+        Some(r#"{"content":"review this"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for_turn_status(&app.router, "custom-1", "completed").await;
+    let last = app.model.captured().pop().expect("captured request");
+    assert_eq!(last.system.as_deref(), Some("You are a strict reviewer."));
+    assert_eq!(last.tools, vec!["read"]);
+
+    let (status, updated) = send_json(
+        &app.router,
+        Method::PUT,
+        "/api/presets/reviewer",
+        Some(
+            r#"{"name":"Reviewer","system_prompt":"Updated reviewer prompt","tools":["read","write"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["system_prompt"], "Updated reviewer prompt");
+
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions/custom-1/inbox",
+        Some(r#"{"content":"again"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for_turn_status(&app.router, "custom-1", "completed").await;
+    let last = app.model.captured().pop().expect("captured request");
+    assert_eq!(last.system.as_deref(), Some("Updated reviewer prompt"));
+    assert_eq!(last.tools, vec!["read", "write"]);
+
+    let (status, created) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions",
+        Some(
+            r#"{"id":"override-1","provider_id":"openai","model":"gpt-test","system_prompt_override":"  Override prompt  "}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["system_prompt_override"], "Override prompt");
+
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions/override-1/inbox",
+        Some(r#"{"content":"first"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for_turn_status(&app.router, "override-1", "completed").await;
+    let last = app.model.captured().pop().expect("captured request");
+    assert_eq!(last.system.as_deref(), Some("Override prompt"));
+    assert_eq!(last.tools, vec!["current_time", "edit", "read", "write"]);
+
+    let (status, updated) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/override-1",
+        Some(r#"{"system_prompt_override":"   "}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(updated["system_prompt_override"].is_null());
+
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions/override-1/inbox",
+        Some(r#"{"content":"second"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for_turn_status(&app.router, "override-1", "completed").await;
+    let last = app.model.captured().pop().expect("captured request");
+    assert_eq!(last.system.as_deref(), Some(CONFIGURED_PROMPT));
+
+    let (status, updated) = send_json(
+        &app.router,
+        Method::PATCH,
+        "/api/sessions/override-1",
+        Some(r#"{"system_prompt_override":"Second override"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["system_prompt_override"], "Second override");
+
+    let (status, _) = send_json(
+        &app.router,
+        Method::POST,
+        "/api/sessions/override-1/inbox",
+        Some(r#"{"content":"third"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for_turn_status(&app.router, "override-1", "completed").await;
+    let last = app.model.captured().pop().expect("captured request");
+    assert_eq!(last.system.as_deref(), Some("Second override"));
+}
+
+#[tokio::test]
+async fn app_state_from_config_loads_preset_store_and_rejects_invalid_store() {
+    let dir = tempfile::tempdir().expect("dir");
+    let presets_path = dir.path().join("presets.toml");
+    let credentials_path = dir.path().join("credentials.toml");
+    let providers_path = dir.path().join("providers.d");
+    let database_path = dir.path().join("sessions.sqlite3");
+    let raw_config = format!(
+        r#"
+ip = "127.0.0.1"
+port = 18080
+
+[log]
+filter = "info"
+
+[credentials]
+path = "{}"
+
+[providers]
+dir = "{}"
+
+[presets]
+path = "{}"
+
+[session]
+database_path = "{}"
+
+[agent]
+max_steps = 4
+generate_titles = false
+"#,
+        credentials_path.to_string_lossy().replace('\\', "\\\\"),
+        providers_path.to_string_lossy().replace('\\', "\\\\"),
+        presets_path.to_string_lossy().replace('\\', "\\\\"),
+        database_path.to_string_lossy().replace('\\', "\\\\"),
+    );
+    let make_config = || Config::from_toml(&raw_config).expect("valid config");
+
+    std::fs::write(&presets_path, "version = 99\npresets = []\n").expect("write invalid store");
+    let error = AppState::from_config(make_config())
+        .await
+        .err()
+        .expect("invalid preset store must fail");
+    let rendered = format!("{error:#}");
+    assert!(
+        rendered.contains("failed to load preset store") && rendered.contains("version 99"),
+        "unexpected error: {rendered}"
+    );
+
+    std::fs::write(
+        &presets_path,
+        r#"version = 1
+
+[[presets]]
+id = "stored"
+name = "Stored Preset"
+description = "loaded from disk"
+system_prompt = "Stored prompt"
+tools = ["read"]
+"#,
+    )
+    .expect("write valid store");
+    let state = AppState::from_config(make_config())
+        .await
+        .expect("valid preset store must load");
+    let (status, body) = send_json(&router(state), Method::GET, "/api/presets", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let presets = body["presets"].as_array().expect("presets array");
+    assert_eq!(presets.len(), 3);
+    assert_eq!(presets[2]["id"], "stored");
+    assert_eq!(presets[2]["system_prompt"], "Stored prompt");
+    assert_eq!(presets[2]["tools"], serde_json::json!(["read"]));
+    assert_eq!(presets[2]["builtin"], false);
 }

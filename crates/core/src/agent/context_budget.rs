@@ -5,11 +5,12 @@
 //! distinct from provider-reported [`TokenUsage`](crate::model::TokenUsage):
 //! estimates here are conservative pre-flight bounds used solely for trimming.
 //!
-//! # Scope note on multimodal content
+//! # Multimodal content
 //!
-//! [`ContentPart`] currently covers text, reasoning, tool calls, and tool results.
-//! If image or binary attachment variants are added later, [`estimate_content_part_tokens`]
-//! must assign a dedicated fixed/tiled token estimate rather than scaling raw bytes.
+//! [`ContentPart`] covers text, inline images, reasoning, tool calls, and tool
+//! results. Images are estimated at the fixed [`IMAGE_TOKEN_ESTIMATE`] because
+//! providers bill them by resolution rather than by base64 length; counting raw
+//! base64 bytes would overestimate a single attachment by orders of magnitude.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -17,7 +18,9 @@ use std::fmt;
 use std::sync::Mutex;
 
 use crate::agent::AgentError;
-use crate::model::{ContentPart, Message, ModelOptions, ModelRef, ModelRequest, Role};
+use crate::model::{
+    ContentPart, IMAGE_TOKEN_ESTIMATE, Message, ModelOptions, ModelRef, ModelRequest, Role,
+};
 use crate::tools::ToolSpec;
 
 /// Default maximum output tokens reserved when neither request options nor
@@ -388,6 +391,8 @@ pub fn estimate_text_tokens(text: &str) -> u64 {
 pub fn estimate_content_part_tokens(part: &ContentPart) -> u64 {
     match part {
         ContentPart::Text(text) | ContentPart::Reasoning(text) => estimate_text_tokens(text),
+        // Providers charge images by resolution, not by encoded byte length.
+        ContentPart::Image(_) => IMAGE_TOKEN_ESTIMATE,
         ContentPart::ToolCall(call) => {
             let args_text = serde_json::to_string(&call.arguments).unwrap_or_default();
             TOOL_CALL_OVERHEAD_TOKENS

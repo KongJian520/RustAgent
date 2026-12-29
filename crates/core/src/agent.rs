@@ -72,4 +72,24 @@ impl Agent {
     pub fn model_options(&self) -> &ModelOptions {
         &self.context.model_options
     }
+
+    /// Returns a clone of this agent whose shared context uses `system_prompt`.
+    ///
+    /// The tools, model, model options, and executor are shared with the
+    /// original agent; only the system prompt differs.
+    #[must_use]
+    pub fn with_system_prompt(&self, system_prompt: Option<Arc<str>>) -> Self {
+        let mut context = (*self.context).clone();
+        context.system_prompt = system_prompt;
+        Self {
+            context: Arc::new(context),
+            executor: Arc::clone(&self.executor),
+        }
+    }
+
+    /// Returns the system prompt configured for this agent, if any.
+    #[must_use]
+    pub fn system_prompt(&self) -> Option<&str> {
+        self.context.system_prompt.as_deref()
+    }
 }

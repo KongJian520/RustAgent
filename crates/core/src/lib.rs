@@ -10,6 +10,7 @@ pub mod session;
 pub mod sessions;
 pub mod title;
 pub mod tools;
+pub mod workspace;
 
 pub use agent::{
     Agent, AgentContext, AgentError, AgentEvent, AgentEventSender, AgentExecutor, AgentInput,
@@ -22,10 +23,10 @@ pub use credential::{
     FileCredentialStore, MemoryCredentialStore, SecretString, mask_secret,
 };
 pub use model::{
-    CacheControl, ChatModel, ContentPart, FinishReason, IdError, JsonSpec, Message, ModelError,
-    ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent,
-    ProviderId, ProviderMeta, ReasoningEffort, ResponseFormat, Role, ServiceTier, TokenUsage,
-    ToolCall, ToolChoice, Verbosity,
+    CacheControl, ChatModel, ContentPart, FinishReason, IdError, ImagePart, JsonSpec, Message,
+    ModelError, ModelId, ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream,
+    ModelStreamEvent, ProviderId, ProviderMeta, ReasoningEffort, ResponseFormat, Role, ServiceTier,
+    TokenUsage, ToolCall, ToolChoice, Verbosity, validate_image_count, validate_image_part,
 };
 pub use session::{
     CompactionRecord, ContextUsage, EventEnvelope, EventPage, PresetId, SessionEvent, SessionId,
@@ -33,4 +34,7 @@ pub use session::{
     StreamDelta, StreamDeltaKind, TurnId, TurnStatus,
 };
 pub use title::{ModelTitleGenerator, TitleError, TitleGenerator};
-pub use tools::{CurrentTimeTool, Tool, ToolOutput, ToolRegistry, ToolSpec, ToolStatus};
+pub use tools::{
+    CurrentTimeTool, Tool, ToolContext, ToolOutput, ToolRegistry, ToolSpec, ToolStatus,
+};
+pub use workspace::{WorkspaceError, WorkspaceRoot};

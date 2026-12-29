@@ -41,22 +41,28 @@ import {
 import type {
   DiscoveredModelInfo,
   ModelDescriptor,
+  PresetInfo,
   ProviderResponse,
+  ToolInfo,
 } from "../../api/types";
 import type { ToastKind } from "../../components/ui/Toaster";
 import { ScrollPane } from "../../components/ui/ScrollPane";
+import { PresetsSettings } from "./PresetsSettings";
 
 interface SettingsDialogProps {
   open: boolean;
   providers: ProviderResponse[];
+  presets: PresetInfo[];
+  availableTools: ToolInfo[];
   theme: "light" | "dark";
   onSetTheme: (next: "light" | "dark") => void;
   onClose: () => void;
   onProvidersChanged: () => Promise<void>;
+  onPresetsChanged: () => Promise<void>;
   onToast: (kind: ToastKind, message: string) => void;
 }
 
-type SettingsTab = "general" | "providers";
+type SettingsTab = "general" | "providers" | "presets";
 
 const SPRING_FAST = { type: "spring" as const, stiffness: 480, damping: 34 };
 
@@ -95,10 +101,13 @@ function formatTokenShort(value: number): string {
 export function SettingsDialog({
   open,
   providers,
+  presets,
+  availableTools,
   theme,
   onSetTheme,
   onClose,
   onProvidersChanged,
+  onPresetsChanged,
   onToast,
 }: SettingsDialogProps) {
   const { t, i18n } = useTranslation();
@@ -1181,7 +1190,11 @@ export function SettingsDialog({
           <Tabs.Root
             value={tab}
             onValueChange={(value) => {
-              if (value === "general" || value === "providers") {
+              if (
+                value === "general" ||
+                value === "providers" ||
+                value === "presets"
+              ) {
                 setTab(value);
               }
             }}
@@ -1228,6 +1241,11 @@ export function SettingsDialog({
                       label: t("providersTab"),
                       Icon: Cpu,
                     },
+                    {
+                      id: "presets" as const,
+                      label: t("presetsTab"),
+                      Icon: Sparkles,
+                    },
                   ] as const
                 ).map(({ id, label, Icon }) => {
                   const active = tab === id;
@@ -1271,7 +1289,11 @@ export function SettingsDialog({
               >
                 <div className="min-w-0">
                   <div className="truncate text-[14.5px] font-semibold tracking-tight">
-                    {tab === "general" ? t("generalTab") : t("providersTab")}
+                    {tab === "general"
+                      ? t("generalTab")
+                      : tab === "providers"
+                        ? t("providersTab")
+                        : t("presetsTab")}
                   </div>
                 </div>
                 <Dialog.Close
@@ -1593,6 +1615,14 @@ export function SettingsDialog({
                       </div>
                     )}
                   </Accordion.Root>
+                </Tabs.Panel>
+                <Tabs.Panel value="presets" className="space-y-3">
+                  <PresetsSettings
+                    presets={presets}
+                    availableTools={availableTools}
+                    onPresetsChanged={onPresetsChanged}
+                    onToast={onToast}
+                  />
                 </Tabs.Panel>
               </ScrollPane>
 
