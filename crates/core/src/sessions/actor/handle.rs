@@ -10,14 +10,48 @@ use crate::presets::PresetRegistry;
 use crate::provider::ProviderConfigStore;
 use crate::title::TitleGenerator;
 use crate::{Message, ModelRef, SessionId, SessionStore, TurnId, WorkspacePolicyStore};
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::super::event_hub::EventHub;
-use super::super::runtime::{CompactionOutcome, SessionRuntimeError};
+use super::super::runtime::{ActorMap, CompactionOutcome, SessionRuntimeError};
 use super::ActorState;
 
 const COMMAND_BUFFER: usize = 64;
+
+/// Failure returned when synchronously enqueuing a command onto a session actor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::sessions) enum EnqueueError {
+    Full,
+    Closed,
+}
+
+impl<T> From<TrySendError<T>> for EnqueueError {
+    fn from(error: TrySendError<T>) -> Self {
+        match error {
+            TrySendError::Full(_) => Self::Full,
+            TrySendError::Closed(_) => Self::Closed,
+        }
+    }
+}
+
+/// Configuration bundle used to spawn one per-session actor.
+pub(in crate::sessions) struct ActorSpawnConfig {
+    pub(in crate::sessions) session_id: SessionId,
+    pub(in crate::sessions) generation: u64,
+    pub(in crate::sessions) actors: ActorMap,
+    pub(in crate::sessions) presets: Arc<PresetRegistry>,
+    pub(in crate::sessions) store: Arc<dyn SessionStore>,
+    pub(in crate::sessions) hub: EventHub,
+    pub(in crate::sessions) providers: Option<Arc<ProviderConfigStore>>,
+    pub(in crate::sessions) workspace_policy: Arc<WorkspacePolicyStore>,
+    pub(in crate::sessions) compactor: Option<Arc<dyn ConversationCompactor>>,
+    pub(in crate::sessions) title_generator: Option<Arc<dyn TitleGenerator>>,
+    pub(in crate::sessions) compaction: CompactionConfig,
+    pub(in crate::sessions) turn_timeout: Option<Duration>,
+    pub(in crate::sessions) max_inbox_len: usize,
+}
 
 /// Cloneable handle used by [`SessionRuntime`](super::super::runtime::SessionRuntime)
 /// to talk to one session actor.
@@ -29,35 +63,23 @@ pub(in crate::sessions) struct SessionHandle {
 
 impl SessionHandle {
     /// Spawns a dedicated actor task for one session.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "actor spawn wires one session's shared runtime dependencies"
-    )]
-    pub(in crate::sessions) fn spawn(
-        session_id: SessionId,
-        presets: Arc<PresetRegistry>,
-        store: Arc<dyn SessionStore>,
-        hub: EventHub,
-        providers: Option<Arc<ProviderConfigStore>>,
-        workspace_policy: Arc<WorkspacePolicyStore>,
-        compactor: Option<Arc<dyn ConversationCompactor>>,
-        title_generator: Option<Arc<dyn TitleGenerator>>,
-        compaction: CompactionConfig,
-        turn_timeout: Option<Duration>,
-    ) -> Self {
+    pub(in crate::sessions) fn spawn(config: ActorSpawnConfig) -> Self {
         let (tx, rx) = mpsc::channel(COMMAND_BUFFER);
         let compaction_cancel = Arc::new(StdMutex::new(None));
         let actor = ActorState {
-            session_id,
-            presets,
-            store,
-            hub,
-            providers,
-            workspace_policy,
-            compactor,
-            title_generator,
-            compaction,
-            turn_timeout,
+            session_id: config.session_id,
+            generation: config.generation,
+            actors: config.actors,
+            presets: config.presets,
+            store: config.store,
+            hub: config.hub,
+            providers: config.providers,
+            workspace_policy: config.workspace_policy,
+            compactor: config.compactor,
+            title_generator: config.title_generator,
+            compaction: config.compaction,
+            turn_timeout: config.turn_timeout,
+            max_inbox_len: config.max_inbox_len,
             compaction_cancel: Arc::clone(&compaction_cancel),
             inbox: VecDeque::new(),
             active: None,
@@ -88,40 +110,32 @@ impl SessionHandle {
         }
     }
 
-    pub(in crate::sessions) async fn submit(
+    pub(in crate::sessions) fn try_enqueue_submit(
         &self,
         turn_id: TurnId,
         user_message: Message,
         model: ModelRef,
-    ) -> Result<TurnId, SessionRuntimeError> {
+    ) -> Result<oneshot::Receiver<Result<TurnId, SessionRuntimeError>>, EnqueueError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::Submit {
-                turn: Box::new(QueuedTurn {
-                    turn_id,
-                    user_message,
-                    model,
-                }),
-                reply: reply_tx,
-            })
-            .await
-            .map_err(|_| SessionRuntimeError::ActorStopped)?;
-        reply_rx
-            .await
-            .map_err(|_| SessionRuntimeError::ActorStopped)?
+        self.tx.try_send(ActorCommand::Submit {
+            turn: Box::new(QueuedTurn {
+                turn_id,
+                user_message,
+                model,
+            }),
+            reply: reply_tx,
+        })?;
+        Ok(reply_rx)
     }
 
-    pub(in crate::sessions) async fn compact(
+    pub(in crate::sessions) fn try_enqueue_compact(
         &self,
-    ) -> Result<CompactionOutcome, SessionRuntimeError> {
+    ) -> Result<oneshot::Receiver<Result<CompactionOutcome, SessionRuntimeError>>, EnqueueError>
+    {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
-            .send(ActorCommand::Compact { reply: reply_tx })
-            .await
-            .map_err(|_| SessionRuntimeError::ActorStopped)?;
-        reply_rx
-            .await
-            .map_err(|_| SessionRuntimeError::ActorStopped)?
+            .try_send(ActorCommand::Compact { reply: reply_tx })?;
+        Ok(reply_rx)
     }
 
     pub(in crate::sessions) async fn stop(&self) -> Result<(), SessionRuntimeError> {

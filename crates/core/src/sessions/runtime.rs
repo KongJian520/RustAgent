@@ -15,10 +15,15 @@ use crate::{
 };
 use thiserror::Error;
 
-use super::actor::SessionHandle;
+use super::actor::{ActorSpawnConfig, EnqueueError, SessionHandle};
 use super::event_hub::EventHub;
 use crate::compaction::CompactionConfig;
 use crate::presets::PresetRegistry;
+
+/// Default maximum number of queued turns allowed in a single session's inbox.
+pub const DEFAULT_MAX_INBOX_LEN: usize = 16;
+
+pub(in crate::sessions) type ActorMap = Arc<Mutex<BTreeMap<SessionId, ActorEntry>>>;
 
 /// Process-wide suffix keeping turn IDs distinct when two allocations happen
 /// within the same clock tick, including across runtime instances.
@@ -93,9 +98,9 @@ pub struct CompactionOutcome {
     pub tokens_after: u64,
 }
 
-struct ActorEntry {
-    generation: u64,
-    handle: SessionHandle,
+pub(in crate::sessions) struct ActorEntry {
+    pub(in crate::sessions) generation: u64,
+    pub(in crate::sessions) handle: SessionHandle,
 }
 
 /// Partial update to a session's metadata.
@@ -142,7 +147,8 @@ pub struct SessionRuntime {
     title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
     turn_timeout: Option<Duration>,
-    actors: Mutex<BTreeMap<SessionId, ActorEntry>>,
+    max_inbox_len: usize,
+    actors: ActorMap,
     deleting: Mutex<BTreeSet<SessionId>>,
     next_actor_generation: AtomicU64,
 }
@@ -177,7 +183,8 @@ impl SessionRuntime {
             title_generator: None,
             compaction: CompactionConfig::default(),
             turn_timeout: None,
-            actors: Mutex::new(BTreeMap::new()),
+            max_inbox_len: DEFAULT_MAX_INBOX_LEN,
+            actors: Arc::new(Mutex::new(BTreeMap::new())),
             deleting: Mutex::new(BTreeSet::new()),
             next_actor_generation: AtomicU64::new(1),
         }
@@ -236,6 +243,24 @@ impl SessionRuntime {
     pub const fn with_turn_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.turn_timeout = timeout;
         self
+    }
+
+    /// Overrides the maximum number of turns allowed to wait in a single
+    /// session's FIFO inbox before new submissions fail with
+    /// [`SessionRuntimeError::Busy`].
+    #[must_use]
+    pub const fn with_max_inbox_len(mut self, max_inbox_len: usize) -> Self {
+        self.max_inbox_len = max_inbox_len;
+        self
+    }
+
+    /// Returns the number of currently live session actors.
+    #[must_use]
+    pub fn active_actor_count(&self) -> usize {
+        self.actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Returns the underlying durable session store.
@@ -524,21 +549,21 @@ impl SessionRuntime {
         let model = model_override.unwrap_or(record.summary.model);
         let turn_id = allocate_turn_id()?;
 
-        // Retry once if the cached actor exited between lookup and send.
+        // Enqueue under the actors mutex so actor idle-exit cannot race with
+        // command submission.
         for attempt in 0..2 {
             if self.is_deleting(id) {
                 return Err(SessionRuntimeError::NotFound(id.clone()));
             }
-            let (generation, handle) = self.ensure_actor(id);
-            match handle
-                .submit(turn_id.clone(), user_message.clone(), model.clone())
-                .await
-            {
-                Ok(id) => return Ok(id),
-                Err(SessionRuntimeError::ActorStopped) if attempt == 0 => {
+            let (generation, reply_rx) =
+                self.enqueue_submit(id, turn_id.clone(), user_message.clone(), model.clone())?;
+            match reply_rx.await {
+                Ok(Ok(id)) => return Ok(id),
+                Ok(Err(error)) => return Err(error),
+                Err(_) if attempt == 0 => {
                     self.remove_actor_if_matches(id, generation);
                 }
-                Err(error) => return Err(error),
+                Err(_) => return Err(SessionRuntimeError::ActorStopped),
             }
         }
         Err(SessionRuntimeError::ActorStopped)
@@ -662,43 +687,123 @@ impl SessionRuntime {
             return Err(SessionRuntimeError::CompactionUnavailable);
         }
 
-        // Retry once if the cached actor exited between lookup and send.
+        // Enqueue under the actors mutex so actor idle-exit cannot race with
+        // compaction requests.
         for attempt in 0..2 {
-            let (generation, handle) = self.ensure_actor(id);
-            match handle.compact().await {
-                Ok(outcome) => return Ok(outcome),
-                Err(SessionRuntimeError::ActorStopped) if attempt == 0 => {
+            let (generation, reply_rx) = self.enqueue_compact(id)?;
+            match reply_rx.await {
+                Ok(Ok(outcome)) => return Ok(outcome),
+                Ok(Err(error)) => return Err(error),
+                Err(_) if attempt == 0 => {
                     self.remove_actor_if_matches(id, generation);
                 }
-                Err(error) => return Err(error),
+                Err(_) => return Err(SessionRuntimeError::ActorStopped),
             }
         }
         Err(SessionRuntimeError::ActorStopped)
     }
 
-    fn ensure_actor(&self, id: &SessionId) -> (u64, SessionHandle) {
+    fn enqueue_submit(
+        &self,
+        id: &SessionId,
+        turn_id: TurnId,
+        user_message: Message,
+        model: ModelRef,
+    ) -> Result<
+        (
+            u64,
+            tokio::sync::oneshot::Receiver<Result<TurnId, SessionRuntimeError>>,
+        ),
+        SessionRuntimeError,
+    > {
         let mut actors = self
             .actors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (generation, handle) = self.ensure_actor_locked(&mut actors, id);
+        match handle.try_enqueue_submit(turn_id.clone(), user_message.clone(), model.clone()) {
+            Ok(rx) => Ok((generation, rx)),
+            Err(EnqueueError::Full) => Err(SessionRuntimeError::Busy(id.clone())),
+            Err(EnqueueError::Closed) => {
+                if actors
+                    .get(id)
+                    .is_some_and(|entry| entry.generation == generation)
+                {
+                    actors.remove(id);
+                }
+                let (next_gen, next_handle) = self.ensure_actor_locked(&mut actors, id);
+                let rx = next_handle
+                    .try_enqueue_submit(turn_id, user_message, model)
+                    .map_err(|err| match err {
+                        EnqueueError::Full => SessionRuntimeError::Busy(id.clone()),
+                        EnqueueError::Closed => SessionRuntimeError::ActorStopped,
+                    })?;
+                Ok((next_gen, rx))
+            }
+        }
+    }
+
+    fn enqueue_compact(
+        &self,
+        id: &SessionId,
+    ) -> Result<
+        (
+            u64,
+            tokio::sync::oneshot::Receiver<Result<CompactionOutcome, SessionRuntimeError>>,
+        ),
+        SessionRuntimeError,
+    > {
+        let mut actors = self
+            .actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (generation, handle) = self.ensure_actor_locked(&mut actors, id);
+        match handle.try_enqueue_compact() {
+            Ok(rx) => Ok((generation, rx)),
+            Err(EnqueueError::Full) => Err(SessionRuntimeError::Busy(id.clone())),
+            Err(EnqueueError::Closed) => {
+                if actors
+                    .get(id)
+                    .is_some_and(|entry| entry.generation == generation)
+                {
+                    actors.remove(id);
+                }
+                let (next_gen, next_handle) = self.ensure_actor_locked(&mut actors, id);
+                let rx = next_handle.try_enqueue_compact().map_err(|err| match err {
+                    EnqueueError::Full => SessionRuntimeError::Busy(id.clone()),
+                    EnqueueError::Closed => SessionRuntimeError::ActorStopped,
+                })?;
+                Ok((next_gen, rx))
+            }
+        }
+    }
+
+    fn ensure_actor_locked(
+        &self,
+        actors: &mut BTreeMap<SessionId, ActorEntry>,
+        id: &SessionId,
+    ) -> (u64, SessionHandle) {
         if let Some(existing) = actors.get(id)
             && !existing.handle.is_closed()
         {
             return (existing.generation, existing.handle.clone());
         }
         let generation = self.next_actor_generation.fetch_add(1, Ordering::Relaxed);
-        let handle = SessionHandle::spawn(
-            id.clone(),
-            Arc::clone(&self.presets),
-            Arc::clone(&self.store),
-            self.hub.clone(),
-            self.providers.clone(),
-            Arc::clone(&self.workspace_policy),
-            self.compactor.clone(),
-            self.title_generator.clone(),
-            self.compaction,
-            self.turn_timeout,
-        );
+        let handle = SessionHandle::spawn(ActorSpawnConfig {
+            session_id: id.clone(),
+            generation,
+            actors: Arc::clone(&self.actors),
+            presets: Arc::clone(&self.presets),
+            store: Arc::clone(&self.store),
+            hub: self.hub.clone(),
+            providers: self.providers.clone(),
+            workspace_policy: Arc::clone(&self.workspace_policy),
+            compactor: self.compactor.clone(),
+            title_generator: self.title_generator.clone(),
+            compaction: self.compaction,
+            turn_timeout: self.turn_timeout,
+            max_inbox_len: self.max_inbox_len,
+        });
         actors.insert(
             id.clone(),
             ActorEntry {
@@ -773,8 +878,79 @@ fn allocate_turn_id() -> Result<TurnId, SessionRuntimeError> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
-    use super::allocate_turn_id;
+    use async_trait::async_trait;
+    use futures::stream;
+    use jiff::Timestamp;
+    use tokio::sync::Notify;
+
+    use super::{SessionRuntime, SessionRuntimeError, allocate_turn_id};
+    use crate::sessions::{EventHub, MemorySessionStore};
+    use crate::{
+        Agent, AgentContext, ChatModel, ContentPart, FinishReason, Message, ModelError, ModelId,
+        ModelOptions, ModelRef, ModelRequest, ModelResponse, ModelStream, ModelStreamEvent,
+        PresetId, ProviderId, ReActExecutor, SessionId, SessionStatus, SessionStore,
+        SessionSummary, ToolRegistry, TurnStatus,
+    };
+
+    struct BlockingFirstModel {
+        block_first: AtomicBool,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl ChatModel for BlockingFirstModel {
+        async fn stream(&self, _request: ModelRequest) -> Result<ModelStream, ModelError> {
+            if self.block_first.swap(false, Ordering::SeqCst) {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            let response = ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("ok".to_owned())]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            };
+            Ok(Box::pin(stream::iter(vec![
+                Ok(ModelStreamEvent::TextDelta("ok".to_owned())),
+                Ok(ModelStreamEvent::End(response)),
+            ])))
+        }
+    }
+
+    fn test_summary(id: &str) -> SessionSummary {
+        let now = Timestamp::now();
+        SessionSummary {
+            id: SessionId::new(id).expect("session id"),
+            preset_id: PresetId::default(),
+            workspace_root: PathBuf::from("."),
+            extra_roots: Vec::new(),
+            system_prompt_override: None,
+            title: None,
+            status: SessionStatus::Active,
+            turn_status: TurnStatus::Idle,
+            model: ModelRef::new(
+                ProviderId::new("openai").expect("provider"),
+                ModelId::new("gpt-test").expect("model"),
+            ),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    async fn wait_until(predicate: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !predicate() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("condition did not become true before timeout");
+    }
 
     #[test]
     fn turn_ids_use_time_prefixed_format_and_are_unique() {
@@ -800,5 +976,122 @@ mod tests {
         }
         let unique = ids.iter().cloned().collect::<BTreeSet<_>>();
         assert_eq!(unique.len(), ids.len());
+    }
+
+    #[tokio::test]
+    async fn actor_exits_when_idle_and_rehydrates_on_next_submit() {
+        let model = Arc::new(BlockingFirstModel {
+            block_first: AtomicBool::new(false),
+            started: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        });
+        let agent = Agent::new(
+            Arc::new(AgentContext {
+                model,
+                tools: Arc::new(ToolRegistry::new()),
+                system_prompt: None,
+                model_options: ModelOptions::default(),
+            }),
+            Arc::new(ReActExecutor::default()),
+        );
+        let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+        let runtime = SessionRuntime::new(agent, store, EventHub::default());
+        let session_id = SessionId::new("idle-exit").expect("session id");
+        runtime
+            .create_session(test_summary("idle-exit"))
+            .await
+            .expect("create");
+        assert_eq!(runtime.active_actor_count(), 0);
+
+        runtime
+            .submit(&session_id, Message::user("first"), None)
+            .await
+            .expect("submit first");
+        wait_until(|| runtime.active_actor_count() == 0).await;
+
+        let after_first = runtime
+            .load_session(&session_id)
+            .await
+            .expect("load")
+            .expect("exists");
+        assert_eq!(after_first.summary.turn_status, TurnStatus::Completed);
+        assert_eq!(after_first.messages.len(), 2);
+
+        runtime
+            .submit(&session_id, Message::user("second"), None)
+            .await
+            .expect("submit second");
+        wait_until(|| runtime.active_actor_count() == 0).await;
+
+        let after_second = runtime
+            .load_session(&session_id)
+            .await
+            .expect("load")
+            .expect("exists");
+        assert_eq!(after_second.summary.turn_status, TurnStatus::Completed);
+        assert_eq!(after_second.messages.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn inbox_rejects_submissions_beyond_max_len_with_busy() {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let model = Arc::new(BlockingFirstModel {
+            block_first: AtomicBool::new(true),
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        });
+        let agent = Agent::new(
+            Arc::new(AgentContext {
+                model,
+                tools: Arc::new(ToolRegistry::new()),
+                system_prompt: None,
+                model_options: ModelOptions::default(),
+            }),
+            Arc::new(ReActExecutor::default()),
+        );
+        let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+        let runtime = SessionRuntime::new(agent, store, EventHub::default()).with_max_inbox_len(2);
+        let session_id = SessionId::new("bounded-inbox").expect("session id");
+        runtime
+            .create_session(test_summary("bounded-inbox"))
+            .await
+            .expect("create");
+
+        // Turn 1 becomes active and blocks inside the model stream.
+        runtime
+            .submit(&session_id, Message::user("t1"), None)
+            .await
+            .expect("submit t1");
+        started.notified().await;
+
+        // Turns 2 and 3 fill the bounded inbox (capacity 2).
+        runtime
+            .submit(&session_id, Message::user("t2"), None)
+            .await
+            .expect("submit t2");
+        runtime
+            .submit(&session_id, Message::user("t3"), None)
+            .await
+            .expect("submit t3");
+
+        // Turn 4 exceeds `max_inbox_len` and is rejected immediately with Busy.
+        let rejected = runtime
+            .submit(&session_id, Message::user("t4"), None)
+            .await
+            .expect_err("fourth turn must be rejected when inbox is full");
+        assert!(matches!(rejected, SessionRuntimeError::Busy(_)));
+
+        // Release turn 1; all three accepted turns complete and the actor exits.
+        release.notify_one();
+        wait_until(|| runtime.active_actor_count() == 0).await;
+
+        let final_record = runtime
+            .load_session(&session_id)
+            .await
+            .expect("load")
+            .expect("exists");
+        assert_eq!(final_record.summary.turn_status, TurnStatus::Completed);
+        assert_eq!(final_record.messages.len(), 6);
     }
 }

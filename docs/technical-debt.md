@@ -18,7 +18,7 @@
 | ID | 优先级 | 领域 | 问题摘要 | 状态 | 备注 / 提交 |
 | --- | --- | --- | --- | --- | --- |
 | TD-001 | P0 | 后端安全 | SSRF 凭据外泄、两级白名单与热重载、本地密码与 Host/Origin、凭据安全细节 | `Fixed` | TD-001a/b/c/d 全部完成 |
-| TD-002 | P0 | 后端并发 | `SessionRuntime` Actor 永不回收泄漏 + 无界 `inbox` 队列 | `Open` | |
+| TD-002 | P0 | 后端并发 | `SessionRuntime` 按需拉起跑完即退 + 有界 `inbox` 队列（默认 16） | `Fixed` | 同步消除 `too_many_arguments` |
 | TD-003 | P0 | 数据存储 | SQLite 每次 `append_event` 全量重写 `messages_json`、单线程阻塞读、脏数据阻断启动 | `Open` | |
 | TD-004 | P0 | 后端依赖 | `genai` 0.8.0-alpha.2 内部 `ChatMessage` 直接落库 `replay_state` 且无回退 | `Open` | |
 | TD-005 | P0 | 前端性能 | 巨型 `WorkspaceContext` 未 memo 化 + 全项目零 `React.memo` 导致高频全局重渲染 | `Open` | |
@@ -77,10 +77,13 @@
 
 ---
 
-### TD-002：`SessionRuntime` 永久 Actor 泄漏与无界 `inbox` 队列（`Open`）
-- **位置**：`crates/core/src/sessions/runtime.rs:146, 610-635`、`crates/core/src/sessions/actor.rs:41, 58-145`
-- **问题**：空闲 Actor 永久驻留内存不回收；`self.inbox: VecDeque<QueuedTurn>` 无长度/字节数上限。
-- **建议**：增加 idle timeout 自动回收（配合 generation 防止误删新 Actor）；为 `inbox` 增加上限（如 16 条），超限返回 `409`/`429`。
+### TD-002：`SessionRuntime` 按需拉起跑完即退与有界 `inbox` 队列（`Fixed`）
+- **位置**：`crates/core/src/sessions/runtime.rs`、`crates/core/src/sessions/actor.rs`、`crates/core/src/sessions/actor/handle.rs`
+- **已完成修复**：
+  - Actor 改为“按需拉起、跑完即退”：所有活跃 turn 与 `inbox` 排空后，在共享 `actors` 互斥锁内原子关闭通道并按 `generation` 摘除自身（配套 `ActorCleanupGuard` 兜底），空闲会话内存占用归零，后续请求透明重建 Actor。
+  - `submit` / `compact` 在 `actors` 锁内非阻塞 `try_send` 入队，杜绝退出临界点双 Actor 或丢消息竞态。
+  - `inbox` 增加默认上限 `DEFAULT_MAX_INBOX_LEN = 16`（支持 `with_max_inbox_len` 配置），超限返回 `SessionRuntimeError::Busy`（HTTP `409`）。
+  - 收拢 `ActorSpawnConfig` 消除 `#[expect(clippy::too_many_arguments)]`。
 
 ### TD-003：SQLite 写放大、单线程阻塞读与脏数据阻断启动（`Open`）
 - **位置**：`crates/core/src/sessions/sqlite_store.rs:30-33, 254, 299-340, 600-701`
@@ -154,6 +157,7 @@
 
 ## 变更日志
 
+- **2026-12-29**：完成 **TD-002** 实施：`SessionActor` 改为按需拉起、跑完即退（锁内原子关闭与 `generation` 摘除 + `ActorCleanupGuard`）、`inbox` 增加默认 16 条上限超限返 `Busy`、收拢 `ActorSpawnConfig` 消除 `too_many_arguments`，并补齐单元测试。
 - **2026-12-29**：完成 **TD-001d** 与白名单外存在性探测修复：`SetCredentialRequest` / `CredentialsDocument` 脱敏 `Debug`、`FileCredentialStore::read_document` 改为打开句柄后先 `file.metadata()` 校验权限再读取、`tools/shared.rs` 优先按最长存在祖先校验白名单以消除文件存在性探测侧信道。至此 **TD-001** 全部闭环（`Fixed`）。
 - **2026-12-29**：完成 **TD-001c** 实施：新增 `AuthManager`（常量时间密码校验、60s 失败限流、256-bit 内存会话 Cookie、Bearer 兼容、`Host`/`Origin` 中间件），`AppState::from_config` 未配密码时自动生成一次性启动密码，新增 `/api/auth/{status,login,logout}` 与前端 `LoginGate` / `401` 自动锁定 / 设置页锁定按钮并补齐前后端测试。
 - **2026-12-29**：完成 **TD-001b** 实施：升级 `ToolContext` 为多目录白名单与默认拒绝（`deny_all`）、新增热重载 `WorkspacePolicyStore`（`workspace_policy.toml`）与 `GET/PUT /api/workspace-policy`、SQLite schema v7 新增会话 `extra_roots` 持久化并在 `SessionActor` 执行 turn 时动态拼接两级白名单、前端设置页与会话顶栏同步支持可视化配置。

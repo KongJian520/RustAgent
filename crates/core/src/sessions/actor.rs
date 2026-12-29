@@ -23,13 +23,41 @@ use tokio_util::sync::CancellationToken;
 use self::handle::{ActorCommand, QueuedTurn};
 use super::active_run::ActiveRun;
 use super::event_hub::EventHub;
-use super::runtime::SessionRuntimeError;
+use super::runtime::{ActorMap, SessionRuntimeError};
 use crate::presets::PresetRegistry;
 
-pub(super) use self::handle::SessionHandle;
+pub(super) use self::handle::{ActorSpawnConfig, EnqueueError, SessionHandle};
+
+struct ActorCleanupGuard {
+    session_id: SessionId,
+    generation: u64,
+    actors: ActorMap,
+}
+
+impl Drop for ActorCleanupGuard {
+    fn drop(&mut self) {
+        let mut actors = self
+            .actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if actors
+            .get(&self.session_id)
+            .is_some_and(|entry| entry.generation == self.generation)
+        {
+            actors.remove(&self.session_id);
+        }
+    }
+}
+
+enum IdleCheck {
+    Command(ActorCommand),
+    Exit,
+}
 
 struct ActorState {
     session_id: SessionId,
+    generation: u64,
+    actors: ActorMap,
     presets: Arc<PresetRegistry>,
     store: Arc<dyn SessionStore>,
     hub: EventHub,
@@ -39,6 +67,7 @@ struct ActorState {
     title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
     turn_timeout: Option<Duration>,
+    max_inbox_len: usize,
     compaction_cancel: Arc<StdMutex<Option<CancellationToken>>>,
     inbox: VecDeque<QueuedTurn>,
     active: Option<ActiveRun>,
@@ -52,14 +81,21 @@ struct ActorState {
 }
 
 impl ActorState {
-    /// Runs the actor command/event loop until shutdown, channel closure, or a
-    /// missing-session start failure.
+    /// Runs the actor command/event loop until all active and queued work
+    /// drains, shutdown is requested, or the session is deleted.
     ///
-    /// A recoverable `start_turn` failure (for example a transient store error)
-    /// is logged and does not stop the actor, so already-accepted inbox turns
-    /// and later commands are still processed. Only a missing session exits the
-    /// actor cleanly.
+    /// Actors are spawned on demand and exit as soon as `active` and `inbox`
+    /// are both empty, releasing memory for idle sessions. Exiting synchronizes
+    /// under the shared `actors` mutex so no concurrent enqueue can race with
+    /// channel closure.
     async fn run(mut self, mut commands: mpsc::Receiver<ActorCommand>) {
+        let _cleanup = ActorCleanupGuard {
+            session_id: self.session_id.clone(),
+            generation: self.generation,
+            actors: Arc::clone(&self.actors),
+        };
+        let mut processed_any = false;
+
         loop {
             if self.active.is_none()
                 && let Some(next) = self.inbox.pop_front()
@@ -91,6 +127,7 @@ impl ActorState {
                     cmd = commands.recv() => {
                         self.event_rx = event_rx;
                         if let Some(command) = cmd {
+                            processed_any = true;
                             self.handle_command(command).await
                         } else {
                             self.cancel_active_and_drain().await;
@@ -131,9 +168,19 @@ impl ActorState {
                 if should_exit {
                     return;
                 }
+            } else if processed_any {
+                match self.try_exit_if_idle(&mut commands) {
+                    IdleCheck::Command(command) => {
+                        if self.handle_command(command).await {
+                            return;
+                        }
+                    }
+                    IdleCheck::Exit => return,
+                }
             } else {
                 match commands.recv().await {
                     Some(command) => {
+                        processed_any = true;
                         if self.handle_command(command).await {
                             return;
                         }
@@ -144,10 +191,33 @@ impl ActorState {
         }
     }
 
+    fn try_exit_if_idle(&self, commands: &mut mpsc::Receiver<ActorCommand>) -> IdleCheck {
+        let mut actors = self
+            .actors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(command) = commands.try_recv() {
+            IdleCheck::Command(command)
+        } else {
+            commands.close();
+            if actors
+                .get(&self.session_id)
+                .is_some_and(|entry| entry.generation == self.generation)
+            {
+                actors.remove(&self.session_id);
+            }
+            IdleCheck::Exit
+        }
+    }
+
     /// Returns `true` when the actor loop should exit.
     async fn handle_command(&mut self, command: ActorCommand) -> bool {
         match command {
             ActorCommand::Submit { turn, reply } => {
+                if self.inbox.len() >= self.max_inbox_len {
+                    let _ = reply.send(Err(SessionRuntimeError::Busy(self.session_id.clone())));
+                    return false;
+                }
                 let result_id = turn.turn_id.clone();
                 self.inbox.push_back(*turn);
                 let _ = reply.send(Ok(result_id));
