@@ -11,6 +11,7 @@ pub mod sessions;
 pub mod title;
 pub mod tools;
 pub mod workspace;
+pub mod workspace_policy;
 
 pub use agent::{
     Agent, AgentContext, AgentError, AgentEvent, AgentEventSender, AgentExecutor, AgentInput,
@@ -38,3 +39,6 @@ pub use tools::{
     CurrentTimeTool, Tool, ToolContext, ToolOutput, ToolRegistry, ToolSpec, ToolStatus,
 };
 pub use workspace::{WorkspaceError, WorkspaceRoot};
+pub use workspace_policy::{
+    WorkspacePolicy, WorkspacePolicyError, WorkspacePolicyStore, canonicalize_roots,
+};

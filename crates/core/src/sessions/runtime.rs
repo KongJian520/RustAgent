@@ -112,9 +112,23 @@ pub struct SessionUpdate {
     pub model: Option<ModelRef>,
     /// New per-session workspace root.
     pub workspace_root: Option<PathBuf>,
+    /// Replacement list of additional host directories authorized for this session.
+    pub extra_roots: Option<Vec<PathBuf>>,
     /// `None` leaves the override unchanged, `Some(None)` clears it, and
     /// `Some(Some(prompt))` replaces the preset prompt for this session.
     pub system_prompt_override: Option<Option<String>>,
+}
+
+impl SessionUpdate {
+    const fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.status.is_none()
+            && self.preset_id.is_none()
+            && self.model.is_none()
+            && self.workspace_root.is_none()
+            && self.extra_roots.is_none()
+            && self.system_prompt_override.is_none()
+    }
 }
 
 /// Manages the lifecycle of session actors decoupled from durable storage.
@@ -123,6 +137,7 @@ pub struct SessionRuntime {
     store: Arc<dyn SessionStore>,
     hub: EventHub,
     providers: Option<Arc<ProviderConfigStore>>,
+    workspace_policy: Arc<crate::WorkspacePolicyStore>,
     compactor: Option<Arc<dyn ConversationCompactor>>,
     title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
@@ -157,6 +172,7 @@ impl SessionRuntime {
             store,
             hub,
             providers: None,
+            workspace_policy: Arc::new(crate::WorkspacePolicyStore::default()),
             compactor: None,
             title_generator: None,
             compaction: CompactionConfig::default(),
@@ -171,6 +187,16 @@ impl SessionRuntime {
     #[must_use]
     pub fn with_providers(mut self, providers: Arc<ProviderConfigStore>) -> Self {
         self.providers = Some(providers);
+        self
+    }
+
+    /// Attaches a hot-reloading system-wide workspace allowlist store.
+    #[must_use]
+    pub fn with_workspace_policy(
+        mut self,
+        workspace_policy: Arc<crate::WorkspacePolicyStore>,
+    ) -> Self {
+        self.workspace_policy = workspace_policy;
         self
     }
 
@@ -274,13 +300,7 @@ impl SessionRuntime {
         id: &SessionId,
         update: SessionUpdate,
     ) -> Result<SessionSummary, SessionRuntimeError> {
-        if update.title.is_none()
-            && update.status.is_none()
-            && update.preset_id.is_none()
-            && update.model.is_none()
-            && update.workspace_root.is_none()
-            && update.system_prompt_override.is_none()
-        {
+        if update.is_empty() {
             return Err(SessionRuntimeError::InvalidUpdate(
                 "at least one field must be provided".to_owned(),
             ));
@@ -292,6 +312,37 @@ impl SessionRuntime {
             .ok_or_else(|| SessionRuntimeError::NotFound(id.clone()))?;
 
         let mut summary = record.summary.clone();
+        if !self.apply_session_update(id, &record.summary, &mut summary, update)? {
+            return Ok(summary);
+        }
+
+        let envelope = self
+            .store
+            .append_event(
+                id,
+                SessionEvent::SessionUpdated {
+                    title: summary.title.clone(),
+                    status: summary.status,
+                    model: summary.model.clone(),
+                    preset_id: summary.preset_id.clone(),
+                    workspace_root: summary.workspace_root.clone(),
+                    extra_roots: summary.extra_roots.clone(),
+                    system_prompt_override: summary.system_prompt_override.clone(),
+                },
+            )
+            .await?;
+        self.hub.publish_durable(envelope.clone());
+        summary.updated_at = envelope.timestamp;
+        Ok(summary)
+    }
+
+    fn apply_session_update(
+        &self,
+        id: &SessionId,
+        current: &SessionSummary,
+        summary: &mut SessionSummary,
+        update: SessionUpdate,
+    ) -> Result<bool, SessionRuntimeError> {
         let mut changed = false;
         if let Some(title) = update.title
             && summary.title != title
@@ -300,9 +351,7 @@ impl SessionRuntime {
             changed = true;
         }
         if let Some(status) = update.status {
-            if status == SessionStatus::Archived
-                && record.summary.turn_status == TurnStatus::Running
-            {
+            if status == SessionStatus::Archived && current.turn_status == TurnStatus::Running {
                 return Err(SessionRuntimeError::Busy(id.clone()));
             }
             if summary.status != status {
@@ -338,6 +387,15 @@ impl SessionRuntime {
                 changed = true;
             }
         }
+        if let Some(extra_roots) = update.extra_roots {
+            let resolved = crate::canonicalize_roots(extra_roots).map_err(|error| {
+                SessionRuntimeError::InvalidUpdate(format!("invalid `extra_roots`: {error}"))
+            })?;
+            if summary.extra_roots != resolved {
+                summary.extra_roots = resolved;
+                changed = true;
+            }
+        }
         if let Some(system_prompt_override) = update.system_prompt_override {
             let normalized = system_prompt_override
                 .map(|prompt| prompt.trim().to_owned())
@@ -347,28 +405,7 @@ impl SessionRuntime {
                 changed = true;
             }
         }
-
-        if !changed {
-            return Ok(summary);
-        }
-
-        let envelope = self
-            .store
-            .append_event(
-                id,
-                SessionEvent::SessionUpdated {
-                    title: summary.title.clone(),
-                    status: summary.status,
-                    model: summary.model.clone(),
-                    preset_id: summary.preset_id.clone(),
-                    workspace_root: summary.workspace_root.clone(),
-                    system_prompt_override: summary.system_prompt_override.clone(),
-                },
-            )
-            .await?;
-        self.hub.publish_durable(envelope.clone());
-        summary.updated_at = envelope.timestamp;
-        Ok(summary)
+        Ok(changed)
     }
 
     /// Creates a new session in the store and publishes its creation event.
@@ -385,6 +422,9 @@ impl SessionRuntime {
                 SessionRuntimeError::InvalidUpdate(format!("invalid `workspace_root`: {error}"))
             })?
             .into_path();
+        summary.extra_roots = crate::canonicalize_roots(summary.extra_roots).map_err(|error| {
+            SessionRuntimeError::InvalidUpdate(format!("invalid `extra_roots`: {error}"))
+        })?;
         summary.system_prompt_override = summary
             .system_prompt_override
             .map(|prompt| prompt.trim().to_owned())
@@ -653,6 +693,7 @@ impl SessionRuntime {
             Arc::clone(&self.store),
             self.hub.clone(),
             self.providers.clone(),
+            Arc::clone(&self.workspace_policy),
             self.compactor.clone(),
             self.title_generator.clone(),
             self.compaction,

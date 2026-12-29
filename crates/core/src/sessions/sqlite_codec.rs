@@ -74,6 +74,8 @@ enum SessionEventDto {
         preset_id: String,
         #[serde(default = "default_workspace_root")]
         workspace_root: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        extra_roots: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_prompt_override: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +151,8 @@ enum SessionEventDto {
         preset_id: String,
         #[serde(default = "default_workspace_root")]
         workspace_root: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        extra_roots: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_prompt_override: Option<String>,
     },
@@ -475,6 +479,7 @@ impl SqliteCodec {
                 preset_id,
                 model,
                 workspace_root,
+                extra_roots,
                 system_prompt_override,
                 title,
             } => SessionEventDto::SessionCreated {
@@ -482,6 +487,10 @@ impl SqliteCodec {
                 model_id: model.model_id.as_str().to_owned(),
                 preset_id: preset_id.as_str().to_owned(),
                 workspace_root: workspace_root.to_string_lossy().into_owned(),
+                extra_roots: extra_roots
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
                 system_prompt_override: system_prompt_override.clone(),
                 title: title.clone(),
             },
@@ -573,6 +582,7 @@ impl SqliteCodec {
                 model,
                 preset_id,
                 workspace_root,
+                extra_roots,
                 system_prompt_override,
             } => SessionEventDto::SessionUpdated {
                 title: title.clone(),
@@ -581,6 +591,10 @@ impl SqliteCodec {
                 model_id: model.model_id.as_str().to_owned(),
                 preset_id: preset_id.as_str().to_owned(),
                 workspace_root: workspace_root.to_string_lossy().into_owned(),
+                extra_roots: extra_roots
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
                 system_prompt_override: system_prompt_override.clone(),
             },
         };
@@ -599,6 +613,7 @@ impl SqliteCodec {
                 model_id,
                 preset_id,
                 workspace_root,
+                extra_roots,
                 system_prompt_override,
                 title,
             } => Ok(SessionEvent::SessionCreated {
@@ -608,6 +623,7 @@ impl SqliteCodec {
                     ModelId::new(model_id).map_err(backend_err)?,
                 ),
                 workspace_root: PathBuf::from(workspace_root),
+                extra_roots: extra_roots.into_iter().map(PathBuf::from).collect(),
                 system_prompt_override,
                 title,
             }),
@@ -719,6 +735,7 @@ impl SqliteCodec {
                 model_id,
                 preset_id,
                 workspace_root,
+                extra_roots,
                 system_prompt_override,
             } => Ok(SessionEvent::SessionUpdated {
                 title,
@@ -731,9 +748,26 @@ impl SqliteCodec {
                 ),
                 preset_id: PresetId::new(preset_id).map_err(backend_err)?,
                 workspace_root: PathBuf::from(workspace_root),
+                extra_roots: extra_roots.into_iter().map(PathBuf::from).collect(),
                 system_prompt_override,
             }),
         }
+    }
+
+    pub(super) fn encode_roots(roots: &[PathBuf]) -> Result<String, SessionStoreError> {
+        let items: Vec<String> = roots
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        serde_json::to_string(&items).map_err(backend_err)
+    }
+
+    pub(super) fn decode_roots(json: &str) -> Result<Vec<PathBuf>, SessionStoreError> {
+        if json.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let items: Vec<String> = serde_json::from_str(json).map_err(backend_err)?;
+        Ok(items.into_iter().map(PathBuf::from).collect())
     }
 }
 

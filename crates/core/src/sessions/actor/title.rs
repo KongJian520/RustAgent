@@ -93,6 +93,7 @@ impl ActorState {
                 model: record.summary.model.clone(),
                 preset_id: record.summary.preset_id.clone(),
                 workspace_root: record.summary.workspace_root.clone(),
+                extra_roots: record.summary.extra_roots.clone(),
                 system_prompt_override: record.summary.system_prompt_override.clone(),
             };
             match store.append_event(&session_id, event).await {

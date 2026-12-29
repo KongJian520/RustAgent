@@ -66,33 +66,65 @@ pub(super) fn optional_bool(map: &Map<String, Value>, name: &str) -> Result<bool
     }
 }
 
+use crate::tools::ToolContext;
+
 pub(super) fn resolve_workspace_path(
-    root: &Path,
+    context: &ToolContext,
     raw: &str,
     access: Access,
 ) -> Result<PathBuf, String> {
-    let canonical_root = fs::canonicalize(root).map_err(|error| {
-        format!(
-            "workspace root `{}` is not accessible: {error}",
-            root.display()
-        )
-    })?;
-    let candidate = candidate_path(&canonical_root, raw)?;
-    let resolved = match access {
-        Access::Existing => fs::canonicalize(&candidate)
-            .map_err(|error| format!("failed to resolve path `{raw}`: {error}"))?,
-        Access::Create => resolve_creatable(&candidate, raw)?,
-    };
-    if !resolved.starts_with(&canonical_root) {
+    if context.allowed_roots.is_empty() {
+        return Err(
+            "file access is disabled: no allowed workspace directories are configured".to_owned(),
+        );
+    }
+
+    let mut canonical_allowed = Vec::with_capacity(context.allowed_roots.len());
+    for root in &context.allowed_roots {
+        if let Ok(canonical) = fs::canonicalize(root)
+            && !canonical_allowed.contains(&canonical)
+        {
+            canonical_allowed.push(canonical);
+        }
+    }
+    if canonical_allowed.is_empty() {
+        return Err("no configured workspace directories are accessible".to_owned());
+    }
+
+    let candidate = candidate_path(&context.workspace_root, raw)?;
+    // Check containment against the longest existing ancestor first so
+    // nonexistent paths outside the allowlist fail with the same escape error
+    // instead of leaking host filesystem existence.
+    let preliminary = resolve_creatable(&candidate, raw)?;
+    if !canonical_allowed
+        .iter()
+        .any(|root| preliminary.starts_with(root))
+    {
         return Err(format!(
-            "path `{raw}` escapes the workspace root `{}`",
-            canonical_root.display()
+            "path `{raw}` escapes the allowed workspace directories"
         ));
     }
+
+    let resolved = match access {
+        Access::Existing => {
+            let final_path = fs::canonicalize(&candidate)
+                .map_err(|error| format!("failed to resolve path `{raw}`: {error}"))?;
+            if !canonical_allowed
+                .iter()
+                .any(|root| final_path.starts_with(root))
+            {
+                return Err(format!(
+                    "path `{raw}` escapes the allowed workspace directories"
+                ));
+            }
+            final_path
+        }
+        Access::Create => preliminary,
+    };
     Ok(resolved)
 }
 
-fn candidate_path(canonical_root: &Path, raw: &str) -> Result<PathBuf, String> {
+fn candidate_path(workspace_root: &Path, raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() {
         return Err("file_path must be a non-empty string".to_owned());
     }
@@ -106,6 +138,17 @@ fn candidate_path(canonical_root: &Path, raw: &str) -> Result<PathBuf, String> {
     if raw_path.is_absolute() {
         Ok(raw_path.to_path_buf())
     } else {
+        if workspace_root.as_os_str().is_empty() {
+            return Err(format!(
+                "relative path `{raw}` requires a session workspace root"
+            ));
+        }
+        let canonical_root = fs::canonicalize(workspace_root).map_err(|error| {
+            format!(
+                "workspace root `{}` is not accessible: {error}",
+                workspace_root.display()
+            )
+        })?;
         Ok(canonical_root.join(raw_path))
     }
 }

@@ -227,6 +227,7 @@ struct StoredSessionRow {
     model_id: String,
     preset_id: String,
     workspace_root: String,
+    extra_roots_json: String,
     system_prompt_override: Option<String>,
 }
 
@@ -242,6 +243,7 @@ struct SessionProjection {
     model_id: String,
     preset_id: PresetId,
     workspace_root: String,
+    extra_roots: Vec<PathBuf>,
     system_prompt_override: Option<String>,
 }
 
@@ -368,7 +370,7 @@ impl SqliteWorker {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, preset_id, workspace_root, system_prompt_override
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, preset_id, workspace_root, extra_roots_json, system_prompt_override
                  FROM sessions
                  ORDER BY updated_at_ms DESC, id ASC
                  LIMIT ?1 OFFSET ?2",
@@ -387,7 +389,8 @@ impl SqliteWorker {
                     row.get::<_, i64>(7)?,
                     row.get::<_, String>(8)?,
                     row.get::<_, String>(9)?,
-                    row.get::<_, Option<String>>(10)?,
+                    row.get::<_, String>(10)?,
+                    row.get::<_, Option<String>>(11)?,
                 ))
             })
             .map_err(backend_err)?;
@@ -405,12 +408,14 @@ impl SqliteWorker {
                 updated_ms,
                 preset_id,
                 workspace_root,
+                extra_roots_json,
                 system_prompt_override,
             ) = row.map_err(backend_err)?;
             sessions.push(SessionSummary {
                 id: SessionId::new(id).map_err(backend_err)?,
                 preset_id: PresetId::new(preset_id).map_err(backend_err)?,
                 workspace_root: PathBuf::from(workspace_root),
+                extra_roots: SqliteCodec::decode_roots(&extra_roots_json)?,
                 system_prompt_override,
                 title,
                 status: status
@@ -434,7 +439,7 @@ impl SqliteWorker {
         let row = self
             .conn
             .query_row(
-                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, system_prompt_override, active_turn_id
+                "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, extra_roots_json, system_prompt_override, active_turn_id
                  FROM sessions
                  WHERE id = ?1",
                 params![id.as_str()],
@@ -454,8 +459,9 @@ impl SqliteWorker {
                         row.get::<_, String>(11)?,
                         row.get::<_, Option<String>>(12)?,
                         row.get::<_, String>(13)?,
-                        row.get::<_, Option<String>>(14)?,
+                        row.get::<_, String>(14)?,
                         row.get::<_, Option<String>>(15)?,
+                        row.get::<_, Option<String>>(16)?,
                     ))
                 },
             )
@@ -477,6 +483,7 @@ impl SqliteWorker {
             preset_id,
             compaction_json,
             workspace_root,
+            extra_roots_json,
             system_prompt_override,
             active_turn_id,
         )) = row
@@ -489,6 +496,7 @@ impl SqliteWorker {
                 id: SessionId::new(id).map_err(backend_err)?,
                 preset_id: PresetId::new(preset_id).map_err(backend_err)?,
                 workspace_root: PathBuf::from(workspace_root),
+                extra_roots: SqliteCodec::decode_roots(&extra_roots_json)?,
                 system_prompt_override,
                 title,
                 status: status
@@ -527,6 +535,7 @@ impl SqliteWorker {
             preset_id: session.preset_id.clone(),
             model: session.model.clone(),
             workspace_root: session.workspace_root.clone(),
+            extra_roots: session.extra_roots.clone(),
             system_prompt_override: session.system_prompt_override.clone(),
             title: session.title.clone(),
         };
@@ -534,10 +543,11 @@ impl SqliteWorker {
         let updated_ms = session.updated_at.as_millisecond();
         let empty_messages = SqliteCodec::encode_messages(&[])?;
         let empty_usage = SqliteCodec::encode_usage(&SessionUsage::default())?;
+        let extra_roots_json = SqliteCodec::encode_roots(&session.extra_roots)?;
 
         match tx.execute(
-            "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, system_prompt_override)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, NULL, ?12, ?13)",
+            "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, extra_roots_json, system_prompt_override)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, NULL, ?12, ?13, ?14)",
             params![
                 session.id.as_str(),
                 session.title.as_deref(),
@@ -551,6 +561,7 @@ impl SqliteWorker {
                 empty_usage,
                 session.preset_id.as_str(),
                 session.workspace_root.to_string_lossy(),
+                extra_roots_json,
                 session.system_prompt_override.as_deref(),
             ],
         ) {
@@ -621,7 +632,7 @@ impl SqliteWorker {
 
         let row = tx
             .query_row(
-                "SELECT title, status, turn_status, active_turn_id, messages_json, usage_json, compaction_json, provider_id, model_id, preset_id, workspace_root, system_prompt_override
+                "SELECT title, status, turn_status, active_turn_id, messages_json, usage_json, compaction_json, provider_id, model_id, preset_id, workspace_root, extra_roots_json, system_prompt_override
                  FROM sessions
                  WHERE id = ?1",
                 params![id.as_str()],
@@ -638,7 +649,8 @@ impl SqliteWorker {
                         model_id: row.get(8)?,
                         preset_id: row.get(9)?,
                         workspace_root: row.get(10)?,
-                        system_prompt_override: row.get(11)?,
+                        extra_roots_json: row.get(11)?,
+                        system_prompt_override: row.get(12)?,
                     })
                 },
             )
@@ -667,6 +679,7 @@ impl SqliteWorker {
             model_id: row.model_id,
             preset_id: PresetId::new(row.preset_id).map_err(backend_err)?,
             workspace_root: row.workspace_root,
+            extra_roots: SqliteCodec::decode_roots(&row.extra_roots_json)?,
             system_prompt_override: row.system_prompt_override,
         };
 
@@ -683,10 +696,11 @@ impl SqliteWorker {
             .as_ref()
             .map(SqliteCodec::encode_compaction)
             .transpose()?;
+        let updated_extra_roots = SqliteCodec::encode_roots(&projection.extra_roots)?;
         tx.execute(
             "UPDATE sessions
-             SET title = ?1, status = ?2, turn_status = ?3, active_turn_id = ?4, updated_at_ms = ?5, last_seq = ?6, messages_json = ?7, usage_json = ?8, compaction_json = ?9, provider_id = ?10, model_id = ?11, preset_id = ?12, workspace_root = ?13, system_prompt_override = ?14
-             WHERE id = ?15",
+             SET title = ?1, status = ?2, turn_status = ?3, active_turn_id = ?4, updated_at_ms = ?5, last_seq = ?6, messages_json = ?7, usage_json = ?8, compaction_json = ?9, provider_id = ?10, model_id = ?11, preset_id = ?12, workspace_root = ?13, extra_roots_json = ?14, system_prompt_override = ?15
+             WHERE id = ?16",
             params![
                 projection.title.as_deref(),
                 projection.status.as_str(),
@@ -701,6 +715,7 @@ impl SqliteWorker {
                 projection.model_id,
                 projection.preset_id.as_str(),
                 projection.workspace_root,
+                updated_extra_roots,
                 projection.system_prompt_override.as_deref(),
                 id.as_str(),
             ],
@@ -790,6 +805,7 @@ impl SqliteWorker {
                 model,
                 preset_id,
                 workspace_root,
+                extra_roots,
                 system_prompt_override,
             } => {
                 projection.title.clone_from(title);
@@ -803,6 +819,7 @@ impl SqliteWorker {
                 projection
                     .workspace_root
                     .push_str(&workspace_root.to_string_lossy());
+                projection.extra_roots.clone_from(extra_roots);
                 projection
                     .system_prompt_override
                     .clone_from(system_prompt_override);

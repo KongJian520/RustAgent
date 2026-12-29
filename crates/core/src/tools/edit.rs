@@ -39,7 +39,7 @@ impl EditFileTool {
             return Err("old_string and new_string must differ".to_owned());
         }
 
-        let path = resolve_workspace_path(&context.workspace_root, raw, Access::Existing)?;
+        let path = resolve_workspace_path(context, raw, Access::Existing)?;
         let existing = read_utf8(&path, raw)?;
         let matches = existing.matches(old_string).count();
         if matches == 0 {

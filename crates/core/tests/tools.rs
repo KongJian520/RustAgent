@@ -1079,3 +1079,89 @@ async fn stateless_tools_resolve_against_each_call_context_root() {
         "first\n"
     );
 }
+
+#[tokio::test]
+async fn deny_all_tool_context_blocks_all_file_access() {
+    let dir = workspace();
+    let file = dir.path().join("secret.txt");
+    fs::write(&file, "secret\n").expect("write file");
+    let context = ToolContext::deny_all();
+
+    let read_err = expect_error(
+        ReadFileTool
+            .call(&context, json!({"file_path": file.to_string_lossy()}))
+            .await,
+    );
+    assert!(read_err.contains("file access is disabled"), "{read_err}");
+
+    let write_err = expect_error(
+        WriteFileTool
+            .call(
+                &context,
+                json!({"file_path": file.to_string_lossy(), "content": "nope"}),
+            )
+            .await,
+    );
+    assert!(write_err.contains("file access is disabled"), "{write_err}");
+}
+
+#[tokio::test]
+async fn multi_root_tool_context_allows_union_and_blocks_outside() {
+    let primary = workspace();
+    let global_extra = workspace();
+    let forbidden = workspace();
+    fs::write(primary.path().join("local.txt"), "primary\n").expect("write local");
+    fs::write(global_extra.path().join("shared.txt"), "shared\n").expect("write shared");
+    fs::write(forbidden.path().join("private.txt"), "private\n").expect("write private");
+
+    let context = ToolContext::with_allowed_roots(
+        primary.path(),
+        vec![
+            primary.path().to_path_buf(),
+            global_extra.path().to_path_buf(),
+        ],
+    );
+
+    let local_out = expect_success(
+        ReadFileTool
+            .call(&context, json!({"file_path": "local.txt"}))
+            .await,
+    );
+    assert!(local_out.contains("1: primary"), "{local_out}");
+
+    let shared_path = global_extra.path().join("shared.txt");
+    let shared_out = expect_success(
+        ReadFileTool
+            .call(
+                &context,
+                json!({"file_path": shared_path.to_string_lossy()}),
+            )
+            .await,
+    );
+    assert!(shared_out.contains("1: shared"), "{shared_out}");
+
+    let forbidden_path = forbidden.path().join("private.txt");
+    let forbidden_err = expect_error(
+        ReadFileTool
+            .call(
+                &context,
+                json!({"file_path": forbidden_path.to_string_lossy()}),
+            )
+            .await,
+    );
+    assert!(forbidden_err.contains("escapes"), "{forbidden_err}");
+
+    let nonexistent_outside = forbidden.path().join("definitely-missing-file.txt");
+    let nonexistent_err = expect_error(
+        ReadFileTool
+            .call(
+                &context,
+                json!({"file_path": nonexistent_outside.to_string_lossy()}),
+            )
+            .await,
+    );
+    assert!(
+        nonexistent_err.contains("escapes"),
+        "outside nonexistent path must report escape instead of existence oracle: {nonexistent_err}"
+    );
+}

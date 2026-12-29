@@ -3,7 +3,7 @@
 use crate::SessionStoreError;
 use rusqlite::{Connection, TransactionBehavior};
 
-const CURRENT_SCHEMA_VERSION: i64 = 6;
+const CURRENT_SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA_V1: &str = r"
 CREATE TABLE IF NOT EXISTS sessions (
@@ -161,6 +161,19 @@ pub(super) fn migrate(
         tx.execute(
             "UPDATE sessions SET workspace_root = ?1 WHERE workspace_root = ''",
             [legacy_workspace_root],
+        )
+        .map_err(backend_err)?;
+        tx.pragma_update(None, "user_version", 6_i64)
+            .map_err(backend_err)?;
+        tx.commit().map_err(backend_err)?;
+    }
+
+    if version < 7 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backend_err)?;
+        tx.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN extra_roots_json TEXT NOT NULL DEFAULT '[]';",
         )
         .map_err(backend_err)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)

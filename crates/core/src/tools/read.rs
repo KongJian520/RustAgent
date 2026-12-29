@@ -39,7 +39,7 @@ impl ReadFileTool {
             return Err(format!("limit must be less than or equal to {READ_LIMIT}"));
         }
 
-        let path = resolve_workspace_path(&context.workspace_root, raw, Access::Existing)?;
+        let path = resolve_workspace_path(context, raw, Access::Existing)?;
         let file_text = read_utf8(&path, raw)?;
         let display = path.display();
         let lines: Vec<&str> = file_text.lines().collect();

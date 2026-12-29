@@ -246,8 +246,10 @@ pub struct SessionSummary {
     pub id: SessionId,
     /// Agent preset bound to the session.
     pub preset_id: PresetId,
-    /// Canonical workspace root that file tools are confined to for this session.
+    /// Canonical workspace root that file tools use as the primary working directory.
     pub workspace_root: PathBuf,
+    /// Additional host directories explicitly authorized for this session.
+    pub extra_roots: Vec<PathBuf>,
     /// Optional per-session system prompt override; when absent the preset prompt is used.
     pub system_prompt_override: Option<String>,
     /// Optional human-readable title.
@@ -345,8 +347,10 @@ pub enum SessionEvent {
         preset_id: PresetId,
         /// Default model for the session.
         model: ModelRef,
-        /// Workspace root that file tools are confined to for this session.
+        /// Workspace root that file tools use as the primary working directory.
         workspace_root: PathBuf,
+        /// Additional host directories explicitly authorized for this session.
+        extra_roots: Vec<PathBuf>,
         /// Optional per-session system prompt override.
         system_prompt_override: Option<String>,
         /// Optional title.
@@ -383,8 +387,10 @@ pub enum SessionEvent {
         model: ModelRef,
         /// Agent preset bound to the session.
         preset_id: PresetId,
-        /// Workspace root that file tools are confined to for this session.
+        /// Workspace root that file tools use as the primary working directory.
         workspace_root: PathBuf,
+        /// Additional host directories explicitly authorized for this session.
+        extra_roots: Vec<PathBuf>,
         /// Optional per-session system prompt override; `None` uses the preset prompt.
         system_prompt_override: Option<String>,
     },

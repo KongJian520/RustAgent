@@ -26,7 +26,7 @@ impl WriteFileTool {
             return Err("file_path must be a non-empty string".to_owned());
         }
         let body = required_string(map, "content")?;
-        let path = resolve_workspace_path(&context.workspace_root, raw, Access::Create)?;
+        let path = resolve_workspace_path(context, raw, Access::Create)?;
         let existed = path.exists();
         atomic_write(&path, body, raw)?;
         let verb = if existed { "Updated" } else { "Created" };

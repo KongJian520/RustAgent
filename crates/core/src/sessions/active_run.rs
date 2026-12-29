@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::{
     Agent, AgentError, AgentEvent, AgentEventSender, AgentInput, ContextBudget, Message, ModelRef,
-    TurnId, TurnOutcome, TurnScope,
+    ToolContext, TurnId, TurnOutcome, TurnScope,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -28,7 +28,7 @@ impl ActiveRun {
         turn_id: TurnId,
         model: ModelRef,
         messages: Vec<Message>,
-        workspace_root: std::path::PathBuf,
+        tool_context: ToolContext,
         context_budget: Option<ContextBudget>,
         deadline: Option<Instant>,
     ) -> (Self, mpsc::Receiver<AgentEvent>) {
@@ -39,7 +39,7 @@ impl ActiveRun {
         };
         let (tx, rx) = mpsc::channel(AGENT_EVENT_BUFFER);
         let mut input = AgentInput::new(messages, model)
-            .with_workspace_root(workspace_root)
+            .with_tool_context(tool_context)
             .with_events(AgentEventSender::new(tx));
         if let Some(budget) = context_budget {
             input = input.with_context_budget(budget);

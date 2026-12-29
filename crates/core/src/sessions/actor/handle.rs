@@ -9,7 +9,7 @@ use crate::compaction::{CompactionConfig, ConversationCompactor};
 use crate::presets::PresetRegistry;
 use crate::provider::ProviderConfigStore;
 use crate::title::TitleGenerator;
-use crate::{Message, ModelRef, SessionId, SessionStore, TurnId};
+use crate::{Message, ModelRef, SessionId, SessionStore, TurnId, WorkspacePolicyStore};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -39,6 +39,7 @@ impl SessionHandle {
         store: Arc<dyn SessionStore>,
         hub: EventHub,
         providers: Option<Arc<ProviderConfigStore>>,
+        workspace_policy: Arc<WorkspacePolicyStore>,
         compactor: Option<Arc<dyn ConversationCompactor>>,
         title_generator: Option<Arc<dyn TitleGenerator>>,
         compaction: CompactionConfig,
@@ -52,6 +53,7 @@ impl SessionHandle {
             store,
             hub,
             providers,
+            workspace_policy,
             compactor,
             title_generator,
             compaction,

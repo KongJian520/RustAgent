@@ -146,6 +146,7 @@ impl MemoryState {
                 model,
                 preset_id,
                 workspace_root,
+                extra_roots,
                 system_prompt_override,
             } => {
                 record.summary.title.clone_from(title);
@@ -153,6 +154,7 @@ impl MemoryState {
                 record.summary.model = model.clone();
                 record.summary.preset_id = preset_id.clone();
                 record.summary.workspace_root.clone_from(workspace_root);
+                record.summary.extra_roots.clone_from(extra_roots);
                 record
                     .summary
                     .system_prompt_override
@@ -204,6 +206,7 @@ impl SessionStore for MemorySessionStore {
             preset_id: session.preset_id.clone(),
             model: session.model.clone(),
             workspace_root: session.workspace_root.clone(),
+            extra_roots: session.extra_roots.clone(),
             system_prompt_override: session.system_prompt_override.clone(),
             title: session.title.clone(),
         };

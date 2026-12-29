@@ -7,21 +7,53 @@ use std::path::PathBuf;
 
 /// Per-turn execution context shared by every tool call.
 ///
-/// Tools resolve relative paths and enforce containment against
-/// [`Self::workspace_root`], which lets each turn target a different
-/// workspace without rebuilding the tool registry.
+/// Tools resolve relative paths against [`Self::workspace_root`] and enforce
+/// containment against [`Self::allowed_roots`]. When [`Self::allowed_roots`] is
+/// empty, all file access is denied (deny-by-default).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolContext {
-    /// Workspace directory that bounds file tool access for this turn.
+    /// Primary workspace directory used to resolve relative paths.
     pub workspace_root: PathBuf,
+    /// Effective allowlist of directories that file tools may access.
+    pub allowed_roots: Vec<PathBuf>,
 }
 
 impl ToolContext {
-    /// Creates a tool context rooted at the supplied workspace directory.
+    /// Creates a tool context rooted at the supplied workspace directory,
+    /// allowing access only within that directory.
     #[must_use]
     pub fn new(workspace_root: impl Into<PathBuf>) -> Self {
+        let root = workspace_root.into();
+        let allowed_roots = if root.as_os_str().is_empty() {
+            Vec::new()
+        } else {
+            vec![root.clone()]
+        };
+        Self {
+            workspace_root: root,
+            allowed_roots,
+        }
+    }
+
+    /// Creates a tool context with an empty allowlist that denies all file access.
+    #[must_use]
+    pub fn deny_all() -> Self {
+        Self {
+            workspace_root: PathBuf::new(),
+            allowed_roots: Vec::new(),
+        }
+    }
+
+    /// Creates a tool context with a primary workspace root (for relative path
+    /// resolution) and an explicit effective allowlist of accessible directories.
+    #[must_use]
+    pub fn with_allowed_roots(
+        workspace_root: impl Into<PathBuf>,
+        allowed_roots: Vec<PathBuf>,
+    ) -> Self {
         Self {
             workspace_root: workspace_root.into(),
+            allowed_roots,
         }
     }
 }

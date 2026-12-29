@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 use crate::compaction::{CompactionConfig, ConversationCompactor, build_effective_messages};
 use crate::provider::ProviderConfigStore;
 use crate::title::TitleGenerator;
-use crate::{AgentEvent, SessionEvent, SessionId, SessionStatus, SessionStore, ToolCall, TurnId};
+use crate::{
+    AgentEvent, SessionEvent, SessionId, SessionStatus, SessionStore, ToolCall, ToolContext,
+    TurnId, WorkspacePolicyStore,
+};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -31,6 +34,7 @@ struct ActorState {
     store: Arc<dyn SessionStore>,
     hub: EventHub,
     providers: Option<Arc<ProviderConfigStore>>,
+    workspace_policy: Arc<WorkspacePolicyStore>,
     compactor: Option<Arc<dyn ConversationCompactor>>,
     title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
@@ -295,6 +299,31 @@ impl ActorState {
             return Ok(());
         };
 
+        let messages = Self::build_turn_messages(&record, auto_plan.as_ref(), queued.user_message);
+        let context_budget = self
+            .providers
+            .as_deref()
+            .and_then(|providers| providers.resolve_context_budget(&queued.model));
+        let tool_context = self.effective_tool_context(&record.summary);
+        let (run, rx) = ActiveRun::spawn(
+            agent,
+            queued.turn_id,
+            queued.model,
+            messages,
+            tool_context,
+            context_budget,
+            self.turn_timeout.map(|timeout| Instant::now() + timeout),
+        );
+        self.active = Some(run);
+        self.event_rx = Some(rx);
+        Ok(())
+    }
+
+    fn build_turn_messages(
+        record: &crate::SessionRecord,
+        auto_plan: Option<&compaction::CompactionPlan>,
+        user_message: crate::Message,
+    ) -> Vec<crate::Message> {
         let existing_summary = record.compaction.as_ref().map(|c| c.summary.as_str());
         let existing_cutoff = record
             .compaction
@@ -305,23 +334,37 @@ impl ActorState {
         if let Some(plan) = auto_plan {
             messages = build_effective_messages(&record.messages, Some(&plan.summary), plan.cutoff);
         }
-        messages.push(queued.user_message);
-        let context_budget = self
-            .providers
-            .as_deref()
-            .and_then(|providers| providers.resolve_context_budget(&queued.model));
-        let (run, rx) = ActiveRun::spawn(
-            agent,
-            queued.turn_id,
-            queued.model,
-            messages,
-            record.summary.workspace_root.clone(),
-            context_budget,
-            self.turn_timeout.map(|timeout| Instant::now() + timeout),
-        );
-        self.active = Some(run);
-        self.event_rx = Some(rx);
-        Ok(())
+        messages.push(user_message);
+        messages
+    }
+
+    fn effective_tool_context(&self, summary: &crate::SessionSummary) -> ToolContext {
+        let mut allowed_roots = Vec::new();
+        if !summary.workspace_root.as_os_str().is_empty() {
+            allowed_roots.push(summary.workspace_root.clone());
+        }
+        for root in &summary.extra_roots {
+            if !root.as_os_str().is_empty() && !allowed_roots.contains(root) {
+                allowed_roots.push(root.clone());
+            }
+        }
+        match self.workspace_policy.snapshot() {
+            Ok(policy) => {
+                for root in policy.global_allowed_roots {
+                    if !allowed_roots.contains(&root) {
+                        allowed_roots.push(root);
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    %error,
+                    "failed to hot-reload workspace policy; skipping global allowlist for this turn"
+                );
+            }
+        }
+        ToolContext::with_allowed_roots(summary.workspace_root.clone(), allowed_roots)
     }
 
     async fn recv_agent_event(rx: Option<&mut mpsc::Receiver<AgentEvent>>) -> Option<AgentEvent> {
