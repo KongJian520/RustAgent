@@ -23,7 +23,7 @@
 | TD-004 | P0 | 后端依赖 | `genai` `replay_state` 版本化信封 + 反序列化失败安全回退 | `Fixed` | 兼容 legacy v0 并保留原始状态 |
 | TD-005 | P0 | 前端性能 | 拆分 `WorkspaceContext` + `React.memo` + `@tanstack/react-virtual` 虚拟滚动 + rAF 流式合帧 | `Fixed` | 历史消息 0 重渲染且支持长对话虚拟化 |
 | TD-006 | P0 | 前后端契约 | SSE 可靠性与事件校验（TD-006a 已完成）；Rust → TS 自动类型生成（TD-006b 待做） | `In Progress` | TD-006a 已完成，待做 TD-006b (`ts-rs`) |
-| TD-007 | P1 | 后端并发 | `SessionRuntime` `update_session`/`regenerate`/`submit` TOCTOU 竞态与串行停机 | `Open` | |
+| TD-007 | P1 | 后端并发 | `SessionRuntime` 合并 `ActorRegistry` + per-session 锁消除 TOCTOU + `join_all` 并发停机 | `Fixed` | 补齐并发更新/回滚/删除测试 |
 | TD-008 | P1 | 后端运行时 | `EventHub` 全局单通道广播易 Lagged + `closed_turns` 无限增长 + Tokio 线程阻塞 I/O + `read_utf8` 无上限 | `Open` | |
 | TD-009 | P1 | 数据存储 | SQLite `delete_session` 遗留孤儿事件（待评估）；冗余索引已删 + 已增 `updated_at_ms` 索引 | `In Progress` | Schema v8 已完成索引优化 |
 | TD-010 | P1 | 前端架构 | 巨型组件（`SettingsDialog` 1547 行、`ConversationMinimap` 616 行、`PresetsSettings` 528 行、`Composer` 31 props） | `Open` | |
@@ -120,9 +120,13 @@
 
 ## P1 详细条目
 
-### TD-007：`SessionRuntime` 多处 TOCTOU 竞态与串行停机（`Open`）
-- **位置**：`crates/core/src/sessions/runtime.rs:265-330, 412-452, 488-491, 514-570`
-- **建议**：将 `update_session` 与 `regenerate` 纳入 per-session Actor 串行执行；合并 `actors` 与 `deleting` 锁状态；`shutdown` 改为 `join_all` 并发收敛。
+### TD-007：`SessionRuntime` 多处 TOCTOU 竞态与串行停机（`Fixed`）
+- **位置**：`crates/core/src/sessions/{runtime.rs,actor.rs,actor/handle.rs}`
+- **已落地修复**：
+  - 将 `actors` 与 `deleting` 合并到单一 `ActorRegistry` 锁，`ensure_actor_locked` 原子拒绝正在删除的会话，`delete_session` 原子标记 `deleting` 并摘除活跃 Actor。
+  - 引入基于 `Weak` 自动回收的 per-session 异步互斥锁，将 `update_session`、`regenerate`、`submit` 与 `delete_session` 的准入和元数据落盘串行化（同时检查 `has_live_actor` 封堵刚入队未落盘窗口），且不阻塞正在运行的 LLM turn。
+  - `shutdown` 改用 `futures::future::join_all` 并发取消并等待所有活跃 Actor 停机。
+  - 补齐 3 组并发测试（并发独立字段更新、并发 `regenerate`、并发 `delete_session` + `submit`）。
 
 ### TD-008：`EventHub` 全局广播瓶颈 + 阻塞 Tokio 线程 + `read_utf8` 无上限（`Open`）
 - **位置**：`crates/core/src/sessions/event_hub.rs:24-27`、`crates/app/src/api/events.rs:427`、`crates/core/src/tools/shared.rs:148-157`、`crates/core/src/credential/file.rs:189-238`、`crates/core/src/presets.rs:470-550`
@@ -168,6 +172,7 @@
 
 ## 变更日志
 
+- **2026-12-29**：完成 **TD-007** 实施：`SessionRuntime` 合并 `actors`/`deleting` 为统一 `ActorRegistry` 锁、新增基于 `Weak` 自动回收的 per-session 异步互斥锁串行化 `update_session`/`regenerate`/`submit`/`delete_session` 准入、`shutdown` 改为 `join_all` 并发停机，并补齐 3 组并发测试。
 - **2026-12-29**：完成 **TD-006a**（SSE 可靠性根治）：识别 `EventSource.CLOSED` 并实施指数退避重连与 401 感知、检测 durable `seq` 断层自动 resync、为 resync 加防重入锁与解析错误熔断、补齐全部 14 种 `SessionEvent` 变体的字段级运行时校验及单元测试。
 - **2026-12-29**：完成 **TD-005** 实施：按更新频率拆分 `WorkspaceContext` 为 5 个独立 `useMemo` Context 并提取 `ChatComposer` 隔离打字状态；核心消息与列表组件全部补齐 `React.memo`、稳定回调与基于 `turnId` 的稳定唯一 `key`；接入 `@tanstack/react-virtual` 实现历史消息动态高度虚拟滚动并与 `ConversationMinimap` 打通；新增 `stream_delta_batch` 与 rAF 流式合帧。
 - **2026-12-29**：完成 **TD-004** 实施：`genai_bridge.rs` 引入 `VersionedReplayState`（`schema_version: 1`, `sdk: "genai-0.8"`），兼容 legacy 无版本状态，不兼容或畸形状态记录 `warn` 后自动回退至 `message.parts` 重建并保留原始 `replay_state`，补齐 3 组兼容性测试。

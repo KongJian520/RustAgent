@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures::future::join_all;
 
 use crate::compaction::ConversationCompactor;
 use crate::provider::ProviderConfigStore;
@@ -23,7 +25,13 @@ use crate::presets::PresetRegistry;
 /// Default maximum number of queued turns allowed in a single session's inbox.
 pub const DEFAULT_MAX_INBOX_LEN: usize = 16;
 
-pub(in crate::sessions) type ActorMap = Arc<Mutex<BTreeMap<SessionId, ActorEntry>>>;
+#[derive(Default)]
+pub(in crate::sessions) struct ActorRegistry {
+    pub(in crate::sessions) actors: BTreeMap<SessionId, ActorEntry>,
+    pub(in crate::sessions) deleting: BTreeSet<SessionId>,
+}
+
+pub(in crate::sessions) type SharedActorRegistry = Arc<Mutex<ActorRegistry>>;
 
 /// Process-wide suffix keeping turn IDs distinct when two allocations happen
 /// within the same clock tick, including across runtime instances.
@@ -148,8 +156,8 @@ pub struct SessionRuntime {
     compaction: CompactionConfig,
     turn_timeout: Option<Duration>,
     max_inbox_len: usize,
-    actors: ActorMap,
-    deleting: Mutex<BTreeSet<SessionId>>,
+    registry: SharedActorRegistry,
+    session_locks: Mutex<BTreeMap<SessionId, Weak<tokio::sync::Mutex<()>>>>,
     next_actor_generation: AtomicU64,
 }
 
@@ -184,8 +192,8 @@ impl SessionRuntime {
             compaction: CompactionConfig::default(),
             turn_timeout: None,
             max_inbox_len: DEFAULT_MAX_INBOX_LEN,
-            actors: Arc::new(Mutex::new(BTreeMap::new())),
-            deleting: Mutex::new(BTreeSet::new()),
+            registry: Arc::new(Mutex::new(ActorRegistry::default())),
+            session_locks: Mutex::new(BTreeMap::new()),
             next_actor_generation: AtomicU64::new(1),
         }
     }
@@ -257,9 +265,10 @@ impl SessionRuntime {
     /// Returns the number of currently live session actors.
     #[must_use]
     pub fn active_actor_count(&self) -> usize {
-        self.actors
+        self.registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .actors
             .len()
     }
 
@@ -330,6 +339,11 @@ impl SessionRuntime {
                 "at least one field must be provided".to_owned(),
             ));
         }
+        let session_lock = self.session_lock(id);
+        let _guard = session_lock.lock().await;
+        if self.is_deleting(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
         let record = self
             .store
             .load_session(id)
@@ -376,7 +390,9 @@ impl SessionRuntime {
             changed = true;
         }
         if let Some(status) = update.status {
-            if status == SessionStatus::Archived && current.turn_status == TurnStatus::Running {
+            if status == SessionStatus::Archived
+                && (current.turn_status == TurnStatus::Running || self.has_live_actor(id))
+            {
                 return Err(SessionRuntimeError::Busy(id.clone()));
             }
             if summary.status != status {
@@ -465,54 +481,61 @@ impl SessionRuntime {
     ///
     /// Returns [`SessionRuntimeError`] if the session does not exist or deletion fails.
     pub async fn delete_session(&self, id: &SessionId) -> Result<(), SessionRuntimeError> {
-        {
-            let mut deleting = self
-                .deleting
+        let handle = {
+            let mut registry = self
+                .registry
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !deleting.insert(id.clone()) {
+            if !registry.deleting.insert(id.clone()) {
                 return Err(SessionRuntimeError::NotFound(id.clone()));
             }
-        }
+            registry.actors.remove(id).map(|entry| entry.handle)
+        };
         let result = async {
-            let handle = self.remove_actor(id);
             if let Some(handle) = handle {
                 handle.cancel_compaction();
                 handle.shutdown().await;
             }
+            let session_lock = self.session_lock(id);
+            let _guard = session_lock.lock().await;
             let envelope = self.store.delete_session(id).await?;
             self.hub.publish_durable(envelope);
             Ok(())
         }
         .await;
-        let mut deleting = self
-            .deleting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        deleting.remove(id);
+        {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            registry.deleting.remove(id);
+        }
         result
     }
 
-    /// Stops every live session actor, cancelling active turns and failing
-    /// queued turns.
+    /// Stops every live session actor concurrently, cancelling active turns and
+    /// failing queued turns.
     ///
     /// Actors are spawned lazily, so sessions without a live actor need no
     /// shutdown work; their durable state is already consistent.
     pub async fn shutdown(&self) {
         let handles: Vec<SessionHandle> = {
-            let mut actors = self
-                .actors
+            let mut registry = self
+                .registry
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *actors)
+            std::mem::take(&mut registry.actors)
                 .into_values()
                 .map(|entry| entry.handle)
                 .collect()
         };
-        for handle in handles {
+        for handle in &handles {
             handle.cancel_compaction();
-            handle.shutdown().await;
         }
+        join_all(handles.into_iter().map(|handle| async move {
+            handle.shutdown().await;
+        }))
+        .await;
         self.hub.shutdown();
     }
 
@@ -526,6 +549,17 @@ impl SessionRuntime {
     /// Returns [`SessionRuntimeError`] when the session is missing, archived,
     /// or the actor fails to accept the message.
     pub async fn submit(
+        &self,
+        id: &SessionId,
+        user_message: Message,
+        model_override: Option<ModelRef>,
+    ) -> Result<TurnId, SessionRuntimeError> {
+        let session_lock = self.session_lock(id);
+        let _guard = session_lock.lock().await;
+        self.submit_locked(id, user_message, model_override).await
+    }
+
+    async fn submit_locked(
         &self,
         id: &SessionId,
         user_message: Message,
@@ -549,12 +583,9 @@ impl SessionRuntime {
         let model = model_override.unwrap_or(record.summary.model);
         let turn_id = allocate_turn_id()?;
 
-        // Enqueue under the actors mutex so actor idle-exit cannot race with
-        // command submission.
+        // Enqueue under the shared registry mutex so neither actor idle-exit nor
+        // concurrent session deletion can race with command submission.
         for attempt in 0..2 {
-            if self.is_deleting(id) {
-                return Err(SessionRuntimeError::NotFound(id.clone()));
-            }
             let (generation, reply_rx) =
                 self.enqueue_submit(id, turn_id.clone(), user_message.clone(), model.clone())?;
             match reply_rx.await {
@@ -590,6 +621,8 @@ impl SessionRuntime {
         id: &SessionId,
         turn_id: Option<&TurnId>,
     ) -> Result<TurnId, SessionRuntimeError> {
+        let session_lock = self.session_lock(id);
+        let _guard = session_lock.lock().await;
         if self.is_deleting(id) {
             return Err(SessionRuntimeError::NotFound(id.clone()));
         }
@@ -604,7 +637,7 @@ impl SessionRuntime {
         if record.summary.status == SessionStatus::Archived {
             return Err(SessionRuntimeError::Archived(id.clone()));
         }
-        if record.summary.turn_status == TurnStatus::Running {
+        if record.summary.turn_status == TurnStatus::Running || self.has_live_actor(id) {
             return Err(SessionRuntimeError::Busy(id.clone()));
         }
         let target_index = match turn_id {
@@ -640,7 +673,7 @@ impl SessionRuntime {
             )
             .await?;
         self.hub.publish_durable(envelope);
-        self.submit(id, target_message, None).await
+        self.submit_locked(id, target_message, None).await
     }
 
     /// Cancels the active turn in a session, if one is currently running.
@@ -716,22 +749,23 @@ impl SessionRuntime {
         ),
         SessionRuntimeError,
     > {
-        let mut actors = self
-            .actors
+        let mut registry = self
+            .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (generation, handle) = self.ensure_actor_locked(&mut actors, id);
+        let (generation, handle) = self.ensure_actor_locked(&mut registry, id)?;
         match handle.try_enqueue_submit(turn_id.clone(), user_message.clone(), model.clone()) {
             Ok(rx) => Ok((generation, rx)),
             Err(EnqueueError::Full) => Err(SessionRuntimeError::Busy(id.clone())),
             Err(EnqueueError::Closed) => {
-                if actors
+                if registry
+                    .actors
                     .get(id)
                     .is_some_and(|entry| entry.generation == generation)
                 {
-                    actors.remove(id);
+                    registry.actors.remove(id);
                 }
-                let (next_gen, next_handle) = self.ensure_actor_locked(&mut actors, id);
+                let (next_gen, next_handle) = self.ensure_actor_locked(&mut registry, id)?;
                 let rx = next_handle
                     .try_enqueue_submit(turn_id, user_message, model)
                     .map_err(|err| match err {
@@ -753,22 +787,23 @@ impl SessionRuntime {
         ),
         SessionRuntimeError,
     > {
-        let mut actors = self
-            .actors
+        let mut registry = self
+            .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (generation, handle) = self.ensure_actor_locked(&mut actors, id);
+        let (generation, handle) = self.ensure_actor_locked(&mut registry, id)?;
         match handle.try_enqueue_compact() {
             Ok(rx) => Ok((generation, rx)),
             Err(EnqueueError::Full) => Err(SessionRuntimeError::Busy(id.clone())),
             Err(EnqueueError::Closed) => {
-                if actors
+                if registry
+                    .actors
                     .get(id)
                     .is_some_and(|entry| entry.generation == generation)
                 {
-                    actors.remove(id);
+                    registry.actors.remove(id);
                 }
-                let (next_gen, next_handle) = self.ensure_actor_locked(&mut actors, id);
+                let (next_gen, next_handle) = self.ensure_actor_locked(&mut registry, id)?;
                 let rx = next_handle.try_enqueue_compact().map_err(|err| match err {
                     EnqueueError::Full => SessionRuntimeError::Busy(id.clone()),
                     EnqueueError::Closed => SessionRuntimeError::ActorStopped,
@@ -780,19 +815,22 @@ impl SessionRuntime {
 
     fn ensure_actor_locked(
         &self,
-        actors: &mut BTreeMap<SessionId, ActorEntry>,
+        registry: &mut ActorRegistry,
         id: &SessionId,
-    ) -> (u64, SessionHandle) {
-        if let Some(existing) = actors.get(id)
+    ) -> Result<(u64, SessionHandle), SessionRuntimeError> {
+        if registry.deleting.contains(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        if let Some(existing) = registry.actors.get(id)
             && !existing.handle.is_closed()
         {
-            return (existing.generation, existing.handle.clone());
+            return Ok((existing.generation, existing.handle.clone()));
         }
         let generation = self.next_actor_generation.fetch_add(1, Ordering::Relaxed);
         let handle = SessionHandle::spawn(ActorSpawnConfig {
             session_id: id.clone(),
             generation,
-            actors: Arc::clone(&self.actors),
+            registry: Arc::clone(&self.registry),
             presets: Arc::clone(&self.presets),
             store: Arc::clone(&self.store),
             hub: self.hub.clone(),
@@ -804,54 +842,66 @@ impl SessionRuntime {
             turn_timeout: self.turn_timeout,
             max_inbox_len: self.max_inbox_len,
         });
-        actors.insert(
+        registry.actors.insert(
             id.clone(),
             ActorEntry {
                 generation,
                 handle: handle.clone(),
             },
         );
-        (generation, handle)
+        Ok((generation, handle))
+    }
+
+    fn session_lock(&self, id: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .session_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = locks.get(id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(id.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
+    fn has_live_actor(&self, id: &SessionId) -> bool {
+        self.get_actor(id).is_some()
     }
 
     fn get_actor(&self, id: &SessionId) -> Option<(u64, SessionHandle)> {
-        let actors = self
-            .actors
+        let registry = self
+            .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        actors
+        registry
+            .actors
             .get(id)
             .filter(|entry| !entry.handle.is_closed())
             .map(|entry| (entry.generation, entry.handle.clone()))
     }
 
-    fn remove_actor(&self, id: &SessionId) -> Option<SessionHandle> {
-        let mut actors = self
-            .actors
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        actors.remove(id).map(|entry| entry.handle)
-    }
-
     fn remove_actor_if_matches(&self, id: &SessionId, generation: u64) {
-        let mut actors = self
-            .actors
+        let mut registry = self
+            .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if actors
+        if registry
+            .actors
             .get(id)
             .is_some_and(|entry| entry.generation == generation)
         {
-            actors.remove(id);
+            registry.actors.remove(id);
         }
     }
 
     fn is_deleting(&self, id: &SessionId) -> bool {
-        let deleting = self
-            .deleting
+        let registry = self
+            .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        deleting.contains(id)
+        registry.deleting.contains(id)
     }
 }
 
@@ -888,7 +938,7 @@ mod tests {
     use jiff::Timestamp;
     use tokio::sync::Notify;
 
-    use super::{SessionRuntime, SessionRuntimeError, allocate_turn_id};
+    use super::{SessionRuntime, SessionRuntimeError, SessionUpdate, allocate_turn_id};
     use crate::sessions::{EventHub, MemorySessionStore};
     use crate::{
         Agent, AgentContext, ChatModel, ContentPart, FinishReason, Message, ModelError, ModelId,
@@ -1093,5 +1143,191 @@ mod tests {
             .expect("exists");
         assert_eq!(final_record.summary.turn_status, TurnStatus::Completed);
         assert_eq!(final_record.messages.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn concurrent_update_session_preserves_independent_fields() {
+        let model = Arc::new(BlockingFirstModel {
+            block_first: AtomicBool::new(false),
+            started: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        });
+        let agent = Agent::new(
+            Arc::new(AgentContext {
+                model,
+                tools: Arc::new(ToolRegistry::new()),
+                system_prompt: None,
+                model_options: ModelOptions::default(),
+            }),
+            Arc::new(ReActExecutor::default()),
+        );
+        let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+        let runtime = Arc::new(SessionRuntime::new(agent, store, EventHub::default()));
+        let session_id = SessionId::new("concurrent-update").expect("session id");
+        runtime
+            .create_session(test_summary("concurrent-update"))
+            .await
+            .expect("create");
+
+        let r1 = Arc::clone(&runtime);
+        let r2 = Arc::clone(&runtime);
+        let id1 = session_id.clone();
+        let id2 = session_id.clone();
+
+        let (res1, res2) = tokio::join!(
+            tokio::spawn(async move {
+                r1.update_session(
+                    &id1,
+                    SessionUpdate {
+                        title: Some(Some("Renamed Title".to_owned())),
+                        ..SessionUpdate::default()
+                    },
+                )
+                .await
+            }),
+            tokio::spawn(async move {
+                r2.update_session(
+                    &id2,
+                    SessionUpdate {
+                        system_prompt_override: Some(Some("Be concise.".to_owned())),
+                        ..SessionUpdate::default()
+                    },
+                )
+                .await
+            }),
+        );
+
+        res1.expect("task 1").expect("title update");
+        res2.expect("task 2").expect("prompt update");
+
+        let final_record = runtime
+            .load_session(&session_id)
+            .await
+            .expect("load")
+            .expect("exists");
+        assert_eq!(final_record.summary.title.as_deref(), Some("Renamed Title"));
+        assert_eq!(
+            final_record.summary.system_prompt_override.as_deref(),
+            Some("Be concise.")
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_regenerate_serializes_and_rejects_second_while_running() {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let model = Arc::new(BlockingFirstModel {
+            block_first: AtomicBool::new(false),
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        });
+        let agent = Agent::new(
+            Arc::new(AgentContext {
+                model: Arc::clone(&model) as Arc<dyn ChatModel>,
+                tools: Arc::new(ToolRegistry::new()),
+                system_prompt: None,
+                model_options: ModelOptions::default(),
+            }),
+            Arc::new(ReActExecutor::default()),
+        );
+        let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+        let runtime = Arc::new(SessionRuntime::new(agent, store, EventHub::default()));
+        let session_id = SessionId::new("concurrent-regen").expect("session id");
+        runtime
+            .create_session(test_summary("concurrent-regen"))
+            .await
+            .expect("create");
+
+        runtime
+            .submit(&session_id, Message::user("hello"), None)
+            .await
+            .expect("initial submit");
+        wait_until(|| runtime.active_actor_count() == 0).await;
+
+        // Block the regenerated turn so the second concurrent regenerate must see Busy.
+        model.block_first.store(true, Ordering::SeqCst);
+
+        let r1 = Arc::clone(&runtime);
+        let r2 = Arc::clone(&runtime);
+        let id1 = session_id.clone();
+        let id2 = session_id.clone();
+
+        let (res1, res2) = tokio::join!(
+            tokio::spawn(async move { r1.regenerate(&id1, None).await }),
+            tokio::spawn(async move { r2.regenerate(&id2, None).await }),
+        );
+        let outcomes = [res1.expect("task 1"), res2.expect("task 2")];
+        let ok_count = outcomes.iter().filter(|r| r.is_ok()).count();
+        let busy_count = outcomes
+            .iter()
+            .filter(|r| matches!(r, Err(SessionRuntimeError::Busy(_))))
+            .count();
+        assert_eq!(ok_count, 1, "exactly one regenerate must succeed");
+        assert_eq!(busy_count, 1, "second regenerate must be rejected as Busy");
+
+        started.notified().await;
+        release.notify_one();
+        wait_until(|| runtime.active_actor_count() == 0).await;
+
+        let final_record = runtime
+            .load_session(&session_id)
+            .await
+            .expect("load")
+            .expect("exists");
+        assert_eq!(final_record.summary.turn_status, TurnStatus::Completed);
+        assert_eq!(final_record.messages.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_delete_and_submit_leaves_no_orphan_actor() {
+        let model = Arc::new(BlockingFirstModel {
+            block_first: AtomicBool::new(false),
+            started: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        });
+        let agent = Agent::new(
+            Arc::new(AgentContext {
+                model,
+                tools: Arc::new(ToolRegistry::new()),
+                system_prompt: None,
+                model_options: ModelOptions::default(),
+            }),
+            Arc::new(ReActExecutor::default()),
+        );
+        let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+        let runtime = Arc::new(SessionRuntime::new(agent, store, EventHub::default()));
+
+        for idx in 0..8 {
+            let raw = format!("delete-race-{idx}");
+            let session_id = SessionId::new(&raw).expect("session id");
+            runtime
+                .create_session(test_summary(&raw))
+                .await
+                .expect("create");
+
+            let r_del = Arc::clone(&runtime);
+            let r_sub = Arc::clone(&runtime);
+            let id_del = session_id.clone();
+            let id_sub = session_id.clone();
+
+            let (del_res, sub_res) = tokio::join!(
+                tokio::spawn(async move { r_del.delete_session(&id_del).await }),
+                tokio::spawn(
+                    async move { r_sub.submit(&id_sub, Message::user("race"), None).await }
+                ),
+            );
+            del_res.expect("delete task").expect("delete succeeds");
+            let _ = sub_res.expect("submit task");
+
+            wait_until(|| runtime.active_actor_count() == 0).await;
+            assert!(
+                runtime
+                    .load_session(&session_id)
+                    .await
+                    .expect("load")
+                    .is_none(),
+                "deleted session must stay removed"
+            );
+        }
     }
 }

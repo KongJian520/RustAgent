@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use self::handle::{ActorCommand, QueuedTurn};
 use super::active_run::ActiveRun;
 use super::event_hub::EventHub;
-use super::runtime::{ActorMap, SessionRuntimeError};
+use super::runtime::{SessionRuntimeError, SharedActorRegistry};
 use crate::presets::PresetRegistry;
 
 pub(super) use self::handle::{ActorSpawnConfig, EnqueueError, SessionHandle};
@@ -31,20 +31,21 @@ pub(super) use self::handle::{ActorSpawnConfig, EnqueueError, SessionHandle};
 struct ActorCleanupGuard {
     session_id: SessionId,
     generation: u64,
-    actors: ActorMap,
+    registry: SharedActorRegistry,
 }
 
 impl Drop for ActorCleanupGuard {
     fn drop(&mut self) {
-        let mut actors = self
-            .actors
+        let mut registry = self
+            .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if actors
+        if registry
+            .actors
             .get(&self.session_id)
             .is_some_and(|entry| entry.generation == self.generation)
         {
-            actors.remove(&self.session_id);
+            registry.actors.remove(&self.session_id);
         }
     }
 }
@@ -57,7 +58,7 @@ enum IdleCheck {
 struct ActorState {
     session_id: SessionId,
     generation: u64,
-    actors: ActorMap,
+    registry: SharedActorRegistry,
     presets: Arc<PresetRegistry>,
     store: Arc<dyn SessionStore>,
     hub: EventHub,
@@ -92,7 +93,7 @@ impl ActorState {
         let _cleanup = ActorCleanupGuard {
             session_id: self.session_id.clone(),
             generation: self.generation,
-            actors: Arc::clone(&self.actors),
+            registry: Arc::clone(&self.registry),
         };
         let mut processed_any = false;
 
@@ -192,19 +193,20 @@ impl ActorState {
     }
 
     fn try_exit_if_idle(&self, commands: &mut mpsc::Receiver<ActorCommand>) -> IdleCheck {
-        let mut actors = self
-            .actors
+        let mut registry = self
+            .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Ok(command) = commands.try_recv() {
             IdleCheck::Command(command)
         } else {
             commands.close();
-            if actors
+            if registry
+                .actors
                 .get(&self.session_id)
                 .is_some_and(|entry| entry.generation == self.generation)
             {
-                actors.remove(&self.session_id);
+                registry.actors.remove(&self.session_id);
             }
             IdleCheck::Exit
         }

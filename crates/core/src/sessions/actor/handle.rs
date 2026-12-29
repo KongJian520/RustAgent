@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::super::event_hub::EventHub;
-use super::super::runtime::{ActorMap, CompactionOutcome, SessionRuntimeError};
+use super::super::runtime::{CompactionOutcome, SessionRuntimeError, SharedActorRegistry};
 use super::ActorState;
 
 const COMMAND_BUFFER: usize = 64;
@@ -40,7 +40,7 @@ impl<T> From<TrySendError<T>> for EnqueueError {
 pub(in crate::sessions) struct ActorSpawnConfig {
     pub(in crate::sessions) session_id: SessionId,
     pub(in crate::sessions) generation: u64,
-    pub(in crate::sessions) actors: ActorMap,
+    pub(in crate::sessions) registry: SharedActorRegistry,
     pub(in crate::sessions) presets: Arc<PresetRegistry>,
     pub(in crate::sessions) store: Arc<dyn SessionStore>,
     pub(in crate::sessions) hub: EventHub,
@@ -69,7 +69,7 @@ impl SessionHandle {
         let actor = ActorState {
             session_id: config.session_id,
             generation: config.generation,
-            actors: config.actors,
+            registry: config.registry,
             presets: config.presets,
             store: config.store,
             hub: config.hub,
