@@ -101,9 +101,15 @@ export function PresetSelector({
           side="top"
           align="start"
           sideOffset={8}
+          collisionPadding={12}
+          collisionAvoidance={{
+            side: "flip",
+            align: "shift",
+            fallbackAxisSide: "none",
+          }}
           className="z-50"
         >
-          <Popover.Popup className="popover-surface w-[360px] max-w-[88vw] origin-[var(--transform-origin)] rounded-xl p-2 outline-none transition-[opacity,transform] duration-150 data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0">
+          <Popover.Popup className="popover-surface thin-scroll max-h-[min(var(--available-height),560px)] w-[360px] max-w-[88vw] origin-[var(--transform-origin)] overflow-y-auto rounded-xl p-2 outline-none transition-[opacity,transform] duration-150 data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0">
             {presets.length > 0 && (
               <div className="thin-scroll max-h-[240px] space-y-1 overflow-y-auto">
                 {presets.map((preset) => {
