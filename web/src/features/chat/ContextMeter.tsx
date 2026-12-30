@@ -178,7 +178,7 @@ export function ContextMeter({
           side="top"
           align="start"
           sideOffset={8}
-          className="z-50"
+          className="z-[85]"
         >
           <Popover.Popup className="outline-none">
             <motion.div
@@ -186,6 +186,7 @@ export function ContextMeter({
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={{ type: "spring", stiffness: 460, damping: 32 }}
               className="popover-surface w-[250px] space-y-2.5 rounded-xl p-3 text-[11.5px]"
+              style={{ backgroundColor: "var(--bg-surface)" }}
             >
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">

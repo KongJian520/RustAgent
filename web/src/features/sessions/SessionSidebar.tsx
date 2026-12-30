@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Input } from "@base-ui/react/input";
@@ -69,9 +69,25 @@ export function SessionSidebar({
   onArchiveSession,
 }: SessionSidebarProps) {
   const { t } = useTranslation();
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false,
+  );
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true,
+  );
   const [search, setSearch] = useState("");
   const [archivedOpen, setArchivedOpen] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsMobile(event.matches);
+      if (event.matches) setSidebarOpen(false);
+    };
+    setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const regularSessions = useMemo(
     () => sessions.filter((session) => session.status !== "archived"),
@@ -93,14 +109,28 @@ export function SessionSidebar({
   );
 
   return (
-    <aside
-      style={{
-        width: sidebarOpen ? 252 : 60,
-        background: "var(--bg-rail)",
-        transition: "width 220ms cubic-bezier(0.22, 1, 0.36, 1)",
-      }}
-      className="flex h-full shrink-0 select-none flex-col overflow-hidden"
-    >
+    <>
+      {isMobile && sidebarOpen && (
+        <button
+          type="button"
+          aria-label={t("close")}
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-30"
+          style={{ background: "var(--scrim)" }}
+        />
+      )}
+      <aside
+        style={{
+          width: sidebarOpen ? 252 : 60,
+          background: "var(--bg-rail)",
+          transition: "width 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+        }}
+        className={
+          isMobile && sidebarOpen
+            ? "fixed inset-y-0 left-0 z-40 flex h-full shrink-0 select-none flex-col overflow-hidden shadow-xl"
+            : "flex h-full shrink-0 select-none flex-col overflow-hidden"
+        }
+      >
       {/* Top spine row */}
       <div className="flex h-14 shrink-0 items-center gap-2 px-3">
         <Button
@@ -284,5 +314,6 @@ export function SessionSidebar({
         </Button>
       </div>
     </aside>
+    </>
   );
 }

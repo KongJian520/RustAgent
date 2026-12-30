@@ -5,6 +5,7 @@
 /* Warm editorial light/dark tokens ported from V1 */
 :root,
 [data-theme="light"] {
+  color-scheme: light;
   --bg-rail: #efede6;
   --bg-sidebar: #efede6;
   --bg-canvas: #faf9f6;
@@ -31,6 +32,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-rail: #11110f;
   --bg-sidebar: #11110f;
   --bg-canvas: #191917;

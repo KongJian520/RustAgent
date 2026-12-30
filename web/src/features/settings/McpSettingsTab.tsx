@@ -12,6 +12,7 @@ import type {
   McpServerStatus,
   McpToolLoading,
 } from "../../api/types";
+import { SelectField } from "../../components/ui/SelectField";
 import type {
   SettingsSectionContext,
   SettingsSectionDefinition,
@@ -167,42 +168,33 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
               const cfg = item.config;
               const isTesting = testingId === cfg.id;
               return (
-                <div key={cfg.id} className="space-y-2 px-3.5 py-3 text-[12.5px]">
+                <div
+                  key={cfg.id}
+                  className="min-w-0 space-y-2 px-3.5 py-3 text-[12.5px]"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <code className="font-mono font-semibold">{cfg.id}</code>
                       <span
-                        className="rounded-full border px-2 py-0.5 text-[10.5px]"
-                        style={{
-                          borderColor: "var(--border-hairline)",
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        {cfg.transport.type} · {cfg.tool_loading}
-                      </span>
-                      <span
-                        className="rounded-full px-2 py-0.5 text-[10.5px]"
-                        style={{
-                          backgroundColor: "var(--bg-hover)",
-                          color: item.connected
-                            ? "var(--accent)"
-                            : "var(--text-muted)",
-                        }}
-                      >
-                        {!cfg.enabled
-                          ? t("mcpStatusDisabled")
-                          : item.connected
-                            ? t("mcpStatusConnected")
-                            : t("mcpStatusStandby")}
-                      </span>
-                      <span
-                        className="text-[11px]"
+                        className="text-[12px]"
                         style={{ color: "var(--text-muted)" }}
                       >
+                        {cfg.transport.type} · {cfg.tool_loading} ·{" "}
                         {t("mcpCachedToolsCount", {
                           count: item.cached_tools.length,
                         })}
                       </span>
+                      {!cfg.enabled && (
+                        <span
+                          className="rounded-full border px-2 py-0.5 text-[11px]"
+                          style={{
+                            borderColor: "var(--border-strong)",
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          {t("mcpStatusDisabled")}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5">
@@ -251,7 +243,7 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
                   )}
 
                   <div
-                    className="truncate font-mono text-[11px]"
+                    className="break-all font-mono text-[11px]"
                     style={{ color: "var(--text-muted)" }}
                   >
                     {cfg.transport.type === "stdio"
@@ -311,13 +303,13 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
           {t("mcpAddTitle")}
         </h4>
 
-        <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <input
             type="text"
             value={id}
             onChange={(e) => setId(e.target.value)}
             placeholder={t("mcpIdPlaceholder")}
-            className="h-8 rounded-lg border px-2.5 text-[12.5px] outline-none"
+            className="h-8 w-full min-w-0 rounded-lg border px-2.5 text-[12.5px] outline-none"
             style={{
               backgroundColor: "var(--bg-canvas)",
               borderColor: "var(--border-strong)",
@@ -329,41 +321,31 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={t("mcpDescPlaceholder")}
-            className="h-8 rounded-lg border px-2.5 text-[12.5px] outline-none"
+            className="h-8 w-full min-w-0 rounded-lg border px-2.5 text-[12.5px] outline-none"
             style={{
               backgroundColor: "var(--bg-canvas)",
               borderColor: "var(--border-strong)",
               color: "var(--text-primary)",
             }}
           />
-          <select
+          <SelectField
             value={transportType}
-            onChange={(e) =>
-              setTransportType(e.target.value as "stdio" | "http")
-            }
-            className="h-8 rounded-lg border px-2 text-[12.5px] outline-none"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-strong)",
-              color: "var(--text-primary)",
-            }}
-          >
-            <option value="stdio">stdio</option>
-            <option value="http">Streamable HTTP</option>
-          </select>
-          <select
+            options={[
+              { value: "stdio", label: "stdio" },
+              { value: "http", label: "Streamable HTTP" },
+            ]}
+            onValueChange={setTransportType}
+            className="w-full"
+          />
+          <SelectField
             value={toolLoading}
-            onChange={(e) => setToolLoading(e.target.value as McpToolLoading)}
-            className="h-8 rounded-lg border px-2 text-[12.5px] outline-none"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-strong)",
-              color: "var(--text-primary)",
-            }}
-          >
-            <option value="on_demand">{t("mcpLoadingOnDemand")}</option>
-            <option value="eager">{t("mcpLoadingEager")}</option>
-          </select>
+            options={[
+              { value: "on_demand", label: t("mcpLoadingOnDemand") },
+              { value: "eager", label: t("mcpLoadingEager") },
+            ]}
+            onValueChange={setToolLoading}
+            className="w-full"
+          />
         </div>
 
         {transportType === "stdio" ? (
@@ -444,8 +426,8 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
           onClick={() => void handleAdd()}
           className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium disabled:opacity-50"
           style={{
-            backgroundColor: "var(--accent)",
-            color: "var(--accent-fg)",
+            backgroundColor: "var(--accent-solid)",
+            color: "var(--accent-solid-text)",
           }}
         >
           <Plus className="h-3.5 w-3.5" />

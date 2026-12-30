@@ -60,7 +60,7 @@ export const ApprovalBanner = memo(function ApprovalBanner({
               <div className="flex items-center gap-2">
                 <ShieldAlert
                   className="h-4 w-4 shrink-0"
-                  style={{ color: "var(--accent)" }}
+                  style={{ color: "var(--accent-warm)" }}
                 />
                 <span
                   className="text-[13px] font-semibold"
@@ -108,8 +108,8 @@ export const ApprovalBanner = memo(function ApprovalBanner({
                 }
                 className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium transition-opacity disabled:opacity-50"
                 style={{
-                  backgroundColor: "var(--accent)",
-                  color: "var(--accent-fg)",
+                  backgroundColor: "var(--accent-solid)",
+                  color: "var(--accent-solid-text)",
                 }}
               >
                 <Check className="h-3.5 w-3.5" />

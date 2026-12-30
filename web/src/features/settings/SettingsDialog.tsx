@@ -67,7 +67,14 @@ export function SettingsDialog({
     >
       <Dialog.Portal>
         <Dialog.Backdrop className="bui-dialog-backdrop z-50" />
-        <Dialog.Popup className="bui-dialog-popup popover-surface z-50 h-[min(86vh,700px)] w-[min(94vw,800px)] overflow-hidden rounded-2xl outline-none">
+        <Dialog.Popup
+          className="bui-dialog-popup popover-surface z-50 overflow-hidden rounded-2xl outline-none"
+          style={{
+            width: "min(94vw, 800px)",
+            maxWidth: "calc(100vw - 16px)",
+            height: "min(86vh, 700px)",
+          }}
+        >
           <Tabs.Root
             value={activeTabId}
             onValueChange={(value) => {
@@ -166,13 +173,18 @@ export function SettingsDialog({
 
               <ScrollPane
                 className="min-h-0 flex-1"
-                viewportClassName="h-full overflow-y-auto px-5 py-4"
+                viewportClassName="h-full overflow-y-auto overflow-x-hidden px-5 py-4"
+                contentClassName="block w-full min-w-0"
               >
                 {sections.map((section) => (
                   <Tabs.Panel
                     key={section.id}
                     value={section.id}
-                    className={section.panelClassName}
+                    className={
+                      section.panelClassName
+                        ? `w-full min-w-0 ${section.panelClassName}`
+                        : "w-full min-w-0"
+                    }
                   >
                     {section.render({
                       open,

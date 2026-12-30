@@ -249,7 +249,7 @@ export function Composer({
         />
 
         {/* V1 Pill-Free Bottom Toolbar */}
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <div className="flex min-w-0 items-center gap-1">
             <Button
               type="button"
@@ -283,7 +283,7 @@ export function Composer({
               />
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="ml-auto flex min-w-0 max-w-full items-center gap-1.5">
             <ModelSelector
               providers={providers}
               selectedProviderId={selectedProviderId}

@@ -1,17 +1,15 @@
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
-import { Select } from "@base-ui/react/select";
 import { Toggle } from "@base-ui/react/toggle";
 import { ToggleGroup } from "@base-ui/react/toggle-group";
 import {
-  Check,
-  ChevronDown,
   Languages,
   Lock,
   Moon,
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
+import { SelectField } from "../../components/ui/SelectField";
 import type { ToastKind } from "../../components/ui/Toaster";
 import type { SettingsSectionDefinition } from "./settingsTypes";
 import { WorkspacePolicySettings } from "./WorkspacePolicySettings";
@@ -53,57 +51,17 @@ export function GeneralSettingsTab({
           />
           <span className="text-[13px] font-medium">{t("languageLabel")}</span>
         </div>
-        <Select.Root
+        <SelectField
+          ariaLabel={t("languageLabel")}
           value={(i18n.resolvedLanguage ?? "zh").startsWith("en") ? "en" : "zh"}
+          options={[
+            { value: "zh", label: "简体中文" },
+            { value: "en", label: "English" },
+          ]}
           onValueChange={(value) => {
-            if (typeof value === "string") {
-              void i18n.changeLanguage(value);
-            }
+            void i18n.changeLanguage(value);
           }}
-        >
-          <Select.Trigger
-            aria-label={t("languageLabel")}
-            className="flex h-8 items-center justify-between gap-2 rounded-lg border px-2.5 text-[12.5px] outline-none"
-            style={{
-              borderColor: "var(--border-strong)",
-              background: "var(--bg-canvas)",
-              color: "var(--text-primary)",
-            }}
-          >
-            <Select.Value>
-              {(value) => (value === "en" ? "English" : "简体中文")}
-            </Select.Value>
-            <Select.Icon>
-              <ChevronDown className="h-3.5 w-3.5 opacity-65" />
-            </Select.Icon>
-          </Select.Trigger>
-          <Select.Portal>
-            <Select.Positioner sideOffset={4} className="z-[90]">
-              <Select.Popup className="popover-surface min-w-40 rounded-lg p-1">
-                <Select.List>
-                  {[
-                    { value: "zh", label: "简体中文" },
-                    { value: "en", label: "English" },
-                  ].map((option) => (
-                    <Select.Item
-                      key={option.value}
-                      value={option.value}
-                      className="flex cursor-default items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
-                    >
-                      <Select.ItemText>{option.label}</Select.ItemText>
-                      <Select.ItemIndicator>
-                        <Check
-                          className="h-3.5 w-3.5"
-                          style={{ color: "var(--status-run)" }}
-                        />
-                      </Select.ItemIndicator>
-                    </Select.Item>
-                  ))}
-                </Select.List>
-              </Select.Popup>
-            </Select.Positioner>
-          </Select.Portal>
-        </Select.Root>
+        />
       </div>
 
       <div

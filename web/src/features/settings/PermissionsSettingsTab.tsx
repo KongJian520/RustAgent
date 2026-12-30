@@ -13,6 +13,8 @@ import type {
   ToolPermissionAction,
   ToolPermissionPolicy,
 } from "../../api/types";
+import { ScrollPane } from "../../components/ui/ScrollPane";
+import { SelectField } from "../../components/ui/SelectField";
 import type {
   SettingsSectionContext,
   SettingsSectionDefinition,
@@ -139,6 +141,19 @@ function PermissionsSettingsTab({
     return t("permissionsActionDeny");
   };
 
+  const actionOptions = ACTIONS.map((action) => ({
+    value: action,
+    label: actionLabel(action),
+  }));
+
+  const decisionOptions: { value: "" | ToolAuditDecision; label: string }[] = [
+    { value: "", label: t("auditFilterAllDecisions") },
+    ...AUDIT_DECISIONS.map((decision) => ({
+      value: decision,
+      label: decision,
+    })),
+  ];
+
   return (
     <div className="space-y-6">
       {/* Default Policy */}
@@ -159,8 +174,8 @@ function PermissionsSettingsTab({
         </div>
 
         {policy && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div
               className="flex flex-col gap-1.5 rounded-xl border p-3"
               style={{ borderColor: "var(--border-hairline)" }}
             >
@@ -170,31 +185,21 @@ function PermissionsSettingsTab({
               >
                 {t("permissionsReadOnlyLabel")}
               </span>
-              <select
+              <SelectField
                 value={policy.default_read_only}
+                options={actionOptions}
                 disabled={savingPolicy}
-                onChange={(e) =>
+                onValueChange={(value) =>
                   void savePolicy({
                     ...policy,
-                    default_read_only: e.target.value as ToolPermissionAction,
+                    default_read_only: value,
                   })
                 }
-                className="h-8 rounded-lg border px-2 text-[12.5px] outline-none"
-                style={{
-                  backgroundColor: "var(--bg-canvas)",
-                  borderColor: "var(--border-strong)",
-                  color: "var(--text-primary)",
-                }}
-              >
-                {ACTIONS.map((action) => (
-                  <option key={action} value={action}>
-                    {actionLabel(action)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                className="w-full"
+              />
+            </div>
 
-            <label
+            <div
               className="flex flex-col gap-1.5 rounded-xl border p-3"
               style={{ borderColor: "var(--border-hairline)" }}
             >
@@ -204,29 +209,19 @@ function PermissionsSettingsTab({
               >
                 {t("permissionsMutatingLabel")}
               </span>
-              <select
+              <SelectField
                 value={policy.default_mutating}
+                options={actionOptions}
                 disabled={savingPolicy}
-                onChange={(e) =>
+                onValueChange={(value) =>
                   void savePolicy({
                     ...policy,
-                    default_mutating: e.target.value as ToolPermissionAction,
+                    default_mutating: value,
                   })
                 }
-                className="h-8 rounded-lg border px-2 text-[12.5px] outline-none"
-                style={{
-                  backgroundColor: "var(--bg-canvas)",
-                  borderColor: "var(--border-strong)",
-                  color: "var(--text-primary)",
-                }}
-              >
-                {ACTIONS.map((action) => (
-                  <option key={action} value={action}>
-                    {actionLabel(action)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                className="w-full"
+              />
+            </div>
           </div>
         )}
       </section>
@@ -265,32 +260,19 @@ function PermissionsSettingsTab({
               color: "var(--text-primary)",
             }}
           />
-          <select
+          <SelectField
             value={newAction}
-            onChange={(e) =>
-              setNewAction(e.target.value as ToolPermissionAction)
-            }
-            className="h-8 rounded-lg border px-2 text-[12.5px] outline-none"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-strong)",
-              color: "var(--text-primary)",
-            }}
-          >
-            {ACTIONS.map((action) => (
-              <option key={action} value={action}>
-                {actionLabel(action)}
-              </option>
-            ))}
-          </select>
+            options={actionOptions}
+            onValueChange={setNewAction}
+          />
           <Button
             type="button"
             disabled={savingPolicy || !newTool.trim()}
             onClick={() => void handleAddRule()}
             className="inline-flex h-8 items-center gap-1 rounded-lg px-3 text-[12.5px] font-medium disabled:opacity-50"
             style={{
-              backgroundColor: "var(--accent)",
-              color: "var(--accent-fg)",
+              backgroundColor: "var(--accent-solid)",
+              color: "var(--accent-solid-text)",
             }}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -399,25 +381,11 @@ function PermissionsSettingsTab({
               color: "var(--text-primary)",
             }}
           />
-          <select
+          <SelectField
             value={decisionFilter}
-            onChange={(e) =>
-              setDecisionFilter(e.target.value as "" | ToolAuditDecision)
-            }
-            className="h-8 rounded-lg border px-2 text-[12.5px] outline-none"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-strong)",
-              color: "var(--text-primary)",
-            }}
-          >
-            <option value="">{t("auditFilterAllDecisions")}</option>
-            {AUDIT_DECISIONS.map((decision) => (
-              <option key={decision} value={decision}>
-                {decision}
-              </option>
-            ))}
-          </select>
+            options={decisionOptions}
+            onValueChange={setDecisionFilter}
+          />
         </div>
 
         {auditEntries.length === 0 ? (
@@ -425,63 +393,72 @@ function PermissionsSettingsTab({
             {t("auditLogsEmpty")}
           </p>
         ) : (
-          <div
-            className="max-h-72 divide-y overflow-auto rounded-xl border"
-            style={{ borderColor: "var(--border-hairline)" }}
+          <ScrollPane
+            className="max-h-72 rounded-xl border"
+            rootStyle={{ borderColor: "var(--border-hairline)" }}
+            viewportClassName="max-h-72 overflow-y-auto overflow-x-hidden"
+            contentClassName="block w-full min-w-0 divide-y"
           >
-            {auditEntries.map((entry) => (
-              <div key={entry.id} className="space-y-1 px-3 py-2 text-[12px]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <code className="font-mono font-semibold">
-                      {entry.tool_name}
-                    </code>
-                    <span
-                      className="rounded px-1.5 py-0.5 text-[10.5px]"
-                      style={{
-                        backgroundColor: "var(--bg-hover)",
-                        color: "var(--text-secondary)",
-                      }}
-                    >
-                      {entry.decision}
-                    </span>
-                    <span
-                      className="rounded px-1.5 py-0.5 text-[10.5px]"
-                      style={{
-                        color:
-                          entry.outcome === "denied" ||
-                          entry.outcome === "error"
-                            ? "var(--status-error)"
-                            : "var(--text-muted)",
-                      }}
-                    >
-                      {entry.outcome}
-                    </span>
-                    {entry.matched_rule && (
+            {auditEntries.map((entry) => {
+              const abnormal =
+                entry.outcome === "denied" ||
+                entry.outcome === "error" ||
+                entry.outcome === "cancelled";
+              return (
+                <div
+                  key={entry.id}
+                  className="min-w-0 space-y-1 px-3 py-2 text-[12px]"
+                  style={{ borderColor: "var(--border-hairline)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <code className="font-mono font-semibold">
+                        {entry.tool_name}
+                      </code>
                       <span
-                        className="font-mono text-[10.5px]"
-                        style={{ color: "var(--text-muted)" }}
+                        className="text-[11.5px]"
+                        style={{ color: "var(--text-secondary)" }}
                       >
-                        {entry.matched_rule}
+                        {entry.decision}
                       </span>
-                    )}
+                      {abnormal ? (
+                        <span
+                          className="rounded border px-1.5 py-0.5 text-[11px]"
+                          style={{
+                            borderColor: "var(--status-error)",
+                            color: "var(--status-error)",
+                          }}
+                        >
+                          {entry.outcome}
+                        </span>
+                      ) : null}
+                      {entry.matched_rule && (
+                        <span
+                          className="font-mono text-[11px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {entry.matched_rule}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className="font-mono text-[11px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {entry.duration_ms}ms ·{" "}
+                      {entry.timestamp.slice(0, 19).replace("T", " ")}
+                    </span>
                   </div>
-                  <span
-                    className="font-mono text-[11px]"
+                  <div
+                    className="break-all font-mono text-[11px]"
                     style={{ color: "var(--text-muted)" }}
                   >
-                    {entry.duration_ms}ms · {entry.timestamp.slice(0, 19).replace("T", " ")}
-                  </span>
+                    {entry.arguments_summary}
+                  </div>
                 </div>
-                <div
-                  className="truncate font-mono text-[11px]"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  {entry.arguments_summary}
-                </div>
-              </div>
-            ))}
-          </div>
+              );
+            })}
+          </ScrollPane>
         )}
       </section>
     </div>
