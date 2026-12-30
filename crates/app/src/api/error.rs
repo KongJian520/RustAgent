@@ -8,7 +8,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use harness_core::presets::PresetError;
 use harness_core::provider::{ProviderError, ProviderStoreError};
-use harness_core::{AgentError, CredentialError, ModelError, WorkspacePolicyError};
+use harness_core::{
+    AgentError, CredentialError, ModelError, ToolPolicyError, WorkspacePolicyError,
+};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -58,6 +60,7 @@ pub(crate) enum ApiError {
     Credential(CredentialError),
     Session(SessionRuntimeError),
     WorkspacePolicy(WorkspacePolicyError),
+    ToolPolicy(ToolPolicyError),
 }
 
 /// Error response body.
@@ -104,6 +107,12 @@ impl From<SessionRuntimeError> for ApiError {
 impl From<WorkspacePolicyError> for ApiError {
     fn from(error: WorkspacePolicyError) -> Self {
         Self::WorkspacePolicy(error)
+    }
+}
+
+impl From<ToolPolicyError> for ApiError {
+    fn from(error: ToolPolicyError) -> Self {
+        Self::ToolPolicy(error)
     }
 }
 
@@ -167,6 +176,26 @@ impl ApiError {
             Self::Credential(error) => Self::credential_error_parts(error),
             Self::Session(error) => Self::session_error_parts(error),
             Self::WorkspacePolicy(error) => Self::workspace_policy_error_parts(error),
+            Self::ToolPolicy(error) => Self::tool_policy_error_parts(error),
+        }
+    }
+
+    fn tool_policy_error_parts(error: ToolPolicyError) -> (StatusCode, &'static str, String) {
+        match error {
+            ToolPolicyError::InvalidRule(message) => {
+                (StatusCode::BAD_REQUEST, "invalid_tool_policy", message)
+            }
+            ToolPolicyError::ApprovalNotFound(message) => {
+                (StatusCode::NOT_FOUND, "approval_not_found", message)
+            }
+            ToolPolicyError::Store(message) => {
+                tracing::error!(error = %message, "tool permission store operation failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "tool_policy_store_error",
+                    "tool permission store operation failed".to_owned(),
+                )
+            }
         }
     }
 

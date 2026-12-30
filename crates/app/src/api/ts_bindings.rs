@@ -10,15 +10,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use harness_core::presets::{PresetInfo, PresetToolInfo};
-use harness_core::{Role, SessionStatus, TurnStatus};
+use harness_core::{
+    ApprovalDecision, PendingApproval, Role, SessionStatus, ToolAuditDecision, ToolAuditEntry,
+    ToolAuditOutcome, ToolAuditPage, ToolPermissionAction, ToolPermissionPolicy,
+    ToolPermissionRule, TurnStatus,
+};
 use ts_rs::{Config, TS};
 
 use super::auth::{AuthStatusResponse, LoginRequest};
 use super::credentials::{CredentialInfoResponse, SetCredentialRequest};
 use super::error::{ErrorDetail, ErrorResponse};
 use super::events::{
-    DurableEventPayload, ResyncPayload, SessionEventPayload, StreamDeltaPayload,
-    StreamToolCallPayload,
+    ApprovalResolvedPayload, DurableEventPayload, ResyncPayload, SessionEventPayload,
+    StreamDeltaPayload, StreamToolCallPayload,
 };
 use super::presets::{CreatePresetRequest, PresetListResponse, UpdatePresetRequest};
 use super::providers::{
@@ -32,6 +36,7 @@ use super::sessions::{
     RegenerateSessionRequest, SessionRecordResponse, SessionSummaryResponse, SessionUsageResponse,
     SubmitInboxRequest, SubmitInboxResponse, TokenUsageResponse, UpdateSessionRequest,
 };
+use super::tool_permissions::PendingApprovalListResponse;
 use super::workspace_policy::{UpdateWorkspacePolicyRequest, WorkspacePolicyResponse};
 
 type Exporter = fn(&Config) -> Result<(), ts_rs::ExportError>;
@@ -94,6 +99,18 @@ fn export_all_dtos(out_dir: &Path) {
         StreamToolCallPayload::export_all,
         StreamDeltaPayload::export_all,
         ResyncPayload::export_all,
+        ApprovalResolvedPayload::export_all,
+        // Tool permissions, approvals & audit logs
+        ToolPermissionAction::export_all,
+        ToolPermissionRule::export_all,
+        ToolPermissionPolicy::export_all,
+        ApprovalDecision::export_all,
+        PendingApproval::export_all,
+        PendingApprovalListResponse::export_all,
+        ToolAuditDecision::export_all,
+        ToolAuditOutcome::export_all,
+        ToolAuditEntry::export_all,
+        ToolAuditPage::export_all,
     ];
 
     for export in exporters {

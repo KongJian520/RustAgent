@@ -10,8 +10,9 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { motion } from "motion/react";
 import { Plus, RefreshCw } from "lucide-react";
-import type { Message, TokenUsage } from "../../api/types";
+import type { ApprovalDecision, Message, TokenUsage } from "../../api/types";
 import { useInitChatWidth } from "../../components/ChatWidthResizeHandles";
+import { ApprovalBanner } from "./ApprovalBanner";
 import { ChatHeader } from "./ChatHeader";
 import { EMPTY_SESSION_USAGE, type StreamState } from "./chatReducer";
 import { Composer } from "./Composer";
@@ -177,11 +178,16 @@ export function ChatPage({
   onNavigateHome,
 }: ChatPageProps) {
   const { t } = useTranslation();
-  const { state, loadState, sending, stopping, compacting } = useActiveChat();
+  const { state, loadState, sending, stopping, compacting, pendingApprovals } =
+    useActiveChat();
   const { providers, selectedProviderId, selectedModelId } =
     useWorkspaceConfig();
-  const { loadSessionDetail, regenerateMessage, dismissStoppedRun } =
-    useWorkspaceActions();
+  const {
+    loadSessionDetail,
+    regenerateMessage,
+    dismissStoppedRun,
+    resolveApproval,
+  } = useWorkspaceActions();
 
   useInitChatWidth();
 
@@ -323,6 +329,14 @@ export function ChatPage({
   const handleDismissStoppedRun = useCallback(() => {
     if (sessionId) dismissStoppedRun(sessionId);
   }, [sessionId, dismissStoppedRun]);
+
+  const handleResolveApproval = useCallback(
+    async (approvalId: string, decision: ApprovalDecision) => {
+      if (!sessionId) return;
+      await resolveApproval(sessionId, approvalId, decision);
+    },
+    [sessionId, resolveApproval],
+  );
   const isRunning = activeRecord?.summary.turn_status === "running";
   const turnRunning = isRunning || activeStreams.length > 0;
   const isNotFound =
@@ -482,6 +496,12 @@ export function ChatPage({
 
       {/* Single persistent Composer for silky GPU FLIP Welcome <-> Chat glide */}
       <div ref={composerWrapRef} className="w-full shrink-0">
+        {!isWelcome && pendingApprovals.length > 0 && (
+          <ApprovalBanner
+            approvals={pendingApprovals}
+            onResolve={handleResolveApproval}
+          />
+        )}
         <ChatComposer
           sessionId={sessionId}
           isWelcome={isWelcome}

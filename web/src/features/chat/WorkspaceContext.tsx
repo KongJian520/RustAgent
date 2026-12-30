@@ -24,9 +24,15 @@ import {
   submitInbox,
   updateSession as updateSessionApi,
 } from "../../api/sessions";
+import {
+  listSessionApprovals,
+  resolveSessionApproval,
+} from "../../api/toolPermissions";
 import type {
+  ApprovalDecision,
   ContextCompaction,
   ImageInput,
+  PendingApproval,
   PresetInfo,
   PresetListResponse,
   ProviderResponse,
@@ -90,6 +96,7 @@ export interface ActiveChatContextValue {
   sending: boolean;
   stopping: boolean;
   compacting: boolean;
+  pendingApprovals: PendingApproval[];
 }
 
 export interface ComposerDraftContextValue {
@@ -130,6 +137,11 @@ export interface WorkspaceActionsContextValue {
     sessionId: string,
     input: UpdateSessionRequest,
   ) => Promise<SessionSummary | null>;
+  resolveApproval: (
+    sessionId: string,
+    approvalId: string,
+    decision: ApprovalDecision,
+  ) => Promise<void>;
   onToast: (kind: ToastKind, message: string) => void;
 }
 
@@ -198,6 +210,9 @@ export function WorkspaceProvider({
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [compacting, setCompacting] = useState(false);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>(
+    [],
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [streamKey, setStreamKey] = useState(0);
   // Cursor anchor for the active session's SSE connection. It is captured from
@@ -693,10 +708,54 @@ export function WorkspaceProvider({
       }
     },
     onStreamDelta: enqueueStreamDelta,
+    onApprovalRequested: (approval) => {
+      if (approval.session_id !== activeSessionIdRef.current) return;
+      setPendingApprovals((prev) =>
+        prev.some((item) => item.approval_id === approval.approval_id)
+          ? prev
+          : [...prev, approval],
+      );
+    },
+    onApprovalResolved: (payload) => {
+      if (payload.session_id !== activeSessionIdRef.current) return;
+      setPendingApprovals((prev) =>
+        prev.filter((item) => item.approval_id !== payload.approval_id),
+      );
+    },
     onResync: (sessionId, payload) =>
       void handleResync(sessionId, payload.high_water_seq),
     onParseError: (sessionId) => handleStreamParseError(sessionId),
   });
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setPendingApprovals([]);
+      return;
+    }
+    const controller = new AbortController();
+    void listSessionApprovals(activeSessionId, controller.signal)
+      .then((res) => setPendingApprovals(res.approvals))
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [activeSessionId]);
+
+  const resolveApproval = useCallback(
+    async (
+      sessionId: string,
+      approvalId: string,
+      decision: ApprovalDecision,
+    ) => {
+      try {
+        await resolveSessionApproval(sessionId, approvalId, decision);
+        setPendingApprovals((prev) =>
+          prev.filter((item) => item.approval_id !== approvalId),
+        );
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      }
+    },
+    [onToast],
+  );
 
   const hasRunningSessions = state.sessionOrder.some(
     (id) => state.sessions[id]?.summary.turn_status === "running",
@@ -995,8 +1054,9 @@ export function WorkspaceProvider({
       sending,
       stopping,
       compacting,
+      pendingApprovals,
     }),
-    [state, loadState, sending, stopping, compacting],
+    [state, loadState, sending, stopping, compacting, pendingApprovals],
   );
 
   const composerDraftValue = useMemo<ComposerDraftContextValue>(
@@ -1035,6 +1095,7 @@ export function WorkspaceProvider({
       compactSession,
       removeSession,
       updateSession,
+      resolveApproval,
       onToast,
     }),
     [
@@ -1054,6 +1115,7 @@ export function WorkspaceProvider({
       compactSession,
       removeSession,
       updateSession,
+      resolveApproval,
       onToast,
     ],
   );

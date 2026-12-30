@@ -1,22 +1,34 @@
 //! Tool contracts, registry, and built-in tool implementations.
 
+use std::path::PathBuf;
+
 use async_trait::async_trait;
 use serde_json::Value;
-
-use std::path::PathBuf;
+use tokio_util::sync::CancellationToken;
 
 /// Per-turn execution context shared by every tool call.
 ///
 /// Tools resolve relative paths against [`Self::workspace_root`] and enforce
 /// containment against [`Self::allowed_roots`]. When [`Self::allowed_roots`] is
-/// empty, all file access is denied (deny-by-default).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// empty, all file access is denied (deny-by-default). Long-running tools
+/// should observe [`Self::cancel`] for cooperative cancellation.
+#[derive(Debug, Clone)]
 pub struct ToolContext {
     /// Primary workspace directory used to resolve relative paths.
     pub workspace_root: PathBuf,
     /// Effective allowlist of directories that file tools may access.
     pub allowed_roots: Vec<PathBuf>,
+    /// Cooperative cancellation token for the active turn.
+    pub cancel: CancellationToken,
 }
+
+impl PartialEq for ToolContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.workspace_root == other.workspace_root && self.allowed_roots == other.allowed_roots
+    }
+}
+
+impl Eq for ToolContext {}
 
 impl ToolContext {
     /// Creates a tool context rooted at the supplied workspace directory,
@@ -32,6 +44,7 @@ impl ToolContext {
         Self {
             workspace_root: root,
             allowed_roots,
+            cancel: CancellationToken::new(),
         }
     }
 
@@ -41,6 +54,7 @@ impl ToolContext {
         Self {
             workspace_root: PathBuf::new(),
             allowed_roots: Vec::new(),
+            cancel: CancellationToken::new(),
         }
     }
 
@@ -54,7 +68,15 @@ impl ToolContext {
         Self {
             workspace_root: workspace_root.into(),
             allowed_roots,
+            cancel: CancellationToken::new(),
         }
+    }
+
+    /// Attaches a cooperative cancellation token to this tool context.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = cancel;
+        self
     }
 }
 

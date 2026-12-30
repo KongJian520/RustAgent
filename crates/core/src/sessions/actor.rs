@@ -14,8 +14,8 @@ use crate::compaction::{CompactionConfig, ConversationCompactor, build_effective
 use crate::provider::ProviderConfigStore;
 use crate::title::TitleGenerator;
 use crate::{
-    AgentEvent, SessionEvent, SessionId, SessionStatus, SessionStore, ToolCall, ToolContext,
-    TurnId, WorkspacePolicyStore,
+    AgentEvent, ApprovalBroker, SessionEvent, SessionId, SessionStatus, SessionStore,
+    ToolAuthorizer, ToolCall, ToolContext, TurnId, WorkspacePolicyStore,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -64,6 +64,7 @@ struct ActorState {
     hub: EventHub,
     providers: Option<Arc<ProviderConfigStore>>,
     workspace_policy: Arc<WorkspacePolicyStore>,
+    approval_broker: Option<Arc<ApprovalBroker>>,
     compactor: Option<Arc<dyn ConversationCompactor>>,
     title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
@@ -377,12 +378,18 @@ impl ActorState {
             .as_deref()
             .and_then(|providers| providers.resolve_context_budget(&queued.model));
         let tool_context = self.effective_tool_context(&record.summary);
+        let tool_authorizer: Option<Arc<dyn ToolAuthorizer>> = self
+            .approval_broker
+            .as_ref()
+            .map(|broker| Arc::clone(broker) as Arc<dyn ToolAuthorizer>);
         let (run, rx) = ActiveRun::spawn(
             agent,
+            self.session_id.clone(),
             queued.turn_id,
             queued.model,
             messages,
             tool_context,
+            tool_authorizer,
             context_budget,
             self.turn_timeout.map(|timeout| Instant::now() + timeout),
         );

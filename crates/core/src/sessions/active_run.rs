@@ -1,10 +1,11 @@
 //! Single active agent turn owned by a [`SessionActor`](super::actor::SessionActor).
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::{
     Agent, AgentError, AgentEvent, AgentEventSender, AgentInput, ContextBudget, Message, ModelRef,
-    ToolContext, TurnId, TurnOutcome, TurnScope,
+    SessionId, ToolAuthorizer, ToolContext, TurnId, TurnOutcome, TurnScope,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -23,12 +24,18 @@ pub(super) struct ActiveRun {
 impl ActiveRun {
     /// Spawns one turn against `agent` and returns its control handle together
     /// with the receiver for execution events.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper wires per-turn agent execution inputs"
+    )]
     pub(super) fn spawn(
         agent: Agent,
+        session_id: SessionId,
         turn_id: TurnId,
         model: ModelRef,
         messages: Vec<Message>,
         tool_context: ToolContext,
+        tool_authorizer: Option<Arc<dyn ToolAuthorizer>>,
         context_budget: Option<ContextBudget>,
         deadline: Option<Instant>,
     ) -> (Self, mpsc::Receiver<AgentEvent>) {
@@ -39,8 +46,11 @@ impl ActiveRun {
         };
         let (tx, rx) = mpsc::channel(AGENT_EVENT_BUFFER);
         let mut input = AgentInput::new(messages, model)
-            .with_tool_context(tool_context)
+            .with_tool_context(tool_context.with_cancel(cancel.clone()))
             .with_events(AgentEventSender::new(tx));
+        if let Some(authorizer) = tool_authorizer {
+            input = input.with_tool_auth(session_id, turn_id.clone(), authorizer);
+        }
         if let Some(budget) = context_budget {
             input = input.with_context_budget(budget);
         }

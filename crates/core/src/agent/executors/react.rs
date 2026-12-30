@@ -88,18 +88,11 @@ impl ReActExecutor {
         scope: TurnScope,
         input: AgentInput,
     ) -> Result<TurnOutcome, AgentError> {
-        let AgentInput {
-            messages,
-            model,
-            context_budget,
-            events,
-            tool_context,
-        } = input;
         let max_steps = self.max_steps.get();
         let mut request = ModelRequest {
-            model,
+            model: input.model,
             system: context.system_prompt.as_deref().map(str::to_owned),
-            messages,
+            messages: input.messages,
             tools: context.tools.specs(),
             options: context.model_options.clone(),
         };
@@ -108,11 +101,16 @@ impl ReActExecutor {
 
         for step in 1..=max_steps {
             let (step_request, trim_outcome) =
-                self.prepare_step_request(&mut request, context_budget.as_ref(), step)?;
+                self.prepare_step_request(&mut request, input.context_budget.as_ref(), step)?;
 
-            let response =
-                Self::collect_step_response(&context, &scope, events.as_ref(), step, step_request)
-                    .await?;
+            let response = Self::collect_step_response(
+                &context,
+                &scope,
+                input.events.as_ref(),
+                step,
+                step_request,
+            )
+            .await?;
 
             if let Some(step_usage) = response.usage {
                 self.calibrator.record(
@@ -122,7 +120,7 @@ impl ReActExecutor {
                 );
                 usage.accumulate(step_usage);
                 Self::emit_event(
-                    events.as_ref(),
+                    input.events.as_ref(),
                     AgentEvent::ModelUsageRecorded {
                         step,
                         model: request.model.clone(),
@@ -141,7 +139,7 @@ impl ReActExecutor {
 
             let tool_calls = message.tool_calls();
             Self::emit_event(
-                events.as_ref(),
+                input.events.as_ref(),
                 AgentEvent::MessageProduced {
                     message: message.clone(),
                 },
@@ -177,9 +175,10 @@ impl ReActExecutor {
             request.messages.push(message);
             Self::execute_tool_calls(
                 &context,
-                &tool_context,
+                &input.tool_context,
+                input.tool_auth.as_ref(),
                 &scope,
-                events.as_ref(),
+                input.events.as_ref(),
                 step,
                 &tool_calls,
                 &mut request.messages,
@@ -275,9 +274,14 @@ impl ReActExecutor {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper threads execution context, optional auth, scope, events, and message buffer"
+    )]
     async fn execute_tool_calls(
         context: &AgentContext,
         tool_context: &ToolContext,
+        tool_auth: Option<&crate::agent::input::ToolExecutionAuth>,
         scope: &TurnScope,
         events: Option<&AgentEventSender>,
         step: usize,
@@ -293,14 +297,8 @@ impl ReActExecutor {
                 },
             )
             .await?;
-            let output = match context.tools.get(&call.name) {
-                Some(tool) => tokio::select! {
-                    biased;
-                    error = scope.cancelled_or_expired() => return Err(error),
-                    output = tool.call(tool_context, call.arguments.clone()) => output,
-                },
-                None => ToolOutput::error(format!("unknown tool `{}`", call.name)),
-            };
+            let output =
+                Self::run_single_tool(context, tool_context, tool_auth, scope, call).await?;
             let is_error = output.status == ToolStatus::Error;
             Self::emit_event(
                 events,
@@ -323,6 +321,127 @@ impl ReActExecutor {
             messages.push(tool_message);
         }
         Ok(())
+    }
+
+    async fn run_single_tool(
+        context: &AgentContext,
+        tool_context: &ToolContext,
+        tool_auth: Option<&crate::agent::input::ToolExecutionAuth>,
+        scope: &TurnScope,
+        call: &crate::model::ToolCall,
+    ) -> Result<ToolOutput, AgentError> {
+        let Some(tool) = context.tools.get(&call.name) else {
+            return Ok(ToolOutput::error(format!("unknown tool `{}`", call.name)));
+        };
+
+        let Some(auth) = tool_auth else {
+            let output = tokio::select! {
+                biased;
+                error = scope.cancelled_or_expired() => return Err(error),
+                output = tool.call(tool_context, call.arguments.clone()) => output,
+            };
+            return Ok(output);
+        };
+
+        let auth_result = auth
+            .authorizer
+            .authorize(
+                crate::tool_policy::ApprovalRequest {
+                    session_id: auth.session_id.clone(),
+                    turn_id: auth.turn_id.clone(),
+                    call_id: call.call_id.clone(),
+                    tool_name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                },
+                scope.cancel.clone(),
+            )
+            .await;
+
+        let (decision, matched_rule) = match auth_result {
+            Ok(crate::tool_policy::AuthorizationOutcome::Allowed {
+                decision,
+                matched_rule,
+            }) => (decision, matched_rule),
+            Ok(crate::tool_policy::AuthorizationOutcome::Denied {
+                decision,
+                matched_rule,
+                message,
+            }) => {
+                Self::record_tool_audit(
+                    auth,
+                    call,
+                    decision,
+                    matched_rule,
+                    crate::tool_policy::ToolAuditOutcome::Denied,
+                    0,
+                )
+                .await;
+                return Ok(ToolOutput::error(message));
+            }
+            Err(error) => {
+                Self::record_tool_audit(
+                    auth,
+                    call,
+                    crate::tool_policy::ToolAuditDecision::Cancelled,
+                    None,
+                    crate::tool_policy::ToolAuditOutcome::Cancelled,
+                    0,
+                )
+                .await;
+                return Err(error);
+            }
+        };
+
+        let started = std::time::Instant::now();
+        let output = tokio::select! {
+            biased;
+            error = scope.cancelled_or_expired() => {
+                let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                Self::record_tool_audit(
+                    auth,
+                    call,
+                    decision,
+                    matched_rule,
+                    crate::tool_policy::ToolAuditOutcome::Cancelled,
+                    elapsed,
+                )
+                .await;
+                return Err(error);
+            }
+            output = tool.call(tool_context, call.arguments.clone()) => output,
+        };
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let outcome = match output.status {
+            ToolStatus::Success => crate::tool_policy::ToolAuditOutcome::Success,
+            ToolStatus::Error => crate::tool_policy::ToolAuditOutcome::Error,
+        };
+        Self::record_tool_audit(auth, call, decision, matched_rule, outcome, elapsed).await;
+        Ok(output)
+    }
+
+    async fn record_tool_audit(
+        auth: &crate::agent::input::ToolExecutionAuth,
+        call: &crate::model::ToolCall,
+        decision: crate::tool_policy::ToolAuditDecision,
+        matched_rule: Option<String>,
+        outcome: crate::tool_policy::ToolAuditOutcome,
+        duration_ms: u64,
+    ) {
+        auth.authorizer
+            .record_audit(crate::tool_policy::NewToolAuditEntry {
+                timestamp: jiff::Timestamp::now().to_string(),
+                session_id: auth.session_id.as_str().to_owned(),
+                turn_id: auth.turn_id.as_str().to_owned(),
+                call_id: call.call_id.clone(),
+                tool_name: call.name.clone(),
+                tool_source: crate::tool_policy::classify_tool_source(&call.name),
+                arguments_summary: crate::tool_policy::summarize_arguments(&call.arguments),
+                decision,
+                matched_rule,
+                outcome,
+                duration_ms,
+            })
+            .await;
     }
 
     async fn emit_event(

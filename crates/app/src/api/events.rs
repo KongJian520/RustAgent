@@ -403,6 +403,13 @@ pub(crate) struct ResyncPayload {
     high_water_seq: u64,
 }
 
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct ApprovalResolvedPayload {
+    session_id: String,
+    approval_id: String,
+    decision: &'static str,
+}
+
 impl ResyncPayload {
     fn into_sse(reason: &'static str, high_water_seq: u64) -> Event {
         let payload = Self {
@@ -411,6 +418,18 @@ impl ResyncPayload {
         };
         let data = serde_json::to_string(&payload).unwrap_or_default();
         Event::default().event("resync").data(data)
+    }
+}
+
+impl ApprovalResolvedPayload {
+    fn into_sse(session_id: &SessionId, approval_id: String, decision: &'static str) -> Event {
+        let payload = Self {
+            session_id: session_id.as_str().to_owned(),
+            approval_id,
+            decision,
+        };
+        let data = serde_json::to_string(&payload).unwrap_or_default();
+        Event::default().event("approval_resolved").data(data)
     }
 }
 
@@ -646,6 +665,31 @@ impl EventPump {
                 }
                 self.tx
                     .send(Ok(StreamDeltaPayload::into_sse(delta)))
+                    .await
+                    .is_ok()
+            }
+            HubEvent::ApprovalRequested(approval) => {
+                if approval.session_id != self.session_id.as_str() {
+                    return true;
+                }
+                let data = serde_json::to_string(&approval).unwrap_or_default();
+                let event = Event::default().event("approval_requested").data(data);
+                self.tx.send(Ok(event)).await.is_ok()
+            }
+            HubEvent::ApprovalResolved {
+                session_id,
+                approval_id,
+                decision,
+            } => {
+                if session_id != self.session_id {
+                    return true;
+                }
+                self.tx
+                    .send(Ok(ApprovalResolvedPayload::into_sse(
+                        &session_id,
+                        approval_id,
+                        decision,
+                    )))
                     .await
                     .is_ok()
             }

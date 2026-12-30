@@ -1,5 +1,7 @@
 import type {
+  ApprovalResolvedPayload,
   DurableEventEnvelope,
+  PendingApproval,
   ResyncPayload,
   StreamDeltaPayload,
   StreamToolCall,
@@ -15,6 +17,8 @@ export interface EventStreamOptions {
   onSessionEvent?: (envelope: DurableEventEnvelope) => void;
   onStreamDelta?: (delta: StreamDeltaPayload) => void;
   onResync?: (payload: ResyncPayload) => void;
+  onApprovalRequested?: (approval: PendingApproval) => void;
+  onApprovalResolved?: (payload: ApprovalResolvedPayload) => void;
   onParseError?: (eventName: string, rawData: string, error: unknown) => void;
 }
 
@@ -274,7 +278,55 @@ export function openEventStream(options: EventStreamOptions): () => void {
     }
   });
 
+  source.addEventListener("approval_requested", (event) => {
+    const raw = (event as MessageEvent<string>).data;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isPendingApproval(parsed)) {
+        options.onApprovalRequested?.(parsed);
+      }
+    } catch (error) {
+      options.onParseError?.("approval_requested", raw, error);
+    }
+  });
+
+  source.addEventListener("approval_resolved", (event) => {
+    const raw = (event as MessageEvent<string>).data;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isApprovalResolvedPayload(parsed)) {
+        options.onApprovalResolved?.(parsed);
+      }
+    } catch (error) {
+      options.onParseError?.("approval_resolved", raw, error);
+    }
+  });
+
   return () => {
     source.close();
   };
+}
+
+function isPendingApproval(value: unknown): value is PendingApproval {
+  if (!isObject(value)) return false;
+  return (
+    typeof value.approval_id === "string" &&
+    typeof value.session_id === "string" &&
+    typeof value.turn_id === "string" &&
+    typeof value.call_id === "string" &&
+    typeof value.tool_name === "string" &&
+    typeof value.tool_source === "string" &&
+    typeof value.created_at === "string"
+  );
+}
+
+function isApprovalResolvedPayload(
+  value: unknown,
+): value is ApprovalResolvedPayload {
+  if (!isObject(value)) return false;
+  return (
+    typeof value.session_id === "string" &&
+    typeof value.approval_id === "string" &&
+    typeof value.decision === "string"
+  );
 }

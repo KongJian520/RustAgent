@@ -198,6 +198,14 @@
 
 ---
 
+## 后续演进与改进点（暂不实施）
+
+- **Windows 凭据系统加密存储（OS Keyring / Credential Manager）**：目前 `FileCredentialStore` 在 Unix 校验 `0600` 权限，Windows 下为本地明文 JSON；后续可接入 Windows Credential Manager（如 `keyring` crate）实现 DPAPI 落盘加密，并保留 `FileCredentialStore` / 环境变量供无桌面 Linux 或容器环境回退。
+- **SQLite 迁移切至 `rusqlite_migration`**：当前 `crates/core/migrations/0001..0008.sql` 已按标准编号文件拆好，待 `rusqlite_migration` 上游支持 `rusqlite 0.44` 后可平滑切换。
+- **构建与 CI 细节告警清理**：清理 `crates/app/Cargo.toml` 在 debug/test 模式下的 `unused dependency rust-embed` 警告，并升级 `.github/workflows/ci.yml` 中的 GitHub Actions 版本以消除 Node 20 deprecation 提示。
+
+---
+
 ## 变更日志
 
 - **2026-12-30**：完成 **TD-006b** 实施：引入 `ts-rs` 为全部 API DTO 标注 `#[derive(TS)]`，新增 `ts_bindings.rs` 绑定导出与 CI 只读漂移门禁，`web/src/api/types.ts` 切换为自动生成类型并修复多处字段契约偏差。至此 **TD-001 ~ TD-016 100% 全部清零**。

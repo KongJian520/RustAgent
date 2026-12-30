@@ -1,10 +1,34 @@
 //! Per-turn business input.
 
+use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::agent::{AgentEventSender, ContextBudget};
 use crate::model::{Message, ModelRef};
+use crate::session::{SessionId, TurnId};
+use crate::tool_policy::ToolAuthorizer;
 use crate::tools::ToolContext;
+
+/// Optional per-turn tool authorization and audit hook.
+#[derive(Clone)]
+pub struct ToolExecutionAuth {
+    /// Owning session identifier.
+    pub session_id: SessionId,
+    /// Owning turn identifier.
+    pub turn_id: TurnId,
+    /// Authorization and audit broker.
+    pub authorizer: Arc<dyn ToolAuthorizer>,
+}
+
+impl fmt::Debug for ToolExecutionAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolExecutionAuth")
+            .field("session_id", &self.session_id)
+            .field("turn_id", &self.turn_id)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Input passed to an agent executor for one turn.
 #[derive(Debug, Clone)]
@@ -19,6 +43,8 @@ pub struct AgentInput {
     pub events: Option<AgentEventSender>,
     /// Per-turn execution context passed to every tool call.
     pub tool_context: ToolContext,
+    /// Optional authorization and audit hook applied around every tool call.
+    pub tool_auth: Option<ToolExecutionAuth>,
 }
 
 impl AgentInput {
@@ -32,6 +58,7 @@ impl AgentInput {
             context_budget: None,
             events: None,
             tool_context: ToolContext::new("."),
+            tool_auth: None,
         }
     }
 
@@ -45,6 +72,7 @@ impl AgentInput {
             context_budget: None,
             events: None,
             tool_context: ToolContext::new("."),
+            tool_auth: None,
         }
     }
 
@@ -73,6 +101,22 @@ impl AgentInput {
     #[must_use]
     pub fn with_workspace_root(mut self, workspace_root: impl Into<PathBuf>) -> Self {
         self.tool_context = ToolContext::new(workspace_root);
+        self
+    }
+
+    /// Attaches a per-turn tool authorization and audit hook.
+    #[must_use]
+    pub fn with_tool_auth(
+        mut self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        authorizer: Arc<dyn ToolAuthorizer>,
+    ) -> Self {
+        self.tool_auth = Some(ToolExecutionAuth {
+            session_id,
+            turn_id,
+            authorizer,
+        });
         self
     }
 }

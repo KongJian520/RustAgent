@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::tool_policy::PendingApproval;
 use crate::{EventEnvelope, SessionId, StreamDelta};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -24,6 +25,17 @@ pub enum HubEvent {
     Durable(EventEnvelope),
     /// An ephemeral streaming delta with no durable sequence number.
     Delta(StreamDelta),
+    /// An ephemeral interactive tool approval prompt.
+    ApprovalRequested(PendingApproval),
+    /// Notification that a pending tool approval was resolved or cancelled.
+    ApprovalResolved {
+        /// Owning session identifier.
+        session_id: SessionId,
+        /// Resolved approval identifier.
+        approval_id: String,
+        /// Outcome label (`allow_once`, `allow_session`, `allow_global`, `denied`, `cancelled`).
+        decision: &'static str,
+    },
 }
 
 /// Broadcast-only fan-out hub for session events and live streaming deltas.
@@ -124,6 +136,30 @@ impl EventHub {
         self.publish_for_session(&session_id, HubEvent::Delta(delta));
     }
 
+    /// Publishes an ephemeral tool approval request to active subscribers.
+    pub fn publish_approval_requested(&self, approval: PendingApproval) {
+        if let Ok(session_id) = SessionId::new(approval.session_id.clone()) {
+            self.publish_for_session(&session_id, HubEvent::ApprovalRequested(approval));
+        }
+    }
+
+    /// Publishes notification that a pending tool approval was resolved or cancelled.
+    pub fn publish_approval_resolved(
+        &self,
+        session_id: &SessionId,
+        approval_id: String,
+        decision: &'static str,
+    ) {
+        self.publish_for_session(
+            session_id,
+            HubEvent::ApprovalResolved {
+                session_id: session_id.clone(),
+                approval_id,
+                decision,
+            },
+        );
+    }
+
     fn publish_for_session(&self, session_id: &SessionId, event: HubEvent) {
         let session_tx = {
             let mut sessions = self
@@ -200,7 +236,9 @@ mod tests {
                 assert_eq!(delta.session_id, s2);
                 assert_eq!(delta.kind, StreamDeltaKind::Text("clean".to_owned()));
             }
-            HubEvent::Durable(_) => panic!("expected delta"),
+            HubEvent::Durable(_)
+            | HubEvent::ApprovalRequested(_)
+            | HubEvent::ApprovalResolved { .. } => panic!("expected delta"),
         }
 
         drop(rx_s2);

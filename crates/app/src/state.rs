@@ -11,8 +11,8 @@ use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistr
 use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime, SqliteSessionStore};
 use harness_core::title::ModelTitleGenerator;
 use harness_core::{
-    Agent, ChatModel, CredentialStore, ExposeSecret as _, PresetId, SecretString, SessionStore,
-    WorkspacePolicyStore, WorkspaceRoot,
+    Agent, ApprovalBroker, ChatModel, CredentialStore, ExposeSecret as _, PresetId, SecretString,
+    SessionStore, ToolAuditStore, ToolPermissionStore, WorkspacePolicyStore, WorkspaceRoot,
 };
 
 use crate::auth::AuthManager;
@@ -31,6 +31,9 @@ pub struct AppState {
     pub(crate) sessions: Arc<SessionRuntime>,
     pub(crate) workspaces: SessionWorkspaces,
     pub(crate) workspace_policy: Arc<WorkspacePolicyStore>,
+    pub(crate) tool_permissions: Arc<ToolPermissionStore>,
+    pub(crate) approvals: Arc<ApprovalBroker>,
+    pub(crate) audit_store: Arc<dyn ToolAuditStore>,
     pub(crate) auth: AuthManager,
 }
 
@@ -49,11 +52,21 @@ impl AppState {
         providers: Arc<ProviderConfigStore>,
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
-        let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+        let memory_store = Arc::new(MemorySessionStore::new());
+        let store: Arc<dyn SessionStore> = Arc::clone(&memory_store) as Arc<dyn SessionStore>;
+        let audit_store: Arc<dyn ToolAuditStore> =
+            Arc::clone(&memory_store) as Arc<dyn ToolAuditStore>;
         let presets = Arc::new(PresetRegistry::single_standard(agent.clone()));
         let workspace_policy = Arc::new(WorkspacePolicyStore::default());
+        let tool_permissions = Arc::new(ToolPermissionStore::default());
+        let hub = EventHub::default();
+        let approvals = Arc::new(ApprovalBroker::new(
+            Arc::clone(&tool_permissions),
+            Some(Arc::clone(&audit_store)),
+            hub.clone(),
+        ));
         let sessions = Arc::new(
-            SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
+            SessionRuntime::with_presets(Arc::clone(&presets), store, hub)
                 .with_providers(Arc::clone(&providers))
                 .with_workspace_policy(Arc::clone(&workspace_policy)),
         );
@@ -65,6 +78,9 @@ impl AppState {
             sessions,
             SessionWorkspaces::ephemeral(),
             workspace_policy,
+            tool_permissions,
+            approvals,
+            audit_store,
             AuthManager::disabled(),
         )
     }
@@ -93,6 +109,13 @@ impl AppState {
         credentials: Arc<dyn CredentialStore>,
         sessions: Arc<SessionRuntime>,
     ) -> Self {
+        let tool_permissions = Arc::new(ToolPermissionStore::default());
+        let audit_store: Arc<dyn ToolAuditStore> = Arc::new(MemorySessionStore::new());
+        let approvals = Arc::new(ApprovalBroker::new(
+            Arc::clone(&tool_permissions),
+            Some(Arc::clone(&audit_store)),
+            sessions.hub().clone(),
+        ));
         Self::with_workspaces(
             agent,
             presets,
@@ -101,6 +124,9 @@ impl AppState {
             sessions,
             SessionWorkspaces::ephemeral(),
             Arc::new(WorkspacePolicyStore::default()),
+            tool_permissions,
+            approvals,
+            audit_store,
             AuthManager::disabled(),
         )
     }
@@ -138,6 +164,9 @@ impl AppState {
         sessions: Arc<SessionRuntime>,
         workspaces: SessionWorkspaces,
         workspace_policy: Arc<WorkspacePolicyStore>,
+        tool_permissions: Arc<ToolPermissionStore>,
+        approvals: Arc<ApprovalBroker>,
+        audit_store: Arc<dyn ToolAuditStore>,
         auth: AuthManager,
     ) -> Self {
         Self {
@@ -148,6 +177,9 @@ impl AppState {
             sessions,
             workspaces,
             workspace_policy,
+            tool_permissions,
+            approvals,
+            audit_store,
             auth,
         }
     }
@@ -199,7 +231,7 @@ impl AppState {
         let agent = presets
             .agent_for(&PresetId::default())
             .context("standard preset must be registered")?;
-        let store: Arc<dyn SessionStore> = Arc::new(
+        let sqlite_store = Arc::new(
             SqliteSessionStore::open_with_legacy_workspace(
                 &session_config.database_path,
                 &workspace_root,
@@ -212,23 +244,24 @@ impl AppState {
                 )
             })?,
         );
-        let workspace_policy = Arc::new(
-            WorkspacePolicyStore::open(&session_config.workspace_policy_path).with_context(
-                || {
-                    format!(
-                        "failed to load workspace policy `{}`",
-                        session_config.workspace_policy_path.display()
-                    )
-                },
-            )?,
-        );
-        let mut sessions =
-            SessionRuntime::with_presets(Arc::clone(&presets), store, EventHub::default())
-                .with_providers(Arc::clone(&providers))
-                .with_workspace_policy(Arc::clone(&workspace_policy))
-                .with_compactor(compactor)
-                .with_compaction_config(compaction_config)
-                .with_turn_timeout(turn_timeout);
+        let store: Arc<dyn SessionStore> = Arc::clone(&sqlite_store) as Arc<dyn SessionStore>;
+        let audit_store: Arc<dyn ToolAuditStore> =
+            Arc::clone(&sqlite_store) as Arc<dyn ToolAuditStore>;
+        let (workspace_policy, tool_permissions) =
+            Self::open_policy_stores(&session_config.workspace_policy_path)?;
+        let hub = EventHub::default();
+        let approvals = Arc::new(ApprovalBroker::new(
+            Arc::clone(&tool_permissions),
+            Some(Arc::clone(&audit_store)),
+            hub.clone(),
+        ));
+        let mut sessions = SessionRuntime::with_presets(Arc::clone(&presets), store, hub)
+            .with_providers(Arc::clone(&providers))
+            .with_workspace_policy(Arc::clone(&workspace_policy))
+            .with_approval_broker(Arc::clone(&approvals))
+            .with_compactor(compactor)
+            .with_compaction_config(compaction_config)
+            .with_turn_timeout(turn_timeout);
         if generate_titles {
             sessions = sessions.with_title_generator(Arc::new(ModelTitleGenerator::new(model)));
         }
@@ -242,8 +275,34 @@ impl AppState {
             sessions,
             workspaces,
             workspace_policy,
+            tool_permissions,
+            approvals,
+            audit_store,
             auth,
         ))
+    }
+
+    fn open_policy_stores(
+        workspace_policy_path: &std::path::Path,
+    ) -> Result<(Arc<WorkspacePolicyStore>, Arc<ToolPermissionStore>)> {
+        let workspace_policy = Arc::new(
+            WorkspacePolicyStore::open(workspace_policy_path).with_context(|| {
+                format!(
+                    "failed to load workspace policy `{}`",
+                    workspace_policy_path.display()
+                )
+            })?,
+        );
+        let tool_permissions_path = workspace_policy_path.with_file_name("tool_permissions.toml");
+        let tool_permissions = Arc::new(
+            ToolPermissionStore::open(&tool_permissions_path).with_context(|| {
+                format!(
+                    "failed to load tool permissions `{}`",
+                    tool_permissions_path.display()
+                )
+            })?,
+        );
+        Ok((workspace_policy, tool_permissions))
     }
 
     fn build_auth_manager(

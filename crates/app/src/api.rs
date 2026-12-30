@@ -8,6 +8,7 @@ mod events;
 mod presets;
 mod providers;
 mod sessions;
+mod tool_permissions;
 #[cfg(test)]
 mod ts_bindings;
 mod workspace_policy;
@@ -33,6 +34,8 @@ pub fn router(state: AppState) -> Router {
         .nest("/providers", providers::router())
         .nest("/credentials", credentials::router())
         .nest("/workspace-policy", workspace_policy::router())
+        .nest("/tool-permissions", tool_permissions::policy_router())
+        .nest("/audit-logs", tool_permissions::audit_router())
         .fallback(error::api_not_found)
         .method_not_allowed_fallback(error::method_not_allowed)
         .layer(middleware::from_fn_with_state(

@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import { openEventStream } from "../api/events";
 import type {
+  ApprovalResolvedPayload,
   DurableEventEnvelope,
+  PendingApproval,
   ResyncPayload,
   StreamDeltaPayload,
 } from "../api/types";
@@ -16,6 +18,8 @@ interface UseEventStreamOptions {
   onSessionEvent: (envelope: DurableEventEnvelope) => void;
   onStreamDelta: (delta: StreamDeltaPayload) => void;
   onResync: (sessionId: string, payload: ResyncPayload) => void;
+  onApprovalRequested?: (approval: PendingApproval) => void;
+  onApprovalResolved?: (payload: ApprovalResolvedPayload) => void;
   onParseError?: (
     sessionId: string,
     eventName: string,
@@ -39,6 +43,8 @@ export function useEventStream({
   onSessionEvent,
   onStreamDelta,
   onResync,
+  onApprovalRequested,
+  onApprovalResolved,
   onParseError,
 }: UseEventStreamOptions) {
   const callbacksRef = useRef({
@@ -47,6 +53,8 @@ export function useEventStream({
     onSessionEvent,
     onStreamDelta,
     onResync,
+    onApprovalRequested,
+    onApprovalResolved,
     onParseError,
   });
   callbacksRef.current = {
@@ -55,6 +63,8 @@ export function useEventStream({
     onSessionEvent,
     onStreamDelta,
     onResync,
+    onApprovalRequested,
+    onApprovalResolved,
     onParseError,
   };
 
@@ -72,6 +82,10 @@ export function useEventStream({
       onSessionEvent: (envelope) =>
         callbacksRef.current.onSessionEvent(envelope),
       onStreamDelta: (delta) => callbacksRef.current.onStreamDelta(delta),
+      onApprovalRequested: (approval) =>
+        callbacksRef.current.onApprovalRequested?.(approval),
+      onApprovalResolved: (payload) =>
+        callbacksRef.current.onApprovalResolved?.(payload),
       onParseError: (eventName, rawData, error) =>
         callbacksRef.current.onParseError?.(
           sessionId,

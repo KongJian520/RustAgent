@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::{
-    EventEnvelope, EventPage, SessionEvent, SessionId, SessionRecord, SessionStore,
-    SessionStoreError, SessionSummary, SessionUsage,
+    EventEnvelope, EventPage, NewToolAuditEntry, SessionEvent, SessionId, SessionRecord,
+    SessionStore, SessionStoreError, SessionSummary, SessionUsage, ToolAuditEntry, ToolAuditFilter,
+    ToolAuditPage, ToolAuditStore,
 };
 use async_trait::async_trait;
 use jiff::Timestamp;
@@ -22,6 +23,8 @@ pub struct MemorySessionStore {
 struct MemoryState {
     sessions: BTreeMap<SessionId, SessionRecord>,
     events: BTreeMap<SessionId, Vec<EventEnvelope>>,
+    audit_logs: Vec<ToolAuditEntry>,
+    next_audit_id: i64,
 }
 
 impl Default for MemorySessionStore {
@@ -38,6 +41,8 @@ impl MemorySessionStore {
             state: Mutex::new(MemoryState {
                 sessions: BTreeMap::new(),
                 events: BTreeMap::new(),
+                audit_logs: Vec::new(),
+                next_audit_id: 1,
             }),
         }
     }
@@ -203,6 +208,69 @@ impl SessionStore for MemorySessionStore {
             has_more,
             // MemorySessionStore retains full history in V1 without eviction.
             resync_required: false,
+        })
+    }
+}
+
+#[async_trait]
+impl ToolAuditStore for MemorySessionStore {
+    async fn append_audit(&self, entry: NewToolAuditEntry) -> Result<(), SessionStoreError> {
+        let mut state = self.lock_state()?;
+        let id = state.next_audit_id;
+        state.next_audit_id = state.next_audit_id.saturating_add(1);
+        state.audit_logs.push(ToolAuditEntry {
+            id,
+            timestamp: entry.timestamp,
+            session_id: entry.session_id,
+            turn_id: entry.turn_id,
+            call_id: entry.call_id,
+            tool_name: entry.tool_name,
+            tool_source: entry.tool_source,
+            arguments_summary: entry.arguments_summary,
+            decision: entry.decision,
+            matched_rule: entry.matched_rule,
+            outcome: entry.outcome,
+            duration_ms: entry.duration_ms,
+        });
+        Ok(())
+    }
+
+    async fn query_audit(
+        &self,
+        filter: &ToolAuditFilter,
+    ) -> Result<ToolAuditPage, SessionStoreError> {
+        let state = self.lock_state()?;
+        let limit = filter.limit.clamp(1, 500);
+        let matching: Vec<&ToolAuditEntry> = state
+            .audit_logs
+            .iter()
+            .rev()
+            .filter(|entry| {
+                filter
+                    .session_id
+                    .as_deref()
+                    .is_none_or(|sid| entry.session_id == sid)
+                    && filter
+                        .tool_name
+                        .as_deref()
+                        .is_none_or(|name| entry.tool_name == name)
+                    && filter
+                        .decision
+                        .is_none_or(|decision| entry.decision == decision)
+            })
+            .collect();
+        let total = matching.len();
+        let entries: Vec<ToolAuditEntry> = matching
+            .into_iter()
+            .skip(filter.offset)
+            .take(limit)
+            .cloned()
+            .collect();
+        let has_more = filter.offset.saturating_add(entries.len()) < total;
+        Ok(ToolAuditPage {
+            entries,
+            total,
+            has_more,
         })
     }
 }

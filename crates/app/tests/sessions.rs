@@ -855,6 +855,7 @@ async fn runtime_publishes_live_tool_call_delta_before_durable_tool_events() {
                     SessionEvent::TurnCompleted { .. } => break,
                     _ => {}
                 },
+                HubEvent::ApprovalRequested(_) | HubEvent::ApprovalResolved { .. } => {}
             }
         }
     })
@@ -1154,7 +1155,9 @@ async fn wait_for_hub_text_delta(
                         return;
                     }
                 }
-                HubEvent::Durable(_) => {}
+                HubEvent::Durable(_)
+                | HubEvent::ApprovalRequested(_)
+                | HubEvent::ApprovalResolved { .. } => {}
             }
         }
     })

@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::events;
+use super::{events, tool_permissions};
 use crate::api::ApiError;
 use crate::session_workspace::SessionWorkspaces;
 use crate::state::AppState;
@@ -36,6 +36,10 @@ pub(super) fn router() -> Router<AppState> {
             post(submit_inbox).layer(DefaultBodyLimit::max(INBOX_BODY_LIMIT_BYTES)),
         )
         .route("/{id}/events", get(events::stream_events))
+        .nest(
+            "/{id}/approvals",
+            tool_permissions::session_approvals_router(),
+        )
         .route("/{id}/compact", post(compact_session))
         .route("/{id}/control", post(control_session))
         .route("/{id}/regenerate", post(regenerate_session))

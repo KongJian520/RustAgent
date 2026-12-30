@@ -266,7 +266,11 @@ async fn next_durable_event(rx: &mut broadcast::Receiver<HubEvent>) -> SessionEv
         loop {
             match rx.recv().await {
                 Ok(HubEvent::Durable(envelope)) => return envelope.event,
-                Ok(HubEvent::Delta(_)) => {}
+                Ok(
+                    HubEvent::Delta(_)
+                    | HubEvent::ApprovalRequested(_)
+                    | HubEvent::ApprovalResolved { .. },
+                ) => {}
                 Err(error) => panic!("hub receive failed: {error}"),
             }
         }

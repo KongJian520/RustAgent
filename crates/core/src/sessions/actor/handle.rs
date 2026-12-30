@@ -9,7 +9,9 @@ use crate::compaction::{CompactionConfig, ConversationCompactor};
 use crate::presets::PresetRegistry;
 use crate::provider::ProviderConfigStore;
 use crate::title::TitleGenerator;
-use crate::{Message, ModelRef, SessionId, SessionStore, TurnId, WorkspacePolicyStore};
+use crate::{
+    ApprovalBroker, Message, ModelRef, SessionId, SessionStore, TurnId, WorkspacePolicyStore,
+};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -46,6 +48,7 @@ pub(in crate::sessions) struct ActorSpawnConfig {
     pub(in crate::sessions) hub: EventHub,
     pub(in crate::sessions) providers: Option<Arc<ProviderConfigStore>>,
     pub(in crate::sessions) workspace_policy: Arc<WorkspacePolicyStore>,
+    pub(in crate::sessions) approval_broker: Option<Arc<ApprovalBroker>>,
     pub(in crate::sessions) compactor: Option<Arc<dyn ConversationCompactor>>,
     pub(in crate::sessions) title_generator: Option<Arc<dyn TitleGenerator>>,
     pub(in crate::sessions) compaction: CompactionConfig,
@@ -75,6 +78,7 @@ impl SessionHandle {
             hub: config.hub,
             providers: config.providers,
             workspace_policy: config.workspace_policy,
+            approval_broker: config.approval_broker,
             compactor: config.compactor,
             title_generator: config.title_generator,
             compaction: config.compaction,

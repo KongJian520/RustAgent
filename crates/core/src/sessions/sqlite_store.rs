@@ -11,9 +11,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use crate::{
-    CompactionRecord, ContextUsage, EventEnvelope, EventPage, ModelId, ModelRef, PresetId,
-    ProviderId, SessionEvent, SessionId, SessionRecord, SessionStatus, SessionStore,
-    SessionStoreError, SessionSummary, SessionUsage, TurnId, TurnStatus,
+    CompactionRecord, ContextUsage, EventEnvelope, EventPage, ModelId, ModelRef, NewToolAuditEntry,
+    PresetId, ProviderId, SessionEvent, SessionId, SessionRecord, SessionStatus, SessionStore,
+    SessionStoreError, SessionSummary, SessionUsage, ToolAuditDecision, ToolAuditEntry,
+    ToolAuditFilter, ToolAuditOutcome, ToolAuditPage, ToolAuditStore, TurnId, TurnStatus,
 };
 use async_trait::async_trait;
 use jiff::Timestamp;
@@ -235,6 +236,14 @@ enum DbCommand {
         limit: usize,
         reply: oneshot::Sender<Result<EventPage, SessionStoreError>>,
     },
+    AppendAudit {
+        entry: Box<NewToolAuditEntry>,
+        reply: oneshot::Sender<Result<(), SessionStoreError>>,
+    },
+    QueryAudit {
+        filter: ToolAuditFilter,
+        reply: oneshot::Sender<Result<ToolAuditPage, SessionStoreError>>,
+    },
 }
 
 impl SqliteSessionStore {
@@ -421,6 +430,33 @@ impl SessionStore for SqliteSessionStore {
     }
 }
 
+#[async_trait]
+impl ToolAuditStore for SqliteSessionStore {
+    async fn append_audit(&self, entry: NewToolAuditEntry) -> Result<(), SessionStoreError> {
+        self.call(|reply| DbCommand::AppendAudit {
+            entry: Box::new(entry),
+            reply,
+        })
+        .await
+    }
+
+    async fn query_audit(
+        &self,
+        filter: &ToolAuditFilter,
+    ) -> Result<ToolAuditPage, SessionStoreError> {
+        let filter_read = filter.clone();
+        let filter_fallback = filter.clone();
+        self.read_with(
+            move |conn| query_audit_entries(conn, &filter_read),
+            |reply| DbCommand::QueryAudit {
+                filter: filter_fallback,
+                reply,
+            },
+        )
+        .await
+    }
+}
+
 struct SqliteWorker {
     conn: Connection,
 }
@@ -510,6 +546,12 @@ impl SqliteWorker {
                     reply,
                 } => {
                     let _ = reply.send(self.list_events(&session_id, after_seq, limit));
+                }
+                DbCommand::AppendAudit { entry, reply } => {
+                    let _ = reply.send(insert_audit_entry(&self.conn, &entry));
+                }
+                DbCommand::QueryAudit { filter, reply } => {
+                    let _ = reply.send(query_audit_entries(&self.conn, &filter));
                 }
             }
         }
@@ -1295,6 +1337,120 @@ fn query_events(
         high_water_seq,
         has_more,
         resync_required: false,
+    })
+}
+
+fn insert_audit_entry(
+    conn: &Connection,
+    entry: &NewToolAuditEntry,
+) -> Result<(), SessionStoreError> {
+    let duration_i64 = i64::try_from(entry.duration_ms).unwrap_or(i64::MAX);
+    conn.execute(
+        "INSERT INTO tool_audit_logs (
+            timestamp, session_id, turn_id, call_id, tool_name, tool_source,
+            arguments_summary, decision, matched_rule, outcome, duration_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            entry.timestamp,
+            entry.session_id,
+            entry.turn_id,
+            entry.call_id,
+            entry.tool_name,
+            entry.tool_source,
+            entry.arguments_summary,
+            entry.decision.as_str(),
+            entry.matched_rule,
+            entry.outcome.as_str(),
+            duration_i64,
+        ],
+    )
+    .map_err(backend_err)?;
+    Ok(())
+}
+
+fn query_audit_entries(
+    conn: &Connection,
+    filter: &ToolAuditFilter,
+) -> Result<ToolAuditPage, SessionStoreError> {
+    let limit = filter.limit.clamp(1, 500);
+    let mut clauses: Vec<&'static str> = Vec::new();
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+
+    if let Some(session_id) = &filter.session_id {
+        clauses.push("session_id = ?");
+        values.push(rusqlite::types::Value::Text(session_id.clone()));
+    }
+    if let Some(tool_name) = &filter.tool_name {
+        clauses.push("tool_name = ?");
+        values.push(rusqlite::types::Value::Text(tool_name.clone()));
+    }
+    if let Some(decision) = filter.decision {
+        clauses.push("decision = ?");
+        values.push(rusqlite::types::Value::Text(decision.as_str().to_owned()));
+    }
+
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+
+    let count_sql = format!("SELECT COUNT(*) FROM tool_audit_logs{where_sql}");
+    let total_i64: i64 = conn
+        .query_row(
+            &count_sql,
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )
+        .map_err(backend_err)?;
+    let total = usize::try_from(total_i64).unwrap_or(0);
+
+    let limit_i64 = i64::try_from(limit).unwrap_or(100);
+    let offset_i64 = i64::try_from(filter.offset).unwrap_or(0);
+    let mut page_values = values;
+    page_values.push(rusqlite::types::Value::Integer(limit_i64));
+    page_values.push(rusqlite::types::Value::Integer(offset_i64));
+
+    let select_sql = format!(
+        "SELECT id, timestamp, session_id, turn_id, call_id, tool_name, tool_source, \
+         arguments_summary, decision, matched_rule, outcome, duration_ms \
+         FROM tool_audit_logs{where_sql} ORDER BY id DESC LIMIT ? OFFSET ?"
+    );
+    let mut stmt = conn.prepare(&select_sql).map_err(backend_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(page_values.iter()), |row| {
+            let decision_raw: String = row.get(8)?;
+            let outcome_raw: String = row.get(10)?;
+            let duration_raw: i64 = row.get(11)?;
+            Ok(ToolAuditEntry {
+                id: row.get(0)?,
+                timestamp: row.get(1)?,
+                session_id: row.get(2)?,
+                turn_id: row.get(3)?,
+                call_id: row.get(4)?,
+                tool_name: row.get(5)?,
+                tool_source: row.get(6)?,
+                arguments_summary: row.get(7)?,
+                decision: ToolAuditDecision::from_db_str(&decision_raw)
+                    .unwrap_or(ToolAuditDecision::AutoAllowed),
+                matched_rule: row.get(9)?,
+                outcome: ToolAuditOutcome::from_db_str(&outcome_raw)
+                    .unwrap_or(ToolAuditOutcome::Error),
+                duration_ms: u64::try_from(duration_raw).unwrap_or(0),
+            })
+        })
+        .map_err(backend_err)?;
+
+    let mut entries = Vec::new();
+    for row in rows {
+        entries.push(row.map_err(backend_err)?);
+    }
+    let has_more = filter.offset.saturating_add(entries.len()) < total;
+
+    Ok(ToolAuditPage {
+        entries,
+        total,
+        has_more,
     })
 }
 

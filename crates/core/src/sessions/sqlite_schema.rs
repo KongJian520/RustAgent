@@ -8,7 +8,7 @@
 use crate::SessionStoreError;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-const CURRENT_SCHEMA_VERSION: i64 = 8;
+const CURRENT_SCHEMA_VERSION: i64 = 9;
 
 /// Configures connection pragmas for durable single-writer operation.
 pub(super) fn configure_connection(conn: &Connection) -> Result<(), SessionStoreError> {
@@ -43,8 +43,12 @@ const POST_V6_MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../../migrations/0007_add_extra_roots_json.sql"),
     ),
     (
-        CURRENT_SCHEMA_VERSION,
+        8,
         include_str!("../../migrations/0008_session_list_index.sql"),
+    ),
+    (
+        CURRENT_SCHEMA_VERSION,
+        include_str!("../../migrations/0009_tool_audit_logs.sql"),
     ),
 ];
 

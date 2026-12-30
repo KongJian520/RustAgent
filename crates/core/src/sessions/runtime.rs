@@ -151,6 +151,7 @@ pub struct SessionRuntime {
     hub: EventHub,
     providers: Option<Arc<ProviderConfigStore>>,
     workspace_policy: Arc<crate::WorkspacePolicyStore>,
+    approval_broker: Option<Arc<crate::ApprovalBroker>>,
     compactor: Option<Arc<dyn ConversationCompactor>>,
     title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
@@ -187,6 +188,7 @@ impl SessionRuntime {
             hub,
             providers: None,
             workspace_policy: Arc::new(crate::WorkspacePolicyStore::default()),
+            approval_broker: None,
             compactor: None,
             title_generator: None,
             compaction: CompactionConfig::default(),
@@ -212,6 +214,13 @@ impl SessionRuntime {
         workspace_policy: Arc<crate::WorkspacePolicyStore>,
     ) -> Self {
         self.workspace_policy = workspace_policy;
+        self
+    }
+
+    /// Attaches a tool approval and audit broker enforced on every tool call.
+    #[must_use]
+    pub fn with_approval_broker(mut self, broker: Arc<crate::ApprovalBroker>) -> Self {
+        self.approval_broker = Some(broker);
         self
     }
 
@@ -492,6 +501,9 @@ impl SessionRuntime {
             registry.actors.remove(id).map(|entry| entry.handle)
         };
         let result = async {
+            if let Some(broker) = &self.approval_broker {
+                broker.clear_session(id);
+            }
             if let Some(handle) = handle {
                 handle.cancel_compaction();
                 handle.shutdown().await;
@@ -836,6 +848,7 @@ impl SessionRuntime {
             hub: self.hub.clone(),
             providers: self.providers.clone(),
             workspace_policy: Arc::clone(&self.workspace_policy),
+            approval_broker: self.approval_broker.clone(),
             compactor: self.compactor.clone(),
             title_generator: self.title_generator.clone(),
             compaction: self.compaction,

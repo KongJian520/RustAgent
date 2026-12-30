@@ -9,6 +9,7 @@ pub mod provider;
 pub mod session;
 pub mod sessions;
 pub mod title;
+pub mod tool_policy;
 pub mod tools;
 pub mod workspace;
 pub mod workspace_policy;
@@ -35,6 +36,12 @@ pub use session::{
     StreamDelta, StreamDeltaKind, TurnId, TurnStatus,
 };
 pub use title::{ModelTitleGenerator, TitleError, TitleGenerator};
+pub use tool_policy::{
+    ApprovalBroker, ApprovalDecision, ApprovalRequest, AuthorizationOutcome, NewToolAuditEntry,
+    PendingApproval, ToolAuditDecision, ToolAuditEntry, ToolAuditFilter, ToolAuditOutcome,
+    ToolAuditPage, ToolAuditStore, ToolAuthorizer, ToolPermissionAction, ToolPermissionPolicy,
+    ToolPermissionRule, ToolPermissionStore, ToolPolicyError,
+};
 pub use tools::{
     CurrentTimeTool, Tool, ToolContext, ToolOutput, ToolRegistry, ToolSpec, ToolStatus,
 };
