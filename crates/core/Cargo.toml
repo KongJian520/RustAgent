@@ -14,6 +14,7 @@ genai = { workspace = true }
 jiff = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
+rmcp = { workspace = true }
 rusqlite = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
