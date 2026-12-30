@@ -101,6 +101,19 @@ async fn send_json(
     (status, value)
 }
 
+async fn open_sse_body(app: &axum::Router, uri: &str) -> Body {
+    let request = Request::builder()
+        .uri(uri)
+        .header(AUTHORIZATION, "Bearer test-password")
+        .body(Body::empty())
+        .expect("sse request");
+    app.clone()
+        .oneshot(request)
+        .await
+        .expect("sse response")
+        .into_body()
+}
+
 async fn read_sse_frames(body: Body, count: usize) -> Vec<String> {
     let mut stream = body.into_data_stream();
     let mut buf = String::new();
@@ -279,13 +292,11 @@ async fn app_state_uses_configured_sqlite_store_and_survives_restart() {
     assert_eq!(presets[0]["id"], "standard");
     assert_eq!(presets[1]["id"], "minimal");
 
-    let request = Request::builder()
-        .uri("/api/sessions/persist-http/events?after_seq=0")
-        .header(AUTHORIZATION, "Bearer test-password")
-        .body(Body::empty())
-        .expect("sse request");
-    let response = app.clone().oneshot(request).await.expect("sse response");
-    let frames = read_sse_frames(response.into_body(), 5).await;
+    let frames = read_sse_frames(
+        open_sse_body(&app, "/api/sessions/persist-http/events?after_seq=0").await,
+        5,
+    )
+    .await;
     assert!(frames[0].contains("session_created"));
     assert!(frames[1].contains("turn_started"));
     assert!(frames[2].contains("model_usage_recorded"));
@@ -382,13 +393,11 @@ async fn app_start_recovers_interrupted_turn_via_durable_event_idempotently() {
         assert_eq!(detail["summary"]["turn_status"], "failed");
         assert_eq!(detail["last_seq"], 3);
 
-        let request = Request::builder()
-            .uri("/api/sessions/crash-http/events?after_seq=2")
-            .header(AUTHORIZATION, "Bearer test-password")
-            .body(Body::empty())
-            .expect("sse request");
-        let response = app.clone().oneshot(request).await.expect("sse response");
-        let frames = read_sse_frames(response.into_body(), 1).await;
+        let frames = read_sse_frames(
+            open_sse_body(&app, "/api/sessions/crash-http/events?after_seq=2").await,
+            1,
+        )
+        .await;
         assert!(frames[0].contains("id: 3") || frames[0].contains("id:3"));
         assert!(frames[0].contains("turn_failed"));
         assert!(frames[0].contains("turn-crashed"));
