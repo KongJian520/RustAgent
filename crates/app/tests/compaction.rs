@@ -1009,7 +1009,10 @@ async fn send_json(
     uri: &str,
     body: Option<&str>,
 ) -> (StatusCode, Value) {
-    let mut builder = Request::builder().method(method).uri(uri);
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(axum::http::header::AUTHORIZATION, "Bearer test-password");
     let request_body = if let Some(json) = body {
         builder = builder.header(CONTENT_TYPE, "application/json");
         Body::from(json.to_owned())
@@ -1280,6 +1283,9 @@ port = 18080
 
 [log]
 filter = "info"
+
+[auth]
+password = "test-password"
 
 [credentials]
 path = "{credential_path}"

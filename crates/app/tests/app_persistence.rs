@@ -6,7 +6,10 @@ use std::thread;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode, header::CONTENT_TYPE};
+use axum::http::{
+    Method, Request, StatusCode,
+    header::{AUTHORIZATION, CONTENT_TYPE},
+};
 use futures::StreamExt as _;
 use harness_app::api::router;
 use harness_app::config::Config;
@@ -55,6 +58,9 @@ path = "{presets_path}"
 [session]
 database_path = "{database_path}"
 
+[auth]
+password = "test-password"
+
 [agent]
 max_steps = 4
 "#,
@@ -68,7 +74,10 @@ async fn send_json(
     uri: &str,
     body: Option<&str>,
 ) -> (StatusCode, Value) {
-    let mut builder = Request::builder().method(method).uri(uri);
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(AUTHORIZATION, "Bearer test-password");
     let request_body = if let Some(json) = body {
         builder = builder.header(CONTENT_TYPE, "application/json");
         Body::from(json.to_owned())
@@ -374,6 +383,7 @@ async fn app_start_recovers_interrupted_turn_via_durable_event_idempotently() {
 
         let request = Request::builder()
             .uri("/api/sessions/crash-http/events?after_seq=2")
+            .header(AUTHORIZATION, "Bearer test-password")
             .body(Body::empty())
             .expect("sse request");
         let response = app.clone().oneshot(request).await.expect("sse response");
