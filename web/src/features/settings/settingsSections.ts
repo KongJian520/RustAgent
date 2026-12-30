@@ -1,4 +1,5 @@
 import { generalSettingsSection } from "./GeneralSettingsTab";
+import { mcpSettingsSection } from "./McpSettingsTab";
 import { permissionsSettingsSection } from "./PermissionsSettingsTab";
 import { presetsSettingsSection } from "./PresetsSettings";
 import { providersSettingsSection } from "./ProvidersSettingsTab";
@@ -13,5 +14,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
   generalSettingsSection,
   providersSettingsSection,
   presetsSettingsSection,
+  mcpSettingsSection,
   permissionsSettingsSection,
 ];

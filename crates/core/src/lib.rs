@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod compaction;
 pub mod credential;
+pub mod mcp;
 pub mod model;
 pub mod presets;
 pub mod provider;
@@ -23,6 +24,11 @@ pub use agent::{
 pub use credential::{
     CredentialError, CredentialId, CredentialInfo, CredentialStore, ExposeSecret,
     FileCredentialStore, MemoryCredentialStore, SecretString, mask_secret,
+};
+pub use mcp::{
+    MCP_CALL_TOOL_NAME, MCP_LIST_TOOLS_NAME, McpCallOutput, McpCallTool, McpConfig, McpConfigStore,
+    McpError, McpListToolsTool, McpManager, McpServerConfig, McpServerStatus, McpTestResult,
+    McpToolInfo, McpToolLoading, McpTransportConfig,
 };
 pub use model::{
     CacheControl, ChatModel, ContentPart, FinishReason, IdError, ImagePart, JsonSpec, Message,

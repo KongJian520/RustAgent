@@ -129,6 +129,7 @@ pub struct PresetRegistry {
     model_options: ModelOptions,
     builder: Option<PresetBuilder>,
     store_path: Option<PathBuf>,
+    mcp_manager: Option<Arc<crate::mcp::McpManager>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -282,7 +283,17 @@ impl PresetRegistry {
             model_options,
             builder: Some(PresetBuilder { model, max_steps }),
             store_path: None,
+            mcp_manager: None,
         }
+    }
+
+    /// Attaches a lazy-loading [`McpManager`](crate::mcp::McpManager) whose
+    /// `mcp_list_tools` and `mcp_call` meta-tools are automatically exposed to
+    /// every session regardless of preset.
+    #[must_use]
+    pub fn with_mcp_manager(mut self, manager: Arc<crate::mcp::McpManager>) -> Self {
+        self.mcp_manager = Some(manager);
+        self
     }
 
     /// Enables persistence for custom presets and loads any stored customs.
@@ -354,6 +365,7 @@ impl PresetRegistry {
             model_options,
             builder: None,
             store_path: None,
+            mcp_manager: None,
         }
     }
 
@@ -382,7 +394,7 @@ impl PresetRegistry {
         entries
             .iter()
             .find(|entry| entry.info.id == id.as_str())
-            .map(|entry| entry.agent.clone())
+            .map(|entry| self.attach_mcp_tools(entry.agent.clone()))
     }
 
     /// Returns the agent configured for `id` with a per-turn system prompt
@@ -398,13 +410,25 @@ impl PresetRegistry {
     ) -> Option<Agent> {
         let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
         let entry = entries.iter().find(|entry| entry.info.id == id.as_str())?;
+        let agent = self.attach_mcp_tools(entry.agent.clone());
         let Some(prompt) = override_prompt
             .map(str::trim)
             .filter(|prompt| !prompt.is_empty())
         else {
-            return Some(entry.agent.clone());
+            return Some(agent);
         };
-        Some(entry.agent.with_system_prompt(Some(Arc::from(prompt))))
+        Some(agent.with_system_prompt(Some(Arc::from(prompt))))
+    }
+
+    fn attach_mcp_tools(&self, agent: Agent) -> Agent {
+        let Some(manager) = &self.mcp_manager else {
+            return agent;
+        };
+        let extra: Vec<Arc<dyn crate::tools::Tool>> = vec![
+            Arc::new(crate::mcp::McpListToolsTool::new(Arc::clone(manager))),
+            Arc::new(crate::mcp::McpCallTool::new(Arc::clone(manager))),
+        ];
+        agent.with_extra_tools(&extra)
     }
 
     /// Reports whether `id` names a registered preset.

@@ -87,6 +87,24 @@ impl Agent {
         }
     }
 
+    /// Returns a clone of this agent whose tool registry includes `extra` tools.
+    #[must_use]
+    pub fn with_extra_tools(&self, extra: &[Arc<dyn crate::tools::Tool>]) -> Self {
+        if extra.is_empty() {
+            return self.clone();
+        }
+        let mut tools = (*self.context.tools).clone();
+        for tool in extra {
+            tools.register(Arc::clone(tool));
+        }
+        let mut context = (*self.context).clone();
+        context.tools = Arc::new(tools);
+        Self {
+            context: Arc::new(context),
+            executor: Arc::clone(&self.executor),
+        }
+    }
+
     /// Returns the system prompt configured for this agent, if any.
     #[must_use]
     pub fn system_prompt(&self) -> Option<&str> {

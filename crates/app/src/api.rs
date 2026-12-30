@@ -5,6 +5,7 @@ mod chat;
 mod credentials;
 mod error;
 mod events;
+mod mcp;
 mod presets;
 mod providers;
 mod sessions;
@@ -36,6 +37,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/workspace-policy", workspace_policy::router())
         .nest("/tool-permissions", tool_permissions::policy_router())
         .nest("/audit-logs", tool_permissions::audit_router())
+        .nest("/mcp-servers", mcp::router())
         .fallback(error::api_not_found)
         .method_not_allowed_fallback(error::method_not_allowed)
         .layer(middleware::from_fn_with_state(

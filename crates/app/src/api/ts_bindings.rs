@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use harness_core::presets::{PresetInfo, PresetToolInfo};
 use harness_core::{
-    ApprovalDecision, PendingApproval, Role, SessionStatus, ToolAuditDecision, ToolAuditEntry,
-    ToolAuditOutcome, ToolAuditPage, ToolPermissionAction, ToolPermissionPolicy,
+    ApprovalDecision, McpConfig, McpServerConfig, McpServerStatus, McpTestResult, McpToolInfo,
+    McpToolLoading, McpTransportConfig, PendingApproval, Role, SessionStatus, ToolAuditDecision,
+    ToolAuditEntry, ToolAuditOutcome, ToolAuditPage, ToolPermissionAction, ToolPermissionPolicy,
     ToolPermissionRule, TurnStatus,
 };
 use ts_rs::{Config, TS};
@@ -24,6 +25,7 @@ use super::events::{
     ApprovalResolvedPayload, DurableEventPayload, ResyncPayload, SessionEventPayload,
     StreamDeltaPayload, StreamToolCallPayload,
 };
+use super::mcp::McpServerListResponse;
 use super::presets::{CreatePresetRequest, PresetListResponse, UpdatePresetRequest};
 use super::providers::{
     CreateProviderRequest, DiscoverModelsRequest, DiscoverModelsResponse, DiscoveredModelResponse,
@@ -111,6 +113,15 @@ fn export_all_dtos(out_dir: &Path) {
         ToolAuditOutcome::export_all,
         ToolAuditEntry::export_all,
         ToolAuditPage::export_all,
+        // MCP servers
+        McpToolLoading::export_all,
+        McpTransportConfig::export_all,
+        McpServerConfig::export_all,
+        McpConfig::export_all,
+        McpToolInfo::export_all,
+        McpServerStatus::export_all,
+        McpServerListResponse::export_all,
+        McpTestResult::export_all,
     ];
 
     for export in exporters {

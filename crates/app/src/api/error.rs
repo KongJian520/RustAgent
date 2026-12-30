@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use harness_core::presets::PresetError;
 use harness_core::provider::{ProviderError, ProviderStoreError};
 use harness_core::{
-    AgentError, CredentialError, ModelError, ToolPolicyError, WorkspacePolicyError,
+    AgentError, CredentialError, McpError, ModelError, ToolPolicyError, WorkspacePolicyError,
 };
 use serde::Serialize;
 use ts_rs::TS;
@@ -61,6 +61,7 @@ pub(crate) enum ApiError {
     Session(SessionRuntimeError),
     WorkspacePolicy(WorkspacePolicyError),
     ToolPolicy(ToolPolicyError),
+    Mcp(McpError),
 }
 
 /// Error response body.
@@ -113,6 +114,12 @@ impl From<WorkspacePolicyError> for ApiError {
 impl From<ToolPolicyError> for ApiError {
     fn from(error: ToolPolicyError) -> Self {
         Self::ToolPolicy(error)
+    }
+}
+
+impl From<McpError> for ApiError {
+    fn from(error: McpError) -> Self {
+        Self::Mcp(error)
     }
 }
 
@@ -177,6 +184,27 @@ impl ApiError {
             Self::Session(error) => Self::session_error_parts(error),
             Self::WorkspacePolicy(error) => Self::workspace_policy_error_parts(error),
             Self::ToolPolicy(error) => Self::tool_policy_error_parts(error),
+            Self::Mcp(error) => Self::mcp_error_parts(error),
+        }
+    }
+
+    fn mcp_error_parts(error: McpError) -> (StatusCode, &'static str, String) {
+        match error {
+            McpError::InvalidConfig(message) => {
+                (StatusCode::BAD_REQUEST, "invalid_mcp_config", message)
+            }
+            McpError::NotFound(message) => (StatusCode::NOT_FOUND, "mcp_server_not_found", message),
+            McpError::Transport(message) => {
+                (StatusCode::BAD_GATEWAY, "mcp_transport_error", message)
+            }
+            McpError::Store(message) => {
+                tracing::error!(error = %message, "MCP config store operation failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "mcp_store_error",
+                    "MCP config store operation failed".to_owned(),
+                )
+            }
         }
     }
 

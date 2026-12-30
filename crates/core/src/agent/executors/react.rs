@@ -343,6 +343,7 @@ impl ReActExecutor {
             return Ok(output);
         };
 
+        let effective_name = effective_permission_tool_name(call);
         let auth_result = auth
             .authorizer
             .authorize(
@@ -350,7 +351,7 @@ impl ReActExecutor {
                     session_id: auth.session_id.clone(),
                     turn_id: auth.turn_id.clone(),
                     call_id: call.call_id.clone(),
-                    tool_name: call.name.clone(),
+                    tool_name: effective_name,
                     arguments: call.arguments.clone(),
                 },
                 scope.cancel.clone(),
@@ -427,14 +428,15 @@ impl ReActExecutor {
         outcome: crate::tool_policy::ToolAuditOutcome,
         duration_ms: u64,
     ) {
+        let effective_name = effective_permission_tool_name(call);
         auth.authorizer
             .record_audit(crate::tool_policy::NewToolAuditEntry {
                 timestamp: jiff::Timestamp::now().to_string(),
                 session_id: auth.session_id.as_str().to_owned(),
                 turn_id: auth.turn_id.as_str().to_owned(),
                 call_id: call.call_id.clone(),
-                tool_name: call.name.clone(),
-                tool_source: crate::tool_policy::classify_tool_source(&call.name),
+                tool_name: effective_name.clone(),
+                tool_source: crate::tool_policy::classify_tool_source(&effective_name),
                 arguments_summary: crate::tool_policy::summarize_arguments(&call.arguments),
                 decision,
                 matched_rule,
@@ -464,4 +466,29 @@ impl AgentExecutor for ReActExecutor {
     ) -> BoxFuture<'_, Result<TurnOutcome, AgentError>> {
         Box::pin(async move { self.execute_inner(context, scope, input).await })
     }
+}
+
+/// Resolves the canonical permission and audit tool name for a tool call.
+///
+/// `mcp_call` is mapped to `mcp__<server_id>__<tool_name>` so approval scopes
+/// (`allow_once`, `allow_session`, `allow_global`, wildcards) and audit records
+/// are always granular per MCP server and tool.
+fn effective_permission_tool_name(call: &crate::model::ToolCall) -> String {
+    if call.name == crate::mcp::MCP_CALL_TOOL_NAME
+        && let Some(server_id) = call
+            .arguments
+            .get("server_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        && let Some(tool_name) = call
+            .arguments
+            .get("tool_name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return format!("mcp__{server_id}__{tool_name}");
+    }
+    call.name.clone()
 }

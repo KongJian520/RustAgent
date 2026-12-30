@@ -11,8 +11,9 @@ use harness_core::provider::{GenaiProvider, ProviderConfigStore, ProviderRegistr
 use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime, SqliteSessionStore};
 use harness_core::title::ModelTitleGenerator;
 use harness_core::{
-    Agent, ApprovalBroker, ChatModel, CredentialStore, ExposeSecret as _, PresetId, SecretString,
-    SessionStore, ToolAuditStore, ToolPermissionStore, WorkspacePolicyStore, WorkspaceRoot,
+    Agent, ApprovalBroker, ChatModel, CredentialStore, ExposeSecret as _, McpConfigStore,
+    McpManager, PresetId, SecretString, SessionStore, ToolAuditStore, ToolPermissionStore,
+    WorkspacePolicyStore, WorkspaceRoot,
 };
 
 use crate::auth::AuthManager;
@@ -34,14 +35,15 @@ pub struct AppState {
     pub(crate) tool_permissions: Arc<ToolPermissionStore>,
     pub(crate) approvals: Arc<ApprovalBroker>,
     pub(crate) audit_store: Arc<dyn ToolAuditStore>,
+    pub(crate) mcp: Arc<McpManager>,
     pub(crate) auth: AuthManager,
 }
 
 impl AppState {
-    /// Stops all live session actors, cancelling active turns and failing
-    /// queued turns.
+    /// Stops all live session actors and MCP child processes cleanly.
     pub async fn shutdown(&self) {
         self.sessions.shutdown().await;
+        self.mcp.shutdown().await;
     }
 
     /// Creates application state from a configured agent, provider store, and
@@ -65,6 +67,10 @@ impl AppState {
             Some(Arc::clone(&audit_store)),
             hub.clone(),
         ));
+        let mcp = Arc::new(McpManager::new(
+            Arc::new(McpConfigStore::default()),
+            Some(Arc::clone(&credentials)),
+        ));
         let sessions = Arc::new(
             SessionRuntime::with_presets(Arc::clone(&presets), store, hub)
                 .with_providers(Arc::clone(&providers))
@@ -81,6 +87,7 @@ impl AppState {
             tool_permissions,
             approvals,
             audit_store,
+            mcp,
             AuthManager::disabled(),
         )
     }
@@ -116,6 +123,10 @@ impl AppState {
             Some(Arc::clone(&audit_store)),
             sessions.hub().clone(),
         ));
+        let mcp = Arc::new(McpManager::new(
+            Arc::new(McpConfigStore::default()),
+            Some(Arc::clone(&credentials)),
+        ));
         Self::with_workspaces(
             agent,
             presets,
@@ -127,6 +138,7 @@ impl AppState {
             tool_permissions,
             approvals,
             audit_store,
+            mcp,
             AuthManager::disabled(),
         )
     }
@@ -167,6 +179,7 @@ impl AppState {
         tool_permissions: Arc<ToolPermissionStore>,
         approvals: Arc<ApprovalBroker>,
         audit_store: Arc<dyn ToolAuditStore>,
+        mcp: Arc<McpManager>,
         auth: AuthManager,
     ) -> Self {
         Self {
@@ -180,6 +193,7 @@ impl AppState {
             tool_permissions,
             approvals,
             audit_store,
+            mcp,
             auth,
         }
     }
@@ -218,6 +232,9 @@ impl AppState {
         let compactor: Arc<dyn harness_core::compaction::ConversationCompactor> =
             Arc::new(ModelCompactor::new(Arc::clone(&model)));
         let generate_titles = agent_config.generate_titles;
+        let (workspace_policy, tool_permissions, mcp_config) =
+            Self::open_policy_stores(&session_config.workspace_policy_path)?;
+        let mcp = Arc::new(McpManager::new(mcp_config, Some(Arc::clone(&credentials))));
         let presets = Arc::new(
             PresetRegistry::new(
                 Arc::clone(&model),
@@ -225,6 +242,7 @@ impl AppState {
                 agent_config.system_prompt,
                 agent_config.max_steps,
             )
+            .with_mcp_manager(Arc::clone(&mcp))
             .with_store_path(&presets_path)
             .with_context(|| format!("failed to load preset store `{}`", presets_path.display()))?,
         );
@@ -247,8 +265,6 @@ impl AppState {
         let store: Arc<dyn SessionStore> = Arc::clone(&sqlite_store) as Arc<dyn SessionStore>;
         let audit_store: Arc<dyn ToolAuditStore> =
             Arc::clone(&sqlite_store) as Arc<dyn ToolAuditStore>;
-        let (workspace_policy, tool_permissions) =
-            Self::open_policy_stores(&session_config.workspace_policy_path)?;
         let hub = EventHub::default();
         let approvals = Arc::new(ApprovalBroker::new(
             Arc::clone(&tool_permissions),
@@ -278,13 +294,18 @@ impl AppState {
             tool_permissions,
             approvals,
             audit_store,
+            mcp,
             auth,
         ))
     }
 
     fn open_policy_stores(
         workspace_policy_path: &std::path::Path,
-    ) -> Result<(Arc<WorkspacePolicyStore>, Arc<ToolPermissionStore>)> {
+    ) -> Result<(
+        Arc<WorkspacePolicyStore>,
+        Arc<ToolPermissionStore>,
+        Arc<McpConfigStore>,
+    )> {
         let workspace_policy = Arc::new(
             WorkspacePolicyStore::open(workspace_policy_path).with_context(|| {
                 format!(
@@ -302,7 +323,14 @@ impl AppState {
                 )
             })?,
         );
-        Ok((workspace_policy, tool_permissions))
+        let mcp_config_path = workspace_policy_path.with_file_name("mcp_servers.toml");
+        let mcp_config = Arc::new(McpConfigStore::open(&mcp_config_path).with_context(|| {
+            format!(
+                "failed to load MCP servers config `{}`",
+                mcp_config_path.display()
+            )
+        })?);
+        Ok((workspace_policy, tool_permissions, mcp_config))
     }
 
     fn build_auth_manager(

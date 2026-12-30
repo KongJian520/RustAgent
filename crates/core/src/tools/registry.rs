@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::tools::{Tool, ToolSpec};
 
 /// Registry of tools indexed by their model-facing name.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
 }
