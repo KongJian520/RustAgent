@@ -65,10 +65,7 @@ pub struct AuthConfig {
 impl std::fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthConfig")
-            .field(
-                "password",
-                &self.password.as_ref().map(|_| "[REDACTED]"),
-            )
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
             .finish()
     }
 }
@@ -101,7 +98,10 @@ impl SessionConfig {
         self.database_path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
-            .map_or_else(|| PathBuf::from("sessions"), |parent| parent.join("sessions"))
+            .map_or_else(
+                || PathBuf::from("sessions"),
+                |parent| parent.join("sessions"),
+            )
     }
 }
 
@@ -899,8 +899,10 @@ impl Config {
             .workspaces_dir
             .take()
             .map(|dir| resolve_from(base, dir));
-        self.session.workspace_policy_path =
-            resolve_from(base, std::mem::take(&mut self.session.workspace_policy_path));
+        self.session.workspace_policy_path = resolve_from(
+            base,
+            std::mem::take(&mut self.session.workspace_policy_path),
+        );
     }
 
     fn required_string(value: &str, field: &str) -> Result<String> {

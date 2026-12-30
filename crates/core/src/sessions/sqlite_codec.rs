@@ -208,7 +208,10 @@ impl From<&Message> for MessageDto {
                 replay_state: meta.replay_state.clone(),
             }),
             usage: message.usage.map(TokenUsageDto::from),
-            turn_id: message.turn_id.as_ref().map(|turn_id| turn_id.as_str().to_owned()),
+            turn_id: message
+                .turn_id
+                .as_ref()
+                .map(|turn_id| turn_id.as_str().to_owned()),
         }
     }
 }

@@ -351,7 +351,7 @@ async fn assert_delete_and_pagination<S: SessionStore>(store: &S, s2: &SessionId
     assert_eq!(deleted_page.high_water_seq, 0);
     assert!(!deleted_page.has_more);
     assert!(!deleted_page.resync_required);
-    assert!(deleted_page.events.is_empty());
+    assert_eq!(deleted_page.events, []);
 
     // Sibling sessions remain completely untouched.
     let s1 = SessionId::new("contract-1").expect("s1");
@@ -417,6 +417,10 @@ fn completed_outcome(final_text: &str) -> TurnOutcome {
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end rewind contract test verifies multi-turn projection and compaction"
+)]
 async fn assert_rewind_projection<S: SessionStore>(store: &S, session_id: &SessionId) {
     let t1 = TurnId::new("turn-1").expect("t1");
     let t2 = TurnId::new("turn-2").expect("t2");
@@ -467,7 +471,7 @@ async fn assert_rewind_projection<S: SessionStore>(store: &S, session_id: &Sessi
     .await
     .expect("reply t2");
     append(SessionEvent::TurnCompleted {
-        turn_id: t2,
+        turn_id: t2.clone(),
         outcome: completed_outcome("reply-2"),
     })
     .await
@@ -488,7 +492,11 @@ async fn assert_rewind_projection<S: SessionStore>(store: &S, session_id: &Sessi
         .expect("load")
         .expect("exists");
     assert_eq!(
-        before.messages.iter().map(Message::text).collect::<Vec<_>>(),
+        before
+            .messages
+            .iter()
+            .map(Message::text)
+            .collect::<Vec<_>>(),
         vec!["first", "reply-1", "second", "reply-2"]
     );
     assert_eq!(before.messages[0].turn_id.as_ref(), Some(&t1));

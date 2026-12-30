@@ -593,7 +593,10 @@ async fn default_session_workspace_is_provisioned_empty_and_cleaned_up_on_delete
 
     let (status, _) = send_json(&app, Method::DELETE, "/api/sessions/custom-1", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(custom_file.exists(), "custom workspace files must remain intact");
+    assert!(
+        custom_file.exists(),
+        "custom workspace files must remain intact"
+    );
 }
 
 #[tokio::test]

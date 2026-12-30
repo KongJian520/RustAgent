@@ -143,7 +143,8 @@ impl SessionWorkspaces {
     #[must_use]
     pub fn is_managed(&self, session_id: &SessionId, workspace_root: &Path) -> bool {
         let expected = self.expected_workspace_path(session_id);
-        let actual = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let actual =
+            fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
         actual == expected
     }
 
@@ -258,7 +259,10 @@ mod tests {
 
         let custom_id = SessionId::new("custom-sess").expect("custom id");
         workspaces.cleanup_if_managed(&custom_id, custom.path());
-        assert!(custom_file.exists(), "custom workspace must never be deleted");
+        assert!(
+            custom_file.exists(),
+            "custom workspace must never be deleted"
+        );
     }
 
     #[test]

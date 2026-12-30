@@ -1163,6 +1163,10 @@ async fn wait_for_hub_text_delta(
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end regenerate test verifies multi-turn rewind and re-tagging"
+)]
 async fn runtime_regenerate_latest_turn_rewinds_and_tags_messages_with_new_turn_id() {
     let model = Arc::new(RecordingScriptedModel::new(vec![
         plain_response("reply-1"),
@@ -1170,7 +1174,11 @@ async fn runtime_regenerate_latest_turn_rewinds_and_tags_messages_with_new_turn_
         plain_response("reply-2-new"),
     ]));
     let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
-    let runtime = SessionRuntime::new(make_agent(model.clone()), Arc::clone(&store), EventHub::default());
+    let runtime = SessionRuntime::new(
+        make_agent(model.clone()),
+        Arc::clone(&store),
+        EventHub::default(),
+    );
     let session_id = SessionId::new("regen-latest").expect("session id");
     runtime
         .create_session(summary("regen-latest"))
@@ -1225,11 +1233,7 @@ async fn runtime_regenerate_latest_turn_rewinds_and_tags_messages_with_new_turn_
     })
     .await;
     assert_eq!(
-        after
-            .messages
-            .iter()
-            .map(Message::text)
-            .collect::<Vec<_>>(),
+        after.messages.iter().map(Message::text).collect::<Vec<_>>(),
         vec!["first", "reply-1", "second", "reply-2-new"]
     );
     assert_eq!(after.messages[0].turn_id.as_ref(), Some(&turn1));
@@ -1350,11 +1354,7 @@ async fn runtime_regenerate_historical_turn_truncates_later_turns_and_clears_com
     })
     .await;
     assert_eq!(
-        after
-            .messages
-            .iter()
-            .map(Message::text)
-            .collect::<Vec<_>>(),
+        after.messages.iter().map(Message::text).collect::<Vec<_>>(),
         vec!["first", "reply-1-new"]
     );
     assert_eq!(after.messages[0].turn_id.as_ref(), Some(&regenerated));
@@ -1380,7 +1380,11 @@ async fn runtime_regenerate_legacy_messages_without_turn_ids_uses_last_user_mess
         "legacy regenerated",
     )]));
     let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
-    let runtime = SessionRuntime::new(make_agent(model.clone()), Arc::clone(&store), EventHub::default());
+    let runtime = SessionRuntime::new(
+        make_agent(model.clone()),
+        Arc::clone(&store),
+        EventHub::default(),
+    );
     let session_id = SessionId::new("regen-legacy").expect("session id");
     runtime
         .create_session(summary("regen-legacy"))
@@ -1428,7 +1432,12 @@ async fn runtime_regenerate_legacy_messages_without_turn_ids_uses_last_user_mess
         .await
         .expect("load")
         .expect("exists");
-    assert!(legacy.messages.iter().all(|message| message.turn_id.is_none()));
+    assert!(
+        legacy
+            .messages
+            .iter()
+            .all(|message| message.turn_id.is_none())
+    );
     assert!(matches!(
         runtime.regenerate(&session_id, Some(&legacy_turn)).await,
         Err(SessionRuntimeError::InvalidTurn(_))
@@ -1550,7 +1559,11 @@ async fn runtime_regenerate_rejects_missing_archived_busy_and_invalid_targets() 
         runtime.regenerate(&empty, None).await,
         Err(SessionRuntimeError::InvalidTurn(_))
     ));
-    let empty_events = store.list_events(&empty, 0, 10).await.expect("events").events;
+    let empty_events = store
+        .list_events(&empty, 0, 10)
+        .await
+        .expect("events")
+        .events;
     assert!(
         !empty_events
             .iter()
@@ -1581,13 +1594,14 @@ async fn runtime_regenerate_rejects_missing_archived_busy_and_invalid_targets() 
     runtime.stop(&running).await.expect("stop busy turn");
     wait_for_turn_status(&runtime, &running, TurnStatus::Cancelled).await;
 
-    // The second stream completes normally, then an unknown turn id is rejected.
+    // The cancelled first turn emitted no partial output (1 user message), and
+    // the second turn completes normally (+1 user, +1 assistant = 3 messages).
     runtime
         .submit(&running, Message::user("complete"), None)
         .await
         .expect("submit completing turn");
     wait_for_record(&runtime, &running, |record| {
-        record.summary.turn_status == TurnStatus::Completed && record.messages.len() == 4
+        record.summary.turn_status == TurnStatus::Completed && record.messages.len() == 3
     })
     .await;
     let unknown_turn = TurnId::new("turn-unknown").expect("turn id");
@@ -1611,7 +1625,7 @@ async fn runtime_regenerate_rejects_missing_archived_busy_and_invalid_targets() 
         .await
         .expect("load")
         .expect("exists");
-    assert_eq!(after.messages.len(), 4);
+    assert_eq!(after.messages.len(), 3);
 }
 
 #[tokio::test]
@@ -1729,7 +1743,9 @@ async fn runtime_partial_cancel_persists_to_sqlite_and_reloads() {
         turn_id
     };
 
-    let reopened = SqliteSessionStore::open(&path).await.expect("reopen sqlite");
+    let reopened = SqliteSessionStore::open(&path)
+        .await
+        .expect("reopen sqlite");
     let record = reopened
         .load_session(&session_id)
         .await
