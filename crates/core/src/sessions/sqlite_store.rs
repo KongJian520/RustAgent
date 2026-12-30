@@ -193,8 +193,17 @@ fn open_read_only_connection(path: &Path) -> Result<Connection, SessionStoreErro
 }
 
 fn supports_read_pool(path: &Path) -> bool {
-    let raw = path.to_string_lossy();
-    raw != ":memory:" && !raw.starts_with("file::memory:")
+    path.to_str()
+        .is_none_or(|raw| raw != ":memory:" && !raw.starts_with("file::memory:"))
+}
+
+fn require_utf8_path<'a>(path: &'a Path, label: &str) -> Result<&'a str, SessionStoreError> {
+    path.to_str().ok_or_else(|| {
+        SessionStoreError::Backend(format!(
+            "{label} `{}` is not valid UTF-8 and cannot be persisted losslessly",
+            path.display()
+        ))
+    })
 }
 
 enum DbCommand {
@@ -463,9 +472,10 @@ impl SqliteWorker {
         {
             std::fs::create_dir_all(parent).map_err(backend_err)?;
         }
+        let legacy_root = require_utf8_path(legacy_workspace_root, "legacy workspace root")?;
         let mut conn = Connection::open(path).map_err(backend_err)?;
         configure_connection(&conn)?;
-        migrate(&mut conn, &legacy_workspace_root.to_string_lossy())?;
+        migrate(&mut conn, legacy_root)?;
         let mut worker = Self { conn };
         worker.recover_interrupted_turns()?;
         Ok(worker)
@@ -615,6 +625,7 @@ impl SqliteWorker {
         let empty_usage = SqliteCodec::encode_usage(&SessionUsage::default())?;
         let extra_roots_json = SqliteCodec::encode_roots(&session.extra_roots)?;
 
+        let workspace_root = require_utf8_path(&session.workspace_root, "workspace_root")?;
         match tx.execute(
             "INSERT INTO sessions (id, title, status, turn_status, active_turn_id, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, extra_roots_json, system_prompt_override)
              VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, NULL, ?12, ?13, ?14)",
@@ -630,7 +641,7 @@ impl SqliteWorker {
                 empty_messages,
                 empty_usage,
                 session.preset_id.as_str(),
-                session.workspace_root.to_string_lossy(),
+                workspace_root,
                 extra_roots_json,
                 session.system_prompt_override.as_deref(),
             ],
@@ -997,10 +1008,9 @@ impl SqliteWorker {
                 projection.model_id.clear();
                 projection.model_id.push_str(model.model_id.as_str());
                 projection.preset_id = preset_id.clone();
+                let workspace_root_str = require_utf8_path(workspace_root, "workspace_root")?;
                 projection.workspace_root.clear();
-                projection
-                    .workspace_root
-                    .push_str(&workspace_root.to_string_lossy());
+                projection.workspace_root.push_str(workspace_root_str);
                 projection
                     .system_prompt_override
                     .clone_from(system_prompt_override);
@@ -1777,5 +1787,50 @@ mod tests {
             keeper_events, 2,
             "sibling session events must remain intact"
         );
+    }
+
+    #[test]
+    fn require_utf8_path_accepts_valid_and_rejects_non_utf8_paths() {
+        use std::path::Path;
+
+        use super::require_utf8_path;
+
+        assert_eq!(
+            require_utf8_path(Path::new("/tmp/workspace"), "workspace_root").expect("utf8 path"),
+            "/tmp/workspace"
+        );
+
+        #[cfg(windows)]
+        {
+            use std::ffi::OsString;
+            use std::os::windows::ffi::OsStringExt;
+
+            // Unpaired UTF-16 surrogate cannot be encoded as valid UTF-8.
+            let invalid = PathBuf::from(OsString::from_wide(&[
+                u16::from(b'C'),
+                u16::from(b':'),
+                0xD800,
+            ]));
+            let error = require_utf8_path(&invalid, "workspace_root")
+                .expect_err("non-UTF-8 path must be rejected");
+            assert!(
+                error.to_string().contains("not valid UTF-8"),
+                "unexpected error: {error}"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+
+            let invalid = PathBuf::from(OsStr::from_bytes(b"/tmp/\xffinvalid"));
+            let error = require_utf8_path(&invalid, "workspace_root")
+                .expect_err("non-UTF-8 path must be rejected");
+            assert!(
+                error.to_string().contains("not valid UTF-8"),
+                "unexpected error: {error}"
+            );
+        }
     }
 }

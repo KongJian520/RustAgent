@@ -32,7 +32,7 @@
 | TD-013 | P2 | 后端 API | `ApiError::Internal` 屏蔽内部错误原文；保留 `ErrorDetail.details` 与 `/api/chat` 契约兼容 | `Fixed` | 补齐单元测试 |
 | TD-014 | P2 | 前端体验 | 接入 `react-error-boundary` 顶层兜底 + `--status-error` 语义色 Token + 修复 a11y 嵌套按钮与标题 | `Fixed` | 清零全项目硬编码 `#dc2626` |
 | TD-015 | P3 | 依赖卫生 | 清理 `crates/app/Cargo.toml` 未使用/误放/重复依赖 | `Fixed` | 移除 `thiserror`、测试依赖归位、去重 |
-| TD-016 | P3 | 仓库与平台 | `.worktrees/` 残留 worktree（已清理）；非 UTF-8 路径经 `to_string_lossy()` 静默损坏 | `Open` | `.harness/` 与 `.worktrees/` 已清理 |
+| TD-016 | P3 | 仓库与平台 | `.harness/` 与 `.worktrees/` 已清理；`sqlite_store` 显式拒绝非 UTF-8 路径不再静默损坏 | `Fixed` | 补齐跨平台（Windows/Unix）单测 |
 
 ---
 
@@ -187,14 +187,17 @@
 - **位置**：`crates/app/Cargo.toml`
 - **已落地修复**：移除未使用的 `thiserror`，将仅用于测试的 `rusqlite` / `async-trait` 移至 `[dev-dependencies]`，删除 `[dev-dependencies]` 中重复声明的 `futures` / `serde_json`。
 
-### TD-016：仓库卫生与非 UTF-8 路径处理（`Open`）
-- **位置**：`.worktrees/`、`crates/core/src/sessions/sqlite_store.rs:253`
-- **建议**：清理 4 个已合并的残留 worktree；在边界校验 `path.to_str()` 拒绝非 UTF-8 路径。
+### TD-016：仓库卫生与非 UTF-8 路径处理（`Fixed`）
+- **位置**：`crates/core/src/sessions/sqlite_store.rs`
+- **已落地修复**：
+  - 清理 legacy `.harness/` 与 4 个已合并 `.worktrees/*` 目录。
+  - `sqlite_store.rs` 移除持久化路径上的 `to_string_lossy()`，新增 `require_utf8_path` 在 SQLite 持久化边界显式校验 `path.to_str()` 并在遇到非法 UTF-8 路径时返回明确 `SessionStoreError::Backend`，同步补齐 Windows/Unix 跨平台单元测试。
 
 ---
 
 ## 变更日志
 
+- **2026-12-30**：完成 **TD-016** 实施：`sqlite_store.rs` 移除持久化路径的 `to_string_lossy()` 改为 `require_utf8_path` 显式校验并补齐跨平台单元测试。至此 **TD-001 ~ TD-016 全部治理收口**（仅 TD-006b `ts-rs` 按用户决策暂缓）。
 - **2026-12-30**：完成 **TD-015** 实施：清理 `crates/app/Cargo.toml` 依赖（移除 `thiserror`、将 `rusqlite`/`async-trait` 移至 `[dev-dependencies]`、删除重复 `futures`/`serde_json`）。
 - **2026-12-30**：完成 **TD-014** 实施：引入 `react-error-boundary` 与 `AppErrorFallback` 顶层兜底（支持 `resetKeys` 会话切换自动恢复）、在亮暗主题补齐 `--status-error` 语义色 Token 并替换全部 13 处硬编码 `#dc2626`。
 - **2026-12-30**：完成 **TD-013** 实施：`ApiError::Internal` 不再向客户端透传内部错误原文并补齐单元测试；确认保留 `ErrorDetail.details` 与无状态 `/api/chat` 契约。
