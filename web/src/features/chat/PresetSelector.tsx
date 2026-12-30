@@ -5,6 +5,7 @@ import { Field } from "@base-ui/react/field";
 import { Input } from "@base-ui/react/input";
 import { Popover } from "@base-ui/react/popover";
 import { Tooltip } from "@base-ui/react/tooltip";
+import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronDown, SlidersHorizontal, Sparkles } from "lucide-react";
 import type { PresetInfo } from "../../api/types";
 import { countSessionOverrides } from "./presets";
@@ -180,16 +181,31 @@ export function PresetSelector({
             )}
 
             <div
-              className={presets.length > 0 ? "mt-2 border-t pt-2" : ""}
-              style={{ borderColor: "var(--border-hairline)" }}
+              className={
+                presets.length > 0
+                  ? "mt-2 overflow-hidden rounded-xl border transition-colors duration-150"
+                  : "overflow-hidden rounded-xl border"
+              }
+              style={{
+                borderColor: showOverridesExpanded
+                  ? "var(--border-strong)"
+                  : "var(--border-hairline)",
+                background: showOverridesExpanded
+                  ? "var(--bg-canvas)"
+                  : "transparent",
+              }}
             >
               {presets.length > 0 ? (
                 <Button
                   type="button"
                   aria-expanded={overridesOpen}
                   onClick={() => setOverridesOpen((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
-                  style={{ color: "var(--text-secondary)" }}
+                  className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{
+                    color: showOverridesExpanded
+                      ? "var(--text-primary)"
+                      : "var(--text-secondary)",
+                  }}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 opacity-75" />
@@ -210,7 +226,7 @@ export function PresetSelector({
                     )}
                   </span>
                   <ChevronDown
-                    className="h-3.5 w-3.5 shrink-0 opacity-65 transition-transform duration-150"
+                    className="h-3.5 w-3.5 shrink-0 opacity-65 transition-transform duration-200"
                     style={{
                       transform: overridesOpen
                         ? "rotate(180deg)"
@@ -220,79 +236,103 @@ export function PresetSelector({
                 </Button>
               ) : (
                 <div
-                  className="px-2 pb-1 text-[11px] font-medium"
+                  className="px-2.5 pb-1 pt-2 text-[11px] font-medium"
                   style={{ color: "var(--text-muted)" }}
                 >
                   {t("sessionSetupTitle")}
                 </div>
               )}
 
-              {showOverridesExpanded && (
-                <div className="space-y-2.5 px-2 pb-1 pt-2">
-                  <Field.Root
-                    className="space-y-1 text-[11px] font-medium"
-                    style={{ color: "var(--text-muted)" }}
+              <AnimatePresence initial={false}>
+                {showOverridesExpanded && (
+                  <motion.div
+                    key="overrides-panel"
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: "auto", opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                    className="overflow-hidden"
                   >
-                    <Field.Label>{t("workspaceRootLabel")}</Field.Label>
-                    <Input
-                      value={workspaceRoot}
-                      onChange={(e) => onWorkspaceRootChange(e.target.value)}
-                      placeholder={t("workspaceRootPlaceholder")}
-                      spellCheck={false}
-                      autoComplete="off"
-                      className="h-8 w-full rounded-lg border px-2.5 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-warm)]"
-                      style={{
-                        borderColor: "var(--border-strong)",
-                        background: "var(--bg-canvas)",
-                        color: "var(--text-primary)",
-                      }}
-                    />
-                    <Field.Description className="block text-[10.5px] font-normal leading-relaxed">
-                      {t("workspaceRootHint")}
-                    </Field.Description>
-                  </Field.Root>
-
-                  <Field.Root
-                    className="space-y-1 text-[11px] font-medium"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    <Field.Label>{t("systemPromptOverrideLabel")}</Field.Label>
-                    <textarea
-                      rows={2}
-                      value={systemPromptOverride}
-                      onChange={(e) =>
-                        onSystemPromptOverrideChange(e.target.value)
-                      }
-                      placeholder={
-                        selectedPresetPrompt ||
-                        t("systemPromptOverridePlaceholder")
-                      }
-                      className="thin-scroll max-h-28 min-h-[52px] w-full resize-y rounded-lg border px-2.5 py-1.5 text-[12px] leading-relaxed outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-warm)]"
-                      style={{
-                        borderColor: "var(--border-strong)",
-                        background: "var(--bg-canvas)",
-                        color: "var(--text-primary)",
-                      }}
-                    />
-                    <Field.Description className="block text-[10.5px] font-normal leading-relaxed">
-                      {t("systemPromptOverrideHint")}
-                    </Field.Description>
-                  </Field.Root>
-
-                  {overrideCount > 0 && (
-                    <div className="flex justify-end">
-                      <Button
-                        type="button"
-                        onClick={handleResetOverrides}
-                        className="rounded-md px-2 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
-                        style={{ color: "var(--text-muted)" }}
+                    <div
+                      className="space-y-2.5 border-t px-2.5 pb-2.5 pt-2.5"
+                      style={{ borderColor: "var(--border-hairline)" }}
+                    >
+                      <Field.Root
+                        className="space-y-1 text-[11.5px] font-medium"
+                        style={{ color: "var(--text-secondary)" }}
                       >
-                        {t("resetOverrides")}
-                      </Button>
+                        <Field.Label>{t("workspaceRootLabel")}</Field.Label>
+                        <Input
+                          value={workspaceRoot}
+                          onChange={(e) =>
+                            onWorkspaceRootChange(e.target.value)
+                          }
+                          placeholder={t("workspaceRootPlaceholder")}
+                          spellCheck={false}
+                          autoComplete="off"
+                          className="h-8 w-full rounded-lg border px-2.5 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-warm)]"
+                          style={{
+                            borderColor: "var(--border-strong)",
+                            background: "var(--bg-surface)",
+                            color: "var(--text-primary)",
+                          }}
+                        />
+                        <Field.Description
+                          className="block text-[11px] font-normal leading-relaxed"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {t("workspaceRootHint")}
+                        </Field.Description>
+                      </Field.Root>
+
+                      <Field.Root
+                        className="space-y-1 text-[11.5px] font-medium"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        <Field.Label>
+                          {t("systemPromptOverrideLabel")}
+                        </Field.Label>
+                        <textarea
+                          rows={2}
+                          value={systemPromptOverride}
+                          onChange={(e) =>
+                            onSystemPromptOverrideChange(e.target.value)
+                          }
+                          placeholder={
+                            selectedPresetPrompt ||
+                            t("systemPromptOverridePlaceholder")
+                          }
+                          className="thin-scroll max-h-28 min-h-[52px] w-full resize-y rounded-lg border px-2.5 py-1.5 text-[12px] leading-relaxed outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-warm)]"
+                          style={{
+                            borderColor: "var(--border-strong)",
+                            background: "var(--bg-surface)",
+                            color: "var(--text-primary)",
+                          }}
+                        />
+                        <Field.Description
+                          className="block text-[11px] font-normal leading-relaxed"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {t("systemPromptOverrideHint")}
+                        </Field.Description>
+                      </Field.Root>
+
+                      {overrideCount > 0 && (
+                        <div className="flex justify-end">
+                          <Button
+                            type="button"
+                            onClick={handleResetOverrides}
+                            className="rounded-md px-2 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {t("resetOverrides")}
+                          </Button>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           </Popover.Popup>
         </Popover.Positioner>
