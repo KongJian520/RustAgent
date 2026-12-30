@@ -281,6 +281,7 @@ async fn app_state_uses_configured_sqlite_store_and_survives_restart() {
 
     let request = Request::builder()
         .uri("/api/sessions/persist-http/events?after_seq=0")
+        .header(AUTHORIZATION, "Bearer test-password")
         .body(Body::empty())
         .expect("sse request");
     let response = app.clone().oneshot(request).await.expect("sse response");
