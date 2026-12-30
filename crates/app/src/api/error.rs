@@ -142,7 +142,7 @@ impl ApiError {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal_error",
-                    message,
+                    "internal server error".to_owned(),
                 )
             }
             Self::InvalidPreset(message) => (StatusCode::BAD_REQUEST, "invalid_preset", message),
@@ -481,5 +481,22 @@ impl IntoResponse for ApiError {
             },
         };
         (status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+
+    use super::ApiError;
+
+    #[test]
+    fn internal_error_redacts_underlying_message_from_client_response() {
+        let (status, code, message) =
+            ApiError::Internal("sqlite path /secret/state.db failed".to_owned()).response_parts();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(code, "internal_error");
+        assert_eq!(message, "internal server error");
+        assert!(!message.contains("state.db"));
     }
 }

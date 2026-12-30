@@ -29,7 +29,7 @@
 | TD-010 | P1 | 前端架构 | `SettingsDialog` 拆为纯布局壳 + 声明式模块注册（`General`/`Providers`/`Presets`）+ 删除二次确认 | `Fixed` | `SettingsDialog` 从 1649 行降至 ~195 行 |
 | TD-011 | P1 | 工程门禁 | 强化 Rust Clippy 规则 + 接入 Biome 严格 lint + `scripts/check.ps1` + GitHub Actions CI | `Fixed` | `build.rs` 按用户决策保留联网构建 |
 | TD-012 | P2 | 后端维护 | 消除 3 处生产代码 `too_many_lines` 样板重复 + 上提 `SessionRecord::apply_event` | `Fixed` | 保留分层 DTO 边界与 SQLite 懒解码 |
-| TD-013 | P2 | 后端 API | 疑似遗留端点 `POST /api/chat`、`ErrorDetail.details` 死字段、`ApiError::Internal` 透传内部错误 | `Open` | |
+| TD-013 | P2 | 后端 API | `ApiError::Internal` 屏蔽内部错误原文；保留 `ErrorDetail.details` 与 `/api/chat` 契约兼容 | `Fixed` | 补齐单元测试 |
 | TD-014 | P2 | 前端体验 | 31 个废弃 i18n 死键、多处硬编码文案、Tailwind token 空置与硬编码色值、缺 Error Boundary、a11y 问题 | `Open` | |
 | TD-015 | P3 | 依赖卫生 | `crates/app/Cargo.toml` 含未使用/误放/重复依赖（`thiserror`、`rusqlite`、`async-trait`、`futures`、`serde_json`） | `Open` | |
 | TD-016 | P3 | 仓库与平台 | `.worktrees/` 残留 worktree（已清理）；非 UTF-8 路径经 `to_string_lossy()` 静默损坏 | `Open` | `.harness/` 与 `.worktrees/` 已清理 |
@@ -170,9 +170,11 @@
   - `ActorState` 提取 `commit_durable`，消除 `handle_agent_event` 重复落盘广播与 `#[expect(clippy::too_many_lines)]`。
   - 将 `MemoryState::apply_event` 上提为领域方法 `SessionRecord::apply_event`；保留 `sqlite_store` 懒解码与三层 `TokenUsage` 边界不变。
 
-### TD-013：遗留端点与 API 错误模型细节（`Open`）
-- **位置**：`crates/app/src/api/chat.rs`、`crates/app/src/api/error.rs:118, 451`
-- **建议**：评估是否下线或收口 `/api/chat`；避免 `ApiError::Internal` 直接向客户端透传内部错误原文；清理或实际使用 `ErrorDetail.details`。
+### TD-013：遗留端点与 API 错误模型细节（`Fixed`）
+- **位置**：`crates/app/src/api/error.rs`、`crates/app/src/api/chat.rs`
+- **已落地修复**：
+  - `ApiError::Internal` 在服务端 `tracing::error!` 记录原始详情后，向客户端统一返回 `"internal server error"`，不再泄露内部路径或底层存储错误，并补充单元测试验证。
+  - `ErrorDetail.details` 有既有 API 契约测试断言（`providers.rs:164`），`POST /api/chat` 作为无状态单轮调试端点保留。
 
 ### TD-014：前端国际化、样式与可访问性债（`Open`）
 - **位置**：`web/src/i18n/{zh,en}.ts`、`web/tailwind.config.js`、`web/index.html`、`web/src/App.tsx`、`PresetsSettings.tsx:395-540`、`SettingsDialog.tsx:1151-1154`、`Toaster.tsx:25,77`
@@ -190,6 +192,7 @@
 
 ## 变更日志
 
+- **2026-12-30**：完成 **TD-013** 实施：`ApiError::Internal` 不再向客户端透传内部错误原文并补齐单元测试；确认保留 `ErrorDetail.details` 与无状态 `/api/chat` 契约。
 - **2026-12-30**：完成 **TD-012** 实施：`sqlite_schema::migrate` 抽出统一迁移 runner 与 SQL 表、`pump_events` 重构为 `EventPump` 消除双份转发逻辑、`ActorState::commit_durable` 简化 `handle_agent_event`（共消除 3 处生产代码 `#[expect(clippy::too_many_lines)]`），并将 `apply_event` 上提至 `SessionRecord::apply_event`。
 - **2026-12-30**：完成 **TD-011** 实施：强化 Rust workspace clippy 严格规则、前端接入 `@biomejs/biome` 严格 lint 并清零 32 处存量告警、新增 `scripts/check.ps1` 与 `.github/workflows/ci.yml` 自动门禁（按用户决策保留 `build.rs` 联网安装）。
 - **2026-12-29**：完成 **TD-010** 实施：将 1649 行 `SettingsDialog` 重构为基于 `SettingsSectionDefinition` 声明式注册的纯布局壳层，拆出 `GeneralSettingsTab`、`ProvidersSettingsTab`、`ProviderForm` 与 `settingsSections` 注册表，补齐删除 Provider 二次确认并修复移动端 `Dialog.Title` 可见性。
