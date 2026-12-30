@@ -1155,7 +1155,7 @@ async fn sqlite_migrates_v2_schema_and_preserves_preset_ids_across_restart() {
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .expect("user_version");
-    assert_eq!(version, 6);
+    assert_eq!(version, 8);
 }
 
 #[tokio::test]
@@ -1237,7 +1237,7 @@ async fn sqlite_migrates_v3_schema_and_persists_compaction_across_restart() {
     let version: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .expect("user_version");
-    assert_eq!(version, 6);
+    assert_eq!(version, 8);
 }
 
 #[tokio::test]
