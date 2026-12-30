@@ -9,6 +9,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::routing::get;
 use harness_core::WorkspacePolicy;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::ApiError;
 use crate::session_workspace::SessionWorkspaces;
@@ -19,7 +20,7 @@ pub(super) fn router() -> Router<AppState> {
 }
 
 /// Request body for `PUT /api/workspace-policy`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateWorkspacePolicyRequest {
     /// Replacement list of system-wide allowed host directories.
@@ -27,7 +28,7 @@ pub(crate) struct UpdateWorkspacePolicyRequest {
 }
 
 /// Serialized workspace allowlist policy returned by the HTTP API.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub(crate) struct WorkspacePolicyResponse {
     pub(crate) global_allowed_roots: Vec<String>,
 }

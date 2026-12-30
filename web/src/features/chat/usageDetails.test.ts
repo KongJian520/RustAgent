@@ -22,11 +22,14 @@ describe("computeUsageBreakdown", () => {
     expect(breakdown.totalTokens).toBe(102_000);
   });
 
-  it("defaults absent detail counters to zero without inventing cache usage", () => {
+  it("defaults zero detail counters without inventing cache usage", () => {
     const breakdown = computeUsageBreakdown({
       prompt_tokens: 1_200,
       completion_tokens: 300,
       total_tokens: 1_500,
+      cached_tokens: 0,
+      cache_creation_tokens: 0,
+      reasoning_tokens: 0,
     });
 
     expect(breakdown.cacheHitRate).toBe(0);
@@ -60,6 +63,7 @@ describe("computeUsageBreakdown", () => {
       total_tokens: 520,
       cached_tokens: 400,
       cache_creation_tokens: 200,
+      reasoning_tokens: 0,
     });
 
     expect(breakdown.cacheHitRate).toBeCloseTo(0.8);

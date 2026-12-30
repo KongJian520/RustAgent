@@ -12,6 +12,7 @@ use harness_core::provider::{
 };
 use harness_core::{CredentialId, ModelId, ProviderId, SecretString};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::ApiError;
 use crate::state::AppState;
@@ -33,9 +34,9 @@ pub(super) fn router() -> Router<AppState> {
 }
 
 /// Request body for creating a provider.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CreateProviderRequest {
+pub(crate) struct CreateProviderRequest {
     id: String,
     name: String,
     protocol: String,
@@ -46,9 +47,9 @@ pub(super) struct CreateProviderRequest {
 }
 
 /// Request body for replacing a provider.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-pub(super) struct UpdateProviderRequest {
+pub(crate) struct UpdateProviderRequest {
     name: String,
     protocol: String,
     base_url: String,
@@ -58,20 +59,23 @@ pub(super) struct UpdateProviderRequest {
 }
 
 /// HTTP representation of a model descriptor.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ModelDescriptorDto {
+#[ts(rename = "ModelDescriptor")]
+pub(crate) struct ModelDescriptorDto {
     id: String,
     name: String,
     enabled: bool,
+    #[ts(type = "number | null")]
     context_window: Option<u64>,
+    #[ts(type = "number | null")]
     max_output_tokens: Option<u64>,
     input_modalities: Option<Vec<String>>,
 }
 
 /// HTTP representation of a provider.
-#[derive(Debug, Serialize)]
-pub(super) struct ProviderResponse {
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct ProviderResponse {
     id: String,
     name: String,
     protocol: String,
@@ -82,16 +86,17 @@ pub(super) struct ProviderResponse {
 }
 
 /// HTTP representation of one provider configuration diagnostic.
-#[derive(Debug, Serialize)]
-pub(super) struct ProviderDiagnosticDto {
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "ProviderDiagnostic")]
+pub(crate) struct ProviderDiagnosticDto {
     provider_id: Option<String>,
     kind: &'static str,
     using_last_good: bool,
 }
 
 /// Response body for listing providers.
-#[derive(Debug, Serialize)]
-pub(super) struct ProviderListResponse {
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct ProviderListResponse {
     providers: Vec<ProviderResponse>,
     diagnostics: Vec<ProviderDiagnosticDto>,
 }
@@ -305,32 +310,38 @@ pub(super) async fn update_provider(
 ///
 /// Only accepts an explicit inline `api_key`; stored credentials are never
 /// resolved against caller-supplied URLs.
-#[derive(Deserialize)]
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DiscoverModelsRequest {
+pub(crate) struct DiscoverModelsRequest {
     protocol: String,
     base_url: String,
     #[serde(default)]
+    #[ts(optional = nullable)]
     api_key: Option<String>,
 }
 
 /// Rich metadata for one discovered upstream model.
-#[derive(Debug, Serialize)]
-pub(super) struct DiscoveredModelResponse {
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "DiscoveredModelInfo")]
+pub(crate) struct DiscoveredModelResponse {
     id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
     context_window: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
     max_output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     input_modalities: Option<Vec<&'static str>>,
 }
 
 /// Response body containing discovered model identifiers and optional metadata.
-#[derive(Debug, Serialize)]
-pub(super) struct DiscoverModelsResponse {
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct DiscoverModelsResponse {
     models: Vec<String>,
     details: Vec<DiscoveredModelResponse>,
 }

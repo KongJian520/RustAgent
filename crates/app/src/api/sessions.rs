@@ -9,11 +9,12 @@ use axum::routing::{get, post};
 use harness_core::sessions::{CompactionOutcome, SessionUpdate};
 use harness_core::{
     CompactionRecord, ContentPart, ContextUsage, ImagePart, Message, ModelId, ModelRef, PresetId,
-    ProviderId, SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage,
-    TurnId, TurnStatus,
+    ProviderId, Role, SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage,
+    TokenUsage, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::events;
 use crate::api::ApiError;
@@ -52,15 +53,17 @@ pub(crate) struct ListSessionsQuery {
 }
 
 /// Request body for `POST /api/sessions`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub(crate) struct CreateSessionRequest {
     /// Session identifier.
     pub(crate) id: String,
     /// Optional human-readable title.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) title: Option<String>,
     /// Optional agent preset identifier (defaults to `standard`).
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) preset_id: Option<String>,
     /// Default provider identifier for this session.
     pub(crate) provider_id: String,
@@ -68,34 +71,41 @@ pub(crate) struct CreateSessionRequest {
     pub(crate) model: String,
     /// Optional workspace root directory; defaults to the configured workspace.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) workspace_root: Option<String>,
     /// Optional additional host directories authorized for this session.
     #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
     pub(crate) extra_roots: Vec<String>,
     /// Optional system prompt override for this session.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) system_prompt_override: Option<String>,
 }
 
 /// Request body for `POST /api/sessions/{id}/inbox`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub(crate) struct SubmitInboxRequest {
     /// User message content.
     pub(crate) content: String,
     /// Optional provider override for this turn.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) provider_id: Option<String>,
     /// Optional model override for this turn.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) model: Option<String>,
     /// Optional image attachments appended after the user text.
     #[serde(default)]
+    #[ts(as = "Option<Vec<ImageInputRequest>>", optional)]
     pub(crate) images: Vec<ImageInputRequest>,
 }
 
 /// Request body for one inline image attachment.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+#[ts(rename = "ImageInput")]
 pub(crate) struct ImageInputRequest {
     /// Image MIME type (`image/png`, `image/jpeg`, `image/webp`, or `image/gif`).
     pub(crate) mime_type: String,
@@ -103,29 +113,32 @@ pub(crate) struct ImageInputRequest {
     pub(crate) data_base64: String,
     /// Optional original filename.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) name: Option<String>,
 }
 
 /// Response body for `POST /api/sessions/{id}/inbox`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub(crate) struct SubmitInboxResponse {
     pub(crate) session_id: String,
     pub(crate) turn_id: String,
 }
 
 /// Request body for `POST /api/sessions/{id}/control`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub(crate) struct ControlSessionRequest {
     /// Control action (`stop`).
+    #[ts(type = "\"stop\"")]
     pub(crate) action: String,
 }
 
 /// Request body for `POST /api/sessions/{id}/regenerate`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RegenerateSessionRequest {
     /// Turn whose user message should be regenerated; omitted selects the latest turn.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) turn_id: Option<String>,
 }
 
@@ -133,43 +146,55 @@ pub(crate) struct RegenerateSessionRequest {
 ///
 /// Omitted fields stay unchanged. For `title`, an empty or whitespace-only
 /// string clears the title.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateSessionRequest {
     /// New human-readable title; empty string clears it.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) title: Option<String>,
     /// New lifecycle status (`active` or `archived`).
     #[serde(default)]
+    #[ts(optional, as = "Option<SessionStatus>")]
     pub(crate) status: Option<String>,
     /// New agent preset identifier.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) preset_id: Option<String>,
     /// New default provider identifier; must be paired with `model`.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) provider_id: Option<String>,
     /// New default model identifier; must be paired with `provider_id`.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) model: Option<String>,
     /// New workspace root directory.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) workspace_root: Option<String>,
     /// Replacement list of additional host directories authorized for this session.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) extra_roots: Option<Vec<String>>,
     /// New system prompt override; an empty string clears it.
     #[serde(default)]
+    #[ts(optional)]
     pub(crate) system_prompt_override: Option<String>,
 }
 
 /// Serialized session summary.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "SessionSummary")]
 pub(crate) struct SessionSummaryResponse {
     pub(crate) id: String,
     pub(crate) preset_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub(crate) title: Option<String>,
+    #[ts(as = "SessionStatus")]
     pub(crate) status: &'static str,
+    #[ts(as = "TurnStatus")]
     pub(crate) turn_status: &'static str,
     pub(crate) provider_id: String,
     pub(crate) model: String,
@@ -177,6 +202,7 @@ pub(crate) struct SessionSummaryResponse {
     pub(crate) workspace_managed: bool,
     pub(crate) extra_roots: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub(crate) system_prompt_override: Option<String>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
@@ -208,13 +234,17 @@ impl SessionSummaryResponse {
 }
 
 /// Serialized message item for session snapshot responses.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "Message")]
 pub(crate) struct MessageResponse {
+    #[ts(as = "Role")]
     pub(crate) role: &'static str,
     pub(crate) parts: Vec<ContentPartResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub(crate) usage: Option<TokenUsageResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub(crate) turn_id: Option<String>,
 }
 
@@ -234,8 +264,9 @@ impl From<Message> for MessageResponse {
 }
 
 /// Serialized content part inside [`MessageResponse`].
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[ts(rename = "ContentPart")]
 pub(crate) enum ContentPartResponse {
     Text {
         text: String,
@@ -246,6 +277,7 @@ pub(crate) enum ContentPartResponse {
     ToolCall {
         call_id: String,
         name: String,
+        #[ts(type = "unknown")]
         arguments: serde_json::Value,
     },
     ToolResult {
@@ -258,6 +290,7 @@ pub(crate) enum ContentPartResponse {
         mime_type: String,
         data_base64: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         name: Option<String>,
     },
 }
@@ -293,19 +326,26 @@ impl From<ContentPart> for ContentPartResponse {
 }
 
 /// Serialized token usage counters.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "TokenUsage")]
 pub(crate) struct TokenUsageResponse {
     #[serde(rename = "prompt_tokens")]
+    #[ts(type = "number")]
     pub(crate) prompt: u64,
     #[serde(rename = "completion_tokens")]
+    #[ts(type = "number")]
     pub(crate) completion: u64,
     #[serde(rename = "total_tokens")]
+    #[ts(type = "number")]
     pub(crate) total: u64,
     #[serde(rename = "cached_tokens")]
+    #[ts(type = "number")]
     pub(crate) cached: u64,
     #[serde(rename = "cache_creation_tokens")]
+    #[ts(type = "number")]
     pub(crate) cache_creation: u64,
     #[serde(rename = "reasoning_tokens")]
+    #[ts(type = "number")]
     pub(crate) reasoning: u64,
 }
 
@@ -323,7 +363,8 @@ impl From<TokenUsage> for TokenUsageResponse {
 }
 
 /// Serialized most-recent single-call context usage.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "ContextUsage")]
 pub(crate) struct ContextUsageResponse {
     pub(crate) turn_id: String,
     pub(crate) provider_id: String,
@@ -343,7 +384,8 @@ impl From<ContextUsage> for ContextUsageResponse {
 }
 
 /// Serialized session token usage projection.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "SessionUsage")]
 pub(crate) struct SessionUsageResponse {
     pub(crate) total: TokenUsageResponse,
     pub(crate) last_context: Option<ContextUsageResponse>,
@@ -359,11 +401,15 @@ impl From<SessionUsage> for SessionUsageResponse {
 }
 
 /// Serialized conversation compaction projection.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "ContextCompaction")]
 pub(crate) struct CompactionResponse {
     pub(crate) summary: String,
+    #[ts(type = "number")]
     pub(crate) compacted_messages: usize,
+    #[ts(type = "number")]
     pub(crate) tokens_before: u64,
+    #[ts(type = "number")]
     pub(crate) tokens_after: u64,
 }
 
@@ -379,12 +425,15 @@ impl From<CompactionRecord> for CompactionResponse {
 }
 
 /// Response body for `POST /api/sessions/{id}/compact`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 pub(crate) struct CompactSessionResponse {
     pub(crate) session_id: String,
     pub(crate) summary: String,
+    #[ts(type = "number")]
     pub(crate) compacted_messages: usize,
+    #[ts(type = "number")]
     pub(crate) tokens_before: u64,
+    #[ts(type = "number")]
     pub(crate) tokens_after: u64,
 }
 
@@ -422,14 +471,17 @@ fn build_images(inputs: &[ImageInputRequest]) -> Result<Vec<ImagePart>, ApiError
 }
 
 /// Serialized full session snapshot returned by `GET /api/sessions/{id}`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "SessionRecord")]
 pub(crate) struct SessionRecordResponse {
     pub(crate) summary: SessionSummaryResponse,
     pub(crate) messages: Vec<MessageResponse>,
     pub(crate) usage: SessionUsageResponse,
     pub(crate) compaction: Option<CompactionResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub(crate) active_turn_id: Option<String>,
+    #[ts(type = "number")]
     pub(crate) last_seq: u64,
 }
 

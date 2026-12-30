@@ -29,7 +29,14 @@ describe("ContextMeter helpers", () => {
       turn_id: "turn-1",
       provider_id: "openai",
       model_id: "model-a",
-      usage: { prompt_tokens: 8000, completion_tokens: 400, total_tokens: 8400 },
+      usage: {
+        prompt_tokens: 8000,
+        completion_tokens: 400,
+        total_tokens: 8400,
+        cached_tokens: 0,
+        cache_creation_tokens: 0,
+        reasoning_tokens: 0,
+      },
     };
     expect(resolveContextUsageForModel(last, "openai", "model-a")).toEqual(
       last.usage,

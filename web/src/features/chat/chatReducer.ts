@@ -16,6 +16,9 @@ export const EMPTY_SESSION_USAGE: SessionUsage = {
     prompt_tokens: 0,
     completion_tokens: 0,
     total_tokens: 0,
+    cached_tokens: 0,
+    cache_creation_tokens: 0,
+    reasoning_tokens: 0,
   },
   last_context: null,
 };
@@ -157,65 +160,40 @@ function removeStoppedRun(
   return next;
 }
 
-function sumOptionalCount(
-  previous: number | undefined,
-  delta: number | undefined,
-): number | undefined {
-  if (previous === undefined && delta === undefined) return undefined;
-  return (previous ?? 0) + (delta ?? 0);
-}
-
 /**
- * Adds a single call's usage to cumulative usage. Optional detail counters
- * stay absent until an observed value exists, so legacy payloads keep their
- * original three-field shape instead of gaining invented zeros.
+ * Adds a single call's usage to cumulative usage.
  */
 export function accumulateTokenUsage(
   previous: TokenUsage,
   delta: TokenUsage,
 ): TokenUsage {
-  const next: TokenUsage = {
+  return {
     prompt_tokens: previous.prompt_tokens + delta.prompt_tokens,
     completion_tokens: previous.completion_tokens + delta.completion_tokens,
     total_tokens: previous.total_tokens + delta.total_tokens,
+    cached_tokens: (previous.cached_tokens ?? 0) + (delta.cached_tokens ?? 0),
+    cache_creation_tokens:
+      (previous.cache_creation_tokens ?? 0) +
+      (delta.cache_creation_tokens ?? 0),
+    reasoning_tokens:
+      (previous.reasoning_tokens ?? 0) + (delta.reasoning_tokens ?? 0),
   };
-  const cached = sumOptionalCount(previous.cached_tokens, delta.cached_tokens);
-  if (cached !== undefined) next.cached_tokens = cached;
-  const cacheCreation = sumOptionalCount(
-    previous.cache_creation_tokens,
-    delta.cache_creation_tokens,
-  );
-  if (cacheCreation !== undefined) next.cache_creation_tokens = cacheCreation;
-  const reasoning = sumOptionalCount(
-    previous.reasoning_tokens,
-    delta.reasoning_tokens,
-  );
-  if (reasoning !== undefined) next.reasoning_tokens = reasoning;
-  return next;
 }
 
 /**
- * Extracts a single call's usage from a `model_usage_recorded` event, keeping
- * optional detail counters absent when the backend did not report them.
+ * Extracts a single call's usage from a `model_usage_recorded` event.
  */
 export function usageFromRecordedEvent(
   event: ModelUsageRecordedEvent,
 ): TokenUsage {
-  const usage: TokenUsage = {
+  return {
     prompt_tokens: event.prompt_tokens,
     completion_tokens: event.completion_tokens,
     total_tokens: event.total_tokens,
+    cached_tokens: event.cached_tokens ?? 0,
+    cache_creation_tokens: event.cache_creation_tokens ?? 0,
+    reasoning_tokens: event.reasoning_tokens ?? 0,
   };
-  if (event.cached_tokens !== undefined) {
-    usage.cached_tokens = event.cached_tokens;
-  }
-  if (event.cache_creation_tokens !== undefined) {
-    usage.cache_creation_tokens = event.cache_creation_tokens;
-  }
-  if (event.reasoning_tokens !== undefined) {
-    usage.reasoning_tokens = event.reasoning_tokens;
-  }
-  return usage;
 }
 
 /**
@@ -284,6 +262,7 @@ function applyDurableEvent(
         model: event.model,
         preset_id: event.preset_id ?? "standard",
         workspace_root: event.workspace_root,
+        workspace_managed: false,
         extra_roots: event.extra_roots ?? [],
         system_prompt_override: event.system_prompt_override,
         created_at: timestamp,

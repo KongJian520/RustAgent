@@ -8,6 +8,8 @@ mod events;
 mod presets;
 mod providers;
 mod sessions;
+#[cfg(test)]
+mod ts_bindings;
 mod workspace_policy;
 
 pub(crate) use error::ApiError;

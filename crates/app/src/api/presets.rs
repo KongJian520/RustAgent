@@ -9,6 +9,7 @@ use axum::routing::get;
 use harness_core::PresetId;
 use harness_core::presets::{PresetDraft, PresetInfo, PresetToolInfo};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::api::ApiError;
 use crate::state::AppState;
@@ -22,14 +23,14 @@ pub(super) fn router() -> Router<AppState> {
         )
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct PresetListResponse {
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct PresetListResponse {
     presets: Vec<PresetInfo>,
     available_tools: Vec<PresetToolInfo>,
 }
 
 /// Request body for `POST /api/presets`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreatePresetRequest {
     /// Custom preset identifier.
@@ -48,7 +49,7 @@ pub(crate) struct CreatePresetRequest {
 }
 
 /// Request body for `PUT /api/presets/{id}`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdatePresetRequest {
     /// Human-readable preset name.

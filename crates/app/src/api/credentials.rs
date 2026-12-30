@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use harness_core::{CredentialId, CredentialInfo, SecretString};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::ApiError;
 use crate::state::AppState;
@@ -22,7 +23,7 @@ pub(super) fn router() -> Router<AppState> {
 }
 
 /// Request body for `PUT /api/credentials/{id}`.
-#[derive(Deserialize)]
+#[derive(Deserialize, TS)]
 pub(crate) struct SetCredentialRequest {
     /// Non-empty secret value.
     pub(crate) value: String,
@@ -37,7 +38,8 @@ impl std::fmt::Debug for SetCredentialRequest {
 }
 
 /// Safe credential description returned by the HTTP API.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "CredentialInfo")]
 pub(crate) struct CredentialInfoResponse {
     pub(crate) configured: bool,
     pub(crate) writable: bool,

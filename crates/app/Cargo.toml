@@ -33,6 +33,7 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+ts-rs = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]

@@ -1,9 +1,7 @@
 import { apiRequest } from "./client";
+import type { AuthStatusResponse } from "./types";
 
-export interface AuthStatusResponse {
-  auth_required: boolean;
-  authenticated: boolean;
-}
+export type { AuthStatusResponse };
 
 export function getAuthStatus(
   signal?: AbortSignal,

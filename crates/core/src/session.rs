@@ -7,6 +7,7 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use thiserror::Error;
+use ts_rs::TS;
 
 use crate::agent::TurnOutcome;
 use crate::model::{IdError, Message, ModelRef, TokenUsage, ToolCall};
@@ -164,7 +165,8 @@ impl FromStr for PresetId {
 }
 
 /// Lifecycle state of a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[ts(rename_all = "snake_case")]
 pub enum SessionStatus {
     /// Session accepts new turns.
     Active,
@@ -196,7 +198,8 @@ impl FromStr for SessionStatus {
 }
 
 /// Execution state of the most recent turn in a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[ts(rename_all = "snake_case")]
 pub enum TurnStatus {
     /// No turn has executed yet.
     Idle,

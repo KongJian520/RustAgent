@@ -16,14 +16,15 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::stream::{self, Stream};
 use harness_core::sessions::{HubEvent, SessionRuntimeError};
 use harness_core::{
-    EventEnvelope, SessionEvent, SessionId, SessionStore, StreamDelta, StreamDeltaKind, TurnId,
-    TurnOutcome,
+    EventEnvelope, SessionEvent, SessionId, SessionStatus, SessionStore, StreamDelta,
+    StreamDeltaKind, TurnId, TurnOutcome,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use ts_rs::TS;
 
 use super::ApiError;
 use crate::api::sessions::MessageResponse;
@@ -41,8 +42,10 @@ pub(crate) struct EventsQuery {
     pub(crate) after_seq: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
-struct DurableEventPayload {
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "DurableEventEnvelope")]
+pub(crate) struct DurableEventPayload {
+    #[ts(type = "number")]
     seq: u64,
     session_id: String,
     timestamp: String,
@@ -65,19 +68,23 @@ impl DurableEventPayload {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum SessionEventPayload {
+#[ts(rename = "SessionEvent")]
+pub(crate) enum SessionEventPayload {
     SessionCreated {
         provider_id: String,
         model: String,
         preset_id: String,
         workspace_root: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
         extra_roots: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         system_prompt_override: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         title: Option<String>,
     },
     SessionDeleted,
@@ -87,13 +94,16 @@ enum SessionEventPayload {
     },
     ToolCallStarted {
         turn_id: String,
+        #[ts(type = "number")]
         step: usize,
         call_id: String,
         name: String,
+        #[ts(type = "unknown")]
         arguments: serde_json::Value,
     },
     ToolCallFinished {
         turn_id: String,
+        #[ts(type = "number")]
         step: usize,
         call_id: String,
         content: String,
@@ -104,29 +114,44 @@ enum SessionEventPayload {
         message: MessageResponse,
     },
     ConversationRewound {
+        #[ts(type = "number")]
         keep_messages: usize,
     },
     ModelUsageRecorded {
         turn_id: String,
         provider_id: String,
         model_id: String,
+        #[ts(type = "number")]
         prompt_tokens: u64,
+        #[ts(type = "number")]
         completion_tokens: u64,
+        #[ts(type = "number")]
         total_tokens: u64,
+        #[ts(type = "number")]
         cached_tokens: u64,
+        #[ts(type = "number")]
         cache_creation_tokens: u64,
+        #[ts(type = "number")]
         reasoning_tokens: u64,
     },
     TurnCompleted {
         turn_id: String,
+        #[ts(type = "\"completed\" | \"max_steps_reached\"")]
         outcome: &'static str,
         final_text: String,
+        #[ts(type = "number")]
         steps_executed: usize,
+        #[ts(type = "number")]
         prompt_tokens: u64,
+        #[ts(type = "number")]
         completion_tokens: u64,
+        #[ts(type = "number")]
         total_tokens: u64,
+        #[ts(type = "number")]
         cached_tokens: u64,
+        #[ts(type = "number")]
         cache_creation_tokens: u64,
+        #[ts(type = "number")]
         reasoning_tokens: u64,
     },
     TurnCancelled {
@@ -138,8 +163,11 @@ enum SessionEventPayload {
     },
     ContextCompacted {
         summary: String,
+        #[ts(type = "number")]
         compacted_messages: usize,
+        #[ts(type = "number")]
         tokens_before: u64,
+        #[ts(type = "number")]
         tokens_after: u64,
     },
     ModelChanged {
@@ -148,14 +176,17 @@ enum SessionEventPayload {
     },
     SessionUpdated {
         title: Option<String>,
+        #[ts(as = "SessionStatus")]
         status: &'static str,
         provider_id: String,
         model: String,
         preset_id: String,
         workspace_root: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
         extra_roots: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         system_prompt_override: Option<String>,
     },
 }
@@ -305,23 +336,29 @@ impl From<&SessionEvent> for SessionEventPayload {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct StreamDeltaPayload {
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct StreamDeltaPayload {
     session_id: String,
     turn_id: String,
+    #[ts(type = "number")]
     stream_index: u64,
+    #[ts(type = "number")]
     step: usize,
+    #[ts(type = "\"text\" | \"reasoning\" | \"tool_call\"")]
     kind: &'static str,
     delta: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     tool_call: Option<StreamToolCallPayload>,
 }
 
 /// Serialized tool-call snapshot carried by live `tool_call` deltas.
-#[derive(Debug, Serialize)]
-struct StreamToolCallPayload {
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "StreamToolCall")]
+pub(crate) struct StreamToolCallPayload {
     call_id: String,
     name: String,
+    #[ts(type = "unknown")]
     arguments: serde_json::Value,
 }
 
@@ -359,9 +396,10 @@ impl StreamDeltaPayload {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct ResyncPayload {
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct ResyncPayload {
     reason: &'static str,
+    #[ts(type = "number")]
     high_water_seq: u64,
 }
 

@@ -10,6 +10,7 @@ use harness_core::presets::PresetError;
 use harness_core::provider::{ProviderError, ProviderStoreError};
 use harness_core::{AgentError, CredentialError, ModelError, WorkspacePolicyError};
 use serde::Serialize;
+use ts_rs::TS;
 
 use harness_core::sessions::SessionRuntimeError;
 
@@ -60,16 +61,19 @@ pub(crate) enum ApiError {
 }
 
 /// Error response body.
-#[derive(Debug, Serialize)]
-struct ErrorResponse {
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "ApiErrorEnvelope")]
+pub(crate) struct ErrorResponse {
     error: ErrorDetail,
 }
 
 /// Error detail serialized in [`ErrorResponse`].
-#[derive(Debug, Serialize)]
-struct ErrorDetail {
+#[derive(Debug, Serialize, TS)]
+#[ts(rename = "ApiErrorDetail")]
+pub(crate) struct ErrorDetail {
     code: &'static str,
     message: String,
+    #[ts(type = "Record<string, string>")]
     details: BTreeMap<String, String>,
 }
 

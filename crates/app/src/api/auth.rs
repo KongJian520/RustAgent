@@ -12,6 +12,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::ApiError;
 use crate::auth::{BoundaryRejection, SESSION_COOKIE_NAME, SESSION_TTL_SECS};
@@ -27,15 +28,15 @@ pub(super) fn router() -> Router<AppState> {
 /// Request body for `POST /api/auth/login`.
 ///
 /// Intentionally does not derive `Debug` to prevent passwords from leaking into logs.
-#[derive(Deserialize)]
+#[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-struct LoginRequest {
+pub(crate) struct LoginRequest {
     password: String,
 }
 
 /// Response body for `GET /api/auth/status` and `POST /api/auth/login`.
-#[derive(Debug, Serialize)]
-struct AuthStatusResponse {
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct AuthStatusResponse {
     auth_required: bool,
     authenticated: bool,
 }

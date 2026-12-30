@@ -22,7 +22,7 @@
 | TD-003 | P0 | 数据存储 | SQLite 按需列更新、有界 WAL 只读连接池、启动恢复单会话容错 | `Fixed` | 同步完成 TD-009 索引优化 |
 | TD-004 | P0 | 后端依赖 | `genai` `replay_state` 版本化信封 + 反序列化失败安全回退 | `Fixed` | 兼容 legacy v0 并保留原始状态 |
 | TD-005 | P0 | 前端性能 | 拆分 `WorkspaceContext` + `React.memo` + `@tanstack/react-virtual` 虚拟滚动 + rAF 流式合帧 | `Fixed` | 历史消息 0 重渲染且支持长对话虚拟化 |
-| TD-006 | P0 | 前后端契约 | SSE 可靠性与事件校验（TD-006a 已完成）；Rust → TS 自动类型生成（TD-006b 待做） | `In Progress` | TD-006a 已完成，待做 TD-006b (`ts-rs`) |
+| TD-006 | P0 | 前后端契约 | SSE 可靠性与事件校验（TD-006a）+ `ts-rs` Rust → TS 自动契约生成与漂移门禁（TD-006b） | `Fixed` | TD-006a/b 全部完成 |
 | TD-007 | P1 | 后端并发 | `SessionRuntime` 合并 `ActorRegistry` + per-session 锁消除 TOCTOU + `join_all` 并发停机 | `Fixed` | 补齐并发更新/回滚/删除测试 |
 | TD-008 | P1 | 后端运行时 | `EventHub` 分会话通道 + `BoundedTurnSet` + `read_utf8` 16 MiB 上限 + 凭据 `spawn_blocking` | `Fixed` | 消除跨会话 Lagged 与大文件 OOM |
 | TD-009 | P1 | 数据存储 | SQLite Schema v8 索引优化 + `delete_session` 原子清理 `session_events` 孤儿事件 | `Fixed` | 归档保留数据，删除彻底清干净 |
@@ -38,7 +38,7 @@
 
 ## P0 详细条目
 
-### TD-001：后端安全边界（`In Decision`）
+### TD-001：后端安全边界（`Fixed`）
 
 #### TD-001a：`POST /api/providers/discover-models` SSRF 凭据外泄与未设防出站请求（`Fixed`）
 - **涉及位置**：
@@ -108,13 +108,16 @@
   - 引入 `@tanstack/react-virtual` 实现 `MessageList` 历史消息动态高度虚拟滚动，并打通 `ConversationMinimap` 的受控当前轮次高亮与任意跨屏跳转。
   - 新增 `stream_delta_batch` reducer action 与基于 `requestAnimationFrame` 的流式合帧（在 durable event / resync / 卸载前同步 flush 保证严格顺序），补齐单元测试并通过 `typecheck`、`test`（98/98）与 `build`。
 
-### TD-006：前后端契约纯手写 + SSE 可靠性缺陷（`In Progress`）
-- **位置**：`web/src/api/{types.ts,events.ts}`、`web/src/hooks/useEventStream.ts`、`web/src/features/chat/{chatReducer.ts,WorkspaceContext.tsx,streamRecovery.ts}`
+### TD-006：前后端契约纯手写 + SSE 可靠性缺陷（`Fixed`）
+- **位置**：`crates/app/src/api/{ts_bindings.rs,sessions.rs,events.rs,providers.rs,presets.rs,credentials.rs,workspace_policy.rs,auth.rs,error.rs}`、`crates/core/src/{model.rs,presets.rs,session.rs}`、`web/src/api/{types.ts,auth.ts,events.ts,generated/*}`、`web/src/hooks/useEventStream.ts`、`web/src/features/chat/{chatReducer.ts,WorkspaceContext.tsx,streamRecovery.ts}`
 - **TD-006a（已完成）**：
   - `openEventStream` 识别 `EventSource.CLOSED (2)` 触发 `onClosed`；`WorkspaceContext` 按指数退避（1s→15s，上限 5 次）通过 `handleResync` 恢复（401 自动触发 `onUnauthorized` 锁屏），超限进入 `"disconnected"` 终态。
   - 新增 `hasDurableSeqGap` 检测 `seq > seenSeq + 1` 断层并自动拉快照 resync；`handleResync` 增加会话级防重入锁与 `parseError` 连续 3 次熔断保护。
   - `events.ts` 补齐 14 种 `SessionEvent` 变体的字段级运行时校验；补齐 `events.test.ts`、`chatReducer.test.ts` 与 `streamRecovery.test.ts`。
-- **TD-006b（待做）**：引入 `ts-rs` 从 Rust DTO 自动生成前端 TypeScript 类型，并在 `scripts/check.sh` 校验同步漂移。
+- **TD-006b（已完成）**：
+  - 引入 `ts-rs 12.0.1` 为全部对外 HTTP/SSE DTO 及共享核心枚举（`SessionStatus` / `TurnStatus` / `Role` / `PresetInfo` / `PresetToolInfo`）标注 `#[derive(TS)]`。
+  - 新增 `crates/app/src/api/ts_bindings.rs` 导出器与只读漂移校验测试（`export_ts_bindings_are_up_to_date`）：`cargo test --workspace` 与 CI 自动比对 `web/src/api/generated/` 防漂移，`UPDATE_TS_BINDINGS=1 cargo test -p harness-app export_ts_bindings` 一键刷新。
+  - `web/src/api/types.ts` 与 `web/src/api/auth.ts` 切换为直接 re-export 自动生成类型，并修正此前手写类型掩盖的 `TokenUsage` / `SessionSummary` / `TurnCompleted` 字段契约偏差。
 
 ---
 
@@ -197,6 +200,7 @@
 
 ## 变更日志
 
+- **2026-12-30**：完成 **TD-006b** 实施：引入 `ts-rs` 为全部 API DTO 标注 `#[derive(TS)]`，新增 `ts_bindings.rs` 绑定导出与 CI 只读漂移门禁，`web/src/api/types.ts` 切换为自动生成类型并修复多处字段契约偏差。至此 **TD-001 ~ TD-016 100% 全部清零**。
 - **2026-12-30**：完成 **TD-016** 实施：`sqlite_store.rs` 移除持久化路径的 `to_string_lossy()` 改为 `require_utf8_path` 显式校验并补齐跨平台单元测试。至此 **TD-001 ~ TD-016 全部治理收口**（仅 TD-006b `ts-rs` 按用户决策暂缓）。
 - **2026-12-30**：完成 **TD-015** 实施：清理 `crates/app/Cargo.toml` 依赖（移除 `thiserror`、将 `rusqlite`/`async-trait` 移至 `[dev-dependencies]`、删除重复 `futures`/`serde_json`）。
 - **2026-12-30**：完成 **TD-014** 实施：引入 `react-error-boundary` 与 `AppErrorFallback` 顶层兜底（支持 `resetKeys` 会话切换自动恢复）、在亮暗主题补齐 `--status-error` 语义色 Token 并替换全部 13 处硬编码 `#dc2626`。

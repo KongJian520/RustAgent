@@ -10,6 +10,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use futures::{Stream, StreamExt as _};
 use serde_json::Value;
 use thiserror::Error;
+use ts_rs::TS;
 
 use crate::session::TurnId;
 use crate::tools::ToolSpec;
@@ -58,7 +59,8 @@ pub trait ChatModel: Send + Sync {
 }
 
 /// Model role in a provider-neutral conversation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[ts(rename = "MessageRole", rename_all = "snake_case")]
 pub enum Role {
     /// System instruction.
     System,

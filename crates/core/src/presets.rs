@@ -14,6 +14,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use ts_rs::TS;
 
 use crate::agent::{estimate_text_tokens, estimate_tool_spec_tokens};
 use crate::tools::{EditFileTool, ReadFileTool, WriteFileTool};
@@ -40,7 +41,7 @@ const MAX_PRESET_DESCRIPTION_CHARS: usize = 1_024;
 const MAX_SYSTEM_PROMPT_CHARS: usize = 32_768;
 
 /// Public metadata describing one agent preset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct PresetInfo {
     /// Stable preset identifier accepted when creating a session.
     pub id: String,
@@ -57,7 +58,8 @@ pub struct PresetInfo {
 }
 
 /// Public metadata describing one tool that presets may expose.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "ToolInfo")]
 pub struct PresetToolInfo {
     /// Model-facing tool name.
     pub name: String,

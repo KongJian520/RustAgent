@@ -23,7 +23,14 @@ describe("groupMessages", () => {
             arguments: {},
           },
         ],
-        usage: { prompt_tokens: 351, completion_tokens: 39, total_tokens: 390 },
+        usage: {
+          prompt_tokens: 351,
+          completion_tokens: 39,
+          total_tokens: 390,
+          cached_tokens: 0,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
+        },
       },
       {
         role: "tool",
@@ -40,7 +47,14 @@ describe("groupMessages", () => {
       {
         role: "assistant",
         parts: [{ type: "text", text: "It is 03:07:26 UTC." }],
-        usage: { prompt_tokens: 399, completion_tokens: 27, total_tokens: 426 },
+        usage: {
+          prompt_tokens: 399,
+          completion_tokens: 27,
+          total_tokens: 426,
+          cached_tokens: 0,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
+        },
       },
     ]);
 
@@ -172,6 +186,7 @@ describe("groupMessages", () => {
           completion_tokens: 20,
           total_tokens: 120,
           cached_tokens: 40,
+          cache_creation_tokens: 0,
           reasoning_tokens: 5,
         },
       },
@@ -196,7 +211,9 @@ describe("groupMessages", () => {
           prompt_tokens: 200,
           completion_tokens: 30,
           total_tokens: 230,
+          cached_tokens: 0,
           cache_creation_tokens: 10,
+          reasoning_tokens: 0,
         },
       },
     ]);

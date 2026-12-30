@@ -337,6 +337,9 @@ describe("chatReducer", () => {
           prompt_tokens: 3,
           completion_tokens: 2,
           total_tokens: 5,
+          cached_tokens: 0,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
         },
       },
     });
@@ -490,19 +493,36 @@ describe("chatReducer", () => {
           model: "model-a",
           preset_id: "standard",
           workspace_root: "/workspace",
+          workspace_managed: false,
+          extra_roots: [],
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
         messages: [],
         usage: {
-          total: { prompt_tokens: 2000, completion_tokens: 300, total_tokens: 2300 },
+          total: {
+            prompt_tokens: 2000,
+            completion_tokens: 300,
+            total_tokens: 2300,
+            cached_tokens: 0,
+            cache_creation_tokens: 0,
+            reasoning_tokens: 0,
+          },
           last_context: {
             turn_id: "turn-1",
             provider_id: "openai",
             model_id: "model-a",
-            usage: { prompt_tokens: 2000, completion_tokens: 300, total_tokens: 2300 },
+            usage: {
+              prompt_tokens: 2000,
+              completion_tokens: 300,
+              total_tokens: 2300,
+              cached_tokens: 0,
+              cache_creation_tokens: 0,
+              reasoning_tokens: 0,
+            },
           },
         },
+        compaction: null,
         last_seq: 3,
       },
     });
@@ -535,6 +555,9 @@ describe("chatReducer", () => {
         prompt_tokens: 8000,
         completion_tokens: 400,
         total_tokens: 8400,
+        cached_tokens: 0,
+        cache_creation_tokens: 0,
+        reasoning_tokens: 0,
       },
     };
     state = chatReducer(state, {
@@ -545,6 +568,9 @@ describe("chatReducer", () => {
       prompt_tokens: 10000,
       completion_tokens: 700,
       total_tokens: 10700,
+      cached_tokens: 0,
+      cache_creation_tokens: 0,
+      reasoning_tokens: 0,
     });
     expect(state.sessions.s1?.usage.last_context?.usage.total_tokens).toBe(8400);
 
@@ -570,11 +596,14 @@ describe("chatReducer", () => {
           model: "model-a",
           preset_id: "standard",
           workspace_root: "/workspace",
+          workspace_managed: false,
+          extra_roots: [],
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
         messages: [],
         usage: EMPTY_SESSION_USAGE,
+        compaction: null,
         last_seq: 5,
       },
     });
@@ -589,11 +618,14 @@ describe("chatReducer", () => {
           model: "model-a",
           preset_id: "standard",
           workspace_root: "/workspace",
+          workspace_managed: false,
+          extra_roots: [],
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
         messages: [],
         usage: EMPTY_SESSION_USAGE,
+        compaction: null,
         last_seq: 5,
       },
     });
@@ -691,6 +723,8 @@ describe("chatReducer", () => {
           model: "model-a",
           preset_id: "minimal",
           workspace_root: "/workspace",
+          workspace_managed: false,
+          extra_roots: [],
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -928,6 +962,8 @@ describe("chatReducer", () => {
         model: "model-a",
         preset_id: "standard",
         workspace_root: "/workspace",
+        workspace_managed: false,
+        extra_roots: [],
         created_at: "2026-12-28T00:00:00Z",
         updated_at: "2026-12-28T00:00:00Z",
       },
@@ -935,6 +971,7 @@ describe("chatReducer", () => {
         { role: "user" as const, parts: [{ type: "text" as const, text: "hi" }] },
       ],
       usage: EMPTY_SESSION_USAGE,
+      compaction: null,
       last_seq: 3,
     };
     let state = chatReducer(initialChatState, {
@@ -985,6 +1022,8 @@ describe("chatReducer", () => {
           model: "model-a",
           preset_id: "standard",
           workspace_root: "/workspace",
+          workspace_managed: false,
+          extra_roots: [],
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -996,6 +1035,7 @@ describe("chatReducer", () => {
           },
         ],
         usage: EMPTY_SESSION_USAGE,
+        compaction: null,
         last_seq: 2,
       },
     });
@@ -1011,6 +1051,8 @@ describe("chatReducer", () => {
         model: "model-a",
         preset_id: "standard",
         workspace_root: "/workspace",
+        workspace_managed: false,
+        extra_roots: [],
         created_at: "2026-12-28T00:00:00Z",
         updated_at: "2026-12-28T00:01:00Z",
       },
@@ -1111,6 +1153,8 @@ describe("chatReducer", () => {
           model: "model-a",
           preset_id: "standard",
           workspace_root: "/workspace",
+          workspace_managed: false,
+          extra_roots: [],
           created_at: "2026-12-28T00:00:00Z",
           updated_at: "2026-12-28T00:00:00Z",
         },
@@ -1126,6 +1170,7 @@ describe("chatReducer", () => {
           },
           last_context: null,
         },
+        compaction: null,
         last_seq: 1,
       },
     });
@@ -1183,6 +1228,9 @@ describe("chatReducer", () => {
           prompt_tokens: 100,
           completion_tokens: 10,
           total_tokens: 110,
+          cached_tokens: 0,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
         },
       },
     });
@@ -1340,6 +1388,9 @@ describe("chatReducer", () => {
           prompt_tokens: 3,
           completion_tokens: 2,
           total_tokens: 5,
+          cached_tokens: 0,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
         },
       },
     });
@@ -1358,6 +1409,9 @@ describe("chatReducer", () => {
         prompt_tokens: 1,
         completion_tokens: 1,
         total_tokens: 2,
+        cached_tokens: 0,
+        cache_creation_tokens: 0,
+        reasoning_tokens: 0,
       },
       { type: "turn_cancelled", turn_id: "turn-1" },
       { type: "turn_failed", turn_id: "turn-1", error: "boom" },
@@ -1421,6 +1475,8 @@ describe("chatReducer", () => {
       model: "model-a",
       preset_id: "standard",
       workspace_root: "/workspace",
+      workspace_managed: false,
+      extra_roots: [],
       created_at: "2026-12-28T00:00:00Z",
       updated_at: "2026-12-28T00:00:00Z",
     });
@@ -1552,6 +1608,8 @@ describe("chatReducer", () => {
       model: "model-a",
       preset_id: "standard",
       workspace_root: "/workspace",
+      workspace_managed: false,
+      extra_roots: [],
       created_at: "2026-12-28T00:00:00Z",
       updated_at: "2026-12-28T00:00:00Z",
     };
@@ -1649,6 +1707,7 @@ describe("chatReducer", () => {
         summary: { ...runningSummary, turn_status: "completed" },
         messages: [],
         usage: EMPTY_SESSION_USAGE,
+        compaction: null,
         last_seq: 1,
       },
     });
@@ -1745,13 +1804,34 @@ describe("chatReducer", () => {
 });
 
 describe("token usage helpers", () => {
-  it("accumulates optional detail counters only when observed", () => {
+  it("accumulates all token usage counters", () => {
     expect(
       accumulateTokenUsage(
-        { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
-        { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+        {
+          prompt_tokens: 10,
+          completion_tokens: 2,
+          total_tokens: 12,
+          cached_tokens: 0,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
+        },
+        {
+          prompt_tokens: 5,
+          completion_tokens: 1,
+          total_tokens: 6,
+          cached_tokens: 0,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
+        },
       ),
-    ).toEqual({ prompt_tokens: 15, completion_tokens: 3, total_tokens: 18 });
+    ).toEqual({
+      prompt_tokens: 15,
+      completion_tokens: 3,
+      total_tokens: 18,
+      cached_tokens: 0,
+      cache_creation_tokens: 0,
+      reasoning_tokens: 0,
+    });
 
     expect(
       accumulateTokenUsage(
@@ -1760,11 +1840,14 @@ describe("token usage helpers", () => {
           completion_tokens: 2,
           total_tokens: 12,
           cached_tokens: 4,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
         },
         {
           prompt_tokens: 5,
           completion_tokens: 1,
           total_tokens: 6,
+          cached_tokens: 0,
           cache_creation_tokens: 3,
           reasoning_tokens: 1,
         },
