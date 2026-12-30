@@ -40,6 +40,17 @@ pub(super) fn required_string<'a>(
     }
 }
 
+pub(super) fn optional_string<'a>(
+    map: &'a Map<String, Value>,
+    name: &str,
+) -> Result<Option<&'a str>, String> {
+    match map.get(name) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value)),
+        Some(_) => Err(format!("argument `{name}` must be a string")),
+    }
+}
+
 pub(super) fn optional_positive_usize(
     map: &Map<String, Value>,
     name: &str,

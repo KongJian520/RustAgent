@@ -495,12 +495,16 @@ export function ChatPage({
       )}
 
       {/* Single persistent Composer for silky GPU FLIP Welcome <-> Chat glide */}
-      <div ref={composerWrapRef} className="w-full shrink-0">
+      <div ref={composerWrapRef} className="relative w-full shrink-0">
         {!isWelcome && pendingApprovals.length > 0 && (
-          <ApprovalBanner
-            approvals={pendingApprovals}
-            onResolve={handleResolveApproval}
-          />
+          <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 pb-2">
+            <div className="pointer-events-auto">
+              <ApprovalBanner
+                approvals={pendingApprovals}
+                onResolve={handleResolveApproval}
+              />
+            </div>
+          </div>
         )}
         <ChatComposer
           sessionId={sessionId}

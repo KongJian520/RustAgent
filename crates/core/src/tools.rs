@@ -142,6 +142,9 @@ pub trait Tool: Send + Sync {
 
 mod current_time;
 mod edit;
+mod exec;
+mod glob;
+mod grep;
 mod read;
 mod registry;
 mod schema;
@@ -150,6 +153,9 @@ mod write;
 
 pub use current_time::CurrentTimeTool;
 pub use edit::EditFileTool;
+pub use exec::ExecTool;
+pub use glob::GlobTool;
+pub use grep::GrepTool;
 pub use read::{READ_LIMIT, READ_MAX_BYTES, READ_MAX_LINE_LENGTH, ReadFileTool};
 pub use registry::ToolRegistry;
 pub use write::WriteFileTool;

@@ -17,7 +17,7 @@ use thiserror::Error;
 use ts_rs::TS;
 
 use crate::agent::{estimate_text_tokens, estimate_tool_spec_tokens};
-use crate::tools::{EditFileTool, ReadFileTool, WriteFileTool};
+use crate::tools::{EditFileTool, ExecTool, GlobTool, GrepTool, ReadFileTool, WriteFileTool};
 use crate::{
     Agent, AgentContext, ChatModel, CurrentTimeTool, ModelOptions, PresetId, ReActExecutor,
     ToolRegistry,
@@ -238,8 +238,13 @@ impl PresetRegistry {
             max_steps,
         );
 
-        let minimal_tools =
-            tool_registry_for(&["edit".to_owned(), "read".to_owned(), "write".to_owned()]);
+        let minimal_tools = tool_registry_for(&[
+            "edit".to_owned(),
+            "glob".to_owned(),
+            "grep".to_owned(),
+            "read".to_owned(),
+            "write".to_owned(),
+        ]);
         let minimal_tool_tokens = estimate_tool_tokens(&minimal_tools);
         let minimal_prompt_tokens = estimate_text_tokens(MINIMAL_SYSTEM_PROMPT);
         let minimal_info = PresetInfo {
@@ -816,6 +821,9 @@ fn all_tool_registry() -> ToolRegistry {
     tools.register(Arc::new(ReadFileTool));
     tools.register(Arc::new(WriteFileTool));
     tools.register(Arc::new(EditFileTool));
+    tools.register(Arc::new(GlobTool));
+    tools.register(Arc::new(GrepTool));
+    tools.register(Arc::new(ExecTool));
     tools
 }
 

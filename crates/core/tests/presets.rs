@@ -111,7 +111,15 @@ fn builtin_presets_report_prompts_sorted_tools_and_available_tools() {
     );
     assert_eq!(
         definitions[0].tools,
-        vec!["current_time", "edit", "read", "write"]
+        vec![
+            "current_time",
+            "edit",
+            "exec",
+            "glob",
+            "grep",
+            "read",
+            "write"
+        ]
     );
     assert!(definitions[0].builtin);
     assert_eq!(definitions[1].name, "Minimal");
@@ -119,12 +127,26 @@ fn builtin_presets_report_prompts_sorted_tools_and_available_tools() {
         definitions[1].system_prompt.as_deref(),
         Some(MINIMAL_SYSTEM_PROMPT)
     );
-    assert_eq!(definitions[1].tools, vec!["edit", "read", "write"]);
+    assert_eq!(
+        definitions[1].tools,
+        vec!["edit", "glob", "grep", "read", "write"]
+    );
     assert!(definitions[1].builtin);
 
     let tools = available_tools();
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(names, vec!["current_time", "edit", "read", "write"]);
+    assert_eq!(
+        names,
+        vec![
+            "current_time",
+            "edit",
+            "exec",
+            "glob",
+            "grep",
+            "read",
+            "write"
+        ]
+    );
     assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     assert_eq!(registry.available_tools(), tools);
 
@@ -181,7 +203,15 @@ async fn agent_for_with_prompt_overrides_only_the_system_prompt() {
     assert_eq!(captured[0].system.as_deref(), Some("Override prompt"));
     assert_eq!(
         captured[0].tools,
-        vec!["current_time", "edit", "read", "write"]
+        vec![
+            "current_time",
+            "edit",
+            "exec",
+            "glob",
+            "grep",
+            "read",
+            "write"
+        ]
     );
     assert_eq!(captured[1].system.as_deref(), Some("Configured prompt"));
     assert_eq!(captured[2].system.as_deref(), Some("Configured prompt"));

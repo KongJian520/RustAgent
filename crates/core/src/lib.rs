@@ -43,7 +43,8 @@ pub use tool_policy::{
     ToolPermissionRule, ToolPermissionStore, ToolPolicyError,
 };
 pub use tools::{
-    CurrentTimeTool, Tool, ToolContext, ToolOutput, ToolRegistry, ToolSpec, ToolStatus,
+    CurrentTimeTool, EditFileTool, ExecTool, GlobTool, GrepTool, ReadFileTool, Tool, ToolContext,
+    ToolOutput, ToolRegistry, ToolSpec, ToolStatus, WriteFileTool,
 };
 pub use workspace::{WorkspaceError, WorkspaceRoot};
 pub use workspace_policy::{

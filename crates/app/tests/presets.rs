@@ -283,7 +283,15 @@ async fn preset_registry_exposes_metadata_and_distinct_tool_whitelists() {
     assert_eq!(definitions[0].name, "Standard");
     assert_eq!(
         definitions[0].tools,
-        vec!["current_time", "edit", "read", "write"]
+        vec![
+            "current_time",
+            "edit",
+            "exec",
+            "glob",
+            "grep",
+            "read",
+            "write"
+        ]
     );
     assert_eq!(
         definitions[0].system_prompt.as_deref(),
@@ -291,7 +299,10 @@ async fn preset_registry_exposes_metadata_and_distinct_tool_whitelists() {
     );
     assert!(definitions[0].builtin);
     assert_eq!(definitions[1].name, "Minimal");
-    assert_eq!(definitions[1].tools, vec!["edit", "read", "write"]);
+    assert_eq!(
+        definitions[1].tools,
+        vec!["edit", "glob", "grep", "read", "write"]
+    );
     assert_eq!(
         definitions[1].system_prompt.as_deref(),
         Some(MINIMAL_PROMPT)
@@ -301,7 +312,18 @@ async fn preset_registry_exposes_metadata_and_distinct_tool_whitelists() {
 
     let tools = registry.available_tools();
     let tool_names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(tool_names, vec!["current_time", "edit", "read", "write"]);
+    assert_eq!(
+        tool_names,
+        vec![
+            "current_time",
+            "edit",
+            "exec",
+            "glob",
+            "grep",
+            "read",
+            "write"
+        ]
+    );
     assert!(tools.iter().all(|tool| !tool.description.is_empty()));
 
     let standard_id = PresetId::new("standard").expect("preset id");
@@ -330,7 +352,15 @@ async fn preset_registry_exposes_metadata_and_distinct_tool_whitelists() {
     standard_tools.sort();
     assert_eq!(
         standard_tools,
-        vec!["current_time", "edit", "read", "write"]
+        vec![
+            "current_time",
+            "edit",
+            "exec",
+            "glob",
+            "grep",
+            "read",
+            "write"
+        ]
     );
     let mut declared_standard = definitions[0].tools.clone();
     declared_standard.sort();
@@ -339,13 +369,17 @@ async fn preset_registry_exposes_metadata_and_distinct_tool_whitelists() {
     assert_eq!(captured[1].system.as_deref(), Some(MINIMAL_PROMPT));
     let mut minimal_tools = captured[1].tools.clone();
     minimal_tools.sort();
-    assert_eq!(minimal_tools, vec!["edit", "read", "write"]);
+    assert_eq!(minimal_tools, vec!["edit", "glob", "grep", "read", "write"]);
     let mut declared_minimal = definitions[1].tools.clone();
     declared_minimal.sort();
     assert_eq!(declared_minimal, minimal_tools);
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end presets API contract test covers builtins, session binding, and tool lists"
+)]
 async fn presets_api_lists_builtins_and_sessions_bind_selected_preset() {
     let app = make_app();
 
@@ -359,7 +393,15 @@ async fn presets_api_lists_builtins_and_sessions_bind_selected_preset() {
     assert_eq!(presets[0]["builtin"], true);
     assert_eq!(
         presets[0]["tools"],
-        serde_json::json!(["current_time", "edit", "read", "write"])
+        serde_json::json!([
+            "current_time",
+            "edit",
+            "exec",
+            "glob",
+            "grep",
+            "read",
+            "write"
+        ])
     );
     assert_eq!(presets[1]["id"], "minimal");
     assert_eq!(presets[1]["name"], "Minimal");
@@ -367,7 +409,7 @@ async fn presets_api_lists_builtins_and_sessions_bind_selected_preset() {
     assert_eq!(presets[1]["builtin"], true);
     assert_eq!(
         presets[1]["tools"],
-        serde_json::json!(["edit", "read", "write"])
+        serde_json::json!(["edit", "glob", "grep", "read", "write"])
     );
     let tools = body["available_tools"]
         .as_array()
@@ -377,7 +419,15 @@ async fn presets_api_lists_builtins_and_sessions_bind_selected_preset() {
             .iter()
             .map(|tool| tool["name"].as_str().expect("tool name"))
             .collect::<Vec<_>>(),
-        vec!["current_time", "edit", "read", "write"]
+        vec![
+            "current_time",
+            "edit",
+            "exec",
+            "glob",
+            "grep",
+            "read",
+            "write"
+        ]
     );
     assert!(tools.iter().all(|tool| {
         tool["description"]
@@ -428,9 +478,21 @@ async fn presets_api_lists_builtins_and_sessions_bind_selected_preset() {
         (
             "std-1",
             CONFIGURED_PROMPT,
-            vec!["current_time", "edit", "read", "write"],
+            vec![
+                "current_time",
+                "edit",
+                "exec",
+                "glob",
+                "grep",
+                "read",
+                "write",
+            ],
         ),
-        ("min-1", MINIMAL_PROMPT, vec!["edit", "read", "write"]),
+        (
+            "min-1",
+            MINIMAL_PROMPT,
+            vec!["edit", "glob", "grep", "read", "write"],
+        ),
     ] {
         let (status, _) = send_json(
             &app.router,
@@ -781,7 +843,18 @@ async fn custom_preset_and_session_prompt_override_drive_turns() {
     wait_for_turn_status(&app.router, "override-1", "completed").await;
     let last = app.model.captured().pop().expect("captured request");
     assert_eq!(last.system.as_deref(), Some("Override prompt"));
-    assert_eq!(last.tools, vec!["current_time", "edit", "read", "write"]);
+    assert_eq!(
+        last.tools,
+        vec![
+            "current_time",
+            "edit",
+            "exec",
+            "glob",
+            "grep",
+            "read",
+            "write"
+        ]
+    );
 
     let (status, updated) = send_json(
         &app.router,

@@ -12,6 +12,7 @@ base64 = { workspace = true }
 futures = { workspace = true }
 genai = { workspace = true }
 jiff = { workspace = true }
+regex = { workspace = true }
 reqwest = { workspace = true }
 rusqlite = { workspace = true }
 secrecy = { workspace = true }

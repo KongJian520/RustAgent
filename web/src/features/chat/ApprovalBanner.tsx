@@ -38,7 +38,7 @@ export const ApprovalBanner = memo(function ApprovalBanner({
   };
 
   return (
-    <div className="mx-auto mb-2 w-full max-w-[var(--chat-max-w,760px)] space-y-2 px-4">
+    <div className="mx-auto max-h-[50vh] w-full max-w-[var(--chat-max-w,760px)] space-y-2 overflow-y-auto px-4">
       {approvals.map((item) => {
         const busy = submittingId === item.approval_id;
         const prefix = item.suggested_command_prefix;
@@ -50,7 +50,7 @@ export const ApprovalBanner = memo(function ApprovalBanner({
         return (
           <div
             key={item.approval_id}
-            className="rounded-xl border px-4 py-3 shadow-sm"
+            className="rounded-xl border px-4 py-3 shadow-lg"
             style={{
               backgroundColor: "var(--bg-surface)",
               borderColor: "var(--border-strong)",

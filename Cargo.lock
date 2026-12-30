@@ -699,6 +699,7 @@ dependencies = [
  "futures",
  "genai",
  "jiff",
+ "regex",
  "reqwest",
  "rusqlite",
  "secrecy",
