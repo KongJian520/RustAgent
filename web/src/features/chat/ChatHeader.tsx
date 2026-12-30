@@ -111,7 +111,7 @@ export function ChatHeader({ session }: ChatHeaderProps) {
                 ? {
                     borderColor: "rgba(220, 38, 38, 0.28)",
                     background: "rgba(220, 38, 38, 0.08)",
-                    color: "#dc2626",
+                    color: "var(--status-error)",
                   }
                 : session.turn_status === "running"
                   ? {
@@ -253,7 +253,9 @@ export function ChatHeader({ session }: ChatHeaderProps) {
                 </div>
 
                 {rootsError && (
-                  <div className="text-[11px] text-[#dc2626]">{rootsError}</div>
+                  <div className="text-[11px] text-[var(--status-error)]">
+                    {rootsError}
+                  </div>
                 )}
 
                 {extraRoots.length === 0 ? (
@@ -287,7 +289,7 @@ export function ChatHeader({ session }: ChatHeaderProps) {
                           }
                           aria-label={t("remove")}
                           onClick={() => void handleRemoveExtraRoot(root)}
-                          className="bui-icon-btn flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:text-[#dc2626] disabled:opacity-40"
+                          className="bui-icon-btn flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--status-error)] disabled:opacity-40"
                         >
                           <Trash2 className="h-3 w-3" />
                         </Button>

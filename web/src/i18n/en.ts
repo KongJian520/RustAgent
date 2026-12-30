@@ -281,6 +281,11 @@ const en: typeof zh = {
     "Live event stream disconnected after retries. Refresh or reopen the session.",
   streamParseCircuitOpen:
     "Event stream paused after repeated malformed payloads.",
+  errorBoundaryTitle: "Something went wrong",
+  errorBoundaryDesc:
+    "An unexpected rendering error occurred. You can retry or reload the page.",
+  errorBoundaryRetry: "Try Again",
+  errorBoundaryReload: "Reload Page",
 };
 
 export default en;

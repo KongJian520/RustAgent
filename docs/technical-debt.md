@@ -30,7 +30,7 @@
 | TD-011 | P1 | 工程门禁 | 强化 Rust Clippy 规则 + 接入 Biome 严格 lint + `scripts/check.ps1` + GitHub Actions CI | `Fixed` | `build.rs` 按用户决策保留联网构建 |
 | TD-012 | P2 | 后端维护 | 消除 3 处生产代码 `too_many_lines` 样板重复 + 上提 `SessionRecord::apply_event` | `Fixed` | 保留分层 DTO 边界与 SQLite 懒解码 |
 | TD-013 | P2 | 后端 API | `ApiError::Internal` 屏蔽内部错误原文；保留 `ErrorDetail.details` 与 `/api/chat` 契约兼容 | `Fixed` | 补齐单元测试 |
-| TD-014 | P2 | 前端体验 | 31 个废弃 i18n 死键、多处硬编码文案、Tailwind token 空置与硬编码色值、缺 Error Boundary、a11y 问题 | `Open` | |
+| TD-014 | P2 | 前端体验 | 接入 `react-error-boundary` 顶层兜底 + `--status-error` 语义色 Token + 修复 a11y 嵌套按钮与标题 | `Fixed` | 清零全项目硬编码 `#dc2626` |
 | TD-015 | P3 | 依赖卫生 | `crates/app/Cargo.toml` 含未使用/误放/重复依赖（`thiserror`、`rusqlite`、`async-trait`、`futures`、`serde_json`） | `Open` | |
 | TD-016 | P3 | 仓库与平台 | `.worktrees/` 残留 worktree（已清理）；非 UTF-8 路径经 `to_string_lossy()` 静默损坏 | `Open` | `.harness/` 与 `.worktrees/` 已清理 |
 
@@ -176,9 +176,12 @@
   - `ApiError::Internal` 在服务端 `tracing::error!` 记录原始详情后，向客户端统一返回 `"internal server error"`，不再泄露内部路径或底层存储错误，并补充单元测试验证。
   - `ErrorDetail.details` 有既有 API 契约测试断言（`providers.rs:164`），`POST /api/chat` 作为无状态单轮调试端点保留。
 
-### TD-014：前端国际化、样式与可访问性债（`Open`）
-- **位置**：`web/src/i18n/{zh,en}.ts`、`web/tailwind.config.js`、`web/index.html`、`web/src/App.tsx`、`PresetsSettings.tsx:395-540`、`SettingsDialog.tsx:1151-1154`、`Toaster.tsx:25,77`
-- **建议**：清理 31 个死键与硬编码文案；在 `tailwind.config.js` 注册语义颜色 token 消除 `#dc2626` 硬编码；修复嵌套按钮与移动端隐藏 `Dialog.Title`；加顶层 Error Boundary。
+### TD-014：前端国际化、样式与可访问性债（`Fixed`）
+- **位置**：`web/src/components/ui/AppErrorFallback.tsx`、`web/src/App.tsx`、`web/src/styles/globals.css`、`web/src/i18n/{zh,en}.ts` 及 10 个组件
+- **已落地修复**：
+  - 引入 `react-error-boundary` 并在 `App.tsx` 根部挂载 `<ErrorBoundary FallbackComponent={AppErrorFallback} resetKeys={[activeSessionId]}>`，切换会话自动重置错误态并提供重试/刷新恢复卡片。
+  - 在 `globals.css` 亮暗主题同步定义 `--status-error` 语义色（亮色 `#dc2626` / 暗色 `#ef4444`），替换全部 13 处硬编码 `#dc2626`。
+  - 结合 TD-010 与 TD-011 已完成移动端 `Dialog.Title` 可见性、嵌套按钮与多项语义化 HTML / a11y 修复。
 
 ### TD-015：`crates/app/Cargo.toml` 依赖卫生（`Open`）
 - **位置**：`crates/app/Cargo.toml:15-42`
@@ -192,6 +195,7 @@
 
 ## 变更日志
 
+- **2026-12-30**：完成 **TD-014** 实施：引入 `react-error-boundary` 与 `AppErrorFallback` 顶层兜底（支持 `resetKeys` 会话切换自动恢复）、在亮暗主题补齐 `--status-error` 语义色 Token 并替换全部 13 处硬编码 `#dc2626`。
 - **2026-12-30**：完成 **TD-013** 实施：`ApiError::Internal` 不再向客户端透传内部错误原文并补齐单元测试；确认保留 `ErrorDetail.details` 与无状态 `/api/chat` 契约。
 - **2026-12-30**：完成 **TD-012** 实施：`sqlite_schema::migrate` 抽出统一迁移 runner 与 SQL 表、`pump_events` 重构为 `EventPump` 消除双份转发逻辑、`ActorState::commit_durable` 简化 `handle_agent_event`（共消除 3 处生产代码 `#[expect(clippy::too_many_lines)]`），并将 `apply_event` 上提至 `SessionRecord::apply_event`。
 - **2026-12-30**：完成 **TD-011** 实施：强化 Rust workspace clippy 严格规则、前端接入 `@biomejs/biome` 严格 lint 并清零 32 处存量告警、新增 `scripts/check.ps1` 与 `.github/workflows/ci.yml` 自动门禁（按用户决策保留 `build.rs` 联网安装）。

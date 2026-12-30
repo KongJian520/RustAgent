@@ -97,7 +97,9 @@ export function LoginGate({ onUnlocked }: LoginGateProps) {
               color: "var(--text-primary)",
             }}
           />
-          {error && <div className="text-[12px] text-[#dc2626]">{error}</div>}
+          {error && (
+            <div className="text-[12px] text-[var(--status-error)]">{error}</div>
+          )}
         </div>
 
         <Button

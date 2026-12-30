@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Tooltip } from "@base-ui/react/tooltip";
 import { Outlet, useMatch, useNavigate } from "@tanstack/react-router";
+import { ErrorBoundary } from "react-error-boundary";
 import { getAuthStatus, logoutSession } from "./api/auth";
 import { onUnauthorized } from "./api/client";
 import { AppShell } from "./components/layout/AppShell";
+import { AppErrorFallback } from "./components/ui/AppErrorFallback";
 import {
   GlobalToastProvider,
   pushGlobalToast,
@@ -241,18 +243,23 @@ export default function App() {
   }
 
   return (
-    <GlobalToastProvider>
-      <Tooltip.Provider>
-        <WorkspaceProvider activeSessionId={activeSessionId} onToast={pushToast}>
-          <RootChrome
-            activeSessionId={activeSessionId}
-            theme={theme}
-            onSetTheme={handleSetTheme}
-            authRequired={authState.required}
-            onLock={handleLock}
-          />
-        </WorkspaceProvider>
-      </Tooltip.Provider>
-    </GlobalToastProvider>
+    <ErrorBoundary
+      FallbackComponent={AppErrorFallback}
+      resetKeys={[activeSessionId]}
+    >
+      <GlobalToastProvider>
+        <Tooltip.Provider>
+          <WorkspaceProvider activeSessionId={activeSessionId} onToast={pushToast}>
+            <RootChrome
+              activeSessionId={activeSessionId}
+              theme={theme}
+              onSetTheme={handleSetTheme}
+              authRequired={authState.required}
+              onLock={handleLock}
+            />
+          </WorkspaceProvider>
+        </Tooltip.Provider>
+      </GlobalToastProvider>
+    </ErrorBoundary>
   );
 }

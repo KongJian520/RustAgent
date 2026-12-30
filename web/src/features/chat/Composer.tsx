@@ -299,7 +299,7 @@ export function Composer({
                 disabled={stopping}
                 aria-label={stopping ? t("stopping") : t("stop")}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition-transform active:scale-95 disabled:opacity-50"
-                style={{ background: "#dc2626" }}
+                style={{ background: "var(--status-error)" }}
               >
                 <Square className="h-3 w-3 fill-current" />
               </Button>

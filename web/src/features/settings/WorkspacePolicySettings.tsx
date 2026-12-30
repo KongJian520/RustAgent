@@ -170,7 +170,7 @@ export function WorkspacePolicySettings({
                 disabled={saving}
                 aria-label={t("remove")}
                 onClick={() => void handleRemove(root)}
-                className="bui-icon-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[#dc2626] disabled:opacity-40"
+                className="bui-icon-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--status-error)] disabled:opacity-40"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>

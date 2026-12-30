@@ -272,7 +272,7 @@ export function SessionSidebar({
               <span
                 className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2"
                 style={{
-                  background: "#dc2626",
+                  background: "var(--status-error)",
                   ["--tw-ring-color" as string]: "var(--bg-rail)",
                 }}
               />

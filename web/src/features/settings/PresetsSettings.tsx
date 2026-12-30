@@ -539,7 +539,7 @@ export function PresetsSettings({
                         disabled={deletingId === preset.id}
                         onClick={() => void handleDelete(preset)}
                         className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-                        style={{ background: "#dc2626" }}
+                        style={{ background: "var(--status-error)" }}
                       >
                         {deletingId === preset.id && (
                           <Loader2 className="h-3 w-3 animate-spin" />

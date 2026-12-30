@@ -269,6 +269,10 @@ const zh = {
   authSessionLockButton: "立即锁定",
   streamDisconnected: "实时连接已断开且重连失败，请刷新页面或切换会话重试。",
   streamParseCircuitOpen: "收到多次无法解析的事件流数据，已暂停自动重连。",
+  errorBoundaryTitle: "页面渲染出现异常",
+  errorBoundaryDesc: "当前视图遇到未预期错误，你可以尝试恢复或刷新页面。",
+  errorBoundaryRetry: "重试",
+  errorBoundaryReload: "刷新页面",
 };
 
 export default zh;

@@ -192,7 +192,7 @@ export const SessionListItem = memo(function SessionListItem({
                 </span>
               </Menu.Item>
               <Menu.Item
-                className={`${MENU_ITEM_CLASS} text-[#dc2626] data-[highlighted]:bg-[rgba(220,38,38,0.08)] data-[highlighted]:text-[#dc2626]`}
+                className={`${MENU_ITEM_CLASS} text-[var(--status-error)] data-[highlighted]:bg-[rgba(220,38,38,0.08)] data-[highlighted]:text-[var(--status-error)]`}
                 onClick={() => {
                   void onDelete(session.id);
                 }}

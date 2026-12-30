@@ -46,7 +46,7 @@ function GlobalToastList() {
                 {isError ? (
                   <AlertCircle
                     className="mt-0.5 h-4 w-4 shrink-0"
-                    style={{ color: "#dc2626" }}
+                    style={{ color: "var(--status-error)" }}
                   />
                 ) : isSuccess ? (
                   <CheckCircle2
@@ -64,7 +64,9 @@ function GlobalToastList() {
                     <Toast.Title
                       className="break-words text-[12.5px] font-medium leading-snug"
                       style={{
-                        color: isError ? "#dc2626" : "var(--text-primary)",
+                        color: isError
+                          ? "var(--status-error)"
+                          : "var(--text-primary)",
                       }}
                     >
                       {item.title}

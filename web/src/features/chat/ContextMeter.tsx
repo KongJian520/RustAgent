@@ -67,7 +67,7 @@ const TONE_COLOR: Record<MeterTone, string> = {
   normal: "var(--status-run)",
   attention: "var(--accent-warm)",
   warning: "var(--status-wait)",
-  danger: "#dc2626",
+  danger: "var(--status-error)",
 };
 
 export interface ContextMeterProps {

@@ -222,7 +222,7 @@ export function ToolCallStep({ item }: { item: ToolStepItem }) {
           {!running &&
             (failed ? (
               <X
-                className="tool-icon-in h-3.5 w-3.5 text-[#dc2626]"
+                className="tool-icon-in h-3.5 w-3.5 text-[var(--status-error)]"
                 aria-hidden="true"
               />
             ) : (
