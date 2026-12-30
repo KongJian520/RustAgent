@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::{
-    CompactionRecord, ContextUsage, EventEnvelope, EventPage, SessionEvent, SessionId,
-    SessionRecord, SessionStore, SessionStoreError, SessionSummary, SessionUsage, TurnStatus,
+    EventEnvelope, EventPage, SessionEvent, SessionId, SessionRecord, SessionStore,
+    SessionStoreError, SessionSummary, SessionUsage,
 };
 use async_trait::async_trait;
 use jiff::Timestamp;
@@ -72,99 +72,6 @@ impl MemoryState {
             .or_default()
             .push(envelope.clone());
         envelope
-    }
-
-    fn apply_event(record: &mut SessionRecord, envelope: &EventEnvelope) {
-        record.last_seq = envelope.seq;
-        record.summary.updated_at = envelope.timestamp;
-        match &envelope.event {
-            SessionEvent::TurnStarted {
-                turn_id,
-                user_message,
-            } => {
-                record.summary.turn_status = TurnStatus::Running;
-                record.active_turn_id = Some(turn_id.clone());
-                record.messages.push(user_message.clone());
-            }
-            SessionEvent::MessageAdded { message, .. } => {
-                record.messages.push(message.clone());
-            }
-            SessionEvent::ConversationRewound { keep_messages } => {
-                record.messages.truncate(*keep_messages);
-                let retained = record.messages.len();
-                if record
-                    .compaction
-                    .as_ref()
-                    .is_some_and(|compaction| compaction.compacted_messages > retained)
-                {
-                    record.compaction = None;
-                }
-            }
-            SessionEvent::ModelUsageRecorded {
-                turn_id,
-                model,
-                usage,
-            } => {
-                record.usage.total.accumulate(*usage);
-                record.usage.last_context = Some(ContextUsage {
-                    turn_id: turn_id.clone(),
-                    model: model.clone(),
-                    usage: *usage,
-                });
-            }
-            SessionEvent::TurnCompleted { .. } => {
-                record.summary.turn_status = TurnStatus::Completed;
-                record.active_turn_id = None;
-            }
-            SessionEvent::TurnCancelled { .. } => {
-                record.summary.turn_status = TurnStatus::Cancelled;
-                record.active_turn_id = None;
-            }
-            SessionEvent::TurnFailed { .. } => {
-                record.summary.turn_status = TurnStatus::Failed;
-                record.active_turn_id = None;
-            }
-            SessionEvent::ContextCompacted {
-                summary,
-                compacted_messages,
-                tokens_before,
-                tokens_after,
-            } => {
-                record.compaction = Some(CompactionRecord {
-                    summary: summary.clone(),
-                    compacted_messages: *compacted_messages,
-                    tokens_before: *tokens_before,
-                    tokens_after: *tokens_after,
-                });
-            }
-            SessionEvent::ModelChanged { model } => {
-                record.summary.model = model.clone();
-            }
-            SessionEvent::SessionUpdated {
-                title,
-                status,
-                model,
-                preset_id,
-                workspace_root,
-                extra_roots,
-                system_prompt_override,
-            } => {
-                record.summary.title.clone_from(title);
-                record.summary.status = *status;
-                record.summary.model = model.clone();
-                record.summary.preset_id = preset_id.clone();
-                record.summary.workspace_root.clone_from(workspace_root);
-                record.summary.extra_roots.clone_from(extra_roots);
-                record
-                    .summary
-                    .system_prompt_override
-                    .clone_from(system_prompt_override);
-            }
-            SessionEvent::SessionCreated { .. }
-            | SessionEvent::SessionDeleted
-            | SessionEvent::ToolCallStarted { .. }
-            | SessionEvent::ToolCallFinished { .. } => {}
-        }
     }
 }
 
@@ -258,7 +165,7 @@ impl SessionStore for MemorySessionStore {
         let timestamp = Timestamp::now();
         let envelope = state.commit_event(id.clone(), event, timestamp);
         if let Some(record) = state.sessions.get_mut(id) {
-            MemoryState::apply_event(record, &envelope);
+            record.apply_event(&envelope);
         }
         Ok(envelope)
     }

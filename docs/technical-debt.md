@@ -28,7 +28,7 @@
 | TD-009 | P1 | 数据存储 | SQLite Schema v8 索引优化 + `delete_session` 原子清理 `session_events` 孤儿事件 | `Fixed` | 归档保留数据，删除彻底清干净 |
 | TD-010 | P1 | 前端架构 | `SettingsDialog` 拆为纯布局壳 + 声明式模块注册（`General`/`Providers`/`Presets`）+ 删除二次确认 | `Fixed` | `SettingsDialog` 从 1649 行降至 ~195 行 |
 | TD-011 | P1 | 工程门禁 | 强化 Rust Clippy 规则 + 接入 Biome 严格 lint + `scripts/check.ps1` + GitHub Actions CI | `Fixed` | `build.rs` 按用户决策保留联网构建 |
-| TD-012 | P2 | 后端维护 | 跨模块重复实现（`apply_event` 双份、`TokenUsage` 三份、`#[expect]` 8 处掩盖复杂度、大文件混杂） | `Open` | |
+| TD-012 | P2 | 后端维护 | 消除 3 处生产代码 `too_many_lines` 样板重复 + 上提 `SessionRecord::apply_event` | `Fixed` | 保留分层 DTO 边界与 SQLite 懒解码 |
 | TD-013 | P2 | 后端 API | 疑似遗留端点 `POST /api/chat`、`ErrorDetail.details` 死字段、`ApiError::Internal` 透传内部错误 | `Open` | |
 | TD-014 | P2 | 前端体验 | 31 个废弃 i18n 死键、多处硬编码文案、Tailwind token 空置与硬编码色值、缺 Error Boundary、a11y 问题 | `Open` | |
 | TD-015 | P3 | 依赖卫生 | `crates/app/Cargo.toml` 含未使用/误放/重复依赖（`thiserror`、`rusqlite`、`async-trait`、`futures`、`serde_json`） | `Open` | |
@@ -162,9 +162,13 @@
 
 ## P2 / P3 详细条目
 
-### TD-012：后端重复代码、`#[expect]` 掩盖复杂度与大文件混杂（`Open`）
-- **位置**：`sqlite_store.rs` vs `memory_store.rs`（`apply_event`）、`sqlite_codec.rs` / `api/sessions.rs` / `api/chat.rs`（`TokenUsage`）、8 处 `#[expect]`、`genai_bridge.rs` / `config.rs` / `presets.rs`
-- **建议**：提取共享 `SessionRecord::apply_event` 与 `TokenUsageResponse`；使用 `#[serde(flatten)]` 和迁移表消除 `#[expect]`；按子职责拆分大文件。
+### TD-012：后端重复代码、`#[expect]` 掩盖复杂度与大文件混杂（`Fixed`）
+- **位置**：`crates/core/src/{session.rs,sessions/memory_store.rs,sessions/sqlite_schema.rs,sessions/actor/events.rs}`、`crates/app/src/api/events.rs`
+- **已落地修复**：
+  - `sqlite_schema::migrate` 将 8 个版本 DDL 拆分为 `crates/core/migrations/0001..0008.sql` 并通过 `include_str!` + `run_migration` 加载（保留 `PRAGMA user_version` 以便后续 `rusqlite_migration` 支持 `rusqlite 0.44` 后无缝切换），消除 `#[expect(clippy::too_many_lines)]`。
+  - `crates/app/src/api/events.rs` 将 `pump_events` 重构为 `EventPump`（`replay_history` / `drain_buffered` / `forward_live` + 共用 `forward_hub_event`），消除重复的事件转发代码与 `#[expect(clippy::too_many_lines)]`。
+  - `ActorState` 提取 `commit_durable`，消除 `handle_agent_event` 重复落盘广播与 `#[expect(clippy::too_many_lines)]`。
+  - 将 `MemoryState::apply_event` 上提为领域方法 `SessionRecord::apply_event`；保留 `sqlite_store` 懒解码与三层 `TokenUsage` 边界不变。
 
 ### TD-013：遗留端点与 API 错误模型细节（`Open`）
 - **位置**：`crates/app/src/api/chat.rs`、`crates/app/src/api/error.rs:118, 451`
@@ -186,6 +190,7 @@
 
 ## 变更日志
 
+- **2026-12-30**：完成 **TD-012** 实施：`sqlite_schema::migrate` 抽出统一迁移 runner 与 SQL 表、`pump_events` 重构为 `EventPump` 消除双份转发逻辑、`ActorState::commit_durable` 简化 `handle_agent_event`（共消除 3 处生产代码 `#[expect(clippy::too_many_lines)]`），并将 `apply_event` 上提至 `SessionRecord::apply_event`。
 - **2026-12-30**：完成 **TD-011** 实施：强化 Rust workspace clippy 严格规则、前端接入 `@biomejs/biome` 严格 lint 并清零 32 处存量告警、新增 `scripts/check.ps1` 与 `.github/workflows/ci.yml` 自动门禁（按用户决策保留 `build.rs` 联网安装）。
 - **2026-12-29**：完成 **TD-010** 实施：将 1649 行 `SettingsDialog` 重构为基于 `SettingsSectionDefinition` 声明式注册的纯布局壳层，拆出 `GeneralSettingsTab`、`ProvidersSettingsTab`、`ProviderForm` 与 `settingsSections` 注册表，补齐删除 Provider 二次确认并修复移动端 `Dialog.Title` 可见性。
 - **2026-12-29**：完成 **TD-009** 闭环：`SqliteSessionStore::delete_session` 与 `MemorySessionStore::delete_session` 原子清理已删除会话的 `session_events` 孤儿记录（归档保留完整历史、删除彻底释放空间），同步更新契约测试与 SQLite 单元测试。

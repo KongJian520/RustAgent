@@ -12,10 +12,12 @@ use super::super::runtime::SessionRuntimeError;
 use super::ActorState;
 
 impl ActorState {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "single exhaustive mapping from agent events to durable and ephemeral session events"
-    )]
+    async fn commit_durable(&self, event: SessionEvent) -> Result<(), SessionRuntimeError> {
+        let envelope = self.store.append_event(&self.session_id, event).await?;
+        self.hub.publish_durable(envelope);
+        Ok(())
+    }
+
     pub(super) async fn handle_agent_event(
         &mut self,
         event: AgentEvent,
@@ -59,18 +61,12 @@ impl ActorState {
                 );
             }
             AgentEvent::ToolCallStarted { step, call } => {
-                let envelope = self
-                    .store
-                    .append_event(
-                        &self.session_id,
-                        SessionEvent::ToolCallStarted {
-                            turn_id,
-                            step,
-                            call,
-                        },
-                    )
-                    .await?;
-                self.hub.publish_durable(envelope);
+                self.commit_durable(SessionEvent::ToolCallStarted {
+                    turn_id,
+                    step,
+                    call,
+                })
+                .await?;
             }
             AgentEvent::ToolCallFinished {
                 step,
@@ -78,34 +74,22 @@ impl ActorState {
                 content,
                 is_error,
             } => {
-                let envelope = self
-                    .store
-                    .append_event(
-                        &self.session_id,
-                        SessionEvent::ToolCallFinished {
-                            turn_id,
-                            step,
-                            call_id,
-                            content,
-                            is_error,
-                        },
-                    )
-                    .await?;
-                self.hub.publish_durable(envelope);
+                self.commit_durable(SessionEvent::ToolCallFinished {
+                    turn_id,
+                    step,
+                    call_id,
+                    content,
+                    is_error,
+                })
+                .await?;
             }
             AgentEvent::MessageProduced { mut message } => {
                 message.turn_id = Some(turn_id.clone());
-                let envelope = self
-                    .store
-                    .append_event(
-                        &self.session_id,
-                        SessionEvent::MessageAdded {
-                            turn_id,
-                            message: message.clone(),
-                        },
-                    )
-                    .await?;
-                self.hub.publish_durable(envelope);
+                self.commit_durable(SessionEvent::MessageAdded {
+                    turn_id,
+                    message: message.clone(),
+                })
+                .await?;
                 // The finalized message supersedes any streamed deltas; clearing
                 // here prevents a later cancellation from persisting a duplicate.
                 self.partial_text.clear();
@@ -113,18 +97,12 @@ impl ActorState {
                 self.track_tool_calls(&message);
             }
             AgentEvent::ModelUsageRecorded { model, usage, .. } => {
-                let envelope = self
-                    .store
-                    .append_event(
-                        &self.session_id,
-                        SessionEvent::ModelUsageRecorded {
-                            turn_id,
-                            model,
-                            usage,
-                        },
-                    )
-                    .await?;
-                self.hub.publish_durable(envelope);
+                self.commit_durable(SessionEvent::ModelUsageRecorded {
+                    turn_id,
+                    model,
+                    usage,
+                })
+                .await?;
             }
         }
         Ok(())

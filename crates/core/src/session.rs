@@ -323,6 +323,102 @@ pub struct SessionRecord {
     pub last_seq: u64,
 }
 
+impl SessionRecord {
+    /// Projects one committed [`EventEnvelope`] onto this in-memory session
+    /// record.
+    pub fn apply_event(&mut self, envelope: &EventEnvelope) {
+        self.last_seq = envelope.seq;
+        self.summary.updated_at = envelope.timestamp;
+        match &envelope.event {
+            SessionEvent::TurnStarted {
+                turn_id,
+                user_message,
+            } => {
+                self.summary.turn_status = TurnStatus::Running;
+                self.active_turn_id = Some(turn_id.clone());
+                self.messages.push(user_message.clone());
+            }
+            SessionEvent::MessageAdded { message, .. } => {
+                self.messages.push(message.clone());
+            }
+            SessionEvent::ConversationRewound { keep_messages } => {
+                self.messages.truncate(*keep_messages);
+                let retained = self.messages.len();
+                if self
+                    .compaction
+                    .as_ref()
+                    .is_some_and(|compaction| compaction.compacted_messages > retained)
+                {
+                    self.compaction = None;
+                }
+            }
+            SessionEvent::ModelUsageRecorded {
+                turn_id,
+                model,
+                usage,
+            } => {
+                self.usage.total.accumulate(*usage);
+                self.usage.last_context = Some(ContextUsage {
+                    turn_id: turn_id.clone(),
+                    model: model.clone(),
+                    usage: *usage,
+                });
+            }
+            SessionEvent::TurnCompleted { .. } => {
+                self.summary.turn_status = TurnStatus::Completed;
+                self.active_turn_id = None;
+            }
+            SessionEvent::TurnCancelled { .. } => {
+                self.summary.turn_status = TurnStatus::Cancelled;
+                self.active_turn_id = None;
+            }
+            SessionEvent::TurnFailed { .. } => {
+                self.summary.turn_status = TurnStatus::Failed;
+                self.active_turn_id = None;
+            }
+            SessionEvent::ContextCompacted {
+                summary,
+                compacted_messages,
+                tokens_before,
+                tokens_after,
+            } => {
+                self.compaction = Some(CompactionRecord {
+                    summary: summary.clone(),
+                    compacted_messages: *compacted_messages,
+                    tokens_before: *tokens_before,
+                    tokens_after: *tokens_after,
+                });
+            }
+            SessionEvent::ModelChanged { model } => {
+                self.summary.model = model.clone();
+            }
+            SessionEvent::SessionUpdated {
+                title,
+                status,
+                model,
+                preset_id,
+                workspace_root,
+                extra_roots,
+                system_prompt_override,
+            } => {
+                self.summary.title.clone_from(title);
+                self.summary.status = *status;
+                self.summary.model = model.clone();
+                self.summary.preset_id = preset_id.clone();
+                self.summary.workspace_root.clone_from(workspace_root);
+                self.summary.extra_roots.clone_from(extra_roots);
+                self.summary
+                    .system_prompt_override
+                    .clone_from(system_prompt_override);
+            }
+            SessionEvent::SessionCreated { .. }
+            | SessionEvent::SessionDeleted
+            | SessionEvent::ToolCallStarted { .. }
+            | SessionEvent::ToolCallFinished { .. } => {}
+        }
+    }
+}
+
 /// Durable, per-session sequenced event envelope.
 ///
 /// Ephemeral streaming deltas do **not** use this type or its sequence space.

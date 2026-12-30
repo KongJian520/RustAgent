@@ -424,10 +424,6 @@ pub(crate) async fn stream_events(
 /// The task is tied to the SSE response body: when the client disconnects and
 /// drops the receiver, `tx.closed()` resolves and aborts both the replay query
 /// and the otherwise idle live loop so the task cannot leak.
-#[expect(
-    clippy::too_many_lines,
-    reason = "SSE pump keeps replay, buffered drain, and live forwarding in one task"
-)]
 async fn pump_events(
     store: Arc<dyn SessionStore>,
     mut rx: broadcast::Receiver<HubEvent>,
@@ -436,161 +432,185 @@ async fn pump_events(
     initial_after_seq: u64,
     shutdown: CancellationToken,
 ) {
-    let mut last_sent_seq = initial_after_seq;
-    let mut cursor = initial_after_seq;
-    let mut replay_target: Option<u64> = None;
-    let mut closed_turns = BoundedTurnSet::new(MAX_TRACKED_CLOSED_TURNS);
+    let mut pump = EventPump {
+        session_id,
+        tx,
+        last_sent_seq: initial_after_seq,
+        closed_turns: BoundedTurnSet::new(MAX_TRACKED_CLOSED_TURNS),
+    };
 
-    loop {
-        let page = tokio::select! {
-            biased;
-            () = tx.closed() => return,
-            () = shutdown.cancelled() => return,
-            page = store.list_events(&session_id, cursor, REPLAY_PAGE_SIZE) => page,
-        };
-        let Ok(page) = page else {
-            let _ = tx
-                .send(Ok(ResyncPayload::into_sse("store_error", last_sent_seq)))
-                .await;
-            return;
-        };
-        if page.resync_required {
-            let _ = tx
-                .send(Ok(ResyncPayload::into_sse(
-                    "cursor_expired",
-                    page.high_water_seq,
-                )))
-                .await;
-            return;
-        }
-        let target = *replay_target.get_or_insert(page.high_water_seq);
-        let mut reached_target = false;
-        for envelope in page.events {
-            if envelope.seq > target {
-                reached_target = true;
-                break;
-            }
-            if envelope.seq <= last_sent_seq {
-                continue;
-            }
-            last_sent_seq = envelope.seq;
-            cursor = envelope.seq;
-            record_closed_turn(&mut closed_turns, &envelope.event);
-            if tx
-                .send(Ok(DurableEventPayload::into_sse(&envelope)))
-                .await
-                .is_err()
-            {
-                return;
-            }
-        }
-        if !page.has_more || reached_target || cursor >= target {
-            break;
-        }
+    if !pump
+        .replay_history(&store, initial_after_seq, &shutdown)
+        .await
+    {
+        return;
     }
+    if !pump.drain_buffered(&mut rx).await {
+        return;
+    }
+    if shutdown.is_cancelled() {
+        return;
+    }
+    pump.forward_live(&mut rx, &shutdown).await;
+}
 
-    // Deltas buffered while replaying may belong to turns whose terminal event
-    // was already replayed. Drop only those; live deltas for active turns stay.
-    loop {
-        match rx.try_recv() {
-            Ok(HubEvent::Durable(envelope)) => {
-                if envelope.session_id != session_id {
+struct EventPump {
+    session_id: SessionId,
+    tx: mpsc::Sender<Result<Event, Infallible>>,
+    last_sent_seq: u64,
+    closed_turns: BoundedTurnSet,
+}
+
+impl EventPump {
+    /// Returns `true` when replay finished normally and pumping should continue.
+    async fn replay_history(
+        &mut self,
+        store: &Arc<dyn SessionStore>,
+        initial_after_seq: u64,
+        shutdown: &CancellationToken,
+    ) -> bool {
+        let mut cursor = initial_after_seq;
+        let mut replay_target: Option<u64> = None;
+
+        loop {
+            let page = tokio::select! {
+                biased;
+                () = self.tx.closed() => return false,
+                () = shutdown.cancelled() => return false,
+                page = store.list_events(&self.session_id, cursor, REPLAY_PAGE_SIZE) => page,
+            };
+            let Ok(page) = page else {
+                let _ = self
+                    .tx
+                    .send(Ok(ResyncPayload::into_sse(
+                        "store_error",
+                        self.last_sent_seq,
+                    )))
+                    .await;
+                return false;
+            };
+            if page.resync_required {
+                let _ = self
+                    .tx
+                    .send(Ok(ResyncPayload::into_sse(
+                        "cursor_expired",
+                        page.high_water_seq,
+                    )))
+                    .await;
+                return false;
+            }
+            let target = *replay_target.get_or_insert(page.high_water_seq);
+            let mut reached_target = false;
+            for envelope in page.events {
+                if envelope.seq > target {
+                    reached_target = true;
+                    break;
+                }
+                if envelope.seq <= self.last_sent_seq {
                     continue;
                 }
-                if envelope.seq <= last_sent_seq {
-                    continue;
-                }
-                let deleted = matches!(envelope.event, SessionEvent::SessionDeleted);
-                last_sent_seq = envelope.seq;
-                record_closed_turn(&mut closed_turns, &envelope.event);
-                if tx
+                self.last_sent_seq = envelope.seq;
+                cursor = envelope.seq;
+                record_closed_turn(&mut self.closed_turns, &envelope.event);
+                if self
+                    .tx
                     .send(Ok(DurableEventPayload::into_sse(&envelope)))
                     .await
                     .is_err()
                 {
-                    return;
-                }
-                if deleted {
-                    return;
+                    return false;
                 }
             }
-            Ok(HubEvent::Delta(delta)) => {
-                if delta.session_id == session_id
-                    && !closed_turns.contains(&delta.turn_id)
-                    && tx
-                        .send(Ok(StreamDeltaPayload::into_sse(delta)))
-                        .await
-                        .is_err()
-                {
-                    return;
-                }
+            if !page.has_more || reached_target || cursor >= target {
+                return true;
             }
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
-                let _ = tx
-                    .send(Ok(ResyncPayload::into_sse("lagged", last_sent_seq)))
-                    .await;
-                return;
-            }
-            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return,
         }
     }
 
-    if shutdown.is_cancelled() {
-        return;
+    /// Drains events buffered during replay; drops deltas belonging to turns
+    /// whose terminal event was already replayed.
+    async fn drain_buffered(&mut self, rx: &mut broadcast::Receiver<HubEvent>) -> bool {
+        loop {
+            match rx.try_recv() {
+                Ok(event) => {
+                    if !self.forward_hub_event(event).await {
+                        return false;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return true,
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                    let _ = self
+                        .tx
+                        .send(Ok(ResyncPayload::into_sse("lagged", self.last_sent_seq)))
+                        .await;
+                    return false;
+                }
+                Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return false,
+            }
+        }
     }
 
-    loop {
-        tokio::select! {
-            biased;
-            // The receiver is dropped when the HTTP response body is dropped.
-            () = tx.closed() => return,
-            () = shutdown.cancelled() => return,
-            event = rx.recv() => match event {
-                Ok(HubEvent::Durable(envelope)) => {
-                    if envelope.session_id != session_id {
-                        continue;
+    async fn forward_live(
+        &mut self,
+        rx: &mut broadcast::Receiver<HubEvent>,
+        shutdown: &CancellationToken,
+    ) {
+        loop {
+            tokio::select! {
+                biased;
+                // The receiver is dropped when the HTTP response body is dropped.
+                () = self.tx.closed() => return,
+                () = shutdown.cancelled() => return,
+                event = rx.recv() => match event {
+                    Ok(hub_event) => {
+                        if !self.forward_hub_event(hub_event).await {
+                            return;
+                        }
                     }
-                    if envelope.seq <= last_sent_seq {
-                        continue;
-                    }
-                    let deleted = matches!(envelope.event, SessionEvent::SessionDeleted);
-                    last_sent_seq = envelope.seq;
-                    record_closed_turn(&mut closed_turns, &envelope.event);
-                    if tx
-                        .send(Ok(DurableEventPayload::into_sse(&envelope)))
-                        .await
-                        .is_err()
-                    {
+                    Err(RecvError::Lagged(_)) => {
+                        let _ = self
+                            .tx
+                            .send(Ok(ResyncPayload::into_sse("lagged", self.last_sent_seq)))
+                            .await;
                         return;
                     }
-                    if deleted {
-                        return;
-                    }
+                    Err(RecvError::Closed) => return,
+                },
+            }
+        }
+    }
+
+    /// Forwards one hub event to the SSE stream; returns `false` when the stream
+    /// should terminate (client disconnected or session deleted).
+    async fn forward_hub_event(&mut self, event: HubEvent) -> bool {
+        match event {
+            HubEvent::Durable(envelope) => {
+                if envelope.session_id != self.session_id || envelope.seq <= self.last_sent_seq {
+                    return true;
                 }
-                Ok(HubEvent::Delta(delta)) => {
-                    if delta.session_id != session_id {
-                        continue;
-                    }
-                    if closed_turns.contains(&delta.turn_id) {
-                        continue;
-                    }
-                    if tx
-                        .send(Ok(StreamDeltaPayload::into_sse(delta)))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
+                let deleted = matches!(envelope.event, SessionEvent::SessionDeleted);
+                self.last_sent_seq = envelope.seq;
+                record_closed_turn(&mut self.closed_turns, &envelope.event);
+                if self
+                    .tx
+                    .send(Ok(DurableEventPayload::into_sse(&envelope)))
+                    .await
+                    .is_err()
+                {
+                    return false;
                 }
-                Err(RecvError::Lagged(_)) => {
-                    let _ = tx
-                        .send(Ok(ResyncPayload::into_sse("lagged", last_sent_seq)))
-                        .await;
-                    return;
+                !deleted
+            }
+            HubEvent::Delta(delta) => {
+                if delta.session_id != self.session_id || self.closed_turns.contains(&delta.turn_id)
+                {
+                    return true;
                 }
-                Err(RecvError::Closed) => return,
-            },
+                self.tx
+                    .send(Ok(StreamDeltaPayload::into_sse(delta)))
+                    .await
+                    .is_ok()
+            }
         }
     }
 }
