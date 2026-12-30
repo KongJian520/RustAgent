@@ -31,7 +31,7 @@
 | TD-012 | P2 | 后端维护 | 消除 3 处生产代码 `too_many_lines` 样板重复 + 上提 `SessionRecord::apply_event` | `Fixed` | 保留分层 DTO 边界与 SQLite 懒解码 |
 | TD-013 | P2 | 后端 API | `ApiError::Internal` 屏蔽内部错误原文；保留 `ErrorDetail.details` 与 `/api/chat` 契约兼容 | `Fixed` | 补齐单元测试 |
 | TD-014 | P2 | 前端体验 | 接入 `react-error-boundary` 顶层兜底 + `--status-error` 语义色 Token + 修复 a11y 嵌套按钮与标题 | `Fixed` | 清零全项目硬编码 `#dc2626` |
-| TD-015 | P3 | 依赖卫生 | `crates/app/Cargo.toml` 含未使用/误放/重复依赖（`thiserror`、`rusqlite`、`async-trait`、`futures`、`serde_json`） | `Open` | |
+| TD-015 | P3 | 依赖卫生 | 清理 `crates/app/Cargo.toml` 未使用/误放/重复依赖 | `Fixed` | 移除 `thiserror`、测试依赖归位、去重 |
 | TD-016 | P3 | 仓库与平台 | `.worktrees/` 残留 worktree（已清理）；非 UTF-8 路径经 `to_string_lossy()` 静默损坏 | `Open` | `.harness/` 与 `.worktrees/` 已清理 |
 
 ---
@@ -183,9 +183,9 @@
   - 在 `globals.css` 亮暗主题同步定义 `--status-error` 语义色（亮色 `#dc2626` / 暗色 `#ef4444`），替换全部 13 处硬编码 `#dc2626`。
   - 结合 TD-010 与 TD-011 已完成移动端 `Dialog.Title` 可见性、嵌套按钮与多项语义化 HTML / a11y 修复。
 
-### TD-015：`crates/app/Cargo.toml` 依赖卫生（`Open`）
-- **位置**：`crates/app/Cargo.toml:15-42`
-- **建议**：移除未使用的 `thiserror`，将 `rusqlite` / `async-trait` 移至 `[dev-dependencies]`，删除重复的 `futures` / `serde_json` 声明。
+### TD-015：`crates/app/Cargo.toml` 依赖卫生（`Fixed`）
+- **位置**：`crates/app/Cargo.toml`
+- **已落地修复**：移除未使用的 `thiserror`，将仅用于测试的 `rusqlite` / `async-trait` 移至 `[dev-dependencies]`，删除 `[dev-dependencies]` 中重复声明的 `futures` / `serde_json`。
 
 ### TD-016：仓库卫生与非 UTF-8 路径处理（`Open`）
 - **位置**：`.worktrees/`、`crates/core/src/sessions/sqlite_store.rs:253`
@@ -195,6 +195,7 @@
 
 ## 变更日志
 
+- **2026-12-30**：完成 **TD-015** 实施：清理 `crates/app/Cargo.toml` 依赖（移除 `thiserror`、将 `rusqlite`/`async-trait` 移至 `[dev-dependencies]`、删除重复 `futures`/`serde_json`）。
 - **2026-12-30**：完成 **TD-014** 实施：引入 `react-error-boundary` 与 `AppErrorFallback` 顶层兜底（支持 `resetKeys` 会话切换自动恢复）、在亮暗主题补齐 `--status-error` 语义色 Token 并替换全部 13 处硬编码 `#dc2626`。
 - **2026-12-30**：完成 **TD-013** 实施：`ApiError::Internal` 不再向客户端透传内部错误原文并补齐单元测试；确认保留 `ErrorDetail.details` 与无状态 `/api/chat` 契约。
 - **2026-12-30**：完成 **TD-012** 实施：`sqlite_schema::migrate` 抽出统一迁移 runner 与 SQL 表、`pump_events` 重构为 `EventPump` 消除双份转发逻辑、`ActorState::commit_durable` 简化 `handle_agent_event`（共消除 3 处生产代码 `#[expect(clippy::too_many_lines)]`），并将 `apply_event` 上提至 `SessionRecord::apply_event`。
