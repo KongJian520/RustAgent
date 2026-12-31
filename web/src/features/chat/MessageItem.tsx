@@ -3,7 +3,11 @@ import { useTranslation } from "react-i18next";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { motion } from "motion/react";
 import { Brain, ChevronDown } from "lucide-react";
-import type { Message } from "../../api/types";
+import type {
+  ApprovalDecision,
+  Message,
+  PendingApproval,
+} from "../../api/types";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
 import type { AssistantTurnGroup } from "./groupMessages";
 import { imageDataUrl } from "./images";
@@ -142,6 +146,8 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   regenerateDisabled = false,
   hideActions = false,
   canRegenerate = true,
+  pendingApprovalsByCallId,
+  onResolveApproval,
   onRegenerate,
 }: {
   group: AssistantTurnGroup;
@@ -150,6 +156,11 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   regenerateDisabled?: boolean;
   hideActions?: boolean;
   canRegenerate?: boolean;
+  pendingApprovalsByCallId?: ReadonlyMap<string, PendingApproval>;
+  onResolveApproval?: (
+    approvalId: string,
+    decision: ApprovalDecision,
+  ) => Promise<void>;
   onRegenerate?: (turnId?: string) => Promise<void> | void;
 }) {
   const copyText = group.items
@@ -178,7 +189,14 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
             case "reasoning":
               return <ReasoningStep key={id} text={item.text} />;
             case "tool":
-              return <ToolCallStep key={id} item={item} />;
+              return (
+                <ToolCallStep
+                  key={id}
+                  item={item}
+                  pendingApproval={pendingApprovalsByCallId?.get(item.call_id)}
+                  onResolveApproval={onResolveApproval}
+                />
+              );
             case "text":
               return (
                 <div key={id} className="pt-1">

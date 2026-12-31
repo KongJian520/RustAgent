@@ -1,7 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import type { Message } from "../../api/types";
+import type {
+  ApprovalDecision,
+  Message,
+  PendingApproval,
+} from "../../api/types";
 import { ChatWidthResizeHandles } from "../../components/ChatWidthResizeHandles";
 import { ConversationMinimap } from "../../components/ConversationMinimap";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
@@ -24,6 +28,11 @@ interface MessageListProps {
   modelLabel?: string;
   regenerateDisabled: boolean;
   stoppedRun: StoppedRunState | null;
+  pendingApprovalsByCallId?: ReadonlyMap<string, PendingApproval>;
+  onResolveApproval?: (
+    approvalId: string,
+    decision: ApprovalDecision,
+  ) => Promise<void>;
   onRegenerate: (turnId?: string) => Promise<void> | void;
   onDismissStoppedRun: () => void;
 }
@@ -40,6 +49,8 @@ export const MessageList = memo(function MessageList({
   modelLabel,
   regenerateDisabled,
   stoppedRun,
+  pendingApprovalsByCallId,
+  onResolveApproval,
   onRegenerate,
   onDismissStoppedRun,
 }: MessageListProps) {
@@ -347,6 +358,8 @@ export const MessageList = memo(function MessageList({
                         modelLabel={modelLabel}
                         regenerateDisabled={regenerateDisabled}
                         canRegenerate={canRegenerate}
+                        pendingApprovalsByCallId={pendingApprovalsByCallId}
+                        onResolveApproval={onResolveApproval}
                         onRegenerate={onRegenerate}
                       />
                     </div>
@@ -385,6 +398,10 @@ export const MessageList = memo(function MessageList({
                                 name: toolCall.name,
                                 arguments: toolCall.arguments,
                               }}
+                              pendingApproval={pendingApprovalsByCallId?.get(
+                                toolCall.call_id,
+                              )}
+                              onResolveApproval={onResolveApproval}
                             />
                           ))}
                         </div>

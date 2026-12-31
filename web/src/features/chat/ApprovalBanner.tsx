@@ -193,318 +193,303 @@ function ApprovalPayloadView({
   );
 }
 
-export const ApprovalBanner = memo(function ApprovalBanner({
-  approvals,
+interface ApprovalCardProps {
+  item: PendingApproval;
+  onResolve: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
+  /** Inline mode renders inside a message thread tool step with lighter elevation. */
+  inline?: boolean;
+}
+
+export const ApprovalCard = memo(function ApprovalCard({
+  item,
   onResolve,
-}: ApprovalBannerProps) {
+  inline = false,
+}: ApprovalCardProps) {
   const { t } = useTranslation();
-  const [submittingId, setSubmittingId] = useState<string | null>(null);
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [reasonOpenIds, setReasonOpenIds] = useState<Record<string, boolean>>(
-    {},
-  );
-  const [denyReasons, setDenyReasons] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [isReasonOpen, setIsReasonOpen] = useState(false);
+  const [denyReason, setDenyReason] = useState("");
 
-  if (approvals.length === 0) return null;
+  const prefix = item.suggested_command_prefix;
+  const isBuiltin = item.tool_source === "builtin";
 
-  const submit = async (approvalId: string, decision: ApprovalDecision) => {
-    setSubmittingId(approvalId);
+  const submit = async (decision: ApprovalDecision) => {
+    setBusy(true);
     try {
-      await onResolve(approvalId, decision);
+      await onResolve(item.approval_id, decision);
     } finally {
-      setSubmittingId((prev) => (prev === approvalId ? null : prev));
+      setBusy(false);
+    }
+  };
+
+  const actionLabel =
+    item.tool_name === "exec"
+      ? t("approvalActionExec")
+      : item.tool_name === "write"
+        ? t("approvalActionWrite")
+        : item.tool_name === "edit"
+          ? t("approvalActionEdit")
+          : !isBuiltin
+            ? t("approvalActionMcp")
+            : t("approvalRequestedTitle");
+
+  const HeaderIcon =
+    item.tool_name === "exec"
+      ? Terminal
+      : item.tool_name === "write"
+        ? FilePlus2
+        : item.tool_name === "edit"
+          ? FilePenLine
+          : !isBuiltin
+            ? Plug
+            : ShieldAlert;
+
+  const handleDenyKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter" && !busy) {
+      event.preventDefault();
+      void submit({
+        decision: "deny",
+        reason: denyReason.trim() || undefined,
+      });
     }
   };
 
   return (
-    <div className="thin-scroll mx-auto max-h-[50vh] w-full max-w-[var(--chat-max-w,760px)] space-y-2 overflow-y-auto px-4">
-      {approvals.map((item) => {
-        const busy = submittingId === item.approval_id;
-        const prefix = item.suggested_command_prefix;
-        const isBuiltin = item.tool_source === "builtin";
-        const isReasonOpen = Boolean(reasonOpenIds[item.approval_id]);
-        const isExpanded = Boolean(expandedIds[item.approval_id]);
-
-        const actionLabel =
-          item.tool_name === "exec"
-            ? t("approvalActionExec")
-            : item.tool_name === "write"
-              ? t("approvalActionWrite")
-              : item.tool_name === "edit"
-                ? t("approvalActionEdit")
-                : !isBuiltin
-                  ? t("approvalActionMcp")
-                  : t("approvalRequestedTitle");
-
-        const HeaderIcon =
-          item.tool_name === "exec"
-            ? Terminal
-            : item.tool_name === "write"
-              ? FilePlus2
-              : item.tool_name === "edit"
-                ? FilePenLine
-                : !isBuiltin
-                  ? Plug
-                  : ShieldAlert;
-
-        const handleDenyKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-          if (event.key === "Enter" && !busy) {
-            event.preventDefault();
-            void submit(item.approval_id, {
-              decision: "deny",
-              reason: denyReasons[item.approval_id]?.trim() || undefined,
-            });
-          }
-        };
-
-        return (
-          <div
-            key={item.approval_id}
-            className="rounded-xl border px-3.5 py-3 shadow-md"
+    <div
+      className={`rounded-xl border px-3.5 py-3 ${inline ? "shadow-sm" : "shadow-md"}`}
+      style={{
+        backgroundColor: "var(--bg-surface)",
+        borderColor: "var(--border-strong)",
+      }}
+    >
+      {/* Header: clear action + tool name + optional external source */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <HeaderIcon
+            className="h-4 w-4 shrink-0"
+            style={{ color: "var(--accent-warm)" }}
+          />
+          <span
+            className="truncate text-[13px] font-semibold"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {actionLabel}
+          </span>
+          <code
+            className="truncate rounded px-1.5 py-0.5 font-mono text-[11.5px]"
             style={{
-              backgroundColor: "var(--bg-surface)",
-              borderColor: "var(--border-strong)",
+              backgroundColor: "var(--bg-subtle)",
+              color: "var(--text-secondary)",
             }}
           >
-            {/* Header: clear action + tool name + optional external source */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <HeaderIcon
-                  className="h-4 w-4 shrink-0"
-                  style={{ color: "var(--accent-warm)" }}
-                />
-                <span
-                  className="truncate text-[13px] font-semibold"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  {actionLabel}
-                </span>
-                <code
-                  className="truncate rounded px-1.5 py-0.5 font-mono text-[11.5px]"
-                  style={{
-                    backgroundColor: "var(--bg-subtle)",
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  {item.tool_name}
-                </code>
-              </div>
-              {!isBuiltin && (
-                <span
-                  className="shrink-0 font-mono text-[11px]"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  {item.tool_source}
-                </span>
-              )}
-            </div>
+            {item.tool_name}
+          </code>
+        </div>
+        {!isBuiltin && (
+          <span
+            className="shrink-0 font-mono text-[11px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {item.tool_source}
+          </span>
+        )}
+      </div>
 
-            {/* Smart per-tool payload preview */}
-            <ApprovalPayloadView
-              item={item}
-              expanded={isExpanded}
-              onToggleExpand={() =>
-                setExpandedIds((prev) => ({
-                  ...prev,
-                  [item.approval_id]: !prev[item.approval_id],
-                }))
-              }
-            />
+      {/* Smart per-tool payload preview */}
+      <ApprovalPayloadView
+        item={item}
+        expanded={isExpanded}
+        onToggleExpand={() => setIsExpanded((prev) => !prev)}
+      />
 
-            {/* Optional collapsible deny reason */}
-            {isReasonOpen && (
-              <div className="mt-2">
-                <input
-                  type="text"
-                  value={denyReasons[item.approval_id] ?? ""}
-                  onChange={(e) =>
-                    setDenyReasons((prev) => ({
-                      ...prev,
-                      [item.approval_id]: e.target.value,
-                    }))
-                  }
-                  onKeyDown={handleDenyKeyDown}
-                  placeholder={t("approvalDenyReasonPlaceholder")}
-                  disabled={busy}
-                  className="h-8 w-full rounded-lg border px-2.5 text-[12px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-warm)]"
-                  style={{
-                    backgroundColor: "var(--bg-canvas)",
-                    borderColor: "var(--border-strong)",
-                    color: "var(--text-primary)",
-                  }}
-                />
-              </div>
-            )}
+      {/* Optional collapsible deny reason */}
+      {isReasonOpen && (
+        <div className="mt-2">
+          <input
+            type="text"
+            value={denyReason}
+            onChange={(e) => setDenyReason(e.target.value)}
+            onKeyDown={handleDenyKeyDown}
+            placeholder={t("approvalDenyReasonPlaceholder")}
+            disabled={busy}
+            className="h-8 w-full rounded-lg border px-2.5 text-[12px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-warm)]"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-strong)",
+              color: "var(--text-primary)",
+            }}
+          />
+        </div>
+      )}
 
-            {/* Clean footer: optional reason toggle on left, Deny + Split Allow on right */}
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-              <Button
-                type="button"
+      {/* Clean footer: optional reason toggle on left, Deny + Split Allow on right */}
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+        <Button
+          type="button"
+          disabled={busy}
+          onClick={() => setIsReasonOpen((prev) => !prev)}
+          className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
+          style={{
+            color: isReasonOpen ? "var(--text-primary)" : "var(--text-muted)",
+          }}
+        >
+          <MessageSquare className="h-3.5 w-3.5" />
+          <span>{t("approvalAddDenyReason")}</span>
+        </Button>
+
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void submit({
+                decision: "deny",
+                reason: denyReason.trim() || undefined,
+              })
+            }
+            className="inline-flex h-8 items-center gap-1 rounded-lg border px-3 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            style={{
+              borderColor: "var(--border-strong)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>{t("approvalDeny")}</span>
+          </Button>
+
+          {/* Split primary allow button + Base UI Menu for session/global/prefix scopes */}
+          <div
+            className="inline-flex h-8 items-stretch overflow-hidden rounded-lg"
+            style={{
+              backgroundColor: "var(--accent-solid)",
+              color: "var(--accent-solid-text)",
+            }}
+          >
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() => void submit({ decision: "allow_once" })}
+              className="inline-flex items-center gap-1 px-3 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>{t("approvalAllowOnce")}</span>
+            </Button>
+            <Menu.Root>
+              <Menu.Trigger
                 disabled={busy}
-                onClick={() =>
-                  setReasonOpenIds((prev) => ({
-                    ...prev,
-                    [item.approval_id]: !prev[item.approval_id],
-                  }))
-                }
-                className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                style={{
-                  color: isReasonOpen
-                    ? "var(--text-primary)"
-                    : "var(--text-muted)",
-                }}
+                aria-label={t("approvalAllowMore")}
+                className="inline-flex items-center justify-center border-l border-white/20 px-2 transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                <MessageSquare className="h-3.5 w-3.5" />
-                <span>{t("approvalAddDenyReason")}</span>
-              </Button>
-
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void submit(item.approval_id, {
-                      decision: "deny",
-                      reason:
-                        denyReasons[item.approval_id]?.trim() || undefined,
-                    })
-                  }
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border px-3 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                  style={{
-                    borderColor: "var(--border-strong)",
-                    color: "var(--text-secondary)",
+                <ChevronDown className="h-3.5 w-3.5" />
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner
+                  side="top"
+                  align="end"
+                  sideOffset={6}
+                  collisionAvoidance={{
+                    side: "flip",
+                    align: "shift",
+                    fallbackAxisSide: "none",
                   }}
+                  className="z-[90]"
                 >
-                  <X className="h-3.5 w-3.5" />
-                  <span>{t("approvalDeny")}</span>
-                </Button>
-
-                {/* Split primary allow button + Base UI Menu for session/global/prefix scopes */}
-                <div
-                  className="inline-flex h-8 items-stretch overflow-hidden rounded-lg"
-                  style={{
-                    backgroundColor: "var(--accent-solid)",
-                    color: "var(--accent-solid-text)",
-                  }}
-                >
-                  <Button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void submit(item.approval_id, { decision: "allow_once" })
-                    }
-                    className="inline-flex items-center gap-1 px-3 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:opacity-50"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    <span>{t("approvalAllowOnce")}</span>
-                  </Button>
-                  <Menu.Root>
-                    <Menu.Trigger
-                      disabled={busy}
-                      aria-label={t("approvalAllowMore")}
-                      className="inline-flex items-center justify-center border-l border-white/20 px-2 transition-opacity hover:opacity-90 disabled:opacity-50"
+                  <Menu.Popup className="popover-surface min-w-[200px] rounded-xl p-1 outline-none">
+                    {prefix && (
+                      <>
+                        <Menu.Item
+                          onClick={() =>
+                            void submit({
+                              decision: "allow_session",
+                              command_prefix: prefix,
+                            })
+                          }
+                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <Layers className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                          <span className="truncate">
+                            {t("approvalAllowSessionPrefix", { prefix })}
+                          </span>
+                        </Menu.Item>
+                        <Menu.Item
+                          onClick={() =>
+                            void submit({
+                              decision: "allow_global",
+                              command_prefix: prefix,
+                            })
+                          }
+                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <Globe className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                          <span className="truncate">
+                            {t("approvalAllowGlobalPrefix", { prefix })}
+                          </span>
+                        </Menu.Item>
+                        <Menu.Separator
+                          className="my-1 h-px"
+                          style={{
+                            backgroundColor: "var(--border-hairline)",
+                          }}
+                        />
+                      </>
+                    )}
+                    <Menu.Item
+                      onClick={() => void submit({ decision: "allow_session" })}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
                     >
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    </Menu.Trigger>
-                    <Menu.Portal>
-                      <Menu.Positioner
-                        side="top"
-                        align="end"
-                        sideOffset={6}
-                        collisionAvoidance={{
-                          side: "flip",
-                          align: "shift",
-                          fallbackAxisSide: "none",
-                        }}
-                        className="z-[90]"
-                      >
-                        <Menu.Popup className="popover-surface min-w-[200px] rounded-xl p-1 outline-none">
-                          {prefix && (
-                            <>
-                              <Menu.Item
-                                onClick={() =>
-                                  void submit(item.approval_id, {
-                                    decision: "allow_session",
-                                    command_prefix: prefix,
-                                  })
-                                }
-                                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
-                                style={{ color: "var(--text-primary)" }}
-                              >
-                                <Layers className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                                <span className="truncate">
-                                  {t("approvalAllowSessionPrefix", { prefix })}
-                                </span>
-                              </Menu.Item>
-                              <Menu.Item
-                                onClick={() =>
-                                  void submit(item.approval_id, {
-                                    decision: "allow_global",
-                                    command_prefix: prefix,
-                                  })
-                                }
-                                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
-                                style={{ color: "var(--text-primary)" }}
-                              >
-                                <Globe className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                                <span className="truncate">
-                                  {t("approvalAllowGlobalPrefix", { prefix })}
-                                </span>
-                              </Menu.Item>
-                              <Menu.Separator
-                                className="my-1 h-px"
-                                style={{
-                                  backgroundColor: "var(--border-hairline)",
-                                }}
-                              />
-                            </>
-                          )}
-                          <Menu.Item
-                            onClick={() =>
-                              void submit(item.approval_id, {
-                                decision: "allow_session",
-                              })
-                            }
-                            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
-                            style={{ color: "var(--text-primary)" }}
-                          >
-                            <Layers className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                            <span className="truncate">
-                              {item.tool_name === "exec"
-                                ? t("approvalAllowSessionExecAll")
-                                : t("approvalAllowSessionTool", {
-                                    tool: item.tool_name,
-                                  })}
-                            </span>
-                          </Menu.Item>
-                          <Menu.Item
-                            onClick={() =>
-                              void submit(item.approval_id, {
-                                decision: "allow_global",
-                              })
-                            }
-                            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
-                            style={{ color: "var(--text-primary)" }}
-                          >
-                            <Globe className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                            <span className="truncate">
-                              {item.tool_name === "exec"
-                                ? t("approvalAllowGlobalExecAll")
-                                : t("approvalAllowGlobalTool", {
-                                    tool: item.tool_name,
-                                  })}
-                            </span>
-                          </Menu.Item>
-                        </Menu.Popup>
-                      </Menu.Positioner>
-                    </Menu.Portal>
-                  </Menu.Root>
-                </div>
-              </div>
-            </div>
+                      <Layers className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <span className="truncate">
+                        {item.tool_name === "exec"
+                          ? t("approvalAllowSessionExecAll")
+                          : t("approvalAllowSessionTool", {
+                              tool: item.tool_name,
+                            })}
+                      </span>
+                    </Menu.Item>
+                    <Menu.Item
+                      onClick={() => void submit({ decision: "allow_global" })}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <Globe className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <span className="truncate">
+                        {item.tool_name === "exec"
+                          ? t("approvalAllowGlobalExecAll")
+                          : t("approvalAllowGlobalTool", {
+                              tool: item.tool_name,
+                            })}
+                      </span>
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
           </div>
-        );
-      })}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+export const ApprovalBanner = memo(function ApprovalBanner({
+  approvals,
+  onResolve,
+}: ApprovalBannerProps) {
+  if (approvals.length === 0) return null;
+
+  return (
+    <div className="thin-scroll mx-auto max-h-[50vh] w-full max-w-[var(--chat-max-w,760px)] space-y-2 overflow-y-auto px-4">
+      {approvals.map((item) => (
+        <ApprovalCard
+          key={item.approval_id}
+          item={item}
+          onResolve={onResolve}
+        />
+      ))}
     </div>
   );
 });

@@ -10,7 +10,12 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { motion } from "motion/react";
 import { Plus, RefreshCw } from "lucide-react";
-import type { ApprovalDecision, Message, TokenUsage } from "../../api/types";
+import type {
+  ApprovalDecision,
+  Message,
+  PendingApproval,
+  TokenUsage,
+} from "../../api/types";
 import { useInitChatWidth } from "../../components/ChatWidthResizeHandles";
 import { ApprovalBanner } from "./ApprovalBanner";
 import { ChatHeader } from "./ChatHeader";
@@ -343,6 +348,41 @@ export function ChatPage({
     },
     [sessionId, resolveApproval],
   );
+  const { pendingApprovalsByCallId, unmatchedApprovals } = useMemo(() => {
+    const byCallId = new Map<string, PendingApproval>();
+    if (pendingApprovals.length === 0) {
+      return {
+        pendingApprovalsByCallId: byCallId,
+        unmatchedApprovals: pendingApprovals,
+      };
+    }
+    const visibleCallIds = new Set<string>();
+    const messages = activeRecord?.messages ?? EMPTY_MESSAGES;
+    for (const message of messages) {
+      for (const part of message.parts) {
+        if (part.type === "tool_call") {
+          visibleCallIds.add(part.call_id);
+        }
+      }
+    }
+    for (const stream of activeStreams) {
+      for (const toolCall of stream.tool_calls ?? []) {
+        visibleCallIds.add(toolCall.call_id);
+      }
+    }
+    const unmatched: PendingApproval[] = [];
+    for (const approval of pendingApprovals) {
+      byCallId.set(approval.call_id, approval);
+      if (!visibleCallIds.has(approval.call_id)) {
+        unmatched.push(approval);
+      }
+    }
+    return {
+      pendingApprovalsByCallId: byCallId,
+      unmatchedApprovals: unmatched,
+    };
+  }, [activeRecord?.messages, activeStreams, pendingApprovals]);
+
   const isRunning = activeRecord?.summary.turn_status === "running";
   const turnRunning = isRunning || activeStreams.length > 0;
   const isNotFound =
@@ -494,6 +534,8 @@ export function ChatPage({
             stoppedRun={
               sessionId ? (state.stoppedRuns[sessionId] ?? null) : null
             }
+            pendingApprovalsByCallId={pendingApprovalsByCallId}
+            onResolveApproval={handleResolveApproval}
             onRegenerate={handleRegenerate}
             onDismissStoppedRun={handleDismissStoppedRun}
           />
@@ -502,11 +544,11 @@ export function ChatPage({
 
       {/* Single persistent Composer for silky GPU FLIP Welcome <-> Chat glide */}
       <div ref={composerWrapRef} className="relative w-full shrink-0">
-        {!isWelcome && pendingApprovals.length > 0 && (
+        {!isWelcome && unmatchedApprovals.length > 0 && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 pb-2">
             <div className="pointer-events-auto">
               <ApprovalBanner
-                approvals={pendingApprovals}
+                approvals={unmatchedApprovals}
                 onResolve={handleResolveApproval}
               />
             </div>

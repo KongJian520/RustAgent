@@ -1,7 +1,9 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Collapsible } from "@base-ui/react/collapsible";
-import { Check, ChevronRight, X } from "lucide-react";
+import { Check, ChevronRight, ShieldAlert, X } from "lucide-react";
+import type { ApprovalDecision, PendingApproval } from "../../api/types";
+import { ApprovalCard } from "./ApprovalBanner";
 import type { AssistantStepItem } from "./groupMessages";
 
 type ToolStepItem = Extract<AssistantStepItem, { kind: "tool" }>;
@@ -167,7 +169,18 @@ function SwapLabel({
   );
 }
 
-export function ToolCallStep({ item }: { item: ToolStepItem }) {
+export function ToolCallStep({
+  item,
+  pendingApproval,
+  onResolveApproval,
+}: {
+  item: ToolStepItem;
+  pendingApproval?: PendingApproval;
+  onResolveApproval?: (
+    approvalId: string,
+    decision: ApprovalDecision,
+  ) => Promise<void>;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
 
@@ -214,25 +227,45 @@ export function ToolCallStep({ item }: { item: ToolStepItem }) {
           </span>
         )}
         <span className="ml-auto flex w-4 shrink-0 items-center justify-end">
-          {!running && (
-            <span className="sr-only">
-              {failed ? t("toolFailed") : t("toolCompleted")}
-            </span>
+          {pendingApproval ? (
+            <ShieldAlert
+              className="h-3.5 w-3.5"
+              style={{ color: "var(--accent-warm)" }}
+              aria-hidden="true"
+            />
+          ) : (
+            <>
+              {!running && (
+                <span className="sr-only">
+                  {failed ? t("toolFailed") : t("toolCompleted")}
+                </span>
+              )}
+              {!running &&
+                (failed ? (
+                  <X
+                    className="tool-icon-in h-3.5 w-3.5 text-[var(--status-error)]"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Check
+                    className="tool-icon-in h-3.5 w-3.5 text-[var(--status-run)]"
+                    aria-hidden="true"
+                  />
+                ))}
+            </>
           )}
-          {!running &&
-            (failed ? (
-              <X
-                className="tool-icon-in h-3.5 w-3.5 text-[var(--status-error)]"
-                aria-hidden="true"
-              />
-            ) : (
-              <Check
-                className="tool-icon-in h-3.5 w-3.5 text-[var(--status-run)]"
-                aria-hidden="true"
-              />
-            ))}
         </span>
       </Collapsible.Trigger>
+
+      {pendingApproval && onResolveApproval && (
+        <div className="mb-1.5 mt-1.5">
+          <ApprovalCard
+            item={pendingApproval}
+            onResolve={onResolveApproval}
+            inline
+          />
+        </div>
+      )}
 
       <Collapsible.Panel className="h-[var(--collapsible-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
         <div className="mt-2 overflow-hidden rounded-2xl bg-[var(--bg-subtle)] text-xs">
