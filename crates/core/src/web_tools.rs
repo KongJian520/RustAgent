@@ -24,8 +24,9 @@ use self::sanitize::{sanitize_untrusted_text, wrap_untrusted_web_content};
 
 /// Built-in web fetch tool name.
 pub const WEB_FETCH_TOOL_NAME: &str = "web_fetch";
-/// Built-in web search tool name.
-pub const WEB_SEARCH_TOOL_NAME: &str = "web_search";
+/// Built-in web search tool name (`search_web` avoids colliding with OpenAI
+/// Responses API's reserved server-side `web_search` tool type).
+pub const WEB_SEARCH_TOOL_NAME: &str = "search_web";
 
 /// Default DeepSeek-compatible API base URL (configurable in `web_tools.toml`).
 pub const DEFAULT_DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
@@ -417,7 +418,7 @@ impl Tool for WebSearchTool {
                         }
                     }
                 }
-                ToolOutput::success(wrap_untrusted_web_content("web_search", query, &body))
+                ToolOutput::success(wrap_untrusted_web_content("search_web", query, &body))
             }
             Err(error) => ToolOutput::error(error),
         }

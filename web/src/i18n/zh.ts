@@ -399,7 +399,7 @@ const zh = {
   skillsToggleAria: "启用或禁用 {{name}}",
   webToolsTab: "网络工具",
   webToolsFetchTitle: "网页抓取 (web_fetch)",
-  webToolsSearchTitle: "网页搜索 (web_search)",
+  webToolsSearchTitle: "网页搜索 (search_web)",
   webToolsFetchDirect: "内置直连（SSRF 防护 + 抗注入清洗）",
   webToolsBackendDeepseek: "DeepSeek Tools API（支持自定义网关）",
   webToolsDisabled: "禁用",

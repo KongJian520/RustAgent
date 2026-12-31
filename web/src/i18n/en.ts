@@ -412,7 +412,7 @@ const en: typeof zh = {
   skillsToggleAria: "Toggle {{name}}",
   webToolsTab: "Web Tools",
   webToolsFetchTitle: "Web Fetch (web_fetch)",
-  webToolsSearchTitle: "Web Search (web_search)",
+  webToolsSearchTitle: "Web Search (search_web)",
   webToolsFetchDirect: "Direct fetch (SSRF guard + prompt-injection sanitizer)",
   webToolsBackendDeepseek: "DeepSeek Tools API (custom base URL supported)",
   webToolsDisabled: "Disabled",
