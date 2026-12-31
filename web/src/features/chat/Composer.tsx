@@ -28,10 +28,7 @@ import { ComposerAttachmentCard } from "./ComposerAttachmentCard";
 import { ContextMeter } from "./ContextMeter";
 import { ModelSelector } from "./ModelSelector";
 import { PresetSelector } from "./PresetSelector";
-import {
-  ReasoningEffortSelector,
-  type ReasoningEffortChoice,
-} from "./ReasoningEffortSelector";
+import type { ReasoningEffortChoice } from "./ReasoningEffortSelector";
 
 interface ComposerProps {
   providers: ProviderResponse[];
@@ -322,16 +319,14 @@ export function Composer({
             )}
           </div>
           <div className="ml-auto flex min-w-0 max-w-full items-center gap-1.5">
-            <ReasoningEffortSelector
-              value={reasoningEffort}
-              disabled={inputDisabled}
-              onChange={onReasoningEffortChange}
-            />
             <ModelSelector
               providers={providers}
               selectedProviderId={selectedProviderId}
               selectedModelId={selectedModelId}
+              reasoningEffort={reasoningEffort}
+              reasoningDisabled={inputDisabled}
               onSelect={onSelectModel}
+              onReasoningEffortChange={onReasoningEffortChange}
               onOpenSettings={onOpenSettings}
             />
 

@@ -188,7 +188,7 @@ export function ChatHeader({
             </Tooltip.Portal>
           </Tooltip.Root>
         )}
-        {onOpenRoadmap && nodeCount > 0 && (
+        {onOpenRoadmap && (
           <Button
             type="button"
             onClick={onOpenRoadmap}
@@ -208,13 +208,18 @@ export function ChatHeader({
                 branchCount > 1 ? { color: "var(--accent-warm)" } : undefined
               }
             />
-            <span className="hidden sm:inline">{t("roadmapButton")}</span>
-            {branchCount > 1 && (
+            <span>{t("roadmapButton")}</span>
+            {nodeCount > 0 && (
               <span
                 className="font-mono text-[10px]"
-                style={{ color: "var(--accent-warm)" }}
+                style={{
+                  color:
+                    branchCount > 1
+                      ? "var(--accent-warm)"
+                      : "var(--text-muted)",
+                }}
               >
-                {branchCount}
+                {branchCount > 1 ? branchCount : nodeCount}
               </span>
             )}
           </Button>

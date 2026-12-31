@@ -11,12 +11,20 @@ import {
   Search,
 } from "lucide-react";
 import type { ProviderResponse } from "../../api/types";
+import {
+  getReasoningEffortShortKey,
+  type ReasoningEffortChoice,
+  ReasoningEffortSlider,
+} from "./ReasoningEffortSelector";
 
 interface ModelSelectorProps {
   providers: ProviderResponse[];
   selectedProviderId: string;
   selectedModelId: string;
+  reasoningEffort?: ReasoningEffortChoice;
+  reasoningDisabled?: boolean;
   onSelect: (providerId: string, modelId: string) => void;
+  onReasoningEffortChange?: (effort: ReasoningEffortChoice) => void;
   onOpenSettings: () => void;
 }
 
@@ -63,7 +71,10 @@ export function ModelSelector({
   providers,
   selectedProviderId,
   selectedModelId,
+  reasoningEffort = "default",
+  reasoningDisabled = false,
   onSelect,
+  onReasoningEffortChange,
   onOpenSettings,
 }: ModelSelectorProps) {
   const { t } = useTranslation();
@@ -162,6 +173,14 @@ export function ModelSelector({
                 return t("noEnabledModels");
               }}
             </Select.Value>
+            {reasoningEffort !== "default" && (
+              <span
+                className="shrink-0 font-sans text-[11px] font-medium"
+                style={{ color: "var(--accent-warm)" }}
+              >
+                · {t(getReasoningEffortShortKey(reasoningEffort))}
+              </span>
+            )}
             <Select.Icon className="flex shrink-0 items-center transition-transform duration-150 ease-out data-[popup-open]:rotate-180">
               <ChevronDown
                 className="h-3 w-3 shrink-0 opacity-65"
@@ -250,6 +269,18 @@ export function ModelSelector({
                   </Select.Group>
                 ))}
               </Select.List>
+              {onReasoningEffortChange && (
+                <div
+                  className="mt-2 border-t"
+                  style={{ borderColor: "var(--border-hairline)" }}
+                >
+                  <ReasoningEffortSlider
+                    value={reasoningEffort}
+                    disabled={reasoningDisabled}
+                    onChange={onReasoningEffortChange}
+                  />
+                </div>
+              )}
             </Select.Popup>
           </Select.Positioner>
         </Select.Portal>
