@@ -306,9 +306,11 @@ impl ActorState {
             .await?
             .ok_or_else(|| SessionRuntimeError::NotFound(self.session_id.clone()))?;
         let preset_id = record.summary.preset_id.clone();
-        let agent = self
-            .presets
-            .agent_for_with_prompt(&preset_id, record.summary.system_prompt_override.as_deref());
+        let agent = self.presets.agent_for_session_turn(
+            &preset_id,
+            record.summary.system_prompt_override.as_deref(),
+            &record.summary.workspace_root,
+        );
 
         if record.summary.status == SessionStatus::Archived {
             let envelope = self

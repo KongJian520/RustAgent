@@ -132,6 +132,7 @@ pub struct PresetRegistry {
     builder: Option<PresetBuilder>,
     store_path: Option<PathBuf>,
     mcp_manager: Option<Arc<crate::mcp::McpManager>>,
+    skill_registry: Option<Arc<crate::skills::SkillRegistry>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -287,6 +288,7 @@ impl PresetRegistry {
             builder: Some(PresetBuilder { model, max_steps }),
             store_path: None,
             mcp_manager: None,
+            skill_registry: None,
         }
     }
 
@@ -296,6 +298,15 @@ impl PresetRegistry {
     #[must_use]
     pub fn with_mcp_manager(mut self, manager: Arc<crate::mcp::McpManager>) -> Self {
         self.mcp_manager = Some(manager);
+        self
+    }
+
+    /// Attaches a [`SkillRegistry`](crate::skills::SkillRegistry) for per-turn
+    /// `AGENTS.md` + `<available_skills>` prompt injection and the `load_skill`
+    /// built-in tool.
+    #[must_use]
+    pub fn with_skill_registry(mut self, registry: Arc<crate::skills::SkillRegistry>) -> Self {
+        self.skill_registry = Some(registry);
         self
     }
 
@@ -369,6 +380,7 @@ impl PresetRegistry {
             builder: None,
             store_path: None,
             mcp_manager: None,
+            skill_registry: None,
         }
     }
 
@@ -421,6 +433,38 @@ impl PresetRegistry {
             return Some(agent);
         };
         Some(agent.with_system_prompt(Some(Arc::from(prompt))))
+    }
+
+    /// Returns the agent configured for a session turn, applying any per-session
+    /// system prompt override, MCP meta-tools, and automatic `AGENTS.md` +
+    /// `<available_skills>` injection (attaching `load_skill` when skills exist).
+    #[must_use]
+    pub fn agent_for_session_turn(
+        &self,
+        id: &PresetId,
+        override_prompt: Option<&str>,
+        workspace_root: &Path,
+    ) -> Option<Agent> {
+        let mut agent = self.agent_for_with_prompt(id, override_prompt)?;
+        let Some(registry) = &self.skill_registry else {
+            return Some(agent);
+        };
+        let (appendix, has_skills) = registry.build_turn_appendix(workspace_root);
+        if let Some(extra_prompt) = appendix {
+            let combined = match agent.system_prompt() {
+                Some(base) if !base.trim().is_empty() => format!("{base}\n\n{extra_prompt}"),
+                _ => extra_prompt,
+            };
+            agent = agent.with_system_prompt(Some(Arc::from(combined)));
+        }
+        if has_skills {
+            let tool: Arc<dyn crate::tools::Tool> = Arc::new(crate::skills::LoadSkillTool::new(
+                Arc::clone(registry),
+                workspace_root.to_path_buf(),
+            ));
+            agent = agent.with_extra_tools(&[tool]);
+        }
+        Some(agent)
     }
 
     fn attach_mcp_tools(&self, agent: Agent) -> Agent {

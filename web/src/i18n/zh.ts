@@ -389,6 +389,14 @@ const zh = {
   mcpStartupTimeoutLabel: "启动超时 (ms)",
   mcpCallTimeoutLabel: "调用超时 (ms)",
   mcpAddButton: "添加服务器",
+  skillsTab: "Skills",
+  skillsTitle: "已发现的 Skills",
+  skillsEmpty: "暂无已发现的 Skill（支持 ~/.agents/skills 或工作区 .agents/skills）。",
+  skillsSaved: "Skills 配置已保存。",
+  skillsSourceUserAgents: "~/.agents",
+  skillsSourceGlobal: "全局",
+  skillsSourceWorkspace: "工作区",
+  skillsToggleAria: "启用或禁用 {{name}}",
 };
 
 export default zh;

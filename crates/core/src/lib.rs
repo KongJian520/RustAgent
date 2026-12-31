@@ -9,6 +9,7 @@ pub mod presets;
 pub mod provider;
 pub mod session;
 pub mod sessions;
+pub mod skills;
 pub mod title;
 pub mod tool_policy;
 pub mod tools;
@@ -42,6 +43,10 @@ pub use session::{
     StreamDelta, StreamDeltaKind, TurnId, TurnStatus,
 };
 pub use sessions::{BranchPoint, ConversationNode, ConversationTree, ConversationTreeNodeSummary};
+pub use skills::{
+    LOAD_SKILL_TOOL_NAME, LoadSkillTool, SkillError, SkillInfo, SkillRegistry, SkillSource,
+    SkillsConfig,
+};
 pub use title::{ModelTitleGenerator, TitleError, TitleGenerator};
 pub use tool_policy::{
     ApprovalBroker, ApprovalDecision, ApprovalRequest, AuthorizationOutcome, NewToolAuditEntry,

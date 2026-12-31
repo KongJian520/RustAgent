@@ -13,8 +13,9 @@ use harness_core::presets::{PresetInfo, PresetToolInfo};
 use harness_core::{
     ApprovalDecision, BranchPoint, ConversationTreeNodeSummary, McpConfig, McpServerConfig,
     McpServerStatus, McpTestResult, McpToolInfo, McpToolLoading, McpTransportConfig,
-    PendingApproval, Role, SessionStatus, ToolAuditDecision, ToolAuditEntry, ToolAuditOutcome,
-    ToolAuditPage, ToolPermissionAction, ToolPermissionPolicy, ToolPermissionRule, TurnStatus,
+    PendingApproval, Role, SessionStatus, SkillInfo, SkillSource, SkillsConfig, ToolAuditDecision,
+    ToolAuditEntry, ToolAuditOutcome, ToolAuditPage, ToolPermissionAction, ToolPermissionPolicy,
+    ToolPermissionRule, TurnStatus,
 };
 use ts_rs::{Config, TS};
 
@@ -40,6 +41,7 @@ use super::sessions::{
     SessionRecordResponse, SessionSummaryResponse, SessionUsageResponse, SubmitInboxRequest,
     SubmitInboxResponse, TokenUsageResponse, UpdateSessionRequest,
 };
+use super::skills::SkillListResponse;
 use super::tool_permissions::PendingApprovalListResponse;
 use super::workspace_policy::{UpdateWorkspacePolicyRequest, WorkspacePolicyResponse};
 
@@ -130,6 +132,11 @@ fn export_all_dtos(out_dir: &Path) {
         McpToolInfo::export_all,
         McpServerStatus::export_all,
         McpServerListResponse::export_all,
+        // Skills
+        SkillSource::export_all,
+        SkillInfo::export_all,
+        SkillsConfig::export_all,
+        SkillListResponse::export_all,
         McpTestResult::export_all,
     ];
 

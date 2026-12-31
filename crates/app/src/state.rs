@@ -12,8 +12,8 @@ use harness_core::sessions::{EventHub, MemorySessionStore, SessionRuntime, Sqlit
 use harness_core::title::ModelTitleGenerator;
 use harness_core::{
     Agent, ApprovalBroker, ChatModel, CredentialStore, ExposeSecret as _, McpConfigStore,
-    McpManager, PresetId, SecretString, SessionStore, ToolAuditStore, ToolPermissionStore,
-    WorkspacePolicyStore, WorkspaceRoot,
+    McpManager, PresetId, SecretString, SessionStore, SkillRegistry, ToolAuditStore,
+    ToolPermissionStore, WorkspacePolicyStore, WorkspaceRoot,
 };
 
 use crate::auth::AuthManager;
@@ -21,6 +21,13 @@ use crate::config::Config;
 use crate::session_workspace::SessionWorkspaces;
 
 const PASSWORD_ENV: &str = "HARNESS_PASSWORD";
+
+struct PolicyStores {
+    workspace_policy: Arc<WorkspacePolicyStore>,
+    tool_permissions: Arc<ToolPermissionStore>,
+    mcp_config: Arc<McpConfigStore>,
+    skills: Arc<SkillRegistry>,
+}
 
 /// Shared HTTP application state.
 #[derive(Clone)]
@@ -36,6 +43,7 @@ pub struct AppState {
     pub(crate) approvals: Arc<ApprovalBroker>,
     pub(crate) audit_store: Arc<dyn ToolAuditStore>,
     pub(crate) mcp: Arc<McpManager>,
+    pub(crate) skills: Arc<SkillRegistry>,
     pub(crate) auth: AuthManager,
 }
 
@@ -71,6 +79,7 @@ impl AppState {
             Arc::new(McpConfigStore::default()),
             Some(Arc::clone(&credentials)),
         ));
+        let skills = Arc::new(SkillRegistry::ephemeral());
         let sessions = Arc::new(
             SessionRuntime::with_presets(Arc::clone(&presets), store, hub)
                 .with_providers(Arc::clone(&providers))
@@ -88,6 +97,7 @@ impl AppState {
             approvals,
             audit_store,
             mcp,
+            skills,
             AuthManager::disabled(),
         )
     }
@@ -127,6 +137,7 @@ impl AppState {
             Arc::new(McpConfigStore::default()),
             Some(Arc::clone(&credentials)),
         ));
+        let skills = Arc::new(SkillRegistry::ephemeral());
         Self::with_workspaces(
             agent,
             presets,
@@ -139,6 +150,7 @@ impl AppState {
             approvals,
             audit_store,
             mcp,
+            skills,
             AuthManager::disabled(),
         )
     }
@@ -180,6 +192,7 @@ impl AppState {
         approvals: Arc<ApprovalBroker>,
         audit_store: Arc<dyn ToolAuditStore>,
         mcp: Arc<McpManager>,
+        skills: Arc<SkillRegistry>,
         auth: AuthManager,
     ) -> Self {
         Self {
@@ -194,6 +207,7 @@ impl AppState {
             approvals,
             audit_store,
             mcp,
+            skills,
             auth,
         }
     }
@@ -232,8 +246,12 @@ impl AppState {
         let compactor: Arc<dyn harness_core::compaction::ConversationCompactor> =
             Arc::new(ModelCompactor::new(Arc::clone(&model)));
         let generate_titles = agent_config.generate_titles;
-        let (workspace_policy, tool_permissions, mcp_config) =
-            Self::open_policy_stores(&session_config.workspace_policy_path)?;
+        let PolicyStores {
+            workspace_policy,
+            tool_permissions,
+            mcp_config,
+            skills,
+        } = Self::open_policy_stores(&session_config.workspace_policy_path)?;
         let mcp = Arc::new(McpManager::new(mcp_config, Some(Arc::clone(&credentials))));
         let presets = Arc::new(
             PresetRegistry::new(
@@ -243,6 +261,7 @@ impl AppState {
                 agent_config.max_steps,
             )
             .with_mcp_manager(Arc::clone(&mcp))
+            .with_skill_registry(Arc::clone(&skills))
             .with_store_path(&presets_path)
             .with_context(|| format!("failed to load preset store `{}`", presets_path.display()))?,
         );
@@ -295,17 +314,12 @@ impl AppState {
             approvals,
             audit_store,
             mcp,
+            skills,
             auth,
         ))
     }
 
-    fn open_policy_stores(
-        workspace_policy_path: &std::path::Path,
-    ) -> Result<(
-        Arc<WorkspacePolicyStore>,
-        Arc<ToolPermissionStore>,
-        Arc<McpConfigStore>,
-    )> {
+    fn open_policy_stores(workspace_policy_path: &std::path::Path) -> Result<PolicyStores> {
         let workspace_policy = Arc::new(
             WorkspacePolicyStore::open(workspace_policy_path).with_context(|| {
                 format!(
@@ -330,7 +344,28 @@ impl AppState {
                 mcp_config_path.display()
             )
         })?);
-        Ok((workspace_policy, tool_permissions, mcp_config))
+        let skills_config_path = workspace_policy_path.with_file_name("skills_config.toml");
+        let data_dir = workspace_policy_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let skills = Arc::new(
+            SkillRegistry::load_or_default(
+                skills_config_path.clone(),
+                SkillRegistry::default_global_dirs(data_dir),
+            )
+            .with_context(|| {
+                format!(
+                    "failed to load skills config `{}`",
+                    skills_config_path.display()
+                )
+            })?,
+        );
+        Ok(PolicyStores {
+            workspace_policy,
+            tool_permissions,
+            mcp_config,
+            skills,
+        })
     }
 
     fn build_auth_manager(

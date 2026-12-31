@@ -402,6 +402,14 @@ const en: typeof zh = {
   mcpStartupTimeoutLabel: "Startup timeout (ms)",
   mcpCallTimeoutLabel: "Call timeout (ms)",
   mcpAddButton: "Add Server",
+  skillsTab: "Skills",
+  skillsTitle: "Discovered Skills",
+  skillsEmpty: "No skills found (~/.agents/skills or workspace .agents/skills).",
+  skillsSaved: "Skills configuration saved.",
+  skillsSourceUserAgents: "~/.agents",
+  skillsSourceGlobal: "Global",
+  skillsSourceWorkspace: "Workspace",
+  skillsToggleAria: "Toggle {{name}}",
 };
 
 export default en;

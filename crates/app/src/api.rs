@@ -10,6 +10,7 @@ mod presets;
 mod providers;
 mod session_files;
 mod sessions;
+mod skills;
 mod tool_permissions;
 #[cfg(test)]
 mod ts_bindings;
@@ -39,6 +40,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/tool-permissions", tool_permissions::policy_router())
         .nest("/audit-logs", tool_permissions::audit_router())
         .nest("/mcp-servers", mcp::router())
+        .nest("/skills", skills::router())
         .fallback(error::api_not_found)
         .method_not_allowed_fallback(error::method_not_allowed)
         .layer(middleware::from_fn_with_state(
