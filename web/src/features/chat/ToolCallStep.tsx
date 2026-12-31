@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Check, ChevronRight, ShieldAlert, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import type { ApprovalDecision, PendingApproval } from "../../api/types";
 import { ApprovalCard } from "./ApprovalBanner";
 import type { AssistantStepItem } from "./groupMessages";
@@ -257,15 +258,26 @@ export function ToolCallStep({
         </span>
       </Collapsible.Trigger>
 
-      {pendingApproval && onResolveApproval && (
-        <div className="mb-1.5 mt-1.5">
-          <ApprovalCard
-            item={pendingApproval}
-            onResolve={onResolveApproval}
-            inline
-          />
-        </div>
-      )}
+      <AnimatePresence initial={false}>
+        {pendingApproval && onResolveApproval && (
+          <motion.div
+            key={pendingApproval.approval_id}
+            initial={{ height: 0, opacity: 0, y: -4 }}
+            animate={{ height: "auto", opacity: 1, y: 0 }}
+            exit={{ height: 0, opacity: 0, y: -4 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div className="mb-1.5 mt-1.5">
+              <ApprovalCard
+                item={pendingApproval}
+                onResolve={onResolveApproval}
+                inline
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <Collapsible.Panel className="h-[var(--collapsible-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
         <div className="mt-2 overflow-hidden rounded-2xl bg-[var(--bg-subtle)] text-xs">

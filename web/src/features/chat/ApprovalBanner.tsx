@@ -2,6 +2,7 @@ import { memo, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Menu } from "@base-ui/react/menu";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
   ChevronDown,
@@ -304,24 +305,35 @@ export const ApprovalCard = memo(function ApprovalCard({
       />
 
       {/* Optional collapsible deny reason */}
-      {isReasonOpen && (
-        <div className="mt-2">
-          <input
-            type="text"
-            value={denyReason}
-            onChange={(e) => setDenyReason(e.target.value)}
-            onKeyDown={handleDenyKeyDown}
-            placeholder={t("approvalDenyReasonPlaceholder")}
-            disabled={busy}
-            className="h-8 w-full rounded-lg border px-2.5 text-[12px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-warm)]"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-strong)",
-              color: "var(--text-primary)",
-            }}
-          />
-        </div>
-      )}
+      <AnimatePresence initial={false}>
+        {isReasonOpen && (
+          <motion.div
+            key="deny-reason"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div className="pt-2">
+              <input
+                type="text"
+                value={denyReason}
+                onChange={(e) => setDenyReason(e.target.value)}
+                onKeyDown={handleDenyKeyDown}
+                placeholder={t("approvalDenyReasonPlaceholder")}
+                disabled={busy}
+                className="h-8 w-full rounded-lg border px-2.5 text-[12px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-warm)]"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-strong)",
+                  color: "var(--text-primary)",
+                }}
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Clean footer: optional reason toggle on left, Deny + Split Allow on right */}
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -479,17 +491,22 @@ export const ApprovalBanner = memo(function ApprovalBanner({
   approvals,
   onResolve,
 }: ApprovalBannerProps) {
-  if (approvals.length === 0) return null;
-
   return (
     <div className="thin-scroll mx-auto max-h-[50vh] w-full max-w-[var(--chat-max-w,760px)] space-y-2 overflow-y-auto px-4">
-      {approvals.map((item) => (
-        <ApprovalCard
-          key={item.approval_id}
-          item={item}
-          onResolve={onResolve}
-        />
-      ))}
+      <AnimatePresence initial={false}>
+        {approvals.map((item) => (
+          <motion.div
+            key={item.approval_id}
+            initial={{ height: 0, opacity: 0, y: 6 }}
+            animate={{ height: "auto", opacity: 1, y: 0 }}
+            exit={{ height: 0, opacity: 0, y: 6 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <ApprovalCard item={item} onResolve={onResolve} />
+          </motion.div>
+        ))}
+      </AnimatePresence>
     </div>
   );
 });
