@@ -158,71 +158,76 @@ export function ReasoningEffortSlider({
       >
         <div className="overflow-hidden">
           <div className="pt-1.5">
-            <Slider.Root
-              min={0}
-              max={maxIndex}
-              step={1}
-              value={currentIndex}
-              disabled={disabled || !isCustom}
-              aria-label={t("reasoningEffortAria")}
-              onValueChange={(nextValue) => {
-                const idx = Array.isArray(nextValue) ? nextValue[0] : nextValue;
-                const stop = REASONING_EFFORT_STOPS[idx];
-                if (stop && stop.value !== value) {
-                  onChange(stop.value);
-                }
-              }}
-              className="w-full"
-            >
-              <Slider.Control className="flex w-full cursor-pointer touch-none select-none items-center py-2 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45">
-                <Slider.Track
-                  className="relative h-1.5 w-full rounded-full"
-                  style={{ background: "var(--bg-subtle)" }}
-                >
-                  <Slider.Indicator
-                    className="h-full rounded-full"
-                    style={{ background: "var(--accent-warm)" }}
-                  />
-                  {REASONING_EFFORT_STOPS.map((stop, idx) => {
-                    const pct = (idx / maxIndex) * 100;
-                    const passed = idx <= currentIndex;
-                    return (
-                      <span
-                        key={stop.value}
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                        style={{
-                          left: `${pct}%`,
-                          background: passed
-                            ? "var(--accent-warm)"
-                            : "var(--border-hairline)",
-                        }}
-                      />
-                    );
-                  })}
-                  <Slider.Thumb
-                    tabIndex={isCustom ? 0 : -1}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === "ArrowLeft" ||
-                        event.key === "ArrowRight" ||
-                        event.key === "Home" ||
-                        event.key === "End"
-                      ) {
-                        event.stopPropagation();
-                      }
-                    }}
-                    className="h-3.5 w-3.5 rounded-full border-2 shadow-sm outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-[color:var(--accent-warm)]"
-                    style={{
-                      background: "var(--bg-surface)",
-                      borderColor: "var(--accent-warm)",
-                    }}
-                  />
-                </Slider.Track>
-              </Slider.Control>
-            </Slider.Root>
+            {/* Align track endpoints (0%..100%) with the centers of the 5 equal label columns (10%..90%) */}
+            <div className="px-[10%]">
+              <Slider.Root
+                min={0}
+                max={maxIndex}
+                step={1}
+                value={currentIndex}
+                disabled={disabled || !isCustom}
+                aria-label={t("reasoningEffortAria")}
+                onValueChange={(nextValue) => {
+                  const idx = Array.isArray(nextValue)
+                    ? nextValue[0]
+                    : nextValue;
+                  const stop = REASONING_EFFORT_STOPS[idx];
+                  if (stop && stop.value !== value) {
+                    onChange(stop.value);
+                  }
+                }}
+                className="w-full"
+              >
+                <Slider.Control className="flex w-full cursor-pointer touch-none select-none items-center py-2 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45">
+                  <Slider.Track
+                    className="relative h-1.5 w-full rounded-full"
+                    style={{ background: "var(--bg-subtle)" }}
+                  >
+                    <Slider.Indicator
+                      className="h-full rounded-full"
+                      style={{ background: "var(--accent-warm)" }}
+                    />
+                    {REASONING_EFFORT_STOPS.map((stop, idx) => {
+                      const pct = (idx / maxIndex) * 100;
+                      const passed = idx <= currentIndex;
+                      return (
+                        <span
+                          key={stop.value}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
+                          style={{
+                            left: `${pct}%`,
+                            background: passed
+                              ? "var(--accent-warm)"
+                              : "var(--border-hairline)",
+                          }}
+                        />
+                      );
+                    })}
+                    <Slider.Thumb
+                      tabIndex={isCustom ? 0 : -1}
+                      onKeyDown={(event) => {
+                        if (
+                          event.key === "ArrowLeft" ||
+                          event.key === "ArrowRight" ||
+                          event.key === "Home" ||
+                          event.key === "End"
+                        ) {
+                          event.stopPropagation();
+                        }
+                      }}
+                      className="h-3.5 w-3.5 rounded-full border-2 shadow-sm outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-[color:var(--accent-warm)]"
+                      style={{
+                        background: "var(--bg-surface)",
+                        borderColor: "var(--accent-warm)",
+                      }}
+                    />
+                  </Slider.Track>
+                </Slider.Control>
+              </Slider.Root>
+            </div>
 
-            <div className="mt-0.5 grid grid-cols-5 gap-0.5">
+            <div className="mt-0.5 grid grid-cols-5">
               {REASONING_EFFORT_STOPS.map((stop) => {
                 const selected = stop.value === effectiveEffort;
                 return (
