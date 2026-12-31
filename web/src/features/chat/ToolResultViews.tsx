@@ -261,7 +261,7 @@ export function CodeDiffView({
   resultText,
 }: {
   diff: EditDiffData;
-  resultText: string;
+  resultText?: string;
 }) {
   const lines = computeUnifiedDiffLines(diff.removedLines, diff.addedLines);
   const removedCount = lines.filter((line) => line.kind === "removed").length;

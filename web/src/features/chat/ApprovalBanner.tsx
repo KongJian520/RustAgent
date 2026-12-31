@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import type { ApprovalDecision, PendingApproval } from "../../api/types";
+import { CodeDiffView, parseEditDiffArgs } from "./ToolResultViews";
 
 interface ApprovalBannerProps {
   approvals: PendingApproval[];
@@ -93,21 +94,18 @@ function ApprovalPayloadView({
     }
   }
 
-  if ((item.tool_name === "write" || item.tool_name === "edit") && obj) {
-    const filePath = asString(obj.file_path);
+  if (item.tool_name === "edit" && obj) {
+    const diff = parseEditDiffArgs(obj);
+    if (diff) {
+      return <CodeDiffView diff={diff} />;
+    }
+  }
+
+  if (item.tool_name === "write" && obj) {
+    const filePath = asString(obj.file_path) ?? asString(obj.path);
     const content = asString(obj.content);
-    const oldStr = asString(obj.old_string);
-    const newStr = asString(obj.new_string);
     if (filePath) {
-      const bodyText =
-        item.tool_name === "write"
-          ? content ?? ""
-          : [
-              oldStr !== null ? `- ${oldStr}` : null,
-              newStr !== null ? `+ ${newStr}` : null,
-            ]
-              .filter(Boolean)
-              .join("\n");
+      const bodyText = content ?? "";
       const isLong = bodyText.length > PREVIEW_CHAR_LIMIT;
       const shownText =
         isLong && !expanded
