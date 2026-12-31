@@ -9,7 +9,6 @@ import {
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Collapsible } from "@base-ui/react/collapsible";
-import { motion } from "motion/react";
 import { Brain, ChevronDown, Pencil } from "lucide-react";
 import type {
   ApprovalDecision,
@@ -237,12 +236,7 @@ export const UserMessageItem = memo(function UserMessageItem({
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-      className="group flex flex-col items-end gap-1"
-    >
+    <div className="group flex flex-col items-end gap-1">
       <div
         className="flex max-w-[82%] flex-col gap-2 rounded-2xl border px-4 py-2.5"
         style={{
@@ -305,7 +299,7 @@ export const UserMessageItem = memo(function UserMessageItem({
           )}
         </div>
       )}
-    </motion.div>
+    </div>
   );
 });
 
@@ -347,12 +341,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   const keyedItems = buildKeyedItems(group.items);
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-      className="flex flex-col gap-2"
-    >
+    <div className="flex flex-col gap-2">
       <div className="space-y-1">
         {keyedItems.map(({ id, item }, idx) => {
           const isLastItem = idx === keyedItems.length - 1;
@@ -398,6 +387,6 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
           className="mt-1"
         />
       )}
-    </motion.div>
+    </div>
   );
 });

@@ -539,19 +539,23 @@ export function WorkspaceProvider({
   const loadSessionDetail = useCallback(
     async (
       sessionId: string,
-      options?: { anchorStream?: boolean },
+      options?: { anchorStream?: boolean; silent?: boolean },
     ): Promise<SessionRecord | null> => {
       detailAbortRef.current?.abort();
       const controller = new AbortController();
       detailAbortRef.current = controller;
-      setLoadState({ status: "loading", sessionId });
+      if (!options?.silent) {
+        setLoadState({ status: "loading", sessionId });
+      }
       try {
         const record = await getSession(sessionId, controller.signal);
         if (controller.signal.aborted) return null;
         dispatch({ type: "session_loaded", record });
         setSelectedProviderId(record.summary.provider_id);
         setSelectedModelId(record.summary.model);
-        setLoadState({ status: "ready", sessionId });
+        if (!options?.silent) {
+          setLoadState({ status: "ready", sessionId });
+        }
         if (options?.anchorStream !== false) {
           // Never move the cursor behind live events that arrived while the
           // snapshot request was in flight.
@@ -818,12 +822,12 @@ export function WorkspaceProvider({
         envelope.session_id === activeSessionIdRef.current &&
         (envelope.event.type === "branch_selected" ||
           envelope.event.type === "branch_pruned" ||
-          envelope.event.type === "branch_prepared" ||
-          envelope.event.type === "turn_completed" ||
-          envelope.event.type === "turn_cancelled" ||
-          envelope.event.type === "turn_failed")
+          envelope.event.type === "branch_prepared")
       ) {
-        void loadSessionDetail(envelope.session_id, { anchorStream: false });
+        void loadSessionDetail(envelope.session_id, {
+          anchorStream: false,
+          silent: true,
+        });
       }
       if (errorToast) {
         onToast("error", errorToast);
