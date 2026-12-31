@@ -391,6 +391,16 @@ const en: typeof zh = {
   mcpCwdPlaceholder: "Optional working directory",
   mcpUrlPlaceholder: "Streamable HTTP URL, e.g. http://127.0.0.1:8765/mcp",
   mcpCredentialPlaceholder: "Optional Bearer token credential ID",
+  mcpEnvLabel: "Environment variables",
+  mcpAddEnv: "Add variable",
+  mcpEnvKeyPlaceholder: "KEY, e.g. RUST_LOG",
+  mcpEnvValuePlaceholder: "Value",
+  mcpHeadersLabel: "HTTP headers",
+  mcpAddHeader: "Add header",
+  mcpHeaderKeyPlaceholder: "Header name",
+  mcpHeaderValuePlaceholder: "Header value",
+  mcpStartupTimeoutLabel: "Startup timeout (ms)",
+  mcpCallTimeoutLabel: "Call timeout (ms)",
   mcpAddButton: "Add Server",
 };
 

@@ -203,6 +203,8 @@
 - **Windows 凭据系统加密存储（OS Keyring / Credential Manager）**：目前 `FileCredentialStore` 在 Unix 校验 `0600` 权限，Windows 下为本地明文 JSON；后续可接入 Windows Credential Manager（如 `keyring` crate）实现 DPAPI 落盘加密，并保留 `FileCredentialStore` / 环境变量供无桌面 Linux 或容器环境回退。
 - **SQLite 迁移切至 `rusqlite_migration`**：当前 `crates/core/migrations/0001..0008.sql` 已按标准编号文件拆好，待 `rusqlite_migration` 上游支持 `rusqlite 0.44` 后可平滑切换。
 - **构建与 CI 细节告警清理**：清理 `crates/app/Cargo.toml` 在 debug/test 模式下的 `unused dependency rust-embed` 警告，并升级 `.github/workflows/ci.yml` 中的 GitHub Actions 版本以消除 Node 20 deprecation 提示。
+- **内置网络工具（`web_fetch`）**：新增受统一权限审批、审计日志与 SSRF/响应体上限保护的网页正文抓取工具，补齐联网查阅文档能力。
+- **项目级规则 / Skills 自动注入**：支持自动发现并注入会话工作区中的项目级规则文件（如 `AGENTS.md`）与可复用 Skills 到系统上下文，减少重复提示词配置。
 
 ---
 

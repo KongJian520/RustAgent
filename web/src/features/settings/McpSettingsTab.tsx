@@ -1,19 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Accordion } from "@base-ui/react/accordion";
 import { Button } from "@base-ui/react/button";
 import { AnimatePresence, motion } from "motion/react";
-import { Plug, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
+import { ChevronDown, Plug, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
 import {
   listMcpServers,
   testMcpServer,
   updateMcpServers,
 } from "../../api/mcp";
-import type {
-  McpServerConfig,
-  McpServerStatus,
-  McpToolLoading,
-} from "../../api/types";
-import { SelectField } from "../../components/ui/SelectField";
+import type { McpServerConfig, McpServerStatus } from "../../api/types";
+import { McpServerForm } from "./McpServerForm";
 import type {
   SettingsSectionContext,
   SettingsSectionDefinition,
@@ -25,16 +22,8 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
-
-  const [id, setId] = useState("");
-  const [description, setDescription] = useState("");
-  const [transportType, setTransportType] = useState<"stdio" | "http">("stdio");
-  const [command, setCommand] = useState("");
-  const [argsText, setArgsText] = useState("");
-  const [cwd, setCwd] = useState("");
-  const [url, setUrl] = useState("");
-  const [credentialId, setCredentialId] = useState("");
-  const [toolLoading, setToolLoading] = useState<McpToolLoading>("on_demand");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -48,27 +37,27 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
   useEffect(() => {
     if (!open) {
       setFormOpen(false);
+      setEditingId(null);
+      setConfirmDeleteId(null);
       return;
     }
     if (!isActive) return;
     void load();
   }, [open, isActive, load]);
 
-  const resetForm = () => {
-    setId("");
-    setDescription("");
-    setTransportType("stdio");
-    setCommand("");
-    setArgsText("");
-    setCwd("");
-    setUrl("");
-    setCredentialId("");
-    setToolLoading("on_demand");
+  const openAddForm = () => {
+    setConfirmDeleteId(null);
+    if (formOpen && !editingId) {
+      setFormOpen(false);
+      return;
+    }
+    setEditingId(null);
+    setFormOpen(true);
   };
 
   const closeForm = () => {
+    setEditingId(null);
     setFormOpen(false);
-    resetForm();
   };
 
   const persist = async (nextConfigs: McpServerConfig[]): Promise<boolean> => {
@@ -86,43 +75,16 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
     }
   };
 
-  const handleAdd = async () => {
-    const cleanId = id.trim();
-    if (!cleanId) return;
-    const args = argsText
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
-    const transport =
-      transportType === "stdio"
-        ? {
-            type: "stdio" as const,
-            command: command.trim(),
-            args,
-            ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
-            env: {},
-          }
-        : {
-            type: "http" as const,
-            url: url.trim(),
-            ...(credentialId.trim()
-              ? { credential_id: credentialId.trim() }
-              : {}),
-            headers: {},
-          };
-    const next: McpServerConfig = {
-      id: cleanId,
-      enabled: true,
-      description: description.trim(),
-      transport,
-      tool_loading: toolLoading,
-      startup_timeout_ms: 30_000,
-      call_timeout_ms: 90_000,
-    };
-    const ok = await persist([...servers.map((s) => s.config), next]);
-    if (ok) {
-      closeForm();
-    }
+  const handleSaveNew = async (config: McpServerConfig): Promise<boolean> => {
+    return persist([...servers.map((s) => s.config), config]);
+  };
+
+  const handleSaveEdited = async (
+    config: McpServerConfig,
+  ): Promise<boolean> => {
+    return persist(
+      servers.map((s) => (s.config.id === config.id ? config : s.config)),
+    );
   };
 
   const handleToggle = async (targetId: string) => {
@@ -136,9 +98,15 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
   };
 
   const handleDelete = async (targetId: string) => {
-    await persist(
+    const ok = await persist(
       servers.filter((s) => s.config.id !== targetId).map((s) => s.config),
     );
+    if (ok) {
+      setConfirmDeleteId(null);
+      if (editingId === targetId) {
+        closeForm();
+      }
+    }
   };
 
   const handleTest = async (targetId: string) => {
@@ -169,11 +137,12 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
         </span>
         <Button
           type="button"
-          onClick={() => setFormOpen((prev) => !prev)}
+          onClick={openAddForm}
           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
           style={{
             borderColor: "var(--border-strong)",
-            background: formOpen ? "var(--bg-subtle)" : "var(--bg-surface)",
+            background:
+              formOpen && !editingId ? "var(--bg-subtle)" : "var(--bg-surface)",
           }}
         >
           <Plus className="h-3.5 w-3.5" />
@@ -181,9 +150,9 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
         </Button>
       </div>
 
-      {/* Collapsible Add MCP Server Form (aligned with ProvidersSettingsTab) */}
+      {/* Collapsible Add MCP Server Form */}
       <AnimatePresence initial={false}>
-        {formOpen && (
+        {formOpen && !editingId && (
           <motion.div
             key="add-mcp-form"
             initial={{ opacity: 0, height: 0 }}
@@ -196,217 +165,139 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
             className="overflow-hidden"
           >
             <section
-              className="space-y-3 rounded-xl border p-4"
+              className="rounded-xl border p-4"
               style={{
                 borderColor: "var(--border-strong)",
                 background: "var(--bg-surface)",
               }}
             >
-              <h4
-                className="text-[13px] font-semibold"
-                style={{ color: "var(--text-primary)" }}
-              >
-                {t("mcpAddTitle")}
-              </h4>
-
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <input
-                  type="text"
-                  value={id}
-                  onChange={(e) => setId(e.target.value)}
-                  placeholder={t("mcpIdPlaceholder")}
-                  className="h-8 w-full min-w-0 rounded-lg border px-2.5 text-[12.5px] outline-none"
-                  style={{
-                    backgroundColor: "var(--bg-canvas)",
-                    borderColor: "var(--border-strong)",
-                    color: "var(--text-primary)",
-                  }}
-                />
-                <input
-                  type="text"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder={t("mcpDescPlaceholder")}
-                  className="h-8 w-full min-w-0 rounded-lg border px-2.5 text-[12.5px] outline-none"
-                  style={{
-                    backgroundColor: "var(--bg-canvas)",
-                    borderColor: "var(--border-strong)",
-                    color: "var(--text-primary)",
-                  }}
-                />
-                <SelectField
-                  value={transportType}
-                  options={[
-                    { value: "stdio", label: "stdio" },
-                    { value: "http", label: "Streamable HTTP" },
-                  ]}
-                  onValueChange={setTransportType}
-                  className="w-full"
-                />
-                <SelectField
-                  value={toolLoading}
-                  options={[
-                    { value: "on_demand", label: t("mcpLoadingOnDemand") },
-                    { value: "eager", label: t("mcpLoadingEager") },
-                  ]}
-                  onValueChange={setToolLoading}
-                  className="w-full"
-                />
-              </div>
-
-              {transportType === "stdio" ? (
-                <div className="space-y-2.5">
-                  <input
-                    type="text"
-                    value={command}
-                    onChange={(e) => setCommand(e.target.value)}
-                    placeholder={t("mcpCommandPlaceholder")}
-                    className="h-8 w-full rounded-lg border px-2.5 font-mono text-[12px] outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      borderColor: "var(--border-strong)",
-                      color: "var(--text-primary)",
-                    }}
-                  />
-                  <textarea
-                    rows={3}
-                    value={argsText}
-                    onChange={(e) => setArgsText(e.target.value)}
-                    placeholder={t("mcpArgsPlaceholder")}
-                    className="w-full rounded-lg border p-2.5 font-mono text-[12px] outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      borderColor: "var(--border-strong)",
-                      color: "var(--text-primary)",
-                    }}
-                  />
-                  <input
-                    type="text"
-                    value={cwd}
-                    onChange={(e) => setCwd(e.target.value)}
-                    placeholder={t("mcpCwdPlaceholder")}
-                    className="h-8 w-full rounded-lg border px-2.5 font-mono text-[12px] outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      borderColor: "var(--border-strong)",
-                      color: "var(--text-primary)",
-                    }}
-                  />
-                </div>
-              ) : (
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  <input
-                    type="text"
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    placeholder={t("mcpUrlPlaceholder")}
-                    className="h-8 rounded-lg border px-2.5 font-mono text-[12px] outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      borderColor: "var(--border-strong)",
-                      color: "var(--text-primary)",
-                    }}
-                  />
-                  <input
-                    type="text"
-                    value={credentialId}
-                    onChange={(e) => setCredentialId(e.target.value)}
-                    placeholder={t("mcpCredentialPlaceholder")}
-                    className="h-8 rounded-lg border px-2.5 font-mono text-[12px] outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      borderColor: "var(--border-strong)",
-                      color: "var(--text-primary)",
-                    }}
-                  />
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <Button
-                  type="button"
-                  disabled={saving}
-                  onClick={closeForm}
-                  className="inline-flex h-8 items-center rounded-lg border px-3 text-[12px] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                  style={{
-                    borderColor: "var(--border-strong)",
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  {t("cancel")}
-                </Button>
-                <Button
-                  type="button"
-                  disabled={
-                    saving ||
-                    !id.trim() ||
-                    (transportType === "stdio" ? !command.trim() : !url.trim())
-                  }
-                  onClick={() => void handleAdd()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium disabled:opacity-50"
-                  style={{
-                    backgroundColor: "var(--accent-solid)",
-                    color: "var(--accent-solid-text)",
-                  }}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{t("mcpAddButton")}</span>
-                </Button>
-              </div>
+              <McpServerForm
+                key="new"
+                editingServer={null}
+                saving={saving}
+                onSave={handleSaveNew}
+                onCancel={closeForm}
+              />
             </section>
           </motion.div>
         )}
       </AnimatePresence>
 
-      <section className="space-y-2">
-        {servers.length === 0 ? (
-          <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-            {t("mcpEmpty")}
-          </p>
-        ) : (
-          <div
-            className="divide-y rounded-xl border"
-            style={{ borderColor: "var(--border-hairline)" }}
-          >
-            {servers.map((item) => {
-              const cfg = item.config;
-              const isTesting = testingId === cfg.id;
-              return (
-                <div
-                  key={cfg.id}
-                  className="min-w-0 space-y-2 px-3.5 py-3 text-[12.5px]"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <code className="font-mono font-semibold">{cfg.id}</code>
-                      <span
-                        className="text-[12px]"
+      {/* Existing Servers Accordion (aligned with ProvidersSettingsTab) */}
+      <Accordion.Root
+        value={formOpen && editingId ? [editingId] : []}
+        onValueChange={(values) => {
+          setConfirmDeleteId(null);
+          const next = values[0];
+          if (typeof next === "string") {
+            setEditingId(next);
+            setFormOpen(true);
+          } else if (editingId) {
+            closeForm();
+          }
+        }}
+        className="space-y-2"
+      >
+        {servers.map((item) => {
+          const cfg = item.config;
+          const isOpen = editingId === cfg.id && formOpen;
+          const isTesting = testingId === cfg.id;
+          const confirmingDelete = confirmDeleteId === cfg.id;
+
+          return (
+            <Accordion.Item
+              key={cfg.id}
+              value={cfg.id}
+              className="overflow-hidden rounded-xl border transition-colors"
+              style={{
+                borderColor: isOpen
+                  ? "var(--border-strong)"
+                  : "var(--border-hairline)",
+                background: "var(--bg-surface)",
+              }}
+            >
+              <div className="flex items-center gap-1 pr-2.5">
+                <Accordion.Header className="min-w-0 flex-1">
+                  <Accordion.Trigger
+                    type="button"
+                    className="flex w-full min-w-0 items-center gap-2 px-3.5 py-2.5 text-left outline-none transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    <ChevronDown
+                      className="h-4 w-4 shrink-0 transition-transform duration-150"
+                      style={{
+                        color: "var(--text-muted)",
+                        transform: isOpen ? "rotate(180deg)" : "rotate(0deg)",
+                      }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="truncate font-mono text-[13px] font-medium">
+                          {cfg.id}
+                        </code>
+                        <span
+                          className="shrink-0 font-mono text-[11px]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {cfg.transport.type} · {cfg.tool_loading} ·{" "}
+                          {t("mcpCachedToolsCount", {
+                            count: item.cached_tools.length,
+                          })}
+                        </span>
+                        {!cfg.enabled && (
+                          <span
+                            className="rounded-full border px-2 py-0.5 text-[10.5px]"
+                            style={{
+                              borderColor: "var(--border-strong)",
+                              color: "var(--text-muted)",
+                            }}
+                          >
+                            {t("mcpStatusDisabled")}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="mt-0.5 truncate font-mono text-[11px]"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        {cfg.transport.type} · {cfg.tool_loading} ·{" "}
-                        {t("mcpCachedToolsCount", {
-                          count: item.cached_tools.length,
-                        })}
-                      </span>
-                      {!cfg.enabled && (
-                        <span
-                          className="rounded-full border px-2 py-0.5 text-[11px]"
-                          style={{
-                            borderColor: "var(--border-strong)",
-                            color: "var(--text-muted)",
-                          }}
-                        >
-                          {t("mcpStatusDisabled")}
-                        </span>
-                      )}
+                        {cfg.transport.type === "stdio"
+                          ? `${cfg.transport.command} ${cfg.transport.args.join(" ")}`
+                          : cfg.transport.url}
+                      </div>
                     </div>
+                  </Accordion.Trigger>
+                </Accordion.Header>
 
-                    <div className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1">
+                  {confirmingDelete ? (
+                    <>
+                      <Button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleDelete(cfg.id)}
+                        className="h-7 rounded-md px-2 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                        style={{ background: "var(--status-error)" }}
+                      >
+                        {t("delete")}
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="h-7 rounded-md border px-2 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{
+                          borderColor: "var(--border-strong)",
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        {t("cancel")}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
                       <Button
                         type="button"
                         disabled={saving || isTesting || !cfg.enabled}
                         onClick={() => void handleTest(cfg.id)}
-                        className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11.5px] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
                         style={{ borderColor: "var(--border-strong)" }}
                       >
                         {isTesting ? (
@@ -414,13 +305,15 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
                         ) : (
                           <Zap className="h-3 w-3" />
                         )}
-                        <span>{t("mcpTestButton")}</span>
+                        <span className="hidden sm:inline">
+                          {t("mcpTestButton")}
+                        </span>
                       </Button>
                       <Button
                         type="button"
                         disabled={saving}
                         onClick={() => void handleToggle(cfg.id)}
-                        className="inline-flex h-7 items-center rounded-lg border px-2 text-[11.5px] hover:bg-[var(--bg-hover)]"
+                        className="inline-flex h-7 items-center rounded-lg border px-2 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]"
                         style={{ borderColor: "var(--border-strong)" }}
                       >
                         {cfg.enabled ? t("mcpDisable") : t("mcpEnable")}
@@ -428,33 +321,20 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
                       <Button
                         type="button"
                         disabled={saving}
-                        onClick={() => void handleDelete(cfg.id)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
+                        onClick={() => setConfirmDeleteId(cfg.id)}
+                        aria-label={t("delete")}
+                        className="bui-icon-btn flex h-7 w-7 items-center justify-center rounded-md hover:text-[var(--status-error)]"
                         style={{ color: "var(--text-muted)" }}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
-                    </div>
-                  </div>
-
-                  {cfg.description && (
-                    <p
-                      className="text-[11.5px]"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      {cfg.description}
-                    </p>
+                    </>
                   )}
+                </div>
+              </div>
 
-                  <div
-                    className="break-all font-mono text-[11px]"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    {cfg.transport.type === "stdio"
-                      ? `${cfg.transport.command} ${cfg.transport.args.join(" ")}`
-                      : cfg.transport.url}
-                  </div>
-
+              {(item.last_error || item.cached_tools.length > 0) && !isOpen && (
+                <div className="space-y-1.5 px-3.5 pb-2.5 pl-9">
                   {item.last_error && (
                     <p
                       className="text-[11.5px]"
@@ -463,10 +343,9 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
                       {item.last_error}
                     </p>
                   )}
-
                   {item.cached_tools.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-0.5">
-                      {item.cached_tools.slice(0, 16).map((tool) => (
+                    <div className="flex flex-wrap gap-1">
+                      {item.cached_tools.slice(0, 12).map((tool) => (
                         <code
                           key={tool.name}
                           className="rounded px-1.5 py-0.5 font-mono text-[10.5px]"
@@ -478,22 +357,51 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
                           {tool.name}
                         </code>
                       ))}
-                      {item.cached_tools.length > 16 && (
+                      {item.cached_tools.length > 12 && (
                         <span
                           className="text-[11px]"
                           style={{ color: "var(--text-muted)" }}
                         >
-                          +{item.cached_tools.length - 16}
+                          +{item.cached_tools.length - 12}
                         </span>
                       )}
                     </div>
                   )}
                 </div>
-              );
-            })}
+              )}
+
+              <Accordion.Panel className="h-[var(--accordion-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
+                <div
+                  className="border-t p-3.5"
+                  style={{ borderColor: "var(--border-hairline)" }}
+                >
+                  {isOpen && (
+                    <McpServerForm
+                      key={cfg.id}
+                      editingServer={cfg}
+                      saving={saving}
+                      onSave={handleSaveEdited}
+                      onCancel={closeForm}
+                    />
+                  )}
+                </div>
+              </Accordion.Panel>
+            </Accordion.Item>
+          );
+        })}
+
+        {servers.length === 0 && !formOpen && (
+          <div
+            className="rounded-xl border px-4 py-6 text-center text-[12.5px]"
+            style={{
+              borderColor: "var(--border-hairline)",
+              color: "var(--text-muted)",
+            }}
+          >
+            {t("mcpEmpty")}
           </div>
         )}
-      </section>
+      </Accordion.Root>
     </div>
   );
 }

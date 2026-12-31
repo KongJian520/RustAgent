@@ -378,6 +378,16 @@ const zh = {
   mcpCwdPlaceholder: "可选：工作目录",
   mcpUrlPlaceholder: "Streamable HTTP URL，例如 http://127.0.0.1:8765/mcp",
   mcpCredentialPlaceholder: "可选：Bearer Token 凭据 ID",
+  mcpEnvLabel: "环境变量",
+  mcpAddEnv: "添加变量",
+  mcpEnvKeyPlaceholder: "变量名，如 RUST_LOG",
+  mcpEnvValuePlaceholder: "变量值",
+  mcpHeadersLabel: "HTTP 请求头",
+  mcpAddHeader: "添加请求头",
+  mcpHeaderKeyPlaceholder: "Header 名称",
+  mcpHeaderValuePlaceholder: "Header 值",
+  mcpStartupTimeoutLabel: "启动超时 (ms)",
+  mcpCallTimeoutLabel: "调用超时 (ms)",
   mcpAddButton: "添加服务器",
 };
 
