@@ -81,6 +81,7 @@ function ChatComposer({
     setDraft,
     attachFiles,
     removePendingFile,
+    retryPendingFile,
     selectModel,
     selectPreset,
     sendMessage,
@@ -99,6 +100,10 @@ function ChatComposer({
   const handleRemoveFile = useCallback(
     (attachmentId: string) => removePendingFile(sessionId, attachmentId),
     [sessionId, removePendingFile],
+  );
+  const handleRetryFile = useCallback(
+    (attachmentId: string) => retryPendingFile(sessionId, attachmentId),
+    [sessionId, retryPendingFile],
   );
   const handleOpenSettings = useCallback(
     () => setSettingsOpen(true),
@@ -147,6 +152,7 @@ function ChatComposer({
       onDraftChange={handleDraftChange}
       onAttachFiles={handleAttachFiles}
       onRemoveFile={handleRemoveFile}
+      onRetryFile={sessionId ? handleRetryFile : undefined}
       onSelectModel={selectModel}
       onSelectPreset={selectPreset}
       onWorkspaceRootChange={setWorkspaceRootDraft}

@@ -1,6 +1,8 @@
 import type { UploadedFileResponse } from "../../api/types";
 
-/** Client-local file queued for upload into the session workspace. */
+export type AttachmentStatus = "queued" | "uploading" | "uploaded" | "error";
+
+/** Client-local file tracked through upload into the session workspace. */
 export interface PendingAttachment {
   id: string;
   file: File;
@@ -9,6 +11,13 @@ export interface PendingAttachment {
   mimeType: string;
   /** Object URL for image thumbnails; revoked when removed or cleared. */
   previewUrl?: string;
+  status: AttachmentStatus;
+  /** Upload progress percentage in [0, 100]. */
+  progress: number;
+  /** Backend metadata populated once saved under `<workspace>/uploads/`. */
+  uploaded?: UploadedFileResponse;
+  /** Error message when `status === "error"`. */
+  error?: string;
 }
 
 let nextAttachmentId = 0;
@@ -18,7 +27,10 @@ function generateAttachmentId(): string {
   return `att-${Date.now().toString(36)}-${nextAttachmentId}`;
 }
 
-export function createPendingAttachment(file: File): PendingAttachment {
+export function createPendingAttachment(
+  file: File,
+  initialStatus: AttachmentStatus = "queued",
+): PendingAttachment {
   const mimeType = file.type || "application/octet-stream";
   const isPreviewableImage =
     mimeType.startsWith("image/") &&
@@ -31,6 +43,8 @@ export function createPendingAttachment(file: File): PendingAttachment {
     sizeBytes: file.size,
     mimeType,
     previewUrl: isPreviewableImage ? URL.createObjectURL(file) : undefined,
+    status: initialStatus,
+    progress: 0,
   };
 }
 

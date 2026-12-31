@@ -13,22 +13,18 @@ import { Button } from "@base-ui/react/button";
 import { Form } from "@base-ui/react/form";
 import {
   ArrowUp,
-  File as FileIcon,
   Loader2,
   Paperclip,
   Square,
-  X,
 } from "lucide-react";
 import type {
   PresetInfo,
   ProviderResponse,
   TokenUsage,
 } from "../../api/types";
-import {
-  formatFileSize,
-  type PendingAttachment,
-} from "./attachments";
+import type { PendingAttachment } from "./attachments";
 import { parseComposerCommand } from "./commands";
+import { ComposerAttachmentCard } from "./ComposerAttachmentCard";
 import { ContextMeter } from "./ContextMeter";
 import { ModelSelector } from "./ModelSelector";
 import { PresetSelector } from "./PresetSelector";
@@ -57,6 +53,7 @@ interface ComposerProps {
   onDraftChange: (value: string) => void;
   onAttachFiles: (files: File[]) => void;
   onRemoveFile: (attachmentId: string) => void;
+  onRetryFile?: (attachmentId: string) => void;
   onSelectModel: (providerId: string, modelId: string) => void;
   onSelectPreset: (presetId: string) => void;
   onWorkspaceRootChange: (value: string) => void;
@@ -91,6 +88,7 @@ export function Composer({
   onDraftChange,
   onAttachFiles,
   onRemoveFile,
+  onRetryFile,
   onSelectModel,
   onSelectPreset,
   onWorkspaceRootChange,
@@ -116,9 +114,21 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [draft]);
 
+  const hasUploadingFiles = pendingFiles.some(
+    (item) => item.status === "uploading",
+  );
+  const hasFailedFiles = pendingFiles.some((item) => item.status === "error");
+
   const submit = async () => {
     const content = draft.trim();
-    if ((!content && pendingFiles.length === 0) || inputDisabled) return;
+    if (
+      (!content && pendingFiles.length === 0) ||
+      inputDisabled ||
+      hasUploadingFiles ||
+      hasFailedFiles
+    ) {
+      return;
+    }
     // `/compact` is only a command when no files are attached.
     if (
       pendingFiles.length === 0 &&
@@ -208,6 +218,8 @@ export function Composer({
     parseComposerCommand(draft) === "compact" && onCompact !== null;
   const canSend =
     !inputDisabled &&
+    !hasUploadingFiles &&
+    !hasFailedFiles &&
     (draft.trim().length > 0 || pendingFiles.length > 0) &&
     (hasModel || (isCompactCommand && pendingFiles.length === 0));
 
@@ -236,72 +248,15 @@ export function Composer({
       >
         {pendingFiles.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 px-1.5 pb-1">
-            {pendingFiles.map((attachment) =>
-              attachment.previewUrl ? (
-                <div
-                  key={attachment.id}
-                  title={`${attachment.name} (${formatFileSize(attachment.sizeBytes)})`}
-                  className="relative h-14 w-14 overflow-hidden rounded-lg border"
-                  style={{
-                    borderColor: "var(--border-hairline)",
-                    background: "var(--bg-subtle)",
-                  }}
-                >
-                  <img
-                    src={attachment.previewUrl}
-                    alt={attachment.name}
-                    className="h-full w-full object-cover"
-                  />
-                  <Button
-                    type="button"
-                    disabled={inputDisabled}
-                    onClick={() => onRemoveFile(attachment.id)}
-                    aria-label={t("removeAttachment", {
-                      name: attachment.name,
-                    })}
-                    className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 disabled:opacity-40"
-                  >
-                    <X className="h-3 w-3" />
-                  </Button>
-                </div>
-              ) : (
-                <div
-                  key={attachment.id}
-                  title={attachment.name}
-                  className="flex max-w-[240px] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[12px]"
-                  style={{
-                    borderColor: "var(--border-hairline)",
-                    background: "var(--bg-subtle)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <FileIcon
-                    className="h-3.5 w-3.5 shrink-0"
-                    style={{ color: "var(--text-muted)" }}
-                  />
-                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
-                    {attachment.name}
-                  </span>
-                  <span
-                    className="shrink-0 text-[11px]"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    {formatFileSize(attachment.sizeBytes)}
-                  </span>
-                  <Button
-                    type="button"
-                    disabled={inputDisabled}
-                    onClick={() => onRemoveFile(attachment.id)}
-                    aria-label={t("removeAttachment", {
-                      name: attachment.name,
-                    })}
-                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                  >
-                    <X className="h-3 w-3" />
-                  </Button>
-                </div>
-              ),
-            )}
+            {pendingFiles.map((attachment) => (
+              <ComposerAttachmentCard
+                key={attachment.id}
+                attachment={attachment}
+                disabled={inputDisabled}
+                onRemove={onRemoveFile}
+                onRetry={onRetryFile}
+              />
+            ))}
           </div>
         )}
         <textarea

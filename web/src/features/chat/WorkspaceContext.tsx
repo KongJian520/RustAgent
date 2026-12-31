@@ -18,12 +18,13 @@ import {
   controlSession,
   createSession,
   deleteSession,
+  deleteSessionFile,
   getSession,
   listSessions,
   regenerateSession,
   submitInbox,
   updateSession as updateSessionApi,
-  uploadSessionFiles,
+  uploadSessionFileWithProgress,
 } from "../../api/sessions";
 import {
   listSessionApprovals,
@@ -41,6 +42,7 @@ import type {
   StreamDeltaPayload,
   ToolInfo,
   UpdateSessionRequest,
+  UploadedFileResponse,
 } from "../../api/types";
 import type { ToastKind } from "../../components/ui/Toaster";
 import { useEventStream } from "../../hooks/useEventStream";
@@ -108,6 +110,7 @@ export interface WorkspaceActionsContextValue {
   setDraft: (sessionId: string | null, value: string) => void;
   attachFiles: (sessionId: string | null, files: File[]) => void;
   removePendingFile: (sessionId: string | null, attachmentId: string) => void;
+  retryPendingFile: (sessionId: string | null, attachmentId: string) => void;
   setWorkspaceRootDraft: (value: string) => void;
   setSystemPromptOverrideDraft: (value: string) => void;
   selectModel: (providerId: string, modelId: string) => void;
@@ -215,6 +218,7 @@ export function WorkspaceProvider({
   stateRef.current = state;
   const pendingFilesRef = useRef(pendingFilesByKey);
   pendingFilesRef.current = pendingFilesByKey;
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const presetsRef = useRef(presets);
   presetsRef.current = presets;
   const selectedProviderIdRef = useRef(selectedProviderId);
@@ -310,22 +314,132 @@ export function WorkspaceProvider({
     [pendingFilesByKey],
   );
 
-  const attachFiles = useCallback(
-    (sessionId: string | null, files: File[]) => {
-      if (files.length === 0) return;
-      const key = draftKeyFor(sessionId);
-      const additions = files.map((file) => createPendingAttachment(file));
+  const updatePendingFile = useCallback(
+    (
+      key: string,
+      attachmentId: string,
+      updater: (item: PendingAttachment) => PendingAttachment,
+    ) => {
       setPendingFilesByKey((prev) => {
-        const current = prev[key] ?? EMPTY_PENDING_FILES;
-        return { ...prev, [key]: [...current, ...additions] };
+        const current = prev[key];
+        if (!current) return prev;
+        let changed = false;
+        const next = current.map((item) => {
+          if (item.id !== attachmentId) return item;
+          changed = true;
+          return updater(item);
+        });
+        return changed ? { ...prev, [key]: next } : prev;
       });
     },
     [],
   );
 
+  const startUploadForAttachment = useCallback(
+    async (
+      sessionId: string,
+      attachment: PendingAttachment,
+    ): Promise<UploadedFileResponse | null> => {
+      const key = draftKeyFor(sessionId);
+      uploadControllersRef.current.get(attachment.id)?.abort();
+      const controller = new AbortController();
+      uploadControllersRef.current.set(attachment.id, controller);
+
+      updatePendingFile(key, attachment.id, (item) => ({
+        ...item,
+        status: "uploading",
+        progress: 0,
+        error: undefined,
+      }));
+
+      try {
+        const uploaded = await uploadSessionFileWithProgress(
+          sessionId,
+          attachment.file,
+          {
+            signal: controller.signal,
+            onProgress: ({ percent }) => {
+              updatePendingFile(key, attachment.id, (item) =>
+                item.status === "uploading" && item.progress !== percent
+                  ? { ...item, progress: percent }
+                  : item,
+              );
+            },
+          },
+        );
+        updatePendingFile(key, attachment.id, (item) => ({
+          ...item,
+          status: "uploaded",
+          progress: 100,
+          uploaded,
+          error: undefined,
+        }));
+        return uploaded;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return null;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        updatePendingFile(key, attachment.id, (item) => ({
+          ...item,
+          status: "error",
+          error: message,
+        }));
+        onToast("error", `${attachment.name}: ${message}`);
+        return null;
+      } finally {
+        if (uploadControllersRef.current.get(attachment.id) === controller) {
+          uploadControllersRef.current.delete(attachment.id);
+        }
+      }
+    },
+    [onToast, updatePendingFile],
+  );
+
+  const attachFiles = useCallback(
+    (sessionId: string | null, files: File[]) => {
+      if (files.length === 0) return;
+      const key = draftKeyFor(sessionId);
+      const initialStatus = sessionId ? "uploading" : "queued";
+      const additions = files.map((file) =>
+        createPendingAttachment(file, initialStatus),
+      );
+      setPendingFilesByKey((prev) => {
+        const current = prev[key] ?? EMPTY_PENDING_FILES;
+        return { ...prev, [key]: [...current, ...additions] };
+      });
+      if (sessionId) {
+        for (const item of additions) {
+          void startUploadForAttachment(sessionId, item);
+        }
+      }
+    },
+    [startUploadForAttachment],
+  );
+
+  const retryPendingFile = useCallback(
+    (sessionId: string | null, attachmentId: string) => {
+      if (!sessionId) return;
+      const key = draftKeyFor(sessionId);
+      const current = pendingFilesRef.current[key];
+      const target = current?.find((item) => item.id === attachmentId);
+      if (!target) return;
+      void startUploadForAttachment(sessionId, target);
+    },
+    [startUploadForAttachment],
+  );
+
   const removePendingFile = useCallback(
     (sessionId: string | null, attachmentId: string) => {
+      const controller = uploadControllersRef.current.get(attachmentId);
+      if (controller) {
+        controller.abort();
+        uploadControllersRef.current.delete(attachmentId);
+      }
       const key = draftKeyFor(sessionId);
+      const existing = pendingFilesRef.current[key]?.find(
+        (item) => item.id === attachmentId,
+      );
       setPendingFilesByKey((prev) => {
         const current = prev[key];
         if (!current) return prev;
@@ -337,6 +451,11 @@ export function WorkspaceProvider({
           [key]: current.filter((item) => item.id !== attachmentId),
         };
       });
+      if (sessionId && existing?.uploaded) {
+        void deleteSessionFile(sessionId, existing.uploaded.name).catch(() => {
+          // Best-effort workspace cleanup; file may already be gone.
+        });
+      }
     },
     [],
   );
@@ -756,13 +875,26 @@ export function WorkspaceProvider({
           onSessionCreated(created.id);
         }
 
+        const resolvedSessionId = targetSessionId;
         let finalContent = content;
         if (files.length > 0) {
-          const response = await uploadSessionFiles(
-            targetSessionId,
-            files.map((item) => item.file),
+          const uploadedResults = await Promise.all(
+            files.map(async (item) => {
+              if (item.status === "uploaded" && item.uploaded) {
+                return item.uploaded;
+              }
+              return startUploadForAttachment(resolvedSessionId, item);
+            }),
           );
-          finalContent = formatUploadedFilesPrompt(response.files, content);
+          if (uploadedResults.some((result) => result === null)) {
+            return;
+          }
+          finalContent = formatUploadedFilesPrompt(
+            uploadedResults.filter(
+              (result): result is UploadedFileResponse => result !== null,
+            ),
+            content,
+          );
         }
 
         await submitInbox(targetSessionId, {
@@ -800,7 +932,7 @@ export function WorkspaceProvider({
         setSending(false);
       }
     },
-    [onToast, t],
+    [onToast, startUploadForAttachment, t],
   );
 
   const stopSession = useCallback(
@@ -905,6 +1037,8 @@ export function WorkspaceProvider({
           const current = prev[sessionId];
           if (!current) return prev;
           for (const item of current) {
+            uploadControllersRef.current.get(item.id)?.abort();
+            uploadControllersRef.current.delete(item.id);
             revokeAttachmentPreview(item);
           }
           const next = { ...prev };
@@ -1007,6 +1141,7 @@ export function WorkspaceProvider({
       setDraft,
       attachFiles,
       removePendingFile,
+      retryPendingFile,
       setWorkspaceRootDraft,
       setSystemPromptOverrideDraft,
       selectModel,
@@ -1029,6 +1164,7 @@ export function WorkspaceProvider({
       setDraft,
       attachFiles,
       removePendingFile,
+      retryPendingFile,
       selectModel,
       selectPreset,
       syncModelFromSession,

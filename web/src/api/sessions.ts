@@ -1,4 +1,8 @@
-import { apiRequest } from "./client";
+import {
+  apiRequest,
+  apiUploadWithProgress,
+  type UploadProgress,
+} from "./client";
 import type {
   CompactSessionResponse,
   ControlSessionRequest,
@@ -9,6 +13,7 @@ import type {
   SubmitInboxRequest,
   SubmitInboxResponse,
   UpdateSessionRequest,
+  UploadedFileResponse,
   UploadSessionFilesResponse,
 } from "./types";
 
@@ -86,6 +91,45 @@ export function uploadSessionFiles(
     body: formData,
     signal,
   });
+}
+
+export async function uploadSessionFileWithProgress(
+  id: string,
+  file: File,
+  options?: {
+    onProgress?: (progress: UploadProgress) => void;
+    signal?: AbortSignal;
+  },
+): Promise<UploadedFileResponse> {
+  const formData = new FormData();
+  formData.append("files", file, file.name);
+  const response = await apiUploadWithProgress<UploadSessionFilesResponse>(
+    `${sessionPath(id)}/files`,
+    {
+      formData,
+      onProgress: options?.onProgress,
+      signal: options?.signal,
+    },
+  );
+  const uploaded = response.files[0];
+  if (!uploaded) {
+    throw new Error("Server returned no uploaded file metadata");
+  }
+  return uploaded;
+}
+
+export function deleteSessionFile(
+  id: string,
+  filename: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  return apiRequest<void>(
+    `${sessionPath(id)}/files/${encodeURIComponent(filename)}`,
+    {
+      method: "DELETE",
+      signal,
+    },
+  );
 }
 
 export function controlSession(

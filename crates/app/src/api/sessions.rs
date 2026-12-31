@@ -5,7 +5,7 @@ use axum::Router;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use harness_core::sessions::{CompactionOutcome, SessionUpdate};
 use harness_core::{
     CompactionRecord, ContentPart, ContextUsage, ImagePart, Message, ModelId, ModelRef, PresetId,
@@ -16,7 +16,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::session_files::{SESSION_FILE_UPLOAD_LIMIT_BYTES, upload_session_files};
+use super::session_files::{
+    SESSION_FILE_UPLOAD_LIMIT_BYTES, delete_session_file, upload_session_files,
+};
 use super::{events, tool_permissions};
 use crate::api::ApiError;
 use crate::session_workspace::SessionWorkspaces;
@@ -41,6 +43,7 @@ pub(super) fn router() -> Router<AppState> {
             post(upload_session_files)
                 .layer(DefaultBodyLimit::max(SESSION_FILE_UPLOAD_LIMIT_BYTES)),
         )
+        .route("/{id}/files/{name}", delete(delete_session_file))
         .route("/{id}/events", get(events::stream_events))
         .nest(
             "/{id}/approvals",

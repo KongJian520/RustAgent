@@ -6,6 +6,7 @@ use axum::Json;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Multipart, Path as AxumPath, State};
 use axum::http::StatusCode;
+use harness_core::SessionId;
 use harness_core::sessions::SessionRuntimeError;
 use serde::Serialize;
 use tokio::fs::{self, File, OpenOptions};
@@ -144,6 +145,48 @@ pub(super) async fn upload_session_files(
     ))
 }
 
+/// Removes a previously uploaded file from `<session_workspace>/uploads/`.
+///
+/// Rejects path traversal or multi-segment names; deleting an already-absent
+/// file succeeds idempotently with `204 No Content`.
+pub(super) async fn delete_session_file(
+    State(state): State<AppState>,
+    path: Result<AxumPath<(String, String)>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let AxumPath((raw_session_id, raw_name)) = path?;
+    let session_id =
+        SessionId::new(raw_session_id).map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    if !is_safe_upload_segment(&raw_name) {
+        return Err(ApiError::BadRequest("invalid uploaded filename".to_owned()));
+    }
+    let session = state
+        .sessions
+        .load_session(&session_id)
+        .await?
+        .ok_or(SessionRuntimeError::NotFound(session_id))?;
+
+    let target = session
+        .summary
+        .workspace_root
+        .join(UPLOADS_DIR_NAME)
+        .join(&raw_name);
+    match fs::remove_file(&target).await {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(StatusCode::NO_CONTENT),
+        Err(error) => Err(ApiError::Internal(format!(
+            "failed to remove uploaded file `{}`: {error}",
+            target.display()
+        ))),
+    }
+}
+
+fn is_safe_upload_segment(name: &str) -> bool {
+    if name.is_empty() || name == "." || name == ".." {
+        return false;
+    }
+    !name.contains('/') && !name.contains('\\') && !name.contains('\0')
+}
+
 /// Resolves the best-effort MIME type for an uploaded file.
 fn resolve_mime_type(filename: &str, client_mime: Option<&str>) -> String {
     if let Some(mime) = client_mime
@@ -269,7 +312,7 @@ async fn create_unique_upload_file(
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_upload_filename;
+    use super::{is_safe_upload_segment, sanitize_upload_filename};
 
     #[test]
     fn sanitize_upload_filename_strips_traversal_and_reserved_names() {
@@ -281,5 +324,16 @@ mod tests {
         assert_eq!(sanitize_upload_filename("CON.txt"), "_CON.txt");
         assert_eq!(sanitize_upload_filename("..."), "upload.bin");
         assert_eq!(sanitize_upload_filename("bad:name*?.bin"), "bad_name__.bin");
+    }
+
+    #[test]
+    fn is_safe_upload_segment_rejects_traversal_and_separators() {
+        assert!(is_safe_upload_segment("easytier-cli.exe"));
+        assert!(is_safe_upload_segment("report (1).pdf"));
+        assert!(!is_safe_upload_segment(""));
+        assert!(!is_safe_upload_segment("."));
+        assert!(!is_safe_upload_segment(".."));
+        assert!(!is_safe_upload_segment("../secret.txt"));
+        assert!(!is_safe_upload_segment(r"sub\file.bin"));
     }
 }
