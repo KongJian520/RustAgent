@@ -19,8 +19,10 @@ import {
   createSession,
   deleteSession,
   deleteSessionFile,
+  forkBranch as forkBranchApi,
   getSession,
   listSessions,
+  pruneBranch as pruneBranchApi,
   regenerateSession,
   selectBranch as selectBranchApi,
   submitInbox,
@@ -136,6 +138,8 @@ export interface WorkspaceActionsContextValue {
     content: string,
   ) => Promise<void>;
   selectBranch: (sessionId: string, turnId: string) => Promise<void>;
+  forkBranch: (sessionId: string, parentTurnId: string) => Promise<void>;
+  pruneBranch: (sessionId: string, turnId: string) => Promise<void>;
   dismissStoppedRun: (sessionId: string) => void;
   stopSession: (sessionId: string) => Promise<void>;
   compactSession: (sessionId: string) => Promise<boolean>;
@@ -773,6 +777,8 @@ export function WorkspaceProvider({
       if (
         envelope.session_id === activeSessionIdRef.current &&
         (envelope.event.type === "branch_selected" ||
+          envelope.event.type === "branch_pruned" ||
+          envelope.event.type === "branch_prepared" ||
           envelope.event.type === "turn_completed" ||
           envelope.event.type === "turn_cancelled" ||
           envelope.event.type === "turn_failed")
@@ -1063,6 +1069,32 @@ export function WorkspaceProvider({
     [onToast],
   );
 
+  const forkBranch = useCallback(
+    async (sessionId: string, parentTurnId: string) => {
+      if (sendingRef.current) return;
+      try {
+        const updated = await forkBranchApi(sessionId, parentTurnId);
+        dispatch({ type: "session_loaded", record: updated });
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      }
+    },
+    [onToast],
+  );
+
+  const pruneBranch = useCallback(
+    async (sessionId: string, turnId: string) => {
+      if (sendingRef.current) return;
+      try {
+        const updated = await pruneBranchApi(sessionId, turnId);
+        dispatch({ type: "session_loaded", record: updated });
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      }
+    },
+    [onToast],
+  );
+
   const dismissStoppedRun = useCallback((sessionId: string) => {
     dispatch({ type: "dismiss_stopped_run", sessionId });
   }, []);
@@ -1251,6 +1283,8 @@ export function WorkspaceProvider({
       regenerateMessage,
       editMessage,
       selectBranch,
+      forkBranch,
+      pruneBranch,
       dismissStoppedRun,
       stopSession,
       compactSession,
@@ -1275,6 +1309,8 @@ export function WorkspaceProvider({
       regenerateMessage,
       editMessage,
       selectBranch,
+      forkBranch,
+      pruneBranch,
       dismissStoppedRun,
       stopSession,
       compactSession,

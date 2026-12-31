@@ -125,6 +125,9 @@ pub(crate) enum SessionEventPayload {
     BranchSelected {
         turn_id: String,
     },
+    BranchPruned {
+        turn_id: String,
+    },
     ModelUsageRecorded {
         turn_id: String,
         provider_id: String,
@@ -268,6 +271,9 @@ impl From<&SessionEvent> for SessionEventPayload {
                 parent_turn_id: parent_turn_id.as_ref().map(|id| id.as_str().to_owned()),
             },
             SessionEvent::BranchSelected { turn_id } => Self::BranchSelected {
+                turn_id: turn_id.as_str().to_owned(),
+            },
+            SessionEvent::BranchPruned { turn_id } => Self::BranchPruned {
                 turn_id: turn_id.as_str().to_owned(),
             },
             SessionEvent::ModelUsageRecorded {

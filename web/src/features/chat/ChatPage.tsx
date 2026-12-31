@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -19,8 +21,13 @@ import type {
 import { useInitChatWidth } from "../../components/ChatWidthResizeHandles";
 import { SectionErrorBoundary } from "../../components/ui/SectionErrorBoundary";
 import { ApprovalBanner } from "./ApprovalBanner";
-import { BranchRoadmapDialog } from "./BranchRoadmapDialog";
 import { ChatHeader } from "./ChatHeader";
+
+const BranchRoadmapDialog = lazy(() =>
+  import("./BranchRoadmapDialog").then((m) => ({
+    default: m.BranchRoadmapDialog,
+  })),
+);
 import { EMPTY_SESSION_USAGE, type StreamState } from "./chatReducer";
 import { Composer } from "./Composer";
 import { resolveContextUsageForModel } from "./ContextMeter";
@@ -204,8 +211,11 @@ export function ChatPage({
     regenerateMessage,
     editMessage,
     selectBranch,
+    forkBranch,
+    pruneBranch,
     dismissStoppedRun,
     resolveApproval,
+    onToast,
   } = useWorkspaceActions();
 
   useInitChatWidth();
@@ -224,6 +234,13 @@ export function ChatPage({
     lifted: boolean;
   } | null>(null);
   const [roadmapOpen, setRoadmapOpen] = useState(false);
+  const [roadmapMounted, setRoadmapMounted] = useState(false);
+
+  useEffect(() => {
+    if (roadmapOpen) {
+      setRoadmapMounted(true);
+    }
+  }, [roadmapOpen]);
 
   useEffect(() => {
     const captureCoords = () => {
@@ -358,6 +375,21 @@ export function ChatPage({
       await selectBranch(sessionId, turnId);
     },
     [sessionId, selectBranch],
+  );
+  const handleForkBranch = useCallback(
+    async (parentTurnId: string) => {
+      if (!sessionId) return;
+      await forkBranch(sessionId, parentTurnId);
+      onToast("info", t("roadmapForkedToast"));
+    },
+    [sessionId, forkBranch, onToast, t],
+  );
+  const handlePruneBranch = useCallback(
+    async (turnId: string) => {
+      if (!sessionId) return;
+      await pruneBranch(sessionId, turnId);
+    },
+    [sessionId, pruneBranch],
   );
 
   const handleDismissStoppedRun = useCallback(() => {
@@ -625,19 +657,23 @@ export function ChatPage({
       {isWelcome && (
         <div className="min-h-[24px] flex-[1.15]" aria-hidden="true" />
       )}
-      {!isWelcome && activeRecord && (
-        <BranchRoadmapDialog
-          open={roadmapOpen}
-          onOpenChange={setRoadmapOpen}
-          nodes={activeRecord.tree_nodes ?? []}
-          disabled={Boolean(
-            turnRunning ||
-              sending ||
-              compacting ||
-              activeRecord.summary.status === "archived",
-          )}
-          onSelectBranch={handleSelectBranch}
-        />
+      {!isWelcome && activeRecord && roadmapMounted && (
+        <Suspense fallback={null}>
+          <BranchRoadmapDialog
+            open={roadmapOpen}
+            onOpenChange={setRoadmapOpen}
+            nodes={activeRecord.tree_nodes ?? []}
+            disabled={Boolean(
+              turnRunning ||
+                sending ||
+                compacting ||
+                activeRecord.summary.status === "archived",
+            )}
+            onSelectBranch={handleSelectBranch}
+            onForkBranch={handleForkBranch}
+            onPruneBranch={handlePruneBranch}
+          />
+        </Suspense>
       )}
     </section>
   );

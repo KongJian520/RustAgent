@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { Tooltip } from "@base-ui/react/tooltip";
 import { Outlet, useMatch, useNavigate } from "@tanstack/react-router";
 import { ErrorBoundary } from "react-error-boundary";
@@ -20,7 +20,12 @@ import {
   useWorkspaceConfig,
 } from "./features/chat/WorkspaceContext";
 import { SessionSidebar } from "./features/sessions/SessionSidebar";
-import { SettingsDialog } from "./features/settings/SettingsDialog";
+
+const SettingsDialog = lazy(() =>
+  import("./features/settings/SettingsDialog").then((m) => ({
+    default: m.SettingsDialog,
+  })),
+);
 
 function RootChrome({
   activeSessionId,
@@ -39,6 +44,13 @@ function RootChrome({
   const { orderedSessions, loadingList } = useSessionList();
   const { providers, presets, availableTools, settingsOpen } =
     useWorkspaceConfig();
+  const [settingsMounted, setSettingsMounted] = useState(false);
+
+  useEffect(() => {
+    if (settingsOpen) {
+      setSettingsMounted(true);
+    }
+  }, [settingsOpen]);
   const {
     setSettingsOpen,
     syncModelFromSession,
@@ -122,20 +134,24 @@ function RootChrome({
         <Outlet />
       </SectionErrorBoundary>
 
-      <SettingsDialog
-        open={settingsOpen}
-        providers={providers}
-        presets={presets}
-        availableTools={availableTools}
-        theme={theme}
-        onSetTheme={onSetTheme}
-        authRequired={authRequired}
-        onLock={onLock}
-        onClose={handleCloseSettings}
-        onProvidersChanged={refreshProviders}
-        onPresetsChanged={refreshPresets}
-        onToast={onToast}
-      />
+      {settingsMounted && (
+        <Suspense fallback={null}>
+          <SettingsDialog
+            open={settingsOpen}
+            providers={providers}
+            presets={presets}
+            availableTools={availableTools}
+            theme={theme}
+            onSetTheme={onSetTheme}
+            authRequired={authRequired}
+            onLock={onLock}
+            onClose={handleCloseSettings}
+            onProvidersChanged={refreshProviders}
+            onPresetsChanged={refreshPresets}
+            onToast={onToast}
+          />
+        </Suspense>
+      )}
     </AppShell>
   );
 }

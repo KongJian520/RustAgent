@@ -4,7 +4,8 @@ import { Button } from "@base-ui/react/button";
 import { Field } from "@base-ui/react/field";
 import { Form } from "@base-ui/react/form";
 import { Input } from "@base-ui/react/input";
-import { Copy, Loader2, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { Copy, Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
 import {
   createPreset,
   deletePreset,
@@ -184,26 +185,29 @@ export function PresetsSettings({
         <Button
           type="button"
           onClick={openCreate}
-          className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium transition-colors"
+          className="inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
           style={{
             borderColor: "var(--border-strong)",
             background:
               mode === "create" ? "var(--bg-subtle)" : "var(--bg-surface)",
           }}
         >
-          {mode === "create" ? (
-            <X className="h-3.5 w-3.5" />
-          ) : (
-            <Plus className="h-3.5 w-3.5" />
-          )}
-          <span>{mode === "create" ? t("cancel") : t("addPreset")}</span>
+          <Plus className="h-3.5 w-3.5" />
+          <span>{t("addPreset")}</span>
         </Button>
       </div>
 
-
-
-      {mode !== "closed" && (
-        <Form
+      <AnimatePresence initial={false}>
+        {mode !== "closed" && (
+          <motion.div
+            key={`preset-form-${mode}-${editingId ?? "new"}`}
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <Form
           onSubmit={(e) => void handleSubmit(e)}
           className="space-y-4 rounded-2xl border p-4"
           style={{
@@ -379,7 +383,9 @@ export function PresetsSettings({
             </Button>
           </div>
         </Form>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="space-y-2">
         {presets.length === 0 && (

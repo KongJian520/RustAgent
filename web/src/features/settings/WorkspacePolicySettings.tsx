@@ -81,22 +81,14 @@ export function WorkspacePolicySettings({
         background: "var(--bg-surface)",
       }}
     >
-      <div className="flex items-start gap-2.5">
+      <div className="flex items-center gap-2">
         <FolderLock
-          className="mt-0.5 h-4 w-4 shrink-0"
+          className="h-4 w-4 shrink-0"
           style={{ color: "var(--text-secondary)" }}
         />
-        <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium">
-            {t("globalWorkspaceAllowlistTitle")}
-          </div>
-          <p
-            className="mt-0.5 text-[11.5px] leading-relaxed"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {t("globalWorkspaceAllowlistDesc")}
-          </p>
-        </div>
+        <span className="text-[13px] font-medium">
+          {t("globalWorkspaceAllowlistTitle")} ({roots.length})
+        </span>
       </div>
 
       <div className="flex items-center gap-2">

@@ -261,10 +261,92 @@ impl ConversationTree {
     /// Prepares the tree so the next `TurnStarted` event forks under `parent_turn_id`
     /// without deleting any existing sibling branches.
     pub fn prepare_branch(&mut self, parent_turn_id: Option<&TurnId>) {
+        if let Some(id) = parent_turn_id
+            && self.contains(id.as_str())
+        {
+            self.activate_ancestors_to(id.as_str());
+            if let Some(node) = self.find_node_mut(id.as_str()) {
+                node.active_child_id = None;
+            }
+        }
         self.pending_branch = Some(match parent_turn_id {
             Some(id) => PendingBranchTarget::Parent(id.as_str().to_owned()),
             None => PendingBranchTarget::Root,
         });
+    }
+
+    /// Removes `target_turn_id` and all of its descendants from the tree.
+    ///
+    /// Repairs `active_root_id`, parent's `active_child_id`, and `pending_branch`
+    /// so the remaining tree always has a valid active path. Returns the number
+    /// of removed nodes (`0` if `target_turn_id` was not found).
+    pub fn prune_branch(&mut self, target_turn_id: &str) -> usize {
+        let Some(parent_id) = self
+            .find_node(target_turn_id)
+            .map(|node| node.parent_id.clone())
+        else {
+            return 0;
+        };
+
+        let mut removed = HashSet::new();
+        removed.insert(target_turn_id.to_owned());
+        loop {
+            let mut added = false;
+            for node in &self.nodes {
+                if !removed.contains(&node.id)
+                    && node
+                        .parent_id
+                        .as_deref()
+                        .is_some_and(|pid| removed.contains(pid))
+                {
+                    removed.insert(node.id.clone());
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+
+        self.nodes.retain(|node| !removed.contains(&node.id));
+
+        if self
+            .active_root_id
+            .as_deref()
+            .is_some_and(|root| removed.contains(root))
+        {
+            self.active_root_id = self
+                .nodes
+                .iter()
+                .rev()
+                .find(|node| node.parent_id.is_none())
+                .map(|node| node.id.clone());
+        }
+
+        if let Some(pid) = parent_id {
+            let fallback_child = self
+                .nodes
+                .iter()
+                .rev()
+                .find(|node| node.parent_id.as_deref() == Some(pid.as_str()))
+                .map(|node| node.id.clone());
+            if let Some(parent) = self.find_node_mut(&pid)
+                && parent
+                    .active_child_id
+                    .as_deref()
+                    .is_some_and(|cid| removed.contains(cid))
+            {
+                parent.active_child_id = fallback_child;
+            }
+        }
+
+        if let Some(PendingBranchTarget::Parent(ref pid)) = self.pending_branch
+            && removed.contains(pid)
+        {
+            self.pending_branch = None;
+        }
+
+        removed.len()
     }
 
     /// Switches the active path so `target_turn_id` is selected, preserving its
@@ -446,5 +528,30 @@ mod tests {
         // Switch back to t1 -> remembers t2 -> t3!
         assert!(tree.select_branch("t1"));
         assert_eq!(tree.active_path_ids(), vec!["t1", "t2", "t3"]);
+    }
+
+    #[test]
+    fn prepare_branch_stops_active_path_at_fork_parent_and_prune_repairs_active_path() {
+        let mut tree = ConversationTree::default();
+        tree.record_turn_started(&tid("t1"), user_msg("t1", "start"));
+        tree.record_message_added(Some(&tid("t1")), assistant_msg("t1", "ok"));
+        tree.record_turn_started(&tid("t2"), user_msg("t2", "branch A"));
+        tree.record_message_added(Some(&tid("t2")), assistant_msg("t2", "A reply"));
+        tree.record_turn_started(&tid("t3"), user_msg("t3", "branch A child"));
+
+        // Forking from t1 stops active path at t1 while keeping t2 -> t3 intact.
+        tree.prepare_branch(Some(&tid("t1")));
+        assert_eq!(tree.active_path_ids(), vec!["t1"]);
+        tree.record_turn_started(&tid("t2b"), user_msg("t2b", "branch B"));
+        assert_eq!(tree.active_path_ids(), vec!["t1", "t2b"]);
+
+        // Pruning branch B switches active path back to surviving sibling t2 -> t3.
+        assert_eq!(tree.prune_branch("t2b"), 1);
+        assert_eq!(tree.active_path_ids(), vec!["t1", "t2", "t3"]);
+
+        // Pruning t2 removes t2 and descendant t3, leaving active path at t1.
+        assert_eq!(tree.prune_branch("t2"), 2);
+        assert_eq!(tree.active_path_ids(), vec!["t1"]);
+        assert_eq!(tree.prune_branch("missing"), 0);
     }
 }

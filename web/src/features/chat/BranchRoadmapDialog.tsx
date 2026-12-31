@@ -5,8 +5,10 @@ import { Dialog } from "@base-ui/react/dialog";
 import {
   Crosshair,
   GitBranch,
+  GitFork,
   Minus,
   Plus,
+  Trash2,
   Wrench,
   X,
 } from "lucide-react";
@@ -23,6 +25,8 @@ interface BranchRoadmapDialogProps {
   nodes: readonly ConversationTreeNodeSummary[];
   disabled?: boolean;
   onSelectBranch: (turnId: string) => Promise<void> | void;
+  onForkBranch?: (parentTurnId: string) => Promise<void> | void;
+  onPruneBranch?: (turnId: string) => Promise<void> | void;
 }
 
 interface ViewportTransform {
@@ -47,6 +51,8 @@ export function BranchRoadmapDialog({
   nodes,
   disabled = false,
   onSelectBranch,
+  onForkBranch,
+  onPruneBranch,
 }: BranchRoadmapDialogProps) {
   const { t } = useTranslation();
   const [viewport, setViewport] = useState<ViewportTransform>({
@@ -56,7 +62,8 @@ export function BranchRoadmapDialog({
   });
   const [dragging, setDragging] = useState(false);
   const [animateTransform, setAnimateTransform] = useState(false);
-  const [selectingId, setSelectingId] = useState<string | null>(null);
+  const [busyNodeId, setBusyNodeId] = useState<string | null>(null);
+  const [confirmPruneId, setConfirmPruneId] = useState<string | null>(null);
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const viewportStateRef = useRef<ViewportTransform>(viewport);
@@ -139,6 +146,7 @@ export function BranchRoadmapDialog({
       if (!drag.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         drag.moved = true;
         setDragging(true);
+        setConfirmPruneId(null);
       }
       if (drag.moved) {
         setViewport((prev) => ({
@@ -200,7 +208,11 @@ export function BranchRoadmapDialog({
   }, [viewportEl]);
 
   useEffect(() => {
-    if (!open || !viewportEl) return;
+    if (!open) {
+      setConfirmPruneId(null);
+      return;
+    }
+    if (!viewportEl) return;
     const frame = window.requestAnimationFrame(() => {
       centerOnActive(1, false);
     });
@@ -208,13 +220,41 @@ export function BranchRoadmapDialog({
   }, [open, viewportEl, centerOnActive]);
 
   const handleSelect = async (turnId: string) => {
-    if (suppressClickRef.current || disabled || selectingId) return;
-    setSelectingId(turnId);
+    if (suppressClickRef.current || disabled || busyNodeId) return;
+    setConfirmPruneId(null);
+    setBusyNodeId(turnId);
     try {
       await onSelectBranch(turnId);
       onOpenChange(false);
     } finally {
-      setSelectingId(null);
+      setBusyNodeId(null);
+    }
+  };
+
+  const handleFork = async (parentTurnId: string) => {
+    if (!onForkBranch || suppressClickRef.current || disabled || busyNodeId) {
+      return;
+    }
+    setConfirmPruneId(null);
+    setBusyNodeId(parentTurnId);
+    try {
+      await onForkBranch(parentTurnId);
+      onOpenChange(false);
+    } finally {
+      setBusyNodeId(null);
+    }
+  };
+
+  const handlePrune = async (turnId: string) => {
+    if (!onPruneBranch || suppressClickRef.current || disabled || busyNodeId) {
+      return;
+    }
+    setConfirmPruneId(null);
+    setBusyNodeId(turnId);
+    try {
+      await onPruneBranch(turnId);
+    } finally {
+      setBusyNodeId(null);
     }
   };
 
@@ -372,74 +412,150 @@ export function BranchRoadmapDialog({
                 {/* Clickable Turn Node Cards */}
                 {layout.nodes.map((item) => {
                   const { node, depth, x, y, isActiveLeaf } = item;
-                  const busy = selectingId === node.turn_id;
+                  const busy = busyNodeId === node.turn_id;
+                  const confirmingPrune = confirmPruneId === node.turn_id;
                   return (
-                    <Button
+                    <div
                       key={node.turn_id}
-                      type="button"
-                      draggable={false}
-                      disabled={disabled || selectingId !== null}
-                      onClick={() => void handleSelect(node.turn_id)}
                       style={{
                         left: x,
                         top: y,
                         width: ROADMAP_NODE_WIDTH,
                         height: ROADMAP_NODE_HEIGHT,
-                        background: "var(--bg-surface)",
-                        borderColor: node.is_active
-                          ? "var(--accent-warm)"
-                          : "var(--border-hairline)",
-                        opacity: node.is_active ? 1 : 0.85,
                       }}
-                      className="absolute flex select-none flex-col justify-between rounded-xl border px-3 py-2 text-left transition-[border-color,opacity,transform] duration-150 hover:border-[var(--border-strong)] hover:opacity-100 active:scale-[0.99] disabled:cursor-not-allowed"
+                      className="group absolute select-none"
                     >
-                      <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                        <span
-                          className="font-mono"
+                      <Button
+                        type="button"
+                        draggable={false}
+                        disabled={disabled || busyNodeId !== null}
+                        onClick={() => void handleSelect(node.turn_id)}
+                        style={{
+                          background: "var(--bg-surface)",
+                          borderColor: node.is_active
+                            ? "var(--accent-warm)"
+                            : "var(--border-hairline)",
+                          opacity: node.is_active ? 1 : 0.88,
+                        }}
+                        className="flex h-full w-full select-none flex-col justify-between rounded-xl border px-3 py-2 text-left transition-[border-color,opacity,transform] duration-150 hover:border-[var(--border-strong)] hover:opacity-100 active:scale-[0.99] disabled:cursor-not-allowed"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                          <span
+                            className="font-mono"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            #{depth + 1}
+                          </span>
+                          <div className="flex items-center gap-1.5 transition-opacity group-hover:opacity-0">
+                            {node.tool_call_count > 0 && (
+                              <span
+                                className="inline-flex items-center gap-0.5 font-mono"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                <Wrench className="h-2.5 w-2.5" />
+                                {node.tool_call_count}
+                              </span>
+                            )}
+                            {isActiveLeaf && (
+                              <span
+                                className="font-medium"
+                                style={{ color: "var(--accent-warm)" }}
+                              >
+                                {t("roadmapCurrent")}
+                              </span>
+                            )}
+                            {busy && (
+                              <span style={{ color: "var(--text-muted)" }}>
+                                …
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div
+                          className="truncate text-[12px] font-medium"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          {node.user_preview || t("roadmapUntitledTurn")}
+                        </div>
+
+                        <div
+                          className="truncate text-[11px]"
                           style={{ color: "var(--text-muted)" }}
                         >
-                          #{depth + 1}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          {node.tool_call_count > 0 && (
-                            <span
-                              className="inline-flex items-center gap-0.5 font-mono"
-                              style={{ color: "var(--text-muted)" }}
-                            >
-                              <Wrench className="h-2.5 w-2.5" />
-                              {node.tool_call_count}
-                            </span>
-                          )}
-                          {isActiveLeaf && (
-                            <span
-                              className="font-medium"
-                              style={{ color: "var(--accent-warm)" }}
-                            >
-                              {t("roadmapCurrent")}
-                            </span>
-                          )}
-                          {busy && (
-                            <span style={{ color: "var(--text-muted)" }}>
-                              …
-                            </span>
+                          {node.assistant_preview ?? t("roadmapNoReply")}
+                        </div>
+                      </Button>
+
+                      {/* Floating node actions (Fork / Prune) */}
+                      {!disabled && (onForkBranch || onPruneBranch) && (
+                        <div
+                          className={`absolute right-1.5 top-1.5 z-10 flex items-center gap-0.5 rounded-md border px-0.5 py-0.5 transition-opacity duration-150 ${
+                            confirmingPrune
+                              ? "opacity-100"
+                              : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+                          }`}
+                          style={{
+                            background: "var(--bg-surface)",
+                            borderColor: "var(--border-hairline)",
+                          }}
+                        >
+                          {confirmingPrune ? (
+                            <>
+                              <Button
+                                type="button"
+                                disabled={busyNodeId !== null}
+                                onClick={() => void handlePrune(node.turn_id)}
+                                className="h-5 rounded px-1.5 text-[10.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                                style={{ color: "var(--status-error)" }}
+                              >
+                                {t("roadmapPruneConfirm")}
+                              </Button>
+                              <Button
+                                type="button"
+                                onClick={() => setConfirmPruneId(null)}
+                                aria-label={t("cancel")}
+                                className="flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                <X className="h-3 w-3" />
+                              </Button>
+                            </>
+                          ) : (
+                            <>
+                              {onForkBranch && (
+                                <Button
+                                  type="button"
+                                  disabled={busyNodeId !== null}
+                                  title={t("roadmapForkBranch")}
+                                  aria-label={t("roadmapForkBranch")}
+                                  onClick={() => void handleFork(node.turn_id)}
+                                  className="flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
+                                  style={{ color: "var(--text-secondary)" }}
+                                >
+                                  <GitFork className="h-3 w-3" />
+                                </Button>
+                              )}
+                              {onPruneBranch && (
+                                <Button
+                                  type="button"
+                                  disabled={busyNodeId !== null}
+                                  title={t("roadmapPruneBranch")}
+                                  aria-label={t("roadmapPruneBranch")}
+                                  onClick={() =>
+                                    setConfirmPruneId(node.turn_id)
+                                  }
+                                  className="flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
+                                  style={{ color: "var(--text-muted)" }}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </Button>
+                              )}
+                            </>
                           )}
                         </div>
-                      </div>
-
-                      <div
-                        className="truncate text-[12px] font-medium"
-                        style={{ color: "var(--text-primary)" }}
-                      >
-                        {node.user_preview || t("roadmapUntitledTurn")}
-                      </div>
-
-                      <div
-                        className="truncate text-[11px]"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        {node.assistant_preview ?? t("roadmapNoReply")}
-                      </div>
-                    </Button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

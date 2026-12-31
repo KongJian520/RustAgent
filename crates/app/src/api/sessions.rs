@@ -53,6 +53,8 @@ pub(super) fn router() -> Router<AppState> {
         .route("/{id}/control", post(control_session))
         .route("/{id}/regenerate", post(regenerate_session))
         .route("/{id}/branches/select", post(select_branch))
+        .route("/{id}/branches/fork", post(fork_branch))
+        .route("/{id}/branches/{turn_id}", delete(prune_branch))
 }
 
 /// Query parameters for `GET /api/sessions`.
@@ -202,6 +204,14 @@ pub(crate) struct RegenerateSessionRequest {
 pub(crate) struct SelectBranchRequest {
     /// Turn id to activate at its branch point.
     pub(crate) turn_id: String,
+}
+
+/// Request body for `POST /api/sessions/{id}/branches/fork`.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ForkBranchRequest {
+    /// Parent turn id under which the next message will fork a new branch.
+    pub(crate) parent_turn_id: String,
 }
 
 /// Request body for `PATCH /api/sessions/{id}`.
@@ -922,6 +932,43 @@ pub(crate) async fn select_branch(
         ))
     })?;
     let record = state.sessions.select_branch(&id, &turn_id).await?;
+    Ok(Json(SessionRecordResponse::from_record(
+        record,
+        &state.workspaces,
+    )))
+}
+
+pub(crate) async fn fork_branch(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<ForkBranchRequest>, JsonRejection>,
+) -> Result<Json<SessionRecordResponse>, ApiError> {
+    let id = ApiError::parse_session_path(path)?;
+    let Json(request) = payload.map_err(ApiError::from)?;
+    let parent_turn_id = TurnId::new(request.parent_turn_id).map_err(|error| {
+        harness_core::sessions::SessionRuntimeError::InvalidTurn(format!(
+            "invalid `parent_turn_id`: {error}"
+        ))
+    })?;
+    let record = state.sessions.fork_branch(&id, &parent_turn_id).await?;
+    Ok(Json(SessionRecordResponse::from_record(
+        record,
+        &state.workspaces,
+    )))
+}
+
+pub(crate) async fn prune_branch(
+    State(state): State<AppState>,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Result<Json<SessionRecordResponse>, ApiError> {
+    let Path((raw_id, raw_turn_id)) = path.map_err(ApiError::from)?;
+    let id = ApiError::parse_session_id(&raw_id)?;
+    let turn_id = TurnId::new(raw_turn_id).map_err(|error| {
+        harness_core::sessions::SessionRuntimeError::InvalidTurn(format!(
+            "invalid `turn_id`: {error}"
+        ))
+    })?;
+    let record = state.sessions.prune_branch(&id, &turn_id).await?;
     Ok(Json(SessionRecordResponse::from_record(
         record,
         &state.workspaces,

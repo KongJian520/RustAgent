@@ -390,6 +390,13 @@ impl SessionRecord {
                     self.compaction = None;
                 }
             }
+            SessionEvent::BranchPruned { turn_id } => {
+                self.tree.ensure_bootstrapped(&self.messages);
+                if self.tree.prune_branch(turn_id.as_str()) > 0 {
+                    self.messages = self.tree.active_messages();
+                    self.compaction = None;
+                }
+            }
             SessionEvent::ModelUsageRecorded {
                 turn_id,
                 model,
@@ -580,6 +587,11 @@ pub enum SessionEvent {
     /// Switched the active conversation timeline to the branch containing `turn_id`.
     BranchSelected {
         /// Turn id selected as active at its branch point.
+        turn_id: TurnId,
+    },
+    /// Pruned `turn_id` and all of its descendants from the conversation tree.
+    BranchPruned {
+        /// Root turn id of the pruned subtree.
         turn_id: TurnId,
     },
     /// Token usage was observed for a single model call.

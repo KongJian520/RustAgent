@@ -1017,6 +1017,18 @@ impl SqliteWorker {
         Ok((messages_json, tree_json, CompactionUpdate::Clear))
     }
 
+    fn prune_branch_in_tx(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        turn_id: &TurnId,
+    ) -> Result<(String, String, CompactionUpdate), SessionStoreError> {
+        let (mut tree, _) = Self::load_tree_and_messages_in_tx(tx, id)?;
+        tree.prune_branch(turn_id.as_str());
+        let messages_json = SqliteCodec::encode_messages(&tree.active_messages())?;
+        let tree_json = SqliteCodec::encode_tree(&tree)?;
+        Ok((messages_json, tree_json, CompactionUpdate::Clear))
+    }
+
     fn record_usage_in_tx(
         tx: &Transaction<'_>,
         id: &SessionId,
@@ -1087,6 +1099,13 @@ impl SqliteWorker {
             SessionEvent::BranchSelected { turn_id } => {
                 let (encoded, tree_json, compaction_update) =
                     Self::select_branch_in_tx(tx, id, turn_id)?;
+                updates.messages = Some(encoded);
+                updates.tree = Some(tree_json);
+                updates.compaction = compaction_update;
+            }
+            SessionEvent::BranchPruned { turn_id } => {
+                let (encoded, tree_json, compaction_update) =
+                    Self::prune_branch_in_tx(tx, id, turn_id)?;
                 updates.messages = Some(encoded);
                 updates.tree = Some(tree_json);
                 updates.compaction = compaction_update;

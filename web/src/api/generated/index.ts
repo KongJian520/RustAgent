@@ -21,6 +21,7 @@ export type { DiscoverModelsRequest } from "./DiscoverModelsRequest";
 export type { DiscoverModelsResponse } from "./DiscoverModelsResponse";
 export type { DiscoveredModelInfo } from "./DiscoveredModelInfo";
 export type { DurableEventEnvelope } from "./DurableEventEnvelope";
+export type { ForkBranchRequest } from "./ForkBranchRequest";
 export type { ImageInput } from "./ImageInput";
 export type { LoginRequest } from "./LoginRequest";
 export type { McpConfig } from "./McpConfig";

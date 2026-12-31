@@ -1,10 +1,4 @@
-import {
-  bundledLanguages,
-  createHighlighter,
-  createJavaScriptRegexEngine,
-  type BundledLanguage,
-  type Highlighter,
-} from "shiki";
+import type { BundledLanguage, Highlighter } from "shiki";
 
 const LIGHT_THEME = "vitesse-light" as const;
 const DARK_THEME = "vitesse-dark" as const;
@@ -44,20 +38,26 @@ const LANG_ALIASES: Record<string, string> = {
 
 const PLAIN_LANGS = new Set(["", "text", "txt", "plain", "plaintext", "code"]);
 
+type ShikiModule = typeof import("shiki");
+
+let shikiModulePromise: Promise<ShikiModule> | null = null;
 let highlighterInstance: Highlighter | null = null;
 let highlighterPromise: Promise<Highlighter> | null = null;
 const loadingLangs = new Map<string, Promise<void>>();
 const htmlCache = new Map<string, string>();
 const MAX_CACHE_ENTRIES = 200;
 
-export function resolveShikiLanguage(rawLang: string): BundledLanguage | null {
+function normalizeLanguage(rawLang: string): string | null {
   const normalized = rawLang.trim().toLowerCase();
   if (PLAIN_LANGS.has(normalized)) return null;
-  const mapped = LANG_ALIASES[normalized] ?? normalized;
-  if (mapped in bundledLanguages) {
-    return mapped as BundledLanguage;
+  return LANG_ALIASES[normalized] ?? normalized;
+}
+
+function getShikiModule(): Promise<ShikiModule> {
+  if (!shikiModulePromise) {
+    shikiModulePromise = import("shiki");
   }
-  return null;
+  return shikiModulePromise;
 }
 
 function getCacheKey(lang: string, code: string): string {
@@ -96,11 +96,12 @@ function renderWithHighlighter(
 async function getHighlighter(): Promise<Highlighter> {
   if (highlighterInstance) return highlighterInstance;
   if (!highlighterPromise) {
-    highlighterPromise = createHighlighter({
-      themes: [LIGHT_THEME, DARK_THEME],
-      langs: [],
-      engine: createJavaScriptRegexEngine({ forgiving: true }),
-    }).then((hl) => {
+    highlighterPromise = getShikiModule().then(async (shiki) => {
+      const hl = await shiki.createHighlighter({
+        themes: [LIGHT_THEME, DARK_THEME],
+        langs: [],
+        engine: shiki.createJavaScriptRegexEngine({ forgiving: true }),
+      });
       highlighterInstance = hl;
       return hl;
     });
@@ -113,7 +114,7 @@ async function getHighlighter(): Promise<Highlighter> {
  * and target language are already loaded in memory (zero flicker during streaming).
  */
 export function highlightCodeSync(code: string, rawLang: string): string | null {
-  const lang = resolveShikiLanguage(rawLang);
+  const lang = normalizeLanguage(rawLang);
   if (!lang || !code) return null;
 
   const key = getCacheKey(lang, code);
@@ -124,27 +125,36 @@ export function highlightCodeSync(code: string, rawLang: string): string | null 
   if (!highlighterInstance.getLoadedLanguages().includes(lang)) return null;
 
   try {
-    return renderWithHighlighter(highlighterInstance, code, lang);
+    return renderWithHighlighter(
+      highlighterInstance,
+      code,
+      lang as BundledLanguage,
+    );
   } catch {
     return null;
   }
 }
 
 /**
- * Asynchronous path: lazily initializes Shiki and loads the requested language grammar
- * on demand, deduplicating concurrent loads for the same language.
+ * Asynchronous path: lazily loads the Shiki bundle and the requested language
+ * grammar on demand, deduplicating concurrent loads for the same language.
  */
 export async function highlightCodeAsync(
   code: string,
   rawLang: string,
 ): Promise<string | null> {
-  const lang = resolveShikiLanguage(rawLang);
-  if (!lang || !code) return null;
+  const normalized = normalizeLanguage(rawLang);
+  if (!normalized || !code) return null;
 
   const syncHtml = highlightCodeSync(code, rawLang);
   if (syncHtml !== null) return syncHtml;
 
   try {
+    const shiki = await getShikiModule();
+    if (!(normalized in shiki.bundledLanguages)) {
+      return null;
+    }
+    const lang = normalized as BundledLanguage;
     const hl = await getHighlighter();
     if (!hl.getLoadedLanguages().includes(lang)) {
       let pending = loadingLangs.get(lang);

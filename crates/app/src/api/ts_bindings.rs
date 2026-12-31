@@ -35,10 +35,10 @@ use super::providers::{
 use super::session_files::{UploadSessionFilesResponse, UploadedFileResponse};
 use super::sessions::{
     CompactSessionResponse, CompactionResponse, ContentPartResponse, ContextUsageResponse,
-    ControlSessionRequest, CreateSessionRequest, ImageInputRequest, MessageResponse,
-    ReasoningEffortRequest, RegenerateSessionRequest, SelectBranchRequest, SessionRecordResponse,
-    SessionSummaryResponse, SessionUsageResponse, SubmitInboxRequest, SubmitInboxResponse,
-    TokenUsageResponse, UpdateSessionRequest,
+    ControlSessionRequest, CreateSessionRequest, ForkBranchRequest, ImageInputRequest,
+    MessageResponse, ReasoningEffortRequest, RegenerateSessionRequest, SelectBranchRequest,
+    SessionRecordResponse, SessionSummaryResponse, SessionUsageResponse, SubmitInboxRequest,
+    SubmitInboxResponse, TokenUsageResponse, UpdateSessionRequest,
 };
 use super::tool_permissions::PendingApprovalListResponse;
 use super::workspace_policy::{UpdateWorkspacePolicyRequest, WorkspacePolicyResponse};
@@ -99,6 +99,7 @@ fn export_all_dtos(out_dir: &Path) {
         SubmitInboxResponse::export_all,
         RegenerateSessionRequest::export_all,
         SelectBranchRequest::export_all,
+        ForkBranchRequest::export_all,
         ControlSessionRequest::export_all,
         CompactSessionResponse::export_all,
         UploadedFileResponse::export_all,

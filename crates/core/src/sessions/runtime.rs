@@ -785,6 +785,97 @@ impl SessionRuntime {
         Ok(record)
     }
 
+    /// Prepares a new fork point directly under `parent_turn_id` so the active
+    /// timeline ends at `parent_turn_id` and the next user message creates a
+    /// sibling child branch without removing any existing children.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session is missing, busy, or
+    /// `parent_turn_id` does not exist in the session's conversation tree.
+    pub async fn fork_branch(
+        &self,
+        id: &SessionId,
+        parent_turn_id: &TurnId,
+    ) -> Result<SessionRecord, SessionRuntimeError> {
+        let session_lock = self.session_lock(id);
+        let _guard = session_lock.lock().await;
+        if self.is_deleting(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        let mut record = self
+            .store
+            .load_session(id)
+            .await?
+            .ok_or_else(|| SessionRuntimeError::NotFound(id.clone()))?;
+        if record.summary.turn_status == TurnStatus::Running || self.has_live_actor(id) {
+            return Err(SessionRuntimeError::Busy(id.clone()));
+        }
+        record.tree.ensure_bootstrapped(&record.messages);
+        if !record.tree.contains(parent_turn_id.as_str()) {
+            return Err(SessionRuntimeError::InvalidTurn(format!(
+                "branch turn `{parent_turn_id}` not found in session `{id}`"
+            )));
+        }
+        let envelope = self
+            .store
+            .append_event(
+                id,
+                SessionEvent::BranchPrepared {
+                    parent_turn_id: Some(parent_turn_id.clone()),
+                },
+            )
+            .await?;
+        record.apply_event(&envelope);
+        self.hub.publish_durable(envelope);
+        Ok(record)
+    }
+
+    /// Prunes `turn_id` and all of its descendants from the session's
+    /// conversation tree, switching to a surviving sibling when needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session is missing, busy, or
+    /// `turn_id` does not exist in the session's conversation tree.
+    pub async fn prune_branch(
+        &self,
+        id: &SessionId,
+        turn_id: &TurnId,
+    ) -> Result<SessionRecord, SessionRuntimeError> {
+        let session_lock = self.session_lock(id);
+        let _guard = session_lock.lock().await;
+        if self.is_deleting(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        let mut record = self
+            .store
+            .load_session(id)
+            .await?
+            .ok_or_else(|| SessionRuntimeError::NotFound(id.clone()))?;
+        if record.summary.turn_status == TurnStatus::Running || self.has_live_actor(id) {
+            return Err(SessionRuntimeError::Busy(id.clone()));
+        }
+        record.tree.ensure_bootstrapped(&record.messages);
+        if !record.tree.contains(turn_id.as_str()) {
+            return Err(SessionRuntimeError::InvalidTurn(format!(
+                "branch turn `{turn_id}` not found in session `{id}`"
+            )));
+        }
+        let envelope = self
+            .store
+            .append_event(
+                id,
+                SessionEvent::BranchPruned {
+                    turn_id: turn_id.clone(),
+                },
+            )
+            .await?;
+        record.apply_event(&envelope);
+        self.hub.publish_durable(envelope);
+        Ok(record)
+    }
+
     /// Cancels the active turn in a session, if one is currently running.
     ///
     /// This only cancels the active run; queued inbox messages remain intact

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
+import { AnimatePresence, motion } from "motion/react";
 import { Download, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import {
   getToolPermissions,
@@ -39,6 +40,7 @@ function PermissionsSettingsTab({
   const { t } = useTranslation();
   const [policy, setPolicy] = useState<ToolPermissionPolicy | null>(null);
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [ruleFormOpen, setRuleFormOpen] = useState(false);
   const [newTool, setNewTool] = useState("");
   const [newPrefix, setNewPrefix] = useState("");
   const [newAction, setNewAction] = useState<ToolPermissionAction>("allow");
@@ -78,7 +80,11 @@ function PermissionsSettingsTab({
   }, [decisionFilter, onToast, toolFilter]);
 
   useEffect(() => {
-    if (!open || !isActive) return;
+    if (!open) {
+      setRuleFormOpen(false);
+      return;
+    }
+    if (!isActive) return;
     void loadPolicy();
     void loadAudit();
   }, [open, isActive, loadPolicy, loadAudit]);
@@ -114,6 +120,7 @@ function PermissionsSettingsTab({
     });
     setNewTool("");
     setNewPrefix("");
+    setRuleFormOpen(false);
   };
 
   const handleRemoveRule = async (index: number) => {
@@ -157,21 +164,13 @@ function PermissionsSettingsTab({
   return (
     <div className="space-y-6">
       {/* Default Policy */}
-      <section className="space-y-3">
-        <div>
-          <h3
-            className="text-[14px] font-semibold"
-            style={{ color: "var(--text-primary)" }}
-          >
-            {t("permissionsDefaultsTitle")}
-          </h3>
-          <p
-            className="mt-0.5 text-[12px]"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {t("permissionsDefaultsDesc")}
-          </p>
-        </div>
+      <section className="space-y-2.5">
+        <span
+          className="block text-[12px] font-medium"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {t("permissionsDefaultsTitle")}
+        </span>
 
         {policy && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -227,58 +226,93 @@ function PermissionsSettingsTab({
       </section>
 
       {/* Explicit Rules */}
-      <section className="space-y-3">
-        <h3
-          className="text-[14px] font-semibold"
-          style={{ color: "var(--text-primary)" }}
-        >
-          {t("permissionsRulesTitle")}
-        </h3>
-
-        <div className="flex flex-wrap gap-2">
-          <input
-            type="text"
-            value={newTool}
-            onChange={(e) => setNewTool(e.target.value)}
-            placeholder={t("permissionsToolPlaceholder")}
-            className="h-8 min-w-[200px] flex-1 rounded-lg border px-2.5 text-[12.5px] outline-none"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-strong)",
-              color: "var(--text-primary)",
-            }}
-          />
-          <input
-            type="text"
-            value={newPrefix}
-            onChange={(e) => setNewPrefix(e.target.value)}
-            placeholder={t("permissionsPrefixPlaceholder")}
-            className="h-8 min-w-[180px] flex-1 rounded-lg border px-2.5 text-[12.5px] outline-none"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--border-strong)",
-              color: "var(--text-primary)",
-            }}
-          />
-          <SelectField
-            value={newAction}
-            options={actionOptions}
-            onValueChange={setNewAction}
-          />
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className="text-[12px] font-medium"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            {t("permissionsRulesTitle")} ({policy?.rules.length ?? 0})
+          </span>
           <Button
             type="button"
-            disabled={savingPolicy || !newTool.trim()}
-            onClick={() => void handleAddRule()}
-            className="inline-flex h-8 items-center gap-1 rounded-lg px-3 text-[12.5px] font-medium disabled:opacity-50"
+            onClick={() => setRuleFormOpen((prev) => !prev)}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
             style={{
-              backgroundColor: "var(--accent-solid)",
-              color: "var(--accent-solid-text)",
+              borderColor: "var(--border-strong)",
+              background: ruleFormOpen
+                ? "var(--bg-subtle)"
+                : "var(--bg-surface)",
             }}
           >
             <Plus className="h-3.5 w-3.5" />
             <span>{t("permissionsAddRule")}</span>
           </Button>
         </div>
+
+        <AnimatePresence initial={false}>
+          {ruleFormOpen && (
+            <motion.div
+              key="add-rule-form"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="overflow-hidden"
+            >
+              <div
+                className="flex flex-wrap gap-2 rounded-xl border p-3"
+                style={{
+                  borderColor: "var(--border-strong)",
+                  background: "var(--bg-surface)",
+                }}
+              >
+                <input
+                  type="text"
+                  value={newTool}
+                  onChange={(e) => setNewTool(e.target.value)}
+                  placeholder={t("permissionsToolPlaceholder")}
+                  className="h-8 min-w-[200px] flex-1 rounded-lg border px-2.5 text-[12.5px] outline-none"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-strong)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <input
+                  type="text"
+                  value={newPrefix}
+                  onChange={(e) => setNewPrefix(e.target.value)}
+                  placeholder={t("permissionsPrefixPlaceholder")}
+                  className="h-8 min-w-[180px] flex-1 rounded-lg border px-2.5 text-[12.5px] outline-none"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-strong)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <SelectField
+                  value={newAction}
+                  options={actionOptions}
+                  onValueChange={setNewAction}
+                />
+                <Button
+                  type="button"
+                  disabled={savingPolicy || !newTool.trim()}
+                  onClick={() => void handleAddRule()}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg px-3 text-[12.5px] font-medium disabled:opacity-50"
+                  style={{
+                    backgroundColor: "var(--accent-solid)",
+                    color: "var(--accent-solid-text)",
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t("permissionsAddRule")}</span>
+                </Button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {!policy || policy.rules.length === 0 ? (
           <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
@@ -336,14 +370,14 @@ function PermissionsSettingsTab({
       </section>
 
       {/* Audit Log */}
-      <section className="space-y-3">
+      <section className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3
-            className="text-[14px] font-semibold"
-            style={{ color: "var(--text-primary)" }}
+          <span
+            className="text-[12px] font-medium"
+            style={{ color: "var(--text-secondary)" }}
           >
             {t("auditLogsTitle")} ({auditTotal})
-          </h3>
+          </span>
           <div className="flex items-center gap-1.5">
             <Button
               type="button"

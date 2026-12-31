@@ -185,6 +185,32 @@ export function selectBranch(
   });
 }
 
+export function forkBranch(
+  id: string,
+  parentTurnId: string,
+  signal?: AbortSignal,
+): Promise<SessionRecord> {
+  return apiRequest<SessionRecord>(`${sessionPath(id)}/branches/fork`, {
+    method: "POST",
+    body: { parent_turn_id: parentTurnId },
+    signal,
+  });
+}
+
+export function pruneBranch(
+  id: string,
+  turnId: string,
+  signal?: AbortSignal,
+): Promise<SessionRecord> {
+  return apiRequest<SessionRecord>(
+    `${sessionPath(id)}/branches/${encodeURIComponent(turnId)}`,
+    {
+      method: "DELETE",
+      signal,
+    },
+  );
+}
+
 export function compactSession(
   id: string,
   signal?: AbortSignal,

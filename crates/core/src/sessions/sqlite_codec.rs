@@ -114,6 +114,9 @@ enum SessionEventDto {
     BranchSelected {
         turn_id: String,
     },
+    BranchPruned {
+        turn_id: String,
+    },
     ModelUsageRecorded {
         turn_id: String,
         provider_id: String,
@@ -452,6 +455,7 @@ impl SqliteCodec {
             SessionEvent::ConversationRewound { .. } => "conversation_rewound",
             SessionEvent::BranchPrepared { .. } => "branch_prepared",
             SessionEvent::BranchSelected { .. } => "branch_selected",
+            SessionEvent::BranchPruned { .. } => "branch_pruned",
             SessionEvent::ModelUsageRecorded { .. } => "model_usage_recorded",
             SessionEvent::TurnCompleted { .. } => "turn_completed",
             SessionEvent::TurnCancelled { .. } => "turn_cancelled",
@@ -473,6 +477,7 @@ impl SqliteCodec {
             | SessionEvent::SessionUpdated { .. } => None,
             SessionEvent::TurnStarted { turn_id, .. }
             | SessionEvent::BranchSelected { turn_id }
+            | SessionEvent::BranchPruned { turn_id }
             | SessionEvent::ToolCallStarted { turn_id, .. }
             | SessionEvent::ToolCallFinished { turn_id, .. }
             | SessionEvent::MessageAdded { turn_id, .. }
@@ -553,6 +558,9 @@ impl SqliteCodec {
                 parent_turn_id: parent_turn_id.as_ref().map(|id| id.as_str().to_owned()),
             },
             SessionEvent::BranchSelected { turn_id } => SessionEventDto::BranchSelected {
+                turn_id: turn_id.as_str().to_owned(),
+            },
+            SessionEvent::BranchPruned { turn_id } => SessionEventDto::BranchPruned {
                 turn_id: turn_id.as_str().to_owned(),
             },
             SessionEvent::ModelUsageRecorded {
@@ -698,6 +706,9 @@ impl SqliteCodec {
                 })
             }
             SessionEventDto::BranchSelected { turn_id } => Ok(SessionEvent::BranchSelected {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+            }),
+            SessionEventDto::BranchPruned { turn_id } => Ok(SessionEvent::BranchPruned {
                 turn_id: TurnId::new(turn_id).map_err(backend_err)?,
             }),
             SessionEventDto::ModelUsageRecorded {
