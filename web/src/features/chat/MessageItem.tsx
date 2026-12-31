@@ -319,7 +319,6 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   pendingApprovalsByCallId,
   onResolveApproval,
   onRegenerate,
-  onContinue,
 }: {
   group: AssistantTurnGroup;
   providerLabel?: string;
@@ -333,7 +332,6 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
     decision: ApprovalDecision,
   ) => Promise<void>;
   onRegenerate?: (turnId?: string) => Promise<void> | void;
-  onContinue?: () => Promise<void> | void;
 }) {
   const copyText = group.items
     .flatMap((item) => (item.kind === "text" ? [item.text] : []))
@@ -397,7 +395,6 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
           modelLabel={modelLabel}
           onRegenerate={canRegenerate && onRegenerate ? handleRegenerate : undefined}
           regenerateDisabled={regenerateDisabled}
-          onContinue={onContinue}
           className="mt-1"
         />
       )}

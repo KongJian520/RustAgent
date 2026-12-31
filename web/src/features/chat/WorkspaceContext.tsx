@@ -150,7 +150,6 @@ export interface WorkspaceActionsContextValue {
   dismissStoppedRun: (sessionId: string) => void;
   stopSession: (sessionId: string) => Promise<void>;
   withdrawQueued: (sessionId: string, turnId: string) => Promise<void>;
-  continueMessage: (sessionId: string) => Promise<void>;
   compactSession: (sessionId: string) => Promise<boolean>;
   removeSession: (sessionId: string) => Promise<boolean>;
   updateSession: (
@@ -1126,19 +1125,6 @@ export function WorkspaceProvider({
     [onToast],
   );
 
-  const continueMessage = useCallback(
-    async (sessionId: string) => {
-      dispatch({ type: "dismiss_stopped_run", sessionId });
-      await sendMessage(
-        sessionId,
-        t("continueInterruptedPrompt"),
-        EMPTY_PENDING_FILES,
-        () => {},
-      );
-    },
-    [sendMessage, t],
-  );
-
   const regenerateMessage = useCallback(
     async (sessionId: string, turnId?: string) => {
       if (sendingRef.current) return;
@@ -1433,7 +1419,6 @@ export function WorkspaceProvider({
       dismissStoppedRun,
       stopSession,
       withdrawQueued,
-      continueMessage,
       compactSession,
       removeSession,
       updateSession,
@@ -1461,7 +1446,6 @@ export function WorkspaceProvider({
       dismissStoppedRun,
       stopSession,
       withdrawQueued,
-      continueMessage,
       compactSession,
       removeSession,
       updateSession,

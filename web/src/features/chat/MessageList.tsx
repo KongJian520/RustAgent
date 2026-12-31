@@ -25,7 +25,6 @@ interface MessageListProps {
   hasSession: boolean;
   loading: boolean;
   turnRunning: boolean;
-  turnCancelled?: boolean;
   activeTurnId: string | null;
   providerLabel?: string;
   modelLabel?: string;
@@ -40,7 +39,6 @@ interface MessageListProps {
   onEditMessage?: (turnId: string, content: string) => Promise<void> | void;
   onSelectBranch?: (turnId: string) => Promise<void> | void;
   onRegenerate: (turnId?: string) => Promise<void> | void;
-  onContinue?: () => Promise<void> | void;
   onDismissStoppedRun: () => void;
 }
 
@@ -51,7 +49,6 @@ export const MessageList = memo(function MessageList({
   hasSession,
   loading,
   turnRunning,
-  turnCancelled = false,
   activeTurnId,
   providerLabel,
   modelLabel,
@@ -63,7 +60,6 @@ export const MessageList = memo(function MessageList({
   onEditMessage,
   onSelectBranch,
   onRegenerate,
-  onContinue,
   onDismissStoppedRun,
 }: MessageListProps) {
   const { t } = useTranslation();
@@ -397,11 +393,6 @@ export const MessageList = memo(function MessageList({
                           pendingApprovalsByCallId={pendingApprovalsByCallId}
                           onResolveApproval={onResolveApproval}
                           onRegenerate={onRegenerate}
-                          onContinue={
-                            turnCancelled && index === lastAssistantIndex
-                              ? onContinue
-                              : undefined
-                          }
                         />
                       </SectionErrorBoundary>
                     </div>
@@ -461,9 +452,11 @@ export const MessageList = memo(function MessageList({
                     words={stoppedWords}
                     reason={t("stoppedReason")}
                     onContinue={
-                      !regenerateDisabled && onContinue
+                      !regenerateDisabled
                         ? () => {
-                            void onContinue();
+                            // Regenerate discards the cancelled half-output
+                            // branch and retries cleanly without a fake prompt.
+                            void onRegenerate(visibleStoppedRun.turn_id);
                           }
                         : undefined
                     }

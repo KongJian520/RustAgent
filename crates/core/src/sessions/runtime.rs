@@ -724,6 +724,23 @@ impl SessionRuntime {
             .and_then(|tid| record.tree.parent_of(tid.as_str()))
             .flatten()
             .and_then(|raw| TurnId::new(raw).ok());
+        // Discard a half-finished cancelled leaf turn instead of keeping a dead
+        // sibling branch in the conversation tree when the user regenerates it.
+        let discard_cancelled_turn = original.turn_id.as_ref().and_then(|tid| {
+            let is_active_leaf = record
+                .tree
+                .active_path_ids()
+                .last()
+                .is_some_and(|last| last == tid.as_str());
+            if record.summary.turn_status == TurnStatus::Cancelled
+                && is_active_leaf
+                && record.tree.is_leaf(tid.as_str())
+            {
+                Some(tid.clone())
+            } else {
+                None
+            }
+        });
         let mut target_message = if let Some(new_text) = edited_content {
             let images: Vec<_> = original.images().into_iter().cloned().collect();
             Message::user_with_images(Some(&new_text), images)
@@ -731,6 +748,19 @@ impl SessionRuntime {
             original.clone()
         };
         target_message.turn_id = None;
+
+        if let Some(cancelled_turn_id) = discard_cancelled_turn {
+            let pruned = self
+                .store
+                .append_event(
+                    id,
+                    SessionEvent::BranchPruned {
+                        turn_id: cancelled_turn_id,
+                    },
+                )
+                .await?;
+            self.hub.publish_durable(pruned);
+        }
 
         let envelope = self
             .store

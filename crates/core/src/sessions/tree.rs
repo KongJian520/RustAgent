@@ -198,6 +198,16 @@ impl ConversationTree {
         self.find_node(turn_id).is_some()
     }
 
+    /// Returns `true` when `turn_id` exists in this tree and has no child turns.
+    #[must_use]
+    pub fn is_leaf(&self, turn_id: &str) -> bool {
+        self.contains(turn_id)
+            && !self
+                .nodes
+                .iter()
+                .any(|node| node.parent_id.as_deref() == Some(turn_id))
+    }
+
     /// Records a newly started turn, attaching it to `pending_branch`
     /// when branching or to the current active leaf otherwise.
     pub fn record_turn_started(&mut self, turn_id: &TurnId, user_message: Message) {

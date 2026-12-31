@@ -597,6 +597,52 @@ async fn runtime_withdraw_queued_removes_single_pending_turn_only() {
 }
 
 #[tokio::test]
+async fn runtime_regenerate_discards_cancelled_half_output_branch() {
+    let started = Arc::new(Notify::new());
+    let agent = make_agent(Arc::new(ControllableModel {
+        started: Arc::clone(&started),
+        hold_first: Arc::new(AtomicBool::new(true)),
+    }));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(agent, store, EventHub::default());
+
+    let s1 = SessionId::new("regen-discard-cancelled").expect("s1");
+    runtime
+        .create_session(summary("regen-discard-cancelled"))
+        .await
+        .expect("create s1");
+
+    let cancelled_turn_id = runtime
+        .submit(&s1, Message::user("first try"), None)
+        .await
+        .expect("submit first");
+    started.notified().await;
+
+    runtime.stop(&s1).await.expect("stop");
+    let cancelled = wait_for_turn_status(&runtime, &s1, TurnStatus::Cancelled).await;
+    assert_eq!(cancelled.messages.len(), 1);
+
+    // Regenerating the cancelled leaf turn should prune the half-finished branch
+    // instead of keeping a dead 1/2 sibling branch in the conversation tree.
+    let regenerated_turn_id = runtime
+        .regenerate(&s1, Some(&cancelled_turn_id))
+        .await
+        .expect("regenerate cancelled turn");
+    let completed = wait_for_turn_status(&runtime, &s1, TurnStatus::Completed).await;
+    assert_eq!(completed.messages.len(), 2);
+    assert_eq!(completed.messages[1].text(), "recovered");
+    assert!(
+        !completed.tree.contains(cancelled_turn_id.as_str()),
+        "cancelled branch should have been discarded on regenerate"
+    );
+    assert!(completed.tree.contains(regenerated_turn_id.as_str()));
+    assert!(
+        completed.tree.active_branch_points().is_empty(),
+        "no sibling branch point should remain after discarding cancelled turn"
+    );
+}
+
+#[tokio::test]
 async fn runtime_rejects_archived_session_and_deletes_active_session() {
     let started = Arc::new(Notify::new());
     let agent = make_agent(Arc::new(ControllableModel {

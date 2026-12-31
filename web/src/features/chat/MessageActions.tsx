@@ -4,7 +4,6 @@ import { Button } from "@base-ui/react/button";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import {
-  ArrowRight,
   Check,
   Copy,
   Database,
@@ -23,7 +22,6 @@ interface MessageActionsProps {
   modelLabel?: string;
   onRegenerate?: () => Promise<void> | void;
   regenerateDisabled?: boolean;
-  onContinue?: () => Promise<void> | void;
   className?: string;
 }
 
@@ -76,13 +74,11 @@ export function MessageActions({
   modelLabel,
   onRegenerate,
   regenerateDisabled = false,
-  onContinue,
   className,
 }: MessageActionsProps) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
-  const [continuing, setContinuing] = useState(false);
   const copiedTimerRef = useRef<number>(0);
 
   useEffect(() => {
@@ -117,16 +113,6 @@ export function MessageActions({
       await onRegenerate();
     } finally {
       setRegenerating(false);
-    }
-  };
-
-  const handleContinue = async () => {
-    if (!onContinue || regenerateDisabled || continuing) return;
-    setContinuing(true);
-    try {
-      await onContinue();
-    } finally {
-      setContinuing(false);
     }
   };
 
@@ -177,18 +163,6 @@ export function MessageActions({
           }`}
         />
       </Button>
-
-      {onContinue && (
-        <Button
-          type="button"
-          disabled={regenerateDisabled || continuing}
-          onClick={() => void handleContinue()}
-          className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-secondary)] outline-none transition-[background-color,color,transform] duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-[0.96] focus-visible:ring-1 focus-visible:ring-[var(--border-strong)] disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none"
-        >
-          <span>{t("continueResponse")}</span>
-          <ArrowRight className="h-3 w-3" aria-hidden="true" />
-        </Button>
-      )}
 
       <Menu.Root>
         <Menu.Trigger

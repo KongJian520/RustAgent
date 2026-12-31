@@ -238,7 +238,6 @@ export function ChatPage({
     pruneBranch,
     dismissStoppedRun,
     withdrawQueued,
-    continueMessage,
     resolveApproval,
     onToast,
   } = useWorkspaceActions();
@@ -427,11 +426,6 @@ export function ChatPage({
     },
     [sessionId, withdrawQueued],
   );
-
-  const handleContinue = useCallback(async () => {
-    if (!sessionId) return;
-    await continueMessage(sessionId);
-  }, [sessionId, continueMessage]);
 
   const handleResolveApproval = useCallback(
     async (approvalId: string, decision: ApprovalDecision) => {
@@ -632,7 +626,6 @@ export function ChatPage({
               hasSession={true}
               loading={isLoadingDetail}
               turnRunning={turnRunning}
-              turnCancelled={activeRecord?.summary.turn_status === "cancelled"}
               activeTurnId={activeRecord?.active_turn_id ?? null}
               providerLabel={
                 sessionProviderLabel ?? activeRecord?.summary.provider_id
@@ -653,7 +646,6 @@ export function ChatPage({
               onEditMessage={handleEditMessage}
               onSelectBranch={handleSelectBranch}
               onRegenerate={handleRegenerate}
-              onContinue={handleContinue}
               onDismissStoppedRun={handleDismissStoppedRun}
             />
           </SectionErrorBoundary>

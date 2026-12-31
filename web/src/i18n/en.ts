@@ -429,9 +429,6 @@ const en: typeof zh = {
   queuedMessageFallback: "(Attachment message)",
   withdrawQueuedMessage: "Withdraw to input",
   queuedRestoredToInput: "Restored {{count}} queued message(s) to input",
-  continueResponse: "Continue",
-  continueInterruptedPrompt:
-    "Please continue from where you were interrupted without repeating what you already wrote.",
   commandPaletteTitle: "Command palette",
   commandPalettePlaceholder: "Search sessions or run an action... (Ctrl+K)",
   commandPaletteEmpty: "No matching commands or sessions",
