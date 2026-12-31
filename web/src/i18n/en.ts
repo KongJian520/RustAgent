@@ -427,6 +427,11 @@ const en: typeof zh = {
   slashCompactDesc: "Compact conversation context",
   queuedMessagesTitle: "Queued ({{count}})",
   queuedMessageFallback: "(Attachment message)",
+  commandPaletteTitle: "Command palette",
+  commandPalettePlaceholder: "Search sessions or run an action... (Ctrl+K)",
+  commandPaletteEmpty: "No matching commands or sessions",
+  commandPaletteDarkTheme: "Switch to dark theme",
+  commandPaletteLightTheme: "Switch to light theme",
 };
 
 export default en;

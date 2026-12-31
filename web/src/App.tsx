@@ -27,6 +27,12 @@ const SettingsDialog = lazy(() =>
   })),
 );
 
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({
+    default: m.CommandPalette,
+  })),
+);
+
 function RootChrome({
   activeSessionId,
   theme,
@@ -45,12 +51,31 @@ function RootChrome({
   const { providers, presets, availableTools, settingsOpen } =
     useWorkspaceConfig();
   const [settingsMounted, setSettingsMounted] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMounted, setPaletteMounted] = useState(false);
 
   useEffect(() => {
     if (settingsOpen) {
       setSettingsMounted(true);
     }
   }, [settingsOpen]);
+
+  useEffect(() => {
+    if (paletteOpen) {
+      setPaletteMounted(true);
+    }
+  }, [paletteOpen]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
   const {
     setSettingsOpen,
     syncModelFromSession,
@@ -149,6 +174,26 @@ function RootChrome({
             onProvidersChanged={refreshProviders}
             onPresetsChanged={refreshPresets}
             onToast={onToast}
+          />
+        </Suspense>
+      )}
+
+      {paletteMounted && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onOpenChange={setPaletteOpen}
+            sessions={orderedSessions}
+            activeSessionId={activeSessionId}
+            theme={theme}
+            authRequired={authRequired}
+            onNewChat={handleNewChat}
+            onOpenSettings={handleOpenSettings}
+            onToggleTheme={() =>
+              onSetTheme(theme === "light" ? "dark" : "light")
+            }
+            onSelectSession={handleSelectSession}
+            onLock={onLock}
           />
         </Suspense>
       )}

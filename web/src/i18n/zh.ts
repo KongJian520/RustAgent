@@ -414,6 +414,11 @@ const zh = {
   slashCompactDesc: "压缩当前会话上下文",
   queuedMessagesTitle: "排队等待中 ({{count}})",
   queuedMessageFallback: "（附件消息）",
+  commandPaletteTitle: "快捷命令面板",
+  commandPalettePlaceholder: "搜索会话或执行快捷操作... (Ctrl+K)",
+  commandPaletteEmpty: "没有匹配的命令或会话",
+  commandPaletteDarkTheme: "切换到深色主题",
+  commandPaletteLightTheme: "切换到浅色主题",
 };
 
 export default zh;
