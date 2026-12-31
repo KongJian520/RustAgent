@@ -503,6 +503,6 @@ export const permissionsSettingsSection: SettingsSectionDefinition = {
   id: "permissions",
   labelKey: "permissionsTab",
   Icon: ShieldCheck,
-  panelClassName: "max-w-3xl",
+  panelClassName: "space-y-3",
   render: (ctx) => <PermissionsSettingsTab {...ctx} />,
 };

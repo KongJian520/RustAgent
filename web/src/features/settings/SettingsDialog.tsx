@@ -175,7 +175,13 @@ export function SettingsDialog({
               <ScrollPane
                 className="min-h-0 flex-1"
                 viewportClassName="h-full overflow-y-auto overflow-x-hidden px-5 py-4"
-                contentClassName="block w-full min-w-0"
+                contentClassName="block w-full min-w-0 max-w-full"
+                contentStyle={{
+                  display: "block",
+                  width: "100%",
+                  minWidth: 0,
+                  maxWidth: "100%",
+                }}
               >
                 {sections.map((section) => (
                   <Tabs.Panel

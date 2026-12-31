@@ -227,6 +227,6 @@ export const skillsSettingsSection: SettingsSectionDefinition = {
   id: "skills",
   labelKey: "skillsTab",
   Icon: BookOpen,
-  panelClassName: "max-w-3xl",
+  panelClassName: "space-y-3",
   render: (ctx) => <SkillsSettingsTab {...ctx} />,
 };

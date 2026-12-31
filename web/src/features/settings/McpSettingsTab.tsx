@@ -410,6 +410,6 @@ export const mcpSettingsSection: SettingsSectionDefinition = {
   id: "mcp",
   labelKey: "mcpTab",
   Icon: Plug,
-  panelClassName: "max-w-3xl",
+  panelClassName: "space-y-3",
   render: (ctx) => <McpSettingsTab {...ctx} />,
 };
