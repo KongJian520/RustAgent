@@ -19,15 +19,23 @@ import type {
 } from "../../api/types";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
 import { SectionErrorBoundary } from "../../components/ui/SectionErrorBoundary";
+import { formatElapsedMs, useElapsedTimer } from "../../hooks/useElapsedTimer";
 import { BranchSwitcher } from "./BranchSwitcher";
 import type { AssistantTurnGroup } from "./groupMessages";
 import { imageDataUrl } from "./images";
 import { MessageActions } from "./MessageActions";
 import { ToolCallStep } from "./ToolCallStep";
 
-const ReasoningStep = memo(function ReasoningStep({ text }: { text: string }) {
+const ReasoningStep = memo(function ReasoningStep({
+  text,
+  thinking = false,
+}: {
+  text: string;
+  thinking?: boolean;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const elapsedMs = useElapsedTimer(thinking);
 
   return (
     <Collapsible.Root
@@ -39,8 +47,12 @@ const ReasoningStep = memo(function ReasoningStep({ text }: { text: string }) {
       <span className="timeline-rail-top" aria-hidden="true" />
       <span className="timeline-rail-bottom" aria-hidden="true" />
       <span
-        className="absolute left-[2.5px] top-[7px] h-[6px] w-[6px] rounded-full"
-        style={{ background: "var(--text-muted)" }}
+        className={`absolute left-[2.5px] top-[7px] h-[6px] w-[6px] rounded-full ${
+          thinking ? "dot-pulse" : ""
+        }`}
+        style={{
+          background: thinking ? "var(--accent-warm)" : "var(--text-muted)",
+        }}
         aria-hidden="true"
       />
       <Collapsible.Trigger
@@ -49,7 +61,14 @@ const ReasoningStep = memo(function ReasoningStep({ text }: { text: string }) {
         style={{ color: "var(--text-muted)" }}
       >
         <Brain className="h-3.5 w-3.5 shrink-0 opacity-80" />
-        <span>{t("reasoning")}</span>
+        <span className={thinking ? "tool-label-shimmer" : undefined}>
+          {thinking ? t("thinkingActive") : t("reasoning")}
+        </span>
+        {elapsedMs !== null && (
+          <span className="font-mono text-[11px] tabular-nums opacity-75">
+            · {formatElapsedMs(elapsedMs)}
+          </span>
+        )}
         <ChevronDown
           className="h-3 w-3 shrink-0 transition-transform duration-150"
           style={{ transform: open ? "rotate(180deg)" : "rotate(0deg)" }}
@@ -335,10 +354,17 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
       className="flex flex-col gap-2"
     >
       <div className="space-y-1">
-        {keyedItems.map(({ id, item }) => {
+        {keyedItems.map(({ id, item }, idx) => {
+          const isLastItem = idx === keyedItems.length - 1;
           switch (item.kind) {
             case "reasoning":
-              return <ReasoningStep key={id} text={item.text} />;
+              return (
+                <ReasoningStep
+                  key={id}
+                  text={item.text}
+                  thinking={hideActions && isLastItem}
+                />
+              );
             case "tool":
               return (
                 <SectionErrorBoundary key={id} label={item.name}>

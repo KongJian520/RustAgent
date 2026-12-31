@@ -136,6 +136,7 @@ const en: typeof zh = {
   chatWidthResizeAria: "Drag to resize the conversation column",
   chatWidthResetHint: "Double-click the edge to reset",
   reasoning: "Reasoning",
+  thinkingActive: "Thinking",
   toolRead: "Read file",
   toolReading: "Reading file",
   toolWrite: "Write file",

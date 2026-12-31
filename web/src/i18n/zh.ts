@@ -130,6 +130,7 @@ const zh = {
   chatWidthResizeAria: "拖拽调节对话栏宽度",
   chatWidthResetHint: "双击边缘复位",
   reasoning: "思考过程",
+  thinkingActive: "思考中",
   toolRead: "读取文件",
   toolReading: "正在读取文件",
   toolWrite: "写入文件",

@@ -4,6 +4,7 @@ import { Collapsible } from "@base-ui/react/collapsible";
 import { Check, ChevronRight, ShieldAlert, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type { ApprovalDecision, PendingApproval } from "../../api/types";
+import { formatElapsedMs, useElapsedTimer } from "../../hooks/useElapsedTimer";
 import { ApprovalCard } from "./ApprovalBanner";
 import type { AssistantStepItem } from "./groupMessages";
 import {
@@ -194,6 +195,7 @@ export function ToolCallStep({
 
   const hasResult = item.result !== undefined;
   const running = !hasResult;
+  const elapsedMs = useElapsedTimer(running);
   const failed = item.result?.is_error ?? false;
   const labelKeys = (
     TOOL_LABELS as Record<string, readonly [ToolLabelKey, ToolLabelKey]>
@@ -245,7 +247,12 @@ export function ToolCallStep({
             {query}
           </span>
         )}
-        <span className="ml-auto flex w-4 shrink-0 items-center justify-end">
+        <span className="ml-auto flex shrink-0 items-center justify-end gap-1.5">
+          {elapsedMs !== null && (
+            <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] opacity-75">
+              {formatElapsedMs(elapsedMs)}
+            </span>
+          )}
           {pendingApproval ? (
             <ShieldAlert
               className="h-3.5 w-3.5"
