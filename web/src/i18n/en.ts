@@ -58,6 +58,7 @@ const en: typeof zh = {
   attachImages: "Attach files",
   reasoningEffortTitle: "Reasoning effort",
   reasoningEffortAria: "Select reasoning effort",
+  reasoningEffortCustomToggle: "Custom",
   reasoningEffortDefault: "Default (model)",
   reasoningEffortNone: "Off",
   reasoningEffortLow: "Low",

@@ -57,6 +57,7 @@ const zh = {
   attachImages: "上传文件",
   reasoningEffortTitle: "思考强度",
   reasoningEffortAria: "选择思考强度",
+  reasoningEffortCustomToggle: "自定义",
   reasoningEffortDefault: "默认（跟随模型）",
   reasoningEffortNone: "关闭思考",
   reasoningEffortLow: "低",

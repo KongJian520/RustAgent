@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { filterModelGroups } from "./ModelSelector";
+import {
+  getReasoningEffortShortKey,
+  resolveInitialCustomEffort,
+} from "./ReasoningEffortSelector";
 
 const groups = [
   {
@@ -78,5 +82,26 @@ describe("filterModelGroups", () => {
     expect(result).toHaveLength(1);
     expect(result[0]?.label).toBe("Beta Labs");
     expect(filterModelGroups(groups, "missing-model")).toEqual([]);
+  });
+});
+
+describe("ReasoningEffortSelector helpers", () => {
+  it("falls back to high when no default reasoning effort is configured", () => {
+    expect(resolveInitialCustomEffort(null)).toBe("high");
+    expect(resolveInitialCustomEffort(undefined)).toBe("high");
+  });
+
+  it("uses the configured default reasoning effort when present", () => {
+    expect(resolveInitialCustomEffort("medium")).toBe("medium");
+    expect(resolveInitialCustomEffort("xhigh")).toBe("xhigh");
+  });
+
+  it("maps reasoning effort choices to short i18n keys", () => {
+    expect(getReasoningEffortShortKey("default")).toBe(
+      "reasoningEffortShortDefault",
+    );
+    expect(getReasoningEffortShortKey("high")).toBe(
+      "reasoningEffortShortHigh",
+    );
   });
 });
