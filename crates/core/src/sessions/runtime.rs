@@ -566,9 +566,27 @@ impl SessionRuntime {
         user_message: Message,
         model_override: Option<ModelRef>,
     ) -> Result<TurnId, SessionRuntimeError> {
+        self.submit_with_options(id, user_message, model_override, None)
+            .await
+    }
+
+    /// Submits a user message with optional per-turn model and reasoning-effort overrides.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session is missing, archived,
+    /// or the actor fails to accept the message.
+    pub async fn submit_with_options(
+        &self,
+        id: &SessionId,
+        user_message: Message,
+        model_override: Option<ModelRef>,
+        reasoning_effort: Option<crate::ReasoningEffort>,
+    ) -> Result<TurnId, SessionRuntimeError> {
         let session_lock = self.session_lock(id);
         let _guard = session_lock.lock().await;
-        self.submit_locked(id, user_message, model_override).await
+        self.submit_locked(id, user_message, model_override, reasoning_effort)
+            .await
     }
 
     async fn submit_locked(
@@ -576,6 +594,7 @@ impl SessionRuntime {
         id: &SessionId,
         user_message: Message,
         model_override: Option<ModelRef>,
+        reasoning_effort: Option<crate::ReasoningEffort>,
     ) -> Result<TurnId, SessionRuntimeError> {
         if self.is_deleting(id) {
             return Err(SessionRuntimeError::NotFound(id.clone()));
@@ -598,8 +617,13 @@ impl SessionRuntime {
         // Enqueue under the shared registry mutex so neither actor idle-exit nor
         // concurrent session deletion can race with command submission.
         for attempt in 0..2 {
-            let (generation, reply_rx) =
-                self.enqueue_submit(id, turn_id.clone(), user_message.clone(), model.clone())?;
+            let (generation, reply_rx) = self.enqueue_submit(
+                id,
+                turn_id.clone(),
+                user_message.clone(),
+                model.clone(),
+                reasoning_effort,
+            )?;
             match reply_rx.await {
                 Ok(Ok(id)) => return Ok(id),
                 Ok(Err(error)) => return Err(error),
@@ -685,7 +709,7 @@ impl SessionRuntime {
             )
             .await?;
         self.hub.publish_durable(envelope);
-        self.submit_locked(id, target_message, None).await
+        self.submit_locked(id, target_message, None, None).await
     }
 
     /// Cancels the active turn in a session, if one is currently running.
@@ -754,6 +778,7 @@ impl SessionRuntime {
         turn_id: TurnId,
         user_message: Message,
         model: ModelRef,
+        reasoning_effort: Option<crate::ReasoningEffort>,
     ) -> Result<
         (
             u64,
@@ -766,7 +791,12 @@ impl SessionRuntime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (generation, handle) = self.ensure_actor_locked(&mut registry, id)?;
-        match handle.try_enqueue_submit(turn_id.clone(), user_message.clone(), model.clone()) {
+        match handle.try_enqueue_submit(
+            turn_id.clone(),
+            user_message.clone(),
+            model.clone(),
+            reasoning_effort,
+        ) {
             Ok(rx) => Ok((generation, rx)),
             Err(EnqueueError::Full) => Err(SessionRuntimeError::Busy(id.clone())),
             Err(EnqueueError::Closed) => {
@@ -779,7 +809,7 @@ impl SessionRuntime {
                 }
                 let (next_gen, next_handle) = self.ensure_actor_locked(&mut registry, id)?;
                 let rx = next_handle
-                    .try_enqueue_submit(turn_id, user_message, model)
+                    .try_enqueue_submit(turn_id, user_message, model, reasoning_effort)
                     .map_err(|err| match err {
                         EnqueueError::Full => SessionRuntimeError::Busy(id.clone()),
                         EnqueueError::Closed => SessionRuntimeError::ActorStopped,

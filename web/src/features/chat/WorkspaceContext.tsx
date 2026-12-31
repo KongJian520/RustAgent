@@ -65,6 +65,7 @@ import {
   type PendingAttachment,
 } from "./attachments";
 import { resolveDefaultPresetId } from "./presets";
+import type { ReasoningEffortChoice } from "./ReasoningEffortSelector";
 import { deriveSessionTitle } from "./sessionTitle";
 
 export type SessionLoadState =
@@ -86,6 +87,7 @@ export interface WorkspaceConfigContextValue {
   selectedProviderId: string;
   selectedModelId: string;
   selectedPresetId: string;
+  reasoningEffort: ReasoningEffortChoice;
   settingsOpen: boolean;
 }
 
@@ -115,6 +117,7 @@ export interface WorkspaceActionsContextValue {
   setSystemPromptOverrideDraft: (value: string) => void;
   selectModel: (providerId: string, modelId: string) => void;
   selectPreset: (presetId: string) => void;
+  setReasoningEffort: (effort: ReasoningEffortChoice) => void;
   syncModelFromSession: (sessionId: string) => void;
   loadSessionDetail: (sessionId: string) => Promise<SessionRecord | null>;
   refreshProviders: () => Promise<void>;
@@ -200,6 +203,27 @@ export function WorkspaceProvider({
     [],
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reasoningEffort, setReasoningEffortState] =
+    useState<ReasoningEffortChoice>(() => {
+      try {
+        const stored = window.localStorage.getItem("harness-reasoning-effort");
+        if (
+          stored === "default" ||
+          stored === "none" ||
+          stored === "minimal" ||
+          stored === "low" ||
+          stored === "medium" ||
+          stored === "high" ||
+          stored === "xhigh" ||
+          stored === "max"
+        ) {
+          return stored;
+        }
+      } catch {
+        // Ignore storage errors.
+      }
+      return "default";
+    });
   const [streamKey, setStreamKey] = useState(0);
   // Cursor anchor for the active session's SSE connection. It is captured from
   // that session's loaded snapshot (or a resync high-water mark), never shared
@@ -227,6 +251,8 @@ export function WorkspaceProvider({
   selectedModelIdRef.current = selectedModelId;
   const selectedPresetIdRef = useRef(selectedPresetId);
   selectedPresetIdRef.current = selectedPresetId;
+  const reasoningEffortRef = useRef(reasoningEffort);
+  reasoningEffortRef.current = reasoningEffort;
   const workspaceRootDraftRef = useRef(workspaceRootDraft);
   workspaceRootDraftRef.current = workspaceRootDraft;
   const systemPromptOverrideDraftRef = useRef(systemPromptOverrideDraft);
@@ -294,6 +320,15 @@ export function WorkspaceProvider({
       pendingDeltasRef.current = [];
     };
   }, [clearReconnectTimer]);
+
+  const setReasoningEffort = useCallback((effort: ReasoningEffortChoice) => {
+    setReasoningEffortState(effort);
+    try {
+      window.localStorage.setItem("harness-reasoning-effort", effort);
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
 
   const getDraft = useCallback(
     (sessionId: string | null) => draftsByKey[draftKeyFor(sessionId)] ?? "",
@@ -897,10 +932,12 @@ export function WorkspaceProvider({
           );
         }
 
+        const effort = reasoningEffortRef.current;
         await submitInbox(targetSessionId, {
           content: finalContent,
           provider_id: providerId,
           model: modelId,
+          ...(effort !== "default" ? { reasoning_effort: effort } : {}),
         });
 
         // Clear draft and revoke pending attachment previews only after success.
@@ -1095,6 +1132,7 @@ export function WorkspaceProvider({
       selectedProviderId,
       selectedModelId,
       selectedPresetId,
+      reasoningEffort,
       settingsOpen,
     }),
     [
@@ -1104,6 +1142,7 @@ export function WorkspaceProvider({
       selectedProviderId,
       selectedModelId,
       selectedPresetId,
+      reasoningEffort,
       settingsOpen,
     ],
   );
@@ -1146,6 +1185,7 @@ export function WorkspaceProvider({
       setSystemPromptOverrideDraft,
       selectModel,
       selectPreset,
+      setReasoningEffort,
       syncModelFromSession,
       loadSessionDetail,
       refreshProviders,
@@ -1167,6 +1207,7 @@ export function WorkspaceProvider({
       retryPendingFile,
       selectModel,
       selectPreset,
+      setReasoningEffort,
       syncModelFromSession,
       loadSessionDetail,
       refreshProviders,

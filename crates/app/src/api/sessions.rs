@@ -9,8 +9,8 @@ use axum::routing::{delete, get, post};
 use harness_core::sessions::{CompactionOutcome, SessionUpdate};
 use harness_core::{
     CompactionRecord, ContentPart, ContextUsage, ImagePart, Message, ModelId, ModelRef, PresetId,
-    ProviderId, Role, SessionId, SessionRecord, SessionStatus, SessionSummary, SessionUsage,
-    TokenUsage, TurnId, TurnStatus,
+    ProviderId, ReasoningEffort, Role, SessionId, SessionRecord, SessionStatus, SessionSummary,
+    SessionUsage, TokenUsage, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -96,6 +96,34 @@ pub(crate) struct CreateSessionRequest {
     pub(crate) system_prompt_override: Option<String>,
 }
 
+/// Per-turn reasoning effort override accepted by `POST /api/sessions/{id}/inbox`.
+#[derive(Debug, Clone, Copy, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ReasoningEffort")]
+pub(crate) enum ReasoningEffortRequest {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl From<ReasoningEffortRequest> for ReasoningEffort {
+    fn from(value: ReasoningEffortRequest) -> Self {
+        match value {
+            ReasoningEffortRequest::None => Self::Zero,
+            ReasoningEffortRequest::Minimal => Self::Minimal,
+            ReasoningEffortRequest::Low => Self::Low,
+            ReasoningEffortRequest::Medium => Self::Medium,
+            ReasoningEffortRequest::High => Self::High,
+            ReasoningEffortRequest::Xhigh => Self::XHigh,
+            ReasoningEffortRequest::Max => Self::Max,
+        }
+    }
+}
+
 /// Request body for `POST /api/sessions/{id}/inbox`.
 #[derive(Debug, Deserialize, TS)]
 pub(crate) struct SubmitInboxRequest {
@@ -109,6 +137,10 @@ pub(crate) struct SubmitInboxRequest {
     #[serde(default)]
     #[ts(optional)]
     pub(crate) model: Option<String>,
+    /// Optional per-turn reasoning effort override.
+    #[serde(default)]
+    #[ts(optional)]
+    pub(crate) reasoning_effort: Option<ReasoningEffortRequest>,
     /// Optional image attachments appended after the user text.
     #[serde(default)]
     #[ts(as = "Option<Vec<ImageInputRequest>>", optional)]
@@ -792,7 +824,11 @@ pub(crate) async fn submit_inbox(
         }
     }
     let message = Message::user_with_images(Some(&request.content), images);
-    let turn_id = state.sessions.submit(&id, message, model_override).await?;
+    let reasoning_effort = request.reasoning_effort.map(ReasoningEffort::from);
+    let turn_id = state
+        .sessions
+        .submit_with_options(&id, message, model_override, reasoning_effort)
+        .await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(SubmitInboxResponse {

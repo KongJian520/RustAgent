@@ -28,6 +28,10 @@ import { ComposerAttachmentCard } from "./ComposerAttachmentCard";
 import { ContextMeter } from "./ContextMeter";
 import { ModelSelector } from "./ModelSelector";
 import { PresetSelector } from "./PresetSelector";
+import {
+  ReasoningEffortSelector,
+  type ReasoningEffortChoice,
+} from "./ReasoningEffortSelector";
 
 interface ComposerProps {
   providers: ProviderResponse[];
@@ -35,6 +39,7 @@ interface ComposerProps {
   selectedProviderId: string;
   selectedModelId: string;
   selectedPresetId: string;
+  reasoningEffort: ReasoningEffortChoice;
   workspaceRoot: string;
   systemPromptOverride: string;
   draft: string;
@@ -56,6 +61,7 @@ interface ComposerProps {
   onRetryFile?: (attachmentId: string) => void;
   onSelectModel: (providerId: string, modelId: string) => void;
   onSelectPreset: (presetId: string) => void;
+  onReasoningEffortChange: (effort: ReasoningEffortChoice) => void;
   onWorkspaceRootChange: (value: string) => void;
   onSystemPromptOverrideChange: (value: string) => void;
   onOpenSettings: () => void;
@@ -70,6 +76,7 @@ export function Composer({
   selectedProviderId,
   selectedModelId,
   selectedPresetId,
+  reasoningEffort,
   workspaceRoot,
   systemPromptOverride,
   draft,
@@ -91,6 +98,7 @@ export function Composer({
   onRetryFile,
   onSelectModel,
   onSelectPreset,
+  onReasoningEffortChange,
   onWorkspaceRootChange,
   onSystemPromptOverrideChange,
   onOpenSettings,
@@ -314,6 +322,11 @@ export function Composer({
             )}
           </div>
           <div className="ml-auto flex min-w-0 max-w-full items-center gap-1.5">
+            <ReasoningEffortSelector
+              value={reasoningEffort}
+              disabled={inputDisabled}
+              onChange={onReasoningEffortChange}
+            />
             <ModelSelector
               providers={providers}
               selectedProviderId={selectedProviderId}

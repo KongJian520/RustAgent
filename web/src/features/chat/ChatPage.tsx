@@ -73,6 +73,7 @@ function ChatComposer({
     selectedProviderId,
     selectedModelId,
     selectedPresetId,
+    reasoningEffort,
   } = useWorkspaceConfig();
   const {
     workspaceRootDraft,
@@ -90,6 +91,7 @@ function ChatComposer({
     retryPendingFile,
     selectModel,
     selectPreset,
+    setReasoningEffort,
     sendMessage,
     stopSession,
     compactSession,
@@ -140,6 +142,7 @@ function ChatComposer({
       selectedProviderId={selectedProviderId}
       selectedModelId={selectedModelId}
       selectedPresetId={selectedPresetId}
+      reasoningEffort={reasoningEffort}
       workspaceRoot={workspaceRootDraft}
       systemPromptOverride={systemPromptOverrideDraft}
       draft={getDraft(sessionId)}
@@ -161,6 +164,7 @@ function ChatComposer({
       onRetryFile={sessionId ? handleRetryFile : undefined}
       onSelectModel={selectModel}
       onSelectPreset={selectPreset}
+      onReasoningEffortChange={setReasoningEffort}
       onWorkspaceRootChange={setWorkspaceRootDraft}
       onSystemPromptOverrideChange={setSystemPromptOverrideDraft}
       onOpenSettings={handleOpenSettings}

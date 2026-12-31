@@ -387,6 +387,7 @@ impl ActorState {
             self.session_id.clone(),
             queued.turn_id,
             queued.model,
+            queued.reasoning_effort,
             messages,
             tool_context,
             tool_authorizer,

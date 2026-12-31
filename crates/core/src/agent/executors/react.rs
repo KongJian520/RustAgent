@@ -94,7 +94,7 @@ impl ReActExecutor {
             system: context.system_prompt.as_deref().map(str::to_owned),
             messages: input.messages,
             tools: context.tools.specs(),
-            options: context.model_options.clone(),
+            options: Self::turn_model_options(&context.model_options, input.reasoning_effort),
         };
         let mut usage = TokenUsage::default();
         let mut final_text = String::new();
@@ -262,6 +262,17 @@ impl ReActExecutor {
         response.ok_or_else(|| {
             AgentError::InvalidStream("stream ended without an End event".to_owned())
         })
+    }
+
+    fn turn_model_options(
+        base: &crate::ModelOptions,
+        reasoning_effort: Option<crate::ReasoningEffort>,
+    ) -> crate::ModelOptions {
+        let mut options = base.clone();
+        if let Some(effort) = reasoning_effort {
+            options.reasoning_effort = Some(effort);
+        }
+        options
     }
 
     fn is_retryable(error: &ModelError) -> bool {

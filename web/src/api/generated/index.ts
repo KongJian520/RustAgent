@@ -39,6 +39,7 @@ export type { PresetListResponse } from "./PresetListResponse";
 export type { ProviderDiagnostic } from "./ProviderDiagnostic";
 export type { ProviderListResponse } from "./ProviderListResponse";
 export type { ProviderResponse } from "./ProviderResponse";
+export type { ReasoningEffort } from "./ReasoningEffort";
 export type { RegenerateSessionRequest } from "./RegenerateSessionRequest";
 export type { ResyncPayload } from "./ResyncPayload";
 export type { SessionEvent } from "./SessionEvent";

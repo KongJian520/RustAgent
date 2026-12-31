@@ -119,6 +119,7 @@ impl SessionHandle {
         turn_id: TurnId,
         user_message: Message,
         model: ModelRef,
+        reasoning_effort: Option<crate::ReasoningEffort>,
     ) -> Result<oneshot::Receiver<Result<TurnId, SessionRuntimeError>>, EnqueueError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx.try_send(ActorCommand::Submit {
@@ -126,6 +127,7 @@ impl SessionHandle {
                 turn_id,
                 user_message,
                 model,
+                reasoning_effort,
             }),
             reply: reply_tx,
         })?;
@@ -186,4 +188,5 @@ pub(super) struct QueuedTurn {
     pub(super) turn_id: TurnId,
     pub(super) user_message: Message,
     pub(super) model: ModelRef,
+    pub(super) reasoning_effort: Option<crate::ReasoningEffort>,
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::{AgentEventSender, ContextBudget};
-use crate::model::{Message, ModelRef};
+use crate::model::{Message, ModelRef, ReasoningEffort};
 use crate::session::{SessionId, TurnId};
 use crate::tool_policy::ToolAuthorizer;
 use crate::tools::ToolContext;
@@ -45,6 +45,8 @@ pub struct AgentInput {
     pub tool_context: ToolContext,
     /// Optional authorization and audit hook applied around every tool call.
     pub tool_auth: Option<ToolExecutionAuth>,
+    /// Optional per-turn reasoning effort override.
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 impl AgentInput {
@@ -59,6 +61,7 @@ impl AgentInput {
             events: None,
             tool_context: ToolContext::new("."),
             tool_auth: None,
+            reasoning_effort: None,
         }
     }
 
@@ -73,7 +76,15 @@ impl AgentInput {
             events: None,
             tool_context: ToolContext::new("."),
             tool_auth: None,
+            reasoning_effort: None,
         }
+    }
+
+    /// Overrides the model's reasoning effort for this turn.
+    #[must_use]
+    pub const fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
+        self.reasoning_effort = Some(effort);
+        self
     }
 
     /// Attaches a context budget to this input.

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::{
     Agent, AgentError, AgentEvent, AgentEventSender, AgentInput, ContextBudget, Message, ModelRef,
-    SessionId, ToolAuthorizer, ToolContext, TurnId, TurnOutcome, TurnScope,
+    ReasoningEffort, SessionId, ToolAuthorizer, ToolContext, TurnId, TurnOutcome, TurnScope,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -33,6 +33,7 @@ impl ActiveRun {
         session_id: SessionId,
         turn_id: TurnId,
         model: ModelRef,
+        reasoning_effort: Option<ReasoningEffort>,
         messages: Vec<Message>,
         tool_context: ToolContext,
         tool_authorizer: Option<Arc<dyn ToolAuthorizer>>,
@@ -48,6 +49,9 @@ impl ActiveRun {
         let mut input = AgentInput::new(messages, model)
             .with_tool_context(tool_context.with_cancel(cancel.clone()))
             .with_events(AgentEventSender::new(tx));
+        if let Some(effort) = reasoning_effort {
+            input = input.with_reasoning_effort(effort);
+        }
         if let Some(authorizer) = tool_authorizer {
             input = input.with_tool_auth(session_id, turn_id.clone(), authorizer);
         }

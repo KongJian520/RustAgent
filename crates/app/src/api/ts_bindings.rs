@@ -36,8 +36,9 @@ use super::session_files::{UploadSessionFilesResponse, UploadedFileResponse};
 use super::sessions::{
     CompactSessionResponse, CompactionResponse, ContentPartResponse, ContextUsageResponse,
     ControlSessionRequest, CreateSessionRequest, ImageInputRequest, MessageResponse,
-    RegenerateSessionRequest, SessionRecordResponse, SessionSummaryResponse, SessionUsageResponse,
-    SubmitInboxRequest, SubmitInboxResponse, TokenUsageResponse, UpdateSessionRequest,
+    ReasoningEffortRequest, RegenerateSessionRequest, SessionRecordResponse,
+    SessionSummaryResponse, SessionUsageResponse, SubmitInboxRequest, SubmitInboxResponse,
+    TokenUsageResponse, UpdateSessionRequest,
 };
 use super::tool_permissions::PendingApprovalListResponse;
 use super::workspace_policy::{UpdateWorkspacePolicyRequest, WorkspacePolicyResponse};
@@ -91,6 +92,7 @@ fn export_all_dtos(out_dir: &Path) {
         SessionRecordResponse::export_all,
         CreateSessionRequest::export_all,
         UpdateSessionRequest::export_all,
+        ReasoningEffortRequest::export_all,
         SubmitInboxRequest::export_all,
         SubmitInboxResponse::export_all,
         RegenerateSessionRequest::export_all,

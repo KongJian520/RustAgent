@@ -45,6 +45,7 @@ export type {
   ProviderDiagnostic,
   ProviderListResponse,
   ProviderResponse,
+  ReasoningEffort,
   RegenerateSessionRequest,
   ResyncPayload,
   SessionEvent,
