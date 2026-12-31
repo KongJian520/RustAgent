@@ -33,6 +33,10 @@ pub enum ApprovalDecision {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         command_prefix: Option<String>,
+        /// Optional tool wildcard scope (e.g. `mcp__zword__*` to allow an entire MCP server).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tool_pattern: Option<String>,
     },
     /// Persist an allow rule globally across all sessions.
     AllowGlobal {
@@ -40,6 +44,10 @@ pub enum ApprovalDecision {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         command_prefix: Option<String>,
+        /// Optional tool wildcard scope (e.g. `mcp__zword__*` to allow an entire MCP server).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tool_pattern: Option<String>,
     },
     /// Deny this tool call, optionally explaining why to the model.
     Deny {
@@ -211,9 +219,14 @@ impl ApprovalBroker {
         // Apply session or global rule before waking the waiting turn so
         // subsequent tool calls in the same step immediately see the new rule.
         match &decision {
-            ApprovalDecision::AllowSession { command_prefix } => {
+            ApprovalDecision::AllowSession {
+                command_prefix,
+                tool_pattern,
+            } => {
+                let target_tool =
+                    resolve_allowed_tool_target(&entry.info, tool_pattern.as_deref())?;
                 let rule = ToolPermissionRule {
-                    tool: entry.info.tool_name.clone(),
+                    tool: target_tool,
                     command_prefix: command_prefix.clone(),
                     action: ToolPermissionAction::Allow,
                 }
@@ -224,9 +237,14 @@ impl ApprovalBroker {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 rules.entry(session_id.clone()).or_default().push(rule);
             }
-            ApprovalDecision::AllowGlobal { command_prefix } => {
+            ApprovalDecision::AllowGlobal {
+                command_prefix,
+                tool_pattern,
+            } => {
+                let target_tool =
+                    resolve_allowed_tool_target(&entry.info, tool_pattern.as_deref())?;
                 let rule = ToolPermissionRule {
-                    tool: entry.info.tool_name.clone(),
+                    tool: target_tool,
                     command_prefix: command_prefix.clone(),
                     action: ToolPermissionAction::Allow,
                 };
@@ -409,20 +427,32 @@ fn decision_to_outcome(tool_name: &str, decision: ApprovalDecision) -> Authoriza
             decision: ToolAuditDecision::AllowOnce,
             matched_rule: Some("user:allow_once".to_owned()),
         },
-        ApprovalDecision::AllowSession { command_prefix } => AuthorizationOutcome::Allowed {
-            decision: ToolAuditDecision::AllowSession,
-            matched_rule: Some(match command_prefix {
-                Some(prefix) => format!("session:{tool_name}({prefix})"),
-                None => format!("session:{tool_name}"),
-            }),
-        },
-        ApprovalDecision::AllowGlobal { command_prefix } => AuthorizationOutcome::Allowed {
-            decision: ToolAuditDecision::AllowGlobal,
-            matched_rule: Some(match command_prefix {
-                Some(prefix) => format!("global:{tool_name}({prefix})"),
-                None => format!("global:{tool_name}"),
-            }),
-        },
+        ApprovalDecision::AllowSession {
+            command_prefix,
+            tool_pattern,
+        } => {
+            let target = tool_pattern.as_deref().unwrap_or(tool_name);
+            AuthorizationOutcome::Allowed {
+                decision: ToolAuditDecision::AllowSession,
+                matched_rule: Some(match command_prefix {
+                    Some(prefix) => format!("session:{target}({prefix})"),
+                    None => format!("session:{target}"),
+                }),
+            }
+        }
+        ApprovalDecision::AllowGlobal {
+            command_prefix,
+            tool_pattern,
+        } => {
+            let target = tool_pattern.as_deref().unwrap_or(tool_name);
+            AuthorizationOutcome::Allowed {
+                decision: ToolAuditDecision::AllowGlobal,
+                matched_rule: Some(match command_prefix {
+                    Some(prefix) => format!("global:{target}({prefix})"),
+                    None => format!("global:{target}"),
+                }),
+            }
+        }
         ApprovalDecision::Deny { reason } => {
             let trimmed = reason
                 .as_deref()
@@ -439,6 +469,35 @@ fn decision_to_outcome(tool_name: &str, decision: ApprovalDecision) -> Authoriza
             }
         }
     }
+}
+
+/// Validates an optional `tool_pattern` override on an approval decision.
+///
+/// Only the exact pending tool name or its own MCP server wildcard
+/// (`mcp__<server>__*`) is accepted, preventing privilege escalation to `*`.
+fn resolve_allowed_tool_target(
+    info: &PendingApproval,
+    tool_pattern: Option<&str>,
+) -> Result<String, ToolPolicyError> {
+    let Some(raw) = tool_pattern
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(info.tool_name.clone());
+    };
+    if raw == info.tool_name {
+        return Ok(raw.to_owned());
+    }
+    if let Some(server_id) = info.tool_source.strip_prefix("mcp:") {
+        let server_wildcard = format!("mcp__{server_id}__*");
+        if raw == server_wildcard {
+            return Ok(server_wildcard);
+        }
+    }
+    Err(ToolPolicyError::InvalidRule(format!(
+        "tool_pattern `{raw}` is not permitted for approval of `{}`",
+        info.tool_name
+    )))
 }
 
 const fn decision_label(decision: &ApprovalDecision) -> &'static str {
@@ -506,6 +565,7 @@ mod tests {
                 &pending.approval_id,
                 ApprovalDecision::AllowSession {
                     command_prefix: None,
+                    tool_pattern: None,
                 },
             )
             .expect("resolve");
@@ -577,5 +637,26 @@ mod tests {
         let err = handle.await.expect("join").expect_err("must cancel");
         assert!(matches!(err, crate::AgentError::Cancelled));
         assert_eq!(broker.list_pending(&session_id).len(), 0);
+    }
+
+    #[test]
+    fn resolve_allowed_tool_target_permits_mcp_server_wildcard_only() {
+        let info = super::PendingApproval {
+            approval_id: "apr-1".to_owned(),
+            session_id: "s-1".to_owned(),
+            turn_id: "t-1".to_owned(),
+            call_id: "c-1".to_owned(),
+            tool_name: "mcp__zword__find_string".to_owned(),
+            tool_source: "mcp:zword".to_owned(),
+            arguments: json!({}),
+            suggested_command_prefix: None,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+        };
+        assert_eq!(
+            super::resolve_allowed_tool_target(&info, Some("mcp__zword__*")).expect("allowed"),
+            "mcp__zword__*"
+        );
+        assert!(super::resolve_allowed_tool_target(&info, Some("*")).is_err());
+        assert!(super::resolve_allowed_tool_target(&info, Some("mcp__other__*")).is_err());
     }
 }

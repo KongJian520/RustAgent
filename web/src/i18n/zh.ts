@@ -333,6 +333,8 @@ const zh = {
   approvalAllowGlobalExecAll: "全局允许所有 exec 命令",
   approvalAllowSessionPrefix: "本会话允许 {{prefix}} * 命令",
   approvalAllowGlobalPrefix: "全局允许 {{prefix}} * 命令",
+  approvalAllowSessionMcpServer: "本会话允许整个 {{server}} 服务",
+  approvalAllowGlobalMcpServer: "全局允许整个 {{server}} 服务",
   approvalDeny: "拒绝",
   approvalAddDenyReason: "附带拒绝原因",
   approvalDenyReasonPlaceholder: "告诉模型拒绝原因，回车提交拒绝...",

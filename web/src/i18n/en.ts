@@ -347,6 +347,8 @@ const en: typeof zh = {
   approvalAllowGlobalExecAll: "Always allow all exec commands",
   approvalAllowSessionPrefix: "Allow {{prefix}} * commands this session",
   approvalAllowGlobalPrefix: "Always allow {{prefix}} * commands",
+  approvalAllowSessionMcpServer: "Allow all {{server}} tools this session",
+  approvalAllowGlobalMcpServer: "Always allow all {{server}} tools",
   approvalDeny: "Deny",
   approvalAddDenyReason: "Add reason",
   approvalDenyReasonPlaceholder: "Tell the model why, press Enter to deny...",

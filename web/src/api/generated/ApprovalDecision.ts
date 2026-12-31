@@ -7,11 +7,19 @@ export type ApprovalDecision = { "decision": "allow_once" } | { "decision": "all
 /**
  * Optional command prefix scope for `exec` calls; omitted allows the whole tool.
  */
-command_prefix?: string, } | { "decision": "allow_global", 
+command_prefix?: string, 
+/**
+ * Optional tool wildcard scope (e.g. `mcp__zword__*` to allow an entire MCP server).
+ */
+tool_pattern?: string, } | { "decision": "allow_global", 
 /**
  * Optional command prefix scope for `exec` calls; omitted allows the whole tool.
  */
-command_prefix?: string, } | { "decision": "deny", 
+command_prefix?: string, 
+/**
+ * Optional tool wildcard scope (e.g. `mcp__zword__*` to allow an entire MCP server).
+ */
+tool_pattern?: string, } | { "decision": "deny", 
 /**
  * Optional explanation forwarded to the model as a tool error.
  */

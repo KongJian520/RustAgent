@@ -214,6 +214,10 @@ export const ApprovalCard = memo(function ApprovalCard({
 
   const prefix = item.suggested_command_prefix;
   const isBuiltin = item.tool_source === "builtin";
+  const mcpServer = item.tool_source.startsWith("mcp:")
+    ? item.tool_source.slice(4)
+    : null;
+  const mcpServerPattern = mcpServer ? `mcp__${mcpServer}__*` : null;
 
   const submit = async (decision: ApprovalDecision) => {
     setBusy(true);
@@ -476,6 +480,50 @@ export const ApprovalCard = memo(function ApprovalCard({
                             })}
                       </span>
                     </Menu.Item>
+                    {mcpServer && mcpServerPattern && (
+                      <>
+                        <Menu.Separator
+                          className="my-1 h-px"
+                          style={{
+                            backgroundColor: "var(--border-hairline)",
+                          }}
+                        />
+                        <Menu.Item
+                          onClick={() =>
+                            void submit({
+                              decision: "allow_session",
+                              tool_pattern: mcpServerPattern,
+                            })
+                          }
+                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <Plug className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                          <span className="truncate">
+                            {t("approvalAllowSessionMcpServer", {
+                              server: mcpServer,
+                            })}
+                          </span>
+                        </Menu.Item>
+                        <Menu.Item
+                          onClick={() =>
+                            void submit({
+                              decision: "allow_global",
+                              tool_pattern: mcpServerPattern,
+                            })
+                          }
+                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <Globe className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                          <span className="truncate">
+                            {t("approvalAllowGlobalMcpServer", {
+                              server: mcpServer,
+                            })}
+                          </span>
+                        </Menu.Item>
+                      </>
+                    )}
                   </Menu.Popup>
                 </Menu.Positioner>
               </Menu.Portal>
