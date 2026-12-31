@@ -6,6 +6,13 @@ import { AnimatePresence, motion } from "motion/react";
 import type { ApprovalDecision, PendingApproval } from "../../api/types";
 import { ApprovalCard } from "./ApprovalBanner";
 import type { AssistantStepItem } from "./groupMessages";
+import {
+  CodeDiffView,
+  parseEditDiffArgs,
+  parseWebSearchResults,
+  TerminalOutputView,
+  WebSearchResultsView,
+} from "./ToolResultViews";
 
 type ToolStepItem = Extract<AssistantStepItem, { kind: "tool" }>;
 
@@ -195,10 +202,21 @@ export function ToolCallStep({
   const activeLabel = labelKeys
     ? t(labelKeys[1])
     : t("toolRunning", { name: item.name });
+  const parsedArgs = parseArguments(item.arguments);
   const query = toolCallQuery(item.arguments);
   const request = toolCallRequest(item.arguments);
   const result = item.result?.content ?? "";
   const fileResult = parseFileEnvelope(result);
+  const editDiff =
+    item.name === "edit" ? parseEditDiffArgs(parsedArgs) : null;
+  const execCommand =
+    item.name === "exec" && typeof parsedArgs?.command === "string"
+      ? parsedArgs.command.trim()
+      : null;
+  const searchHits =
+    item.name === "search_web" && hasResult && !failed
+      ? parseWebSearchResults(result)
+      : [];
 
   return (
     <Collapsible.Root
@@ -280,32 +298,47 @@ export function ToolCallStep({
       </AnimatePresence>
 
       <Collapsible.Panel className="h-[var(--collapsible-panel-height)] overflow-hidden transition-[height,opacity] duration-200 ease-out data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0">
-        <div className="mt-2 overflow-hidden rounded-2xl bg-[var(--bg-subtle)] text-xs">
-          <div className="px-3.5 pb-2 pt-2.5">
-            <p className="mb-1 font-mono text-[11px] tracking-tight text-[var(--text-muted)]">
-              {t("toolRequest")}
-            </p>
-            <p className="thin-scroll max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
-              {request}
-            </p>
-          </div>
-          <div className="mx-3.5 h-px bg-[var(--border-hairline)]" />
-          <div className="px-3.5 pb-2.5 pt-2">
-            <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <p className="font-mono text-[11px] tracking-tight text-[var(--text-muted)]">
-                {t("toolResult")}
+        {editDiff ? (
+          <CodeDiffView
+            diff={editDiff}
+            resultText={fileResult ? fileResult.content : result}
+          />
+        ) : execCommand ? (
+          <TerminalOutputView
+            command={execCommand}
+            output={result}
+            failed={failed}
+          />
+        ) : searchHits.length > 0 ? (
+          <WebSearchResultsView hits={searchHits} />
+        ) : (
+          <div className="mt-2 overflow-hidden rounded-2xl bg-[var(--bg-subtle)] text-xs">
+            <div className="px-3.5 pb-2 pt-2.5">
+              <p className="mb-1 font-mono text-[11px] tracking-tight text-[var(--text-muted)]">
+                {t("toolRequest")}
               </p>
-              {fileResult && (
-                <span className="break-all font-mono text-[10.5px] text-[var(--text-muted)]">
-                  {t("toolPath")}: {fileResult.path}
-                </span>
-              )}
+              <p className="thin-scroll max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                {request}
+              </p>
             </div>
-            <p className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
-              {fileResult ? fileResult.content : result}
-            </p>
+            <div className="mx-3.5 h-px bg-[var(--border-hairline)]" />
+            <div className="px-3.5 pb-2.5 pt-2">
+              <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <p className="font-mono text-[11px] tracking-tight text-[var(--text-muted)]">
+                  {t("toolResult")}
+                </p>
+                {fileResult && (
+                  <span className="break-all font-mono text-[10.5px] text-[var(--text-muted)]">
+                    {t("toolPath")}: {fileResult.path}
+                  </span>
+                )}
+              </div>
+              <p className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
+                {fileResult ? fileResult.content : result}
+              </p>
+            </div>
           </div>
-        </div>
+        )}
       </Collapsible.Panel>
     </Collapsible.Root>
   );

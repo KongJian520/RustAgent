@@ -5,6 +5,10 @@ import {
   toolCallQuery,
   toolCallRequest,
 } from "./ToolCallStep";
+import {
+  parseEditDiffArgs,
+  parseWebSearchResults,
+} from "./ToolResultViews";
 
 describe("toolCallQuery", () => {
   it("prefers well-known path/query arguments for the collapsed chip", () => {
@@ -64,5 +68,38 @@ describe("file tool result display", () => {
   it("keeps ordinary text results unchanged", () => {
     expect(parseFileEnvelope("plain tool result")).toBeNull();
     expect(normalizeDisplayPath("relative/file.txt")).toBe("relative/file.txt");
+  });
+});
+
+describe("dedicated tool result parsers", () => {
+  it("parses edit diff arguments into removed and added lines", () => {
+    expect(
+      parseEditDiffArgs({
+        path: "src/app.ts",
+        old_string: "a\nb",
+        new_string: "a\nc\nd",
+      }),
+    ).toEqual({
+      path: "src/app.ts",
+      removedLines: ["a", "b"],
+      addedLines: ["a", "c", "d"],
+    });
+    expect(parseEditDiffArgs({ path: "src/app.ts" })).toBeNull();
+  });
+
+  it("parses search_web nonce-wrapped results and drops unsafe URLs", () => {
+    const raw =
+      'EXTERNAL UNTRUSTED WEB DATA\n\n<untrusted_web_content kind="search_web" source="rust" nonce="abc123">\n' +
+      "1. Rust Lang\n   URL: https://www.rust-lang.org/\n   Site: rust-lang.org (2026-01-01)\n   Summary: Fast systems language.\n" +
+      "2. Bad Link\n   URL: javascript:alert(1)\n   Summary: Ignored.\n" +
+      "</untrusted_web_content nonce=\"abc123\">";
+    expect(parseWebSearchResults(raw)).toEqual([
+      {
+        title: "Rust Lang",
+        url: "https://www.rust-lang.org/",
+        site: "rust-lang.org (2026-01-01)",
+        summary: "Fast systems language.",
+      },
+    ]);
   });
 });
