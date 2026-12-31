@@ -133,6 +133,10 @@ pub struct PresetRegistry {
     store_path: Option<PathBuf>,
     mcp_manager: Option<Arc<crate::mcp::McpManager>>,
     skill_registry: Option<Arc<crate::skills::SkillRegistry>>,
+    web_tools: Option<(
+        Arc<crate::web_tools::WebToolsStore>,
+        Arc<dyn crate::credential::CredentialStore>,
+    )>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -289,6 +293,7 @@ impl PresetRegistry {
             store_path: None,
             mcp_manager: None,
             skill_registry: None,
+            web_tools: None,
         }
     }
 
@@ -307,6 +312,19 @@ impl PresetRegistry {
     #[must_use]
     pub fn with_skill_registry(mut self, registry: Arc<crate::skills::SkillRegistry>) -> Self {
         self.skill_registry = Some(registry);
+        self
+    }
+
+    /// Attaches a [`WebToolsStore`](crate::web_tools::WebToolsStore) and
+    /// credential store so enabled `web_fetch` / `web_search` tools are
+    /// dynamically exposed to every session turn.
+    #[must_use]
+    pub fn with_web_tools(
+        mut self,
+        store: Arc<crate::web_tools::WebToolsStore>,
+        credentials: Arc<dyn crate::credential::CredentialStore>,
+    ) -> Self {
+        self.web_tools = Some((store, credentials));
         self
     }
 
@@ -381,6 +399,7 @@ impl PresetRegistry {
             store_path: None,
             mcp_manager: None,
             skill_registry: None,
+            web_tools: None,
         }
     }
 
@@ -447,6 +466,25 @@ impl PresetRegistry {
         user_text: Option<&str>,
     ) -> Option<Agent> {
         let mut agent = self.agent_for_with_prompt(id, override_prompt)?;
+        if let Some((store, credentials)) = &self.web_tools {
+            let cfg = store.current();
+            let mut web_extra: Vec<Arc<dyn crate::tools::Tool>> = Vec::new();
+            if cfg.fetch != crate::web_tools::WebFetchBackend::Disabled {
+                web_extra.push(Arc::new(crate::web_tools::WebFetchTool::new(
+                    Arc::clone(store),
+                    Arc::clone(credentials),
+                )));
+            }
+            if cfg.search != crate::web_tools::WebSearchBackend::Disabled {
+                web_extra.push(Arc::new(crate::web_tools::WebSearchTool::new(
+                    Arc::clone(store),
+                    Arc::clone(credentials),
+                )));
+            }
+            if !web_extra.is_empty() {
+                agent = agent.with_extra_tools(&web_extra);
+            }
+        }
         let Some(registry) = &self.skill_registry else {
             return Some(agent);
         };

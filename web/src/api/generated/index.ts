@@ -76,4 +76,7 @@ export type { UpdateSessionRequest } from "./UpdateSessionRequest";
 export type { UpdateWorkspacePolicyRequest } from "./UpdateWorkspacePolicyRequest";
 export type { UploadSessionFilesResponse } from "./UploadSessionFilesResponse";
 export type { UploadedFileResponse } from "./UploadedFileResponse";
+export type { WebFetchBackend } from "./WebFetchBackend";
+export type { WebSearchBackend } from "./WebSearchBackend";
+export type { WebToolsConfig } from "./WebToolsConfig";
 export type { WorkspacePolicyResponse } from "./WorkspacePolicyResponse";

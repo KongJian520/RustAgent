@@ -410,6 +410,18 @@ const en: typeof zh = {
   skillsSourceGlobal: "Global",
   skillsSourceWorkspace: "Workspace",
   skillsToggleAria: "Toggle {{name}}",
+  webToolsTab: "Web Tools",
+  webToolsFetchTitle: "Web Fetch (web_fetch)",
+  webToolsSearchTitle: "Web Search (web_search)",
+  webToolsFetchDirect: "Direct fetch (SSRF guard + prompt-injection sanitizer)",
+  webToolsBackendDeepseek: "DeepSeek Tools API (custom base URL supported)",
+  webToolsDisabled: "Disabled",
+  webToolsCredIdPlaceholder: "Credential ID (e.g. deepseek-web)",
+  webToolsApiKeyPlaceholder: "API Key (leave blank to keep existing)",
+  webToolsTimeoutLabel: "Request timeout (ms)",
+  webToolsMaxCharsLabel: "Max extracted characters",
+  webToolsCredRequired: "Credential ID is required.",
+  webToolsSaved: "Web tools configuration saved.",
 };
 
 export default en;

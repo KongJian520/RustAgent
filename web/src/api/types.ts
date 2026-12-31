@@ -81,6 +81,9 @@ export type {
   UpdateWorkspacePolicyRequest,
   UploadedFileResponse,
   UploadSessionFilesResponse,
+  WebFetchBackend,
+  WebSearchBackend,
+  WebToolsConfig,
   WorkspacePolicyResponse,
 } from "./generated";
 

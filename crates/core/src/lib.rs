@@ -13,6 +13,7 @@ pub mod skills;
 pub mod title;
 pub mod tool_policy;
 pub mod tools;
+pub mod web_tools;
 pub mod workspace;
 pub mod workspace_policy;
 
@@ -57,6 +58,10 @@ pub use tool_policy::{
 pub use tools::{
     CurrentTimeTool, EditFileTool, ExecTool, GlobTool, GrepTool, ReadFileTool, ReadImageTool, Tool,
     ToolContext, ToolOutput, ToolRegistry, ToolSpec, ToolStatus, WriteFileTool,
+};
+pub use web_tools::{
+    DEFAULT_DEEPSEEK_BASE_URL, WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME, WebFetchBackend,
+    WebFetchTool, WebSearchBackend, WebSearchTool, WebToolsConfig, WebToolsError, WebToolsStore,
 };
 pub use workspace::{WorkspaceError, WorkspaceRoot};
 pub use workspace_policy::{

@@ -13,7 +13,7 @@ use harness_core::title::ModelTitleGenerator;
 use harness_core::{
     Agent, ApprovalBroker, ChatModel, CredentialStore, ExposeSecret as _, McpConfigStore,
     McpManager, PresetId, SecretString, SessionStore, SkillRegistry, ToolAuditStore,
-    ToolPermissionStore, WorkspacePolicyStore, WorkspaceRoot,
+    ToolPermissionStore, WebToolsStore, WorkspacePolicyStore, WorkspaceRoot,
 };
 
 use crate::auth::AuthManager;
@@ -27,6 +27,7 @@ struct PolicyStores {
     tool_permissions: Arc<ToolPermissionStore>,
     mcp_config: Arc<McpConfigStore>,
     skills: Arc<SkillRegistry>,
+    web_tools: Arc<WebToolsStore>,
 }
 
 /// Shared HTTP application state.
@@ -44,6 +45,7 @@ pub struct AppState {
     pub(crate) audit_store: Arc<dyn ToolAuditStore>,
     pub(crate) mcp: Arc<McpManager>,
     pub(crate) skills: Arc<SkillRegistry>,
+    pub(crate) web_tools: Arc<WebToolsStore>,
     pub(crate) auth: AuthManager,
 }
 
@@ -80,6 +82,7 @@ impl AppState {
             Some(Arc::clone(&credentials)),
         ));
         let skills = Arc::new(SkillRegistry::ephemeral());
+        let web_tools = Arc::new(WebToolsStore::default());
         let sessions = Arc::new(
             SessionRuntime::with_presets(Arc::clone(&presets), store, hub)
                 .with_providers(Arc::clone(&providers))
@@ -98,6 +101,7 @@ impl AppState {
             audit_store,
             mcp,
             skills,
+            web_tools,
             AuthManager::disabled(),
         )
     }
@@ -138,6 +142,7 @@ impl AppState {
             Some(Arc::clone(&credentials)),
         ));
         let skills = Arc::new(SkillRegistry::ephemeral());
+        let web_tools = Arc::new(WebToolsStore::default());
         Self::with_workspaces(
             agent,
             presets,
@@ -151,6 +156,7 @@ impl AppState {
             audit_store,
             mcp,
             skills,
+            web_tools,
             AuthManager::disabled(),
         )
     }
@@ -193,6 +199,7 @@ impl AppState {
         audit_store: Arc<dyn ToolAuditStore>,
         mcp: Arc<McpManager>,
         skills: Arc<SkillRegistry>,
+        web_tools: Arc<WebToolsStore>,
         auth: AuthManager,
     ) -> Self {
         Self {
@@ -208,6 +215,7 @@ impl AppState {
             audit_store,
             mcp,
             skills,
+            web_tools,
             auth,
         }
     }
@@ -222,21 +230,18 @@ impl AppState {
     /// the SQLite session store cannot be opened.
     pub async fn from_config(config: Config) -> Result<Self> {
         let auth = Self::build_auth_manager(config.ip, config.auth.password)?;
-        let credentials_config = config.credentials;
-        let providers_dir = config.providers_dir;
-        let presets_path = config.presets_path;
-        let session_config = config.session;
-        let agent_config = config.agent;
-        let compaction_config = config.compaction;
+        let (session_config, agent_config, compaction_config) =
+            (config.session, config.agent, config.compaction);
         let workspace_root = WorkspaceRoot::resolve(&agent_config.workspace_root)
             .context("invalid `agent.workspace_root`")?
             .into_path();
         let turn_timeout = agent_config.turn_timeout;
         let credentials: Arc<dyn CredentialStore> = Arc::new(
-            FileCredentialStore::open(credentials_config.path)
+            FileCredentialStore::open(config.credentials.path)
                 .context("failed to open credential store")?,
         );
-        let providers = Arc::new(ProviderConfigStore::new(providers_dir));
+        let providers = Arc::new(ProviderConfigStore::new(config.providers_dir));
+        let presets_path = config.presets_path;
         let registry = Arc::new(ProviderRegistry::new(
             Arc::clone(&providers),
             Arc::clone(&credentials),
@@ -251,6 +256,7 @@ impl AppState {
             tool_permissions,
             mcp_config,
             skills,
+            web_tools,
         } = Self::open_policy_stores(&session_config.workspace_policy_path)?;
         let mcp = Arc::new(McpManager::new(mcp_config, Some(Arc::clone(&credentials))));
         let presets = Arc::new(
@@ -262,6 +268,7 @@ impl AppState {
             )
             .with_mcp_manager(Arc::clone(&mcp))
             .with_skill_registry(Arc::clone(&skills))
+            .with_web_tools(Arc::clone(&web_tools), Arc::clone(&credentials))
             .with_store_path(&presets_path)
             .with_context(|| format!("failed to load preset store `{}`", presets_path.display()))?,
         );
@@ -315,6 +322,7 @@ impl AppState {
             audit_store,
             mcp,
             skills,
+            web_tools,
             auth,
         ))
     }
@@ -360,11 +368,19 @@ impl AppState {
                 )
             })?,
         );
+        let web_tools_path = workspace_policy_path.with_file_name("web_tools.toml");
+        let web_tools = Arc::new(WebToolsStore::open(&web_tools_path).with_context(|| {
+            format!(
+                "failed to load web tools config `{}`",
+                web_tools_path.display()
+            )
+        })?);
         Ok(PolicyStores {
             workspace_policy,
             tool_permissions,
             mcp_config,
             skills,
+            web_tools,
         })
     }
 

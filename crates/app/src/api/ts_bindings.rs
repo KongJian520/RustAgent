@@ -15,7 +15,7 @@ use harness_core::{
     McpServerStatus, McpTestResult, McpToolInfo, McpToolLoading, McpTransportConfig,
     PendingApproval, Role, SessionStatus, SkillInfo, SkillSource, SkillsConfig, ToolAuditDecision,
     ToolAuditEntry, ToolAuditOutcome, ToolAuditPage, ToolPermissionAction, ToolPermissionPolicy,
-    ToolPermissionRule, TurnStatus,
+    ToolPermissionRule, TurnStatus, WebFetchBackend, WebSearchBackend, WebToolsConfig,
 };
 use ts_rs::{Config, TS};
 
@@ -137,6 +137,10 @@ fn export_all_dtos(out_dir: &Path) {
         SkillInfo::export_all,
         SkillsConfig::export_all,
         SkillListResponse::export_all,
+        // Web tools
+        WebFetchBackend::export_all,
+        WebSearchBackend::export_all,
+        WebToolsConfig::export_all,
         McpTestResult::export_all,
     ];
 

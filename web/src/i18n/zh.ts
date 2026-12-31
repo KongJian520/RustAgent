@@ -397,6 +397,18 @@ const zh = {
   skillsSourceGlobal: "全局",
   skillsSourceWorkspace: "工作区",
   skillsToggleAria: "启用或禁用 {{name}}",
+  webToolsTab: "网络工具",
+  webToolsFetchTitle: "网页抓取 (web_fetch)",
+  webToolsSearchTitle: "网页搜索 (web_search)",
+  webToolsFetchDirect: "内置直连（SSRF 防护 + 抗注入清洗）",
+  webToolsBackendDeepseek: "DeepSeek Tools API（支持自定义网关）",
+  webToolsDisabled: "禁用",
+  webToolsCredIdPlaceholder: "凭据 ID（如 deepseek-web）",
+  webToolsApiKeyPlaceholder: "API Key（留空保持已有凭据）",
+  webToolsTimeoutLabel: "请求超时 (ms)",
+  webToolsMaxCharsLabel: "抓取最大字符数",
+  webToolsCredRequired: "请先填写凭据 ID。",
+  webToolsSaved: "网络工具配置已保存并生效。",
 };
 
 export default zh;
