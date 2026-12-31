@@ -358,9 +358,7 @@ const zh = {
   approvalShowFullArgs: "展开完整参数",
   approvalCollapseArgs: "收起参数",
   mcpTab: "MCP 服务",
-  mcpTitle: "MCP 服务器（按需懒加载）",
-  mcpDesc:
-    "所有会话共享配置的 MCP 服务。默认按需连接与加载工具 Schema（不占用启动资源与基础上下文），调用时走统一审批与审计。",
+  mcpTitle: "MCP 服务器",
   mcpEmpty: "尚未配置任何 MCP 服务器。",
   mcpSaved: "MCP 配置已保存并热重载。",
   mcpTestButton: "测试并刷新目录",

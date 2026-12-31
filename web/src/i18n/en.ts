@@ -372,9 +372,7 @@ const en: typeof zh = {
   approvalShowFullArgs: "Show full arguments",
   approvalCollapseArgs: "Collapse",
   mcpTab: "MCP Servers",
-  mcpTitle: "MCP Servers (Lazy On-Demand)",
-  mcpDesc:
-    "Configured MCP servers are available across all sessions. Connections and tool schemas load on demand, with every call routed through approvals and audit logs.",
+  mcpTitle: "MCP Servers",
   mcpEmpty: "No MCP servers configured yet.",
   mcpSaved: "MCP configuration saved and hot-reloaded.",
   mcpTestButton: "Test & Refresh",

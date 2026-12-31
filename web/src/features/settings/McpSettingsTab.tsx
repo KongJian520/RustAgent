@@ -160,21 +160,13 @@ function McpSettingsTab({ open, isActive, onToast }: SettingsSectionContext) {
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3
-            className="text-[14px] font-semibold"
-            style={{ color: "var(--text-primary)" }}
-          >
-            {t("mcpTitle")} ({servers.length})
-          </h3>
-          <p
-            className="mt-0.5 text-[12px]"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {t("mcpDesc")}
-          </p>
-        </div>
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className="text-[12px] font-medium"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {t("mcpTitle")} ({servers.length})
+        </span>
         <Button
           type="button"
           onClick={() => setFormOpen((prev) => !prev)}
