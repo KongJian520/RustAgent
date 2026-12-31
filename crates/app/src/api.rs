@@ -8,6 +8,7 @@ mod events;
 mod mcp;
 mod presets;
 mod providers;
+mod session_files;
 mod sessions;
 mod tool_permissions;
 #[cfg(test)]

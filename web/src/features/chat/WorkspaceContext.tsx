@@ -23,6 +23,7 @@ import {
   regenerateSession,
   submitInbox,
   updateSession as updateSessionApi,
+  uploadSessionFiles,
 } from "../../api/sessions";
 import {
   listSessionApprovals,
@@ -31,7 +32,6 @@ import {
 import type {
   ApprovalDecision,
   ContextCompaction,
-  ImageInput,
   PendingApproval,
   PresetInfo,
   PresetListResponse,
@@ -57,14 +57,11 @@ import {
   isParseErrorCircuitOpen,
 } from "./streamRecovery";
 import {
-  createPendingImage,
-  fileToImageInput,
-  MAX_IMAGES_PER_MESSAGE,
-  MAX_IMAGE_BYTES,
-  validateImageSelection,
-  type ImageValidationError,
-  type PendingImage,
-} from "./images";
+  createPendingAttachment,
+  formatUploadedFilesPrompt,
+  revokeAttachmentPreview,
+  type PendingAttachment,
+} from "./attachments";
 import { resolveDefaultPresetId } from "./presets";
 import { deriveSessionTitle } from "./sessionTitle";
 
@@ -103,17 +100,14 @@ export interface ComposerDraftContextValue {
   workspaceRootDraft: string;
   systemPromptOverrideDraft: string;
   getDraft: (sessionId: string | null) => string;
-  getPendingImages: (sessionId: string | null) => PendingImage[];
+  getPendingFiles: (sessionId: string | null) => PendingAttachment[];
 }
 
 export interface WorkspaceActionsContextValue {
   setSettingsOpen: (open: boolean) => void;
   setDraft: (sessionId: string | null, value: string) => void;
-  attachImageFiles: (
-    sessionId: string | null,
-    files: File[],
-  ) => Promise<void>;
-  removePendingImage: (sessionId: string | null, imageId: string) => void;
+  attachFiles: (sessionId: string | null, files: File[]) => void;
+  removePendingFile: (sessionId: string | null, attachmentId: string) => void;
   setWorkspaceRootDraft: (value: string) => void;
   setSystemPromptOverrideDraft: (value: string) => void;
   selectModel: (providerId: string, modelId: string) => void;
@@ -125,7 +119,7 @@ export interface WorkspaceActionsContextValue {
   sendMessage: (
     sessionId: string | null,
     content: string,
-    images: ImageInput[],
+    files: PendingAttachment[],
     onSessionCreated: (createdId: string) => void,
   ) => Promise<void>;
   regenerateMessage: (sessionId: string, turnId?: string) => Promise<void>;
@@ -146,7 +140,7 @@ export interface WorkspaceActionsContextValue {
 }
 
 const WELCOME_DRAFT_KEY = "__welcome__";
-const EMPTY_PENDING_IMAGES: PendingImage[] = [];
+const EMPTY_PENDING_FILES: PendingAttachment[] = [];
 
 function draftKeyFor(sessionId: string | null): string {
   return sessionId ?? WELCOME_DRAFT_KEY;
@@ -156,17 +150,6 @@ function generateSessionId(): string {
   const ts = Date.now().toString(36);
   const rand = Math.random().toString(36).slice(2, 6);
   return `s-${ts}-${rand}`;
-}
-
-function toImageErrorCode(raw: string): ImageValidationError | "read_failed" {
-  switch (raw) {
-    case "unsupported_type":
-    case "too_large":
-    case "empty":
-      return raw;
-    default:
-      return "read_failed";
-  }
 }
 
 const SessionListContext = createContext<SessionListContextValue | null>(null);
@@ -201,8 +184,8 @@ export function WorkspaceProvider({
     status: "idle",
   });
   const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
-  const [pendingImagesByKey, setPendingImagesByKey] = useState<
-    Record<string, PendingImage[]>
+  const [pendingFilesByKey, setPendingFilesByKey] = useState<
+    Record<string, PendingAttachment[]>
   >({});
   const [workspaceRootDraft, setWorkspaceRootDraft] = useState("");
   const [systemPromptOverrideDraft, setSystemPromptOverrideDraft] =
@@ -230,8 +213,8 @@ export function WorkspaceProvider({
   activeSessionIdRef.current = activeSessionId;
   const stateRef = useRef<ChatState>(state);
   stateRef.current = state;
-  const pendingImagesRef = useRef(pendingImagesByKey);
-  pendingImagesRef.current = pendingImagesByKey;
+  const pendingFilesRef = useRef(pendingFilesByKey);
+  pendingFilesRef.current = pendingFilesByKey;
   const presetsRef = useRef(presets);
   presetsRef.current = presets;
   const selectedProviderIdRef = useRef(selectedProviderId);
@@ -321,115 +304,38 @@ export function WorkspaceProvider({
     });
   }, []);
 
-  const getPendingImages = useCallback(
+  const getPendingFiles = useCallback(
     (sessionId: string | null) =>
-      pendingImagesByKey[draftKeyFor(sessionId)] ?? EMPTY_PENDING_IMAGES,
-    [pendingImagesByKey],
+      pendingFilesByKey[draftKeyFor(sessionId)] ?? EMPTY_PENDING_FILES,
+    [pendingFilesByKey],
   );
 
-  const notifyImageIssue = useCallback(
-    (error: ImageValidationError | "read_failed", name?: string) => {
-      const label = name?.trim() || t("imageFallbackName");
-      switch (error) {
-        case "unsupported_type":
-          onToast("error", t("imageUnsupportedType", { name: label }));
-          break;
-        case "too_large":
-          onToast(
-            "error",
-            t("imageTooLarge", {
-              name: label,
-              maxMb: Math.floor(MAX_IMAGE_BYTES / (1024 * 1024)),
-            }),
-          );
-          break;
-        case "empty":
-          onToast("error", t("imageEmpty", { name: label }));
-          break;
-        case "too_many":
-          onToast(
-            "error",
-            t("imageTooMany", { max: MAX_IMAGES_PER_MESSAGE }),
-          );
-          break;
-        case "read_failed":
-          onToast("error", t("imageReadFailed", { name: label }));
-          break;
-      }
-    },
-    [onToast, t],
-  );
-
-  const attachImageFiles = useCallback(
-    async (sessionId: string | null, files: File[]) => {
+  const attachFiles = useCallback(
+    (sessionId: string | null, files: File[]) => {
       if (files.length === 0) return;
       const key = draftKeyFor(sessionId);
-      const existing = pendingImagesRef.current[key] ?? EMPTY_PENDING_IMAGES;
-      const { accepted, issues } = validateImageSelection(
-        existing.length,
-        files,
-      );
-      // One toast per distinct problem keeps bulk selections from spamming.
-      const reported = new Set<string>();
-      for (const issue of issues) {
-        if (reported.has(issue.error)) continue;
-        reported.add(issue.error);
-        notifyImageIssue(issue.error, issue.name);
-      }
-      if (accepted.length === 0) return;
-
-      const results = await Promise.all(
-        accepted.map(async (file) => {
-          try {
-            return { file, input: await fileToImageInput(file) };
-          } catch (error) {
-            const raw =
-              error instanceof Error ? error.message : "read_failed";
-            return {
-              file,
-              error: toImageErrorCode(raw),
-            };
-          }
-        }),
-      );
-      const inputs: ImageInput[] = [];
-      for (const result of results) {
-        if ("input" in result && result.input) {
-          inputs.push(result.input);
-        } else if ("error" in result && result.error) {
-          if (!reported.has(result.error)) {
-            reported.add(result.error);
-            notifyImageIssue(result.error, result.file.name);
-          }
-        }
-      }
-      if (inputs.length === 0) return;
-
-      setPendingImagesByKey((prev) => {
-        const current = prev[key] ?? EMPTY_PENDING_IMAGES;
-        const room = Math.max(
-          0,
-          MAX_IMAGES_PER_MESSAGE - current.length,
-        );
-        const additions = inputs
-          .slice(0, room)
-          .map((input) => createPendingImage(input));
-        if (additions.length === 0) return prev;
+      const additions = files.map((file) => createPendingAttachment(file));
+      setPendingFilesByKey((prev) => {
+        const current = prev[key] ?? EMPTY_PENDING_FILES;
         return { ...prev, [key]: [...current, ...additions] };
       });
     },
-    [notifyImageIssue],
+    [],
   );
 
-  const removePendingImage = useCallback(
-    (sessionId: string | null, imageId: string) => {
+  const removePendingFile = useCallback(
+    (sessionId: string | null, attachmentId: string) => {
       const key = draftKeyFor(sessionId);
-      setPendingImagesByKey((prev) => {
+      setPendingFilesByKey((prev) => {
         const current = prev[key];
         if (!current) return prev;
-        const next = current.filter((image) => image.id !== imageId);
-        if (next.length === current.length) return prev;
-        return { ...prev, [key]: next };
+        const removed = current.find((item) => item.id === attachmentId);
+        if (!removed) return prev;
+        revokeAttachmentPreview(removed);
+        return {
+          ...prev,
+          [key]: current.filter((item) => item.id !== attachmentId),
+        };
       });
     },
     [],
@@ -795,7 +701,7 @@ export function WorkspaceProvider({
     async (
       sessionId: string | null,
       content: string,
-      images: ImageInput[],
+      files: PendingAttachment[],
       onSessionCreated: (createdId: string) => void,
     ) => {
       if (sendingRef.current) return;
@@ -805,7 +711,7 @@ export function WorkspaceProvider({
         setSettingsOpen(true);
         return;
       }
-      if (content.trim().length === 0 && images.length === 0) return;
+      if (content.trim().length === 0 && files.length === 0) return;
 
       sendingRef.current = true;
       setSending(true);
@@ -816,9 +722,14 @@ export function WorkspaceProvider({
         if (!targetSessionId) {
           const workspaceRoot = workspaceRootDraftRef.current.trim();
           const promptOverride = systemPromptOverrideDraftRef.current.trim();
+          const titleInputs = files.map((item) => ({ name: item.name }));
           const created = await createSession({
             id: generateSessionId(),
-            title: deriveSessionTitle(content, images, t("imageTitleFallback")),
+            title: deriveSessionTitle(
+              content,
+              titleInputs,
+              t("fileTitleFallback"),
+            ),
             provider_id: providerId,
             model: modelId,
             preset_id: selectedPresetIdRef.current || undefined,
@@ -830,43 +741,55 @@ export function WorkspaceProvider({
           // Creation persisted both setup fields; reset the welcome drafts.
           setWorkspaceRootDraft("");
           setSystemPromptOverrideDraft("");
-          // Move the pending draft and images to the new session before
-          // navigating so they are preserved if submitInbox fails.
+          // Move the pending draft and files to the new session before
+          // navigating so they are preserved if upload or submitInbox fails.
           setDraftsByKey((prev) => ({
             ...prev,
             [WELCOME_DRAFT_KEY]: "",
             [created.id]: content,
           }));
-          setPendingImagesByKey((prev) => ({
+          setPendingFilesByKey((prev) => ({
             ...prev,
-            [WELCOME_DRAFT_KEY]: EMPTY_PENDING_IMAGES,
-            [created.id]: prev[WELCOME_DRAFT_KEY] ?? EMPTY_PENDING_IMAGES,
+            [WELCOME_DRAFT_KEY]: EMPTY_PENDING_FILES,
+            [created.id]: prev[WELCOME_DRAFT_KEY] ?? EMPTY_PENDING_FILES,
           }));
           onSessionCreated(created.id);
         }
 
+        let finalContent = content;
+        if (files.length > 0) {
+          const response = await uploadSessionFiles(
+            targetSessionId,
+            files.map((item) => item.file),
+          );
+          finalContent = formatUploadedFilesPrompt(response.files, content);
+        }
+
         await submitInbox(targetSessionId, {
-          content,
+          content: finalContent,
           provider_id: providerId,
           model: modelId,
-          ...(images.length > 0 ? { images } : {}),
         });
 
-        // Clear draft and pending images only after inbox submission succeeds.
+        // Clear draft and revoke pending attachment previews only after success.
         setDraftsByKey((prev) => ({
           ...prev,
           [draftKeyFor(targetSessionId)]: "",
         }));
-        setPendingImagesByKey((prev) => {
+        setPendingFilesByKey((prev) => {
           const key = draftKeyFor(targetSessionId);
-          if (!(key in prev)) return prev;
-          return { ...prev, [key]: EMPTY_PENDING_IMAGES };
+          const current = prev[key];
+          if (!current) return prev;
+          for (const item of current) {
+            revokeAttachmentPreview(item);
+          }
+          return { ...prev, [key]: EMPTY_PENDING_FILES };
         });
       } catch (err) {
         onToast("error", err instanceof Error ? err.message : String(err));
         if (!createdNewSession) {
           // Preserve draft in current session/welcome on failure. Pending
-          // images were never removed, so they also persist.
+          // files were never removed, so they also persist.
           setDraftsByKey((prev) => ({
             ...prev,
             [draftKeyFor(sessionId)]: content,
@@ -978,8 +901,12 @@ export function WorkspaceProvider({
           delete next[sessionId];
           return next;
         });
-        setPendingImagesByKey((prev) => {
-          if (!(sessionId in prev)) return prev;
+        setPendingFilesByKey((prev) => {
+          const current = prev[sessionId];
+          if (!current) return prev;
+          for (const item of current) {
+            revokeAttachmentPreview(item);
+          }
           const next = { ...prev };
           delete next[sessionId];
           return next;
@@ -1064,13 +991,13 @@ export function WorkspaceProvider({
       workspaceRootDraft,
       systemPromptOverrideDraft,
       getDraft,
-      getPendingImages,
+      getPendingFiles,
     }),
     [
       workspaceRootDraft,
       systemPromptOverrideDraft,
       getDraft,
-      getPendingImages,
+      getPendingFiles,
     ],
   );
 
@@ -1078,8 +1005,8 @@ export function WorkspaceProvider({
     () => ({
       setSettingsOpen,
       setDraft,
-      attachImageFiles,
-      removePendingImage,
+      attachFiles,
+      removePendingFile,
       setWorkspaceRootDraft,
       setSystemPromptOverrideDraft,
       selectModel,
@@ -1100,8 +1027,8 @@ export function WorkspaceProvider({
     }),
     [
       setDraft,
-      attachImageFiles,
-      removePendingImage,
+      attachFiles,
+      removePendingFile,
       selectModel,
       selectPreset,
       syncModelFromSession,

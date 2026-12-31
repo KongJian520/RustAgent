@@ -32,6 +32,7 @@ use super::providers::{
     ModelDescriptorDto, ProviderDiagnosticDto, ProviderListResponse, ProviderResponse,
     UpdateProviderRequest,
 };
+use super::session_files::{UploadSessionFilesResponse, UploadedFileResponse};
 use super::sessions::{
     CompactSessionResponse, CompactionResponse, ContentPartResponse, ContextUsageResponse,
     ControlSessionRequest, CreateSessionRequest, ImageInputRequest, MessageResponse,
@@ -95,6 +96,8 @@ fn export_all_dtos(out_dir: &Path) {
         RegenerateSessionRequest::export_all,
         ControlSessionRequest::export_all,
         CompactSessionResponse::export_all,
+        UploadedFileResponse::export_all,
+        UploadSessionFilesResponse::export_all,
         // SSE events
         SessionEventPayload::export_all,
         DurableEventPayload::export_all,

@@ -65,4 +65,6 @@ export type { UpdatePresetRequest } from "./UpdatePresetRequest";
 export type { UpdateProviderRequest } from "./UpdateProviderRequest";
 export type { UpdateSessionRequest } from "./UpdateSessionRequest";
 export type { UpdateWorkspacePolicyRequest } from "./UpdateWorkspacePolicyRequest";
+export type { UploadSessionFilesResponse } from "./UploadSessionFilesResponse";
+export type { UploadedFileResponse } from "./UploadedFileResponse";
 export type { WorkspacePolicyResponse } from "./WorkspacePolicyResponse";

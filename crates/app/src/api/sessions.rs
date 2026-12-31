@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::session_files::{SESSION_FILE_UPLOAD_LIMIT_BYTES, upload_session_files};
 use super::{events, tool_permissions};
 use crate::api::ApiError;
 use crate::session_workspace::SessionWorkspaces;
@@ -34,6 +35,11 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/{id}/inbox",
             post(submit_inbox).layer(DefaultBodyLimit::max(INBOX_BODY_LIMIT_BYTES)),
+        )
+        .route(
+            "/{id}/files",
+            post(upload_session_files)
+                .layer(DefaultBodyLimit::max(SESSION_FILE_UPLOAD_LIMIT_BYTES)),
         )
         .route("/{id}/events", get(events::stream_events))
         .nest(
@@ -514,7 +520,9 @@ impl ApiError {
             .map_err(|error| Self::BadRequest(format!("invalid `session_id`: {error}")))
     }
 
-    fn parse_session_path(path: Result<Path<String>, PathRejection>) -> Result<SessionId, Self> {
+    pub(super) fn parse_session_path(
+        path: Result<Path<String>, PathRejection>,
+    ) -> Result<SessionId, Self> {
         let Path(value) = path.map_err(Self::from)?;
         Self::parse_session_id(&value)
     }

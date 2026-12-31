@@ -1,29 +1,35 @@
 import {
   useEffect,
   useRef,
+  useState,
   type ChangeEvent,
   type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Form } from "@base-ui/react/form";
-import { ArrowUp, Loader2, Paperclip, Square, X } from "lucide-react";
+import {
+  ArrowUp,
+  File as FileIcon,
+  Loader2,
+  Paperclip,
+  Square,
+  X,
+} from "lucide-react";
 import type {
-  ImageInput,
   PresetInfo,
   ProviderResponse,
   TokenUsage,
 } from "../../api/types";
+import {
+  formatFileSize,
+  type PendingAttachment,
+} from "./attachments";
 import { parseComposerCommand } from "./commands";
 import { ContextMeter } from "./ContextMeter";
-import {
-  imageDataUrl,
-  pendingImageToInput,
-  SUPPORTED_IMAGE_MIME_TYPES,
-  type PendingImage,
-} from "./images";
 import { ModelSelector } from "./ModelSelector";
 import { PresetSelector } from "./PresetSelector";
 
@@ -47,16 +53,16 @@ interface ComposerProps {
   contextWindow: number | null;
   lastCallUsage: TokenUsage | null;
   sessionTotalUsage: TokenUsage;
-  pendingImages: PendingImage[];
+  pendingFiles: PendingAttachment[];
   onDraftChange: (value: string) => void;
-  onAttachImages: (files: File[]) => void | Promise<void>;
-  onRemoveImage: (imageId: string) => void;
+  onAttachFiles: (files: File[]) => void;
+  onRemoveFile: (attachmentId: string) => void;
   onSelectModel: (providerId: string, modelId: string) => void;
   onSelectPreset: (presetId: string) => void;
   onWorkspaceRootChange: (value: string) => void;
   onSystemPromptOverrideChange: (value: string) => void;
   onOpenSettings: () => void;
-  onSend: (content: string, images: ImageInput[]) => Promise<void>;
+  onSend: (content: string, files: PendingAttachment[]) => Promise<void>;
   onCompact: (() => Promise<void>) | null;
   onStop: () => void;
 }
@@ -81,10 +87,10 @@ export function Composer({
   contextWindow,
   lastCallUsage,
   sessionTotalUsage,
-  pendingImages,
+  pendingFiles,
   onDraftChange,
-  onAttachImages,
-  onRemoveImage,
+  onAttachFiles,
+  onRemoveFile,
   onSelectModel,
   onSelectPreset,
   onWorkspaceRootChange,
@@ -97,6 +103,7 @@ export function Composer({
   const { t } = useTranslation();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
 
   const hasModel = Boolean(selectedProviderId && selectedModelId);
   const inputDisabled = disabled || sending || compacting;
@@ -111,11 +118,10 @@ export function Composer({
 
   const submit = async () => {
     const content = draft.trim();
-    const images = pendingImages.map(pendingImageToInput);
-    if ((!content && images.length === 0) || inputDisabled) return;
-    // `/compact` is only a command when no images are attached.
+    if ((!content && pendingFiles.length === 0) || inputDisabled) return;
+    // `/compact` is only a command when no files are attached.
     if (
-      images.length === 0 &&
+      pendingFiles.length === 0 &&
       parseComposerCommand(content) === "compact" &&
       onCompact
     ) {
@@ -123,7 +129,7 @@ export function Composer({
       return;
     }
     if (!hasModel) return;
-    await onSend(content, images);
+    await onSend(content, pendingFiles);
   };
 
   const handleSubmit = (event: FormEvent) => {
@@ -148,7 +154,7 @@ export function Composer({
     // Reset so picking the same file again still fires `change`.
     event.target.value = "";
     if (files.length > 0) {
-      void onAttachImages(files);
+      onAttachFiles(files);
     }
   };
 
@@ -157,19 +163,44 @@ export function Composer({
     if (!clipboard) return;
     const files: File[] = [];
     for (const item of Array.from(clipboard.items ?? [])) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
+      if (item.kind === "file") {
         const file = item.getAsFile();
         if (file) files.push(file);
       }
     }
     if (files.length === 0) {
       for (const file of Array.from(clipboard.files ?? [])) {
-        if (file.type.startsWith("image/")) files.push(file);
+        files.push(file);
       }
     }
     if (files.length > 0) {
       event.preventDefault();
-      void onAttachImages(files);
+      onAttachFiles(files);
+    }
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLFormElement>) => {
+    if (inputDisabled) return;
+    if (Array.from(event.dataTransfer.types).includes("Files")) {
+      event.preventDefault();
+      if (!draggingFiles) setDraggingFiles(true);
+    }
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLFormElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    setDraggingFiles(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLFormElement>) => {
+    setDraggingFiles(false);
+    if (inputDisabled) return;
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      event.preventDefault();
+      onAttachFiles(files);
     }
   };
 
@@ -177,15 +208,14 @@ export function Composer({
     parseComposerCommand(draft) === "compact" && onCompact !== null;
   const canSend =
     !inputDisabled &&
-    (draft.trim().length > 0 || pendingImages.length > 0) &&
-    (hasModel || (isCompactCommand && pendingImages.length === 0));
+    (draft.trim().length > 0 || pendingFiles.length > 0) &&
+    (hasModel || (isCompactCommand && pendingFiles.length === 0));
 
   return (
     <div className="w-full shrink-0 px-5 pb-5 pt-2">
       <input
         ref={fileInputRef}
         type="file"
-        accept={SUPPORTED_IMAGE_MIME_TYPES.join(",")}
         multiple
         className="hidden"
         tabIndex={-1}
@@ -194,39 +224,84 @@ export function Composer({
       />
       <Form
         onSubmit={handleSubmit}
-        className="v1-composer chat-width-col flex flex-col gap-2 px-3.5 pb-2.5 pt-3"
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className="v1-composer chat-width-col flex flex-col gap-2 px-3.5 pb-2.5 pt-3 transition-colors"
+        style={
+          draggingFiles
+            ? { borderColor: "var(--accent-warm)" }
+            : undefined
+        }
       >
-        {pendingImages.length > 0 && (
+        {pendingFiles.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 px-1.5 pb-1">
-            {pendingImages.map((image) => {
-              const label =
-                image.name?.trim() || t("imageFallbackName");
-              return (
+            {pendingFiles.map((attachment) =>
+              attachment.previewUrl ? (
                 <div
-                  key={image.id}
-                  className="relative h-16 w-16 overflow-hidden rounded-lg border"
+                  key={attachment.id}
+                  title={`${attachment.name} (${formatFileSize(attachment.sizeBytes)})`}
+                  className="relative h-14 w-14 overflow-hidden rounded-lg border"
                   style={{
                     borderColor: "var(--border-hairline)",
                     background: "var(--bg-subtle)",
                   }}
                 >
                   <img
-                    src={imageDataUrl(image)}
-                    alt={image.name?.trim() || t("imageFallbackAlt")}
+                    src={attachment.previewUrl}
+                    alt={attachment.name}
                     className="h-full w-full object-cover"
                   />
                   <Button
                     type="button"
                     disabled={inputDisabled}
-                    onClick={() => onRemoveImage(image.id)}
-                    aria-label={t("removeImage", { name: label })}
+                    onClick={() => onRemoveFile(attachment.id)}
+                    aria-label={t("removeAttachment", {
+                      name: attachment.name,
+                    })}
                     className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 disabled:opacity-40"
                   >
                     <X className="h-3 w-3" />
                   </Button>
                 </div>
-              );
-            })}
+              ) : (
+                <div
+                  key={attachment.id}
+                  title={attachment.name}
+                  className="flex max-w-[240px] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[12px]"
+                  style={{
+                    borderColor: "var(--border-hairline)",
+                    background: "var(--bg-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <FileIcon
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: "var(--text-muted)" }}
+                  />
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+                    {attachment.name}
+                  </span>
+                  <span
+                    className="shrink-0 text-[11px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {formatFileSize(attachment.sizeBytes)}
+                  </span>
+                  <Button
+                    type="button"
+                    disabled={inputDisabled}
+                    onClick={() => onRemoveFile(attachment.id)}
+                    aria-label={t("removeAttachment", {
+                      name: attachment.name,
+                    })}
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    <X className="h-3 w-3" />
+                  </Button>
+                </div>
+              ),
+            )}
           </div>
         )}
         <textarea

@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use crate::{
-    CacheControl, ContentPart, ExposeSecret, FinishReason, JsonSpec, Message, ModelError, ModelId,
-    ModelOptions, ModelRequest, ModelResponse, ModelStreamEvent, ProviderId, ProviderMeta,
-    ReasoningEffort, ResponseFormat, Role, ServiceTier, TokenUsage, ToolCall, ToolChoice, ToolSpec,
-    Verbosity,
+    CacheControl, ContentPart, ExposeSecret, FinishReason, ImagePart, JsonSpec, Message,
+    ModelError, ModelId, ModelOptions, ModelRequest, ModelResponse, ModelStreamEvent, ProviderId,
+    ProviderMeta, ReasoningEffort, ResponseFormat, Role, ServiceTier, TokenUsage, ToolCall,
+    ToolChoice, ToolSpec, Verbosity,
 };
 use genai::adapter::AdapterKind;
 use genai::chat::{
@@ -87,8 +87,21 @@ impl GenaiBridge {
         request: &ModelRequest,
     ) -> Result<ChatRequest, ModelError> {
         let mut messages = Vec::new();
+        let mut pending_tool_images: Vec<ImagePart> = Vec::new();
         for message in &request.messages {
-            messages.extend(Self::message_to_sdk(resolved, message)?);
+            if message.role == Role::Tool {
+                let (sdk_messages, images) = Self::tool_message_to_sdk(message)?;
+                messages.extend(sdk_messages);
+                pending_tool_images.extend(images);
+            } else {
+                if !pending_tool_images.is_empty() {
+                    messages.push(Self::tool_images_user_message(&mut pending_tool_images));
+                }
+                messages.extend(Self::message_to_sdk(resolved, message)?);
+            }
+        }
+        if !pending_tool_images.is_empty() {
+            messages.push(Self::tool_images_user_message(&mut pending_tool_images));
         }
         let mut chat_request = ChatRequest::new(messages);
         if let Some(system) = &request.system {
@@ -99,6 +112,50 @@ impl GenaiBridge {
                 chat_request.with_tools(request.tools.iter().map(Self::tool_spec_to_sdk));
         }
         Ok(chat_request)
+    }
+
+    fn tool_message_to_sdk(
+        message: &Message,
+    ) -> Result<(Vec<SdkChatMessage>, Vec<ImagePart>), ModelError> {
+        let mut responses = Vec::new();
+        let mut images = Vec::new();
+        for part in &message.parts {
+            match part {
+                ContentPart::ToolResult {
+                    call_id,
+                    name,
+                    content,
+                    ..
+                } => {
+                    let response = SdkToolResponse::new(call_id.clone(), content.clone())
+                        .with_fn_name(name.clone());
+                    responses.push(SdkChatMessage::from(response));
+                }
+                ContentPart::Image(image) => {
+                    images.push(image.clone());
+                }
+                _ => return Err(ModelError::InvalidConfiguration),
+            }
+        }
+        if responses.is_empty() {
+            return Err(ModelError::InvalidConfiguration);
+        }
+        Ok((responses, images))
+    }
+
+    fn tool_images_user_message(images: &mut Vec<ImagePart>) -> SdkChatMessage {
+        let mut parts = Vec::with_capacity(images.len() + 1);
+        parts.push(SdkContentPart::Text(
+            "Images returned by the preceding tool call(s):".to_owned(),
+        ));
+        for image in images.drain(..) {
+            parts.push(SdkContentPart::Binary(SdkBinary::from_base64(
+                image.mime_type,
+                image.data_base64,
+                image.name,
+            )));
+        }
+        SdkChatMessage::user(SdkMessageContent::from_parts(parts))
     }
 
     /// Converts domain [`ModelOptions`] into `genai` [`ChatOptions`].
@@ -611,24 +668,9 @@ impl GenaiBridge {
                 )])
             }
             Role::Tool => {
-                let mut messages = Vec::with_capacity(message.parts.len());
-                for part in &message.parts {
-                    match part {
-                        ContentPart::ToolResult {
-                            call_id,
-                            name,
-                            content,
-                            ..
-                        } => {
-                            let response = SdkToolResponse::new(call_id.clone(), content.clone())
-                                .with_fn_name(name.clone());
-                            messages.push(SdkChatMessage::from(response));
-                        }
-                        _ => return Err(ModelError::InvalidConfiguration),
-                    }
-                }
-                if messages.is_empty() {
-                    return Err(ModelError::InvalidConfiguration);
+                let (mut messages, mut images) = Self::tool_message_to_sdk(message)?;
+                if !images.is_empty() {
+                    messages.push(Self::tool_images_user_message(&mut images));
                 }
                 Ok(messages)
             }
@@ -1069,18 +1111,10 @@ mod tests {
                 ]),
             ),
             (
-                "tool",
+                "tool_without_result",
                 Message {
                     role: Role::Tool,
-                    parts: vec![
-                        ContentPart::ToolResult {
-                            call_id: "call-1".to_owned(),
-                            name: "read".to_owned(),
-                            content: "ok".to_owned(),
-                            is_error: false,
-                        },
-                        ContentPart::Image(image),
-                    ],
+                    parts: vec![ContentPart::Image(image)],
                     provider_meta: None,
                     usage: None,
                     turn_id: None,
@@ -1499,5 +1533,49 @@ mod tests {
                 Some(&bad_state)
             );
         }
+    }
+
+    #[test]
+    fn build_chat_request_flushes_tool_images_after_contiguous_tool_responses() {
+        let resolved = test_resolved();
+        let img_call = ToolCall {
+            call_id: "call-img".to_owned(),
+            name: "read_image".to_owned(),
+            arguments: json!({ "file_path": "uploads/shot.png" }),
+        };
+        let text_call = ToolCall {
+            call_id: "call-txt".to_owned(),
+            name: "read".to_owned(),
+            arguments: json!({ "file_path": "README.md" }),
+        };
+        let request = ModelRequest {
+            model: crate::ModelRef::new(resolved.provider_id.clone(), resolved.model_id.clone()),
+            system: None,
+            messages: vec![
+                Message::user("inspect both"),
+                Message::assistant(vec![
+                    ContentPart::ToolCall(img_call.clone()),
+                    ContentPart::ToolCall(text_call.clone()),
+                ]),
+                Message::tool_result_with_images(
+                    &img_call,
+                    "Loaded image uploads/shot.png",
+                    false,
+                    vec![png_image()],
+                ),
+                Message::tool_result(&text_call, "hello", false),
+            ],
+            tools: Vec::new(),
+            options: ModelOptions::default(),
+        };
+
+        let chat = GenaiBridge::build_chat_request(&resolved, &request)
+            .expect("tool images should convert cleanly");
+        // Expected order: User, Assistant, Tool(call-img), Tool(call-txt), User(image)
+        assert_eq!(chat.messages.len(), 5);
+        assert_eq!(chat.messages[2].role, genai::chat::ChatRole::Tool);
+        assert_eq!(chat.messages[3].role, genai::chat::ChatRole::Tool);
+        assert_eq!(chat.messages[4].role, genai::chat::ChatRole::User);
+        assert_eq!(chat.messages[4].content.binaries().len(), 1);
     }
 }

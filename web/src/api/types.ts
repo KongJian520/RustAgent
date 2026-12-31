@@ -71,6 +71,8 @@ export type {
   UpdateProviderRequest,
   UpdateSessionRequest,
   UpdateWorkspacePolicyRequest,
+  UploadedFileResponse,
+  UploadSessionFilesResponse,
   WorkspacePolicyResponse,
 } from "./generated";
 

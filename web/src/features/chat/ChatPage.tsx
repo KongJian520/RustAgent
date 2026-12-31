@@ -72,15 +72,15 @@ function ChatComposer({
     workspaceRootDraft,
     systemPromptOverrideDraft,
     getDraft,
-    getPendingImages,
+    getPendingFiles,
   } = useComposerDraft();
   const {
     setSettingsOpen,
     setWorkspaceRootDraft,
     setSystemPromptOverrideDraft,
     setDraft,
-    attachImageFiles,
-    removePendingImage,
+    attachFiles,
+    removePendingFile,
     selectModel,
     selectPreset,
     sendMessage,
@@ -92,21 +92,21 @@ function ChatComposer({
     (value: string) => setDraft(sessionId, value),
     [sessionId, setDraft],
   );
-  const handleAttachImages = useCallback(
-    (files: File[]) => attachImageFiles(sessionId, files),
-    [sessionId, attachImageFiles],
+  const handleAttachFiles = useCallback(
+    (files: File[]) => attachFiles(sessionId, files),
+    [sessionId, attachFiles],
   );
-  const handleRemoveImage = useCallback(
-    (imageId: string) => removePendingImage(sessionId, imageId),
-    [sessionId, removePendingImage],
+  const handleRemoveFile = useCallback(
+    (attachmentId: string) => removePendingFile(sessionId, attachmentId),
+    [sessionId, removePendingFile],
   );
   const handleOpenSettings = useCallback(
     () => setSettingsOpen(true),
     [setSettingsOpen],
   );
   const handleSend = useCallback(
-    (content: string, images: Parameters<typeof sendMessage>[2]) =>
-      sendMessage(sessionId, content, images, onNavigateToSession),
+    (content: string, files: Parameters<typeof sendMessage>[2]) =>
+      sendMessage(sessionId, content, files, onNavigateToSession),
     [sessionId, sendMessage, onNavigateToSession],
   );
   const handleCompact = useMemo(
@@ -143,10 +143,10 @@ function ChatComposer({
       contextWindow={contextWindow}
       lastCallUsage={lastCallUsage}
       sessionTotalUsage={sessionTotalUsage}
-      pendingImages={getPendingImages(sessionId)}
+      pendingFiles={getPendingFiles(sessionId)}
       onDraftChange={handleDraftChange}
-      onAttachImages={handleAttachImages}
-      onRemoveImage={handleRemoveImage}
+      onAttachFiles={handleAttachFiles}
+      onRemoveFile={handleRemoveFile}
       onSelectModel={selectModel}
       onSelectPreset={selectPreset}
       onWorkspaceRootChange={setWorkspaceRootDraft}

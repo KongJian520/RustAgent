@@ -344,14 +344,28 @@ impl Message {
     /// Creates a tool result message for a tool call.
     #[must_use]
     pub fn tool_result(call: &ToolCall, content: impl Into<String>, is_error: bool) -> Self {
+        Self::tool_result_with_images(call, content, is_error, Vec::new())
+    }
+
+    /// Creates a tool result message that also attaches inline images for multimodal models.
+    #[must_use]
+    pub fn tool_result_with_images(
+        call: &ToolCall,
+        content: impl Into<String>,
+        is_error: bool,
+        images: Vec<ImagePart>,
+    ) -> Self {
+        let mut parts = Vec::with_capacity(1 + images.len());
+        parts.push(ContentPart::ToolResult {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            content: content.into(),
+            is_error,
+        });
+        parts.extend(images.into_iter().map(ContentPart::Image));
         Self {
             role: Role::Tool,
-            parts: vec![ContentPart::ToolResult {
-                call_id: call.call_id.clone(),
-                name: call.name.clone(),
-                content: content.into(),
-                is_error,
-            }],
+            parts,
             provider_meta: None,
             usage: None,
             turn_id: None,

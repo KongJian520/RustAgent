@@ -27,7 +27,14 @@ const POLICY_VERSION: u32 = 1;
 const MAX_AUDIT_ARGS_CHARS: usize = 512;
 
 /// Built-in tools that only read state and default to `default_read_only`.
-const READ_ONLY_TOOLS: &[&str] = &["read", "glob", "grep", "current_time", "mcp_list_tools"];
+const READ_ONLY_TOOLS: &[&str] = &[
+    "read",
+    "read_image",
+    "glob",
+    "grep",
+    "current_time",
+    "mcp_list_tools",
+];
 
 /// Multi-word CLI tools where the first two tokens form a natural approval prefix
 /// (for example `cargo test` or `git status`).

@@ -310,7 +310,11 @@ impl ReActExecutor {
                 },
             )
             .await?;
-            let tool_message = Message::tool_result(call, output.content, is_error);
+            let tool_message = if output.images.is_empty() {
+                Message::tool_result(call, output.content, is_error)
+            } else {
+                Message::tool_result_with_images(call, output.content, is_error, output.images)
+            };
             Self::emit_event(
                 events,
                 AgentEvent::MessageProduced {

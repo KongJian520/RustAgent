@@ -118,7 +118,8 @@ fn builtin_presets_report_prompts_sorted_tools_and_available_tools() {
             "glob",
             "grep",
             "read",
-            "write"
+            "read_image",
+            "write",
         ]
     );
     assert!(definitions[0].builtin);
@@ -129,7 +130,7 @@ fn builtin_presets_report_prompts_sorted_tools_and_available_tools() {
     );
     assert_eq!(
         definitions[1].tools,
-        vec!["edit", "glob", "grep", "read", "write"]
+        vec!["edit", "glob", "grep", "read", "read_image", "write"]
     );
     assert!(definitions[1].builtin);
 
@@ -144,7 +145,8 @@ fn builtin_presets_report_prompts_sorted_tools_and_available_tools() {
             "glob",
             "grep",
             "read",
-            "write"
+            "read_image",
+            "write",
         ]
     );
     assert!(tools.iter().all(|tool| !tool.description.is_empty()));
@@ -210,7 +212,8 @@ async fn agent_for_with_prompt_overrides_only_the_system_prompt() {
             "glob",
             "grep",
             "read",
-            "write"
+            "read_image",
+            "write",
         ]
     );
     assert_eq!(captured[1].system.as_deref(), Some("Configured prompt"));

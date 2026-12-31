@@ -9,6 +9,7 @@ import type {
   SubmitInboxRequest,
   SubmitInboxResponse,
   UpdateSessionRequest,
+  UploadSessionFilesResponse,
 } from "./types";
 
 function sessionPath(id: string): string {
@@ -67,6 +68,22 @@ export function submitInbox(
   return apiRequest<SubmitInboxResponse>(`${sessionPath(id)}/inbox`, {
     method: "POST",
     body: input,
+    signal,
+  });
+}
+
+export function uploadSessionFiles(
+  id: string,
+  files: readonly File[],
+  signal?: AbortSignal,
+): Promise<UploadSessionFilesResponse> {
+  const formData = new FormData();
+  for (const file of files) {
+    formData.append("files", file, file.name);
+  }
+  return apiRequest<UploadSessionFilesResponse>(`${sessionPath(id)}/files`, {
+    method: "POST",
+    body: formData,
     signal,
   });
 }

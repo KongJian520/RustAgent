@@ -6,6 +6,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::model::ImagePart;
+
 /// Per-turn execution context shared by every tool call.
 ///
 /// Tools resolve relative paths against [`Self::workspace_root`] and enforce
@@ -107,6 +109,8 @@ pub struct ToolOutput {
     pub status: ToolStatus,
     /// Text content sent back to the model as the tool result.
     pub content: String,
+    /// Optional inline images returned by the tool (for example `read_image`).
+    pub images: Vec<ImagePart>,
 }
 
 impl ToolOutput {
@@ -116,6 +120,17 @@ impl ToolOutput {
         Self {
             status: ToolStatus::Success,
             content: content.into(),
+            images: Vec::new(),
+        }
+    }
+
+    /// Creates a successful tool output carrying inline images for multimodal models.
+    #[must_use]
+    pub fn success_with_images(content: impl Into<String>, images: Vec<ImagePart>) -> Self {
+        Self {
+            status: ToolStatus::Success,
+            content: content.into(),
+            images,
         }
     }
 
@@ -125,6 +140,7 @@ impl ToolOutput {
         Self {
             status: ToolStatus::Error,
             content: content.into(),
+            images: Vec::new(),
         }
     }
 }
@@ -146,6 +162,7 @@ mod exec;
 mod glob;
 mod grep;
 mod read;
+mod read_image;
 mod registry;
 mod schema;
 mod shared;
@@ -157,5 +174,6 @@ pub use exec::ExecTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
 pub use read::{READ_LIMIT, READ_MAX_BYTES, READ_MAX_LINE_LENGTH, ReadFileTool};
+pub use read_image::ReadImageTool;
 pub use registry::ToolRegistry;
 pub use write::WriteFileTool;
