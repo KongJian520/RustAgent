@@ -6,6 +6,7 @@ import { motion } from "motion/react";
 import { X } from "lucide-react";
 import type { PresetInfo, ProviderResponse, ToolInfo } from "../../api/types";
 import { ScrollPane } from "../../components/ui/ScrollPane";
+import { SectionErrorBoundary } from "../../components/ui/SectionErrorBoundary";
 import type { ToastKind } from "../../components/ui/Toaster";
 import { SETTINGS_SECTIONS } from "./settingsSections";
 import type { SettingsSectionDefinition } from "./settingsTypes";
@@ -186,21 +187,26 @@ export function SettingsDialog({
                         : "w-full min-w-0"
                     }
                   >
-                    {section.render({
-                      open,
-                      isActive: activeTabId === section.id,
-                      providers,
-                      presets,
-                      availableTools,
-                      theme,
-                      onSetTheme,
-                      authRequired,
-                      onLock,
-                      onClose,
-                      onProvidersChanged,
-                      onPresetsChanged,
-                      onToast,
-                    })}
+                    <SectionErrorBoundary
+                      label={t(section.labelKey)}
+                      resetKeys={[section.id, open]}
+                    >
+                      {section.render({
+                        open,
+                        isActive: activeTabId === section.id,
+                        providers,
+                        presets,
+                        availableTools,
+                        theme,
+                        onSetTheme,
+                        authRequired,
+                        onLock,
+                        onClose,
+                        onProvidersChanged,
+                        onPresetsChanged,
+                        onToast,
+                      })}
+                    </SectionErrorBoundary>
                   </Tabs.Panel>
                 ))}
               </ScrollPane>

@@ -282,6 +282,8 @@ const zh = {
   errorBoundaryDesc: "当前视图遇到未预期错误，你可以尝试恢复或刷新页面。",
   errorBoundaryRetry: "重试",
   errorBoundaryReload: "刷新页面",
+  sectionRenderError: "该区域渲染出错",
+  sectionRenderErrorWithLabel: "「{{label}}」渲染出错",
   permissionsTab: "权限与审计",
   permissionsDefaultsTitle: "默认审批策略",
   permissionsDefaultsDesc:

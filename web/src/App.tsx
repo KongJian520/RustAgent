@@ -6,6 +6,7 @@ import { getAuthStatus, logoutSession } from "./api/auth";
 import { onUnauthorized } from "./api/client";
 import { AppShell } from "./components/layout/AppShell";
 import { AppErrorFallback } from "./components/ui/AppErrorFallback";
+import { SectionErrorBoundary } from "./components/ui/SectionErrorBoundary";
 import {
   GlobalToastProvider,
   pushGlobalToast,
@@ -101,21 +102,25 @@ function RootChrome({
   return (
     <AppShell
       sidebar={
-        <SessionSidebar
-          sessions={orderedSessions}
-          activeSessionId={activeSessionId}
-          hasProvider={providers.length > 0}
-          loading={loadingList}
-          onNewChat={handleNewChat}
-          onOpenSettings={handleOpenSettings}
-          onSelectSession={handleSelectSession}
-          onDeleteSession={handleDeleteSession}
-          onRenameSession={handleRenameSession}
-          onArchiveSession={handleArchiveSession}
-        />
+        <SectionErrorBoundary resetKeys={[activeSessionId]} className="m-2">
+          <SessionSidebar
+            sessions={orderedSessions}
+            activeSessionId={activeSessionId}
+            hasProvider={providers.length > 0}
+            loading={loadingList}
+            onNewChat={handleNewChat}
+            onOpenSettings={handleOpenSettings}
+            onSelectSession={handleSelectSession}
+            onDeleteSession={handleDeleteSession}
+            onRenameSession={handleRenameSession}
+            onArchiveSession={handleArchiveSession}
+          />
+        </SectionErrorBoundary>
       }
     >
-      <Outlet />
+      <SectionErrorBoundary resetKeys={[activeSessionId]} className="m-4">
+        <Outlet />
+      </SectionErrorBoundary>
 
       <SettingsDialog
         open={settingsOpen}

@@ -10,6 +10,7 @@ import { ChatWidthResizeHandles } from "../../components/ChatWidthResizeHandles"
 import { ConversationMinimap } from "../../components/ConversationMinimap";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
 import { ScrollPane } from "../../components/ui/ScrollPane";
+import { SectionErrorBoundary } from "../../components/ui/SectionErrorBoundary";
 import type { StoppedRunState, StreamState } from "./chatReducer";
 import { groupMessages, shouldHideAssistantActions } from "./groupMessages";
 import { AssistantTurnItem, UserMessageItem } from "./MessageItem";
@@ -331,7 +332,9 @@ export const MessageList = memo(function MessageList({
                           transform: `translateY(${virtualItem.start}px)`,
                         }}
                       >
-                        <UserMessageItem message={group.message} />
+                        <SectionErrorBoundary resetKeys={[key]}>
+                          <UserMessageItem message={group.message} />
+                        </SectionErrorBoundary>
                       </div>
                     );
                   }
@@ -348,20 +351,26 @@ export const MessageList = memo(function MessageList({
                         transform: `translateY(${virtualItem.start}px)`,
                       }}
                     >
-                      <AssistantTurnItem
-                        group={group}
-                        hideActions={shouldHideAssistantActions(groups, index, {
-                          activeTurnId,
-                          turnRunning,
-                        })}
-                        providerLabel={providerLabel}
-                        modelLabel={modelLabel}
-                        regenerateDisabled={regenerateDisabled}
-                        canRegenerate={canRegenerate}
-                        pendingApprovalsByCallId={pendingApprovalsByCallId}
-                        onResolveApproval={onResolveApproval}
-                        onRegenerate={onRegenerate}
-                      />
+                      <SectionErrorBoundary resetKeys={[key]}>
+                        <AssistantTurnItem
+                          group={group}
+                          hideActions={shouldHideAssistantActions(
+                            groups,
+                            index,
+                            {
+                              activeTurnId,
+                              turnRunning,
+                            },
+                          )}
+                          providerLabel={providerLabel}
+                          modelLabel={modelLabel}
+                          regenerateDisabled={regenerateDisabled}
+                          canRegenerate={canRegenerate}
+                          pendingApprovalsByCallId={pendingApprovalsByCallId}
+                          onResolveApproval={onResolveApproval}
+                          onRegenerate={onRegenerate}
+                        />
+                      </SectionErrorBoundary>
                     </div>
                   );
                 })}
@@ -390,19 +399,23 @@ export const MessageList = memo(function MessageList({
                       {liveToolCalls.length > 0 && (
                         <div className="space-y-1">
                           {liveToolCalls.map((toolCall) => (
-                            <ToolCallStep
+                            <SectionErrorBoundary
                               key={toolCall.call_id}
-                              item={{
-                                kind: "tool",
-                                call_id: toolCall.call_id,
-                                name: toolCall.name,
-                                arguments: toolCall.arguments,
-                              }}
-                              pendingApproval={pendingApprovalsByCallId?.get(
-                                toolCall.call_id,
-                              )}
-                              onResolveApproval={onResolveApproval}
-                            />
+                              label={toolCall.name}
+                            >
+                              <ToolCallStep
+                                item={{
+                                  kind: "tool",
+                                  call_id: toolCall.call_id,
+                                  name: toolCall.name,
+                                  arguments: toolCall.arguments,
+                                }}
+                                pendingApproval={pendingApprovalsByCallId?.get(
+                                  toolCall.call_id,
+                                )}
+                                onResolveApproval={onResolveApproval}
+                              />
+                            </SectionErrorBoundary>
                           ))}
                         </div>
                       )}

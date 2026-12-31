@@ -17,6 +17,7 @@ import type {
   TokenUsage,
 } from "../../api/types";
 import { useInitChatWidth } from "../../components/ChatWidthResizeHandles";
+import { SectionErrorBoundary } from "../../components/ui/SectionErrorBoundary";
 import { ApprovalBanner } from "./ApprovalBanner";
 import { ChatHeader } from "./ChatHeader";
 import { EMPTY_SESSION_USAGE, type StreamState } from "./chatReducer";
@@ -501,7 +502,9 @@ export function ChatPage({
       ) : (
         <>
           {activeRecord ? (
-            <ChatHeader session={activeRecord.summary} />
+            <SectionErrorBoundary resetKeys={[sessionId]} className="mx-4 mt-2">
+              <ChatHeader session={activeRecord.summary} />
+            </SectionErrorBoundary>
           ) : (
             <header
               className="flex h-12 shrink-0 items-center border-b px-5"
@@ -513,32 +516,34 @@ export function ChatPage({
               />
             </header>
           )}
-          <MessageList
-            sessionId={sessionId}
-            messages={activeRecord?.messages ?? EMPTY_MESSAGES}
-            streams={activeStreams}
-            hasSession={true}
-            loading={isLoadingDetail}
-            turnRunning={turnRunning}
-            activeTurnId={activeRecord?.active_turn_id ?? null}
-            providerLabel={
-              sessionProviderLabel ?? activeRecord?.summary.provider_id
-            }
-            modelLabel={activeRecord?.summary.model}
-            regenerateDisabled={Boolean(
-              turnRunning ||
-                sending ||
-                compacting ||
-                activeRecord?.summary.status === "archived",
-            )}
-            stoppedRun={
-              sessionId ? (state.stoppedRuns[sessionId] ?? null) : null
-            }
-            pendingApprovalsByCallId={pendingApprovalsByCallId}
-            onResolveApproval={handleResolveApproval}
-            onRegenerate={handleRegenerate}
-            onDismissStoppedRun={handleDismissStoppedRun}
-          />
+          <SectionErrorBoundary resetKeys={[sessionId]} className="m-4">
+            <MessageList
+              sessionId={sessionId}
+              messages={activeRecord?.messages ?? EMPTY_MESSAGES}
+              streams={activeStreams}
+              hasSession={true}
+              loading={isLoadingDetail}
+              turnRunning={turnRunning}
+              activeTurnId={activeRecord?.active_turn_id ?? null}
+              providerLabel={
+                sessionProviderLabel ?? activeRecord?.summary.provider_id
+              }
+              modelLabel={activeRecord?.summary.model}
+              regenerateDisabled={Boolean(
+                turnRunning ||
+                  sending ||
+                  compacting ||
+                  activeRecord?.summary.status === "archived",
+              )}
+              stoppedRun={
+                sessionId ? (state.stoppedRuns[sessionId] ?? null) : null
+              }
+              pendingApprovalsByCallId={pendingApprovalsByCallId}
+              onResolveApproval={handleResolveApproval}
+              onRegenerate={handleRegenerate}
+              onDismissStoppedRun={handleDismissStoppedRun}
+            />
+          </SectionErrorBoundary>
         </>
       )}
 
@@ -554,23 +559,25 @@ export function ChatPage({
             </div>
           </div>
         )}
-        <ChatComposer
-          sessionId={sessionId}
-          isWelcome={isWelcome}
-          disabled={
-            (!isWelcome && activeRecord?.summary.status === "archived") ||
-            isLoadError
-          }
-          sending={sending}
-          compacting={compacting}
-          isRunning={!isWelcome && isRunning}
-          stopping={stopping}
-          contextUsedTokens={contextUsedTokens}
-          contextWindow={contextWindow}
-          lastCallUsage={matchedLastCall}
-          sessionTotalUsage={activeUsage.total}
-          onNavigateToSession={onNavigateToSession}
-        />
+        <SectionErrorBoundary resetKeys={[sessionId]} className="mx-5 mb-4">
+          <ChatComposer
+            sessionId={sessionId}
+            isWelcome={isWelcome}
+            disabled={
+              (!isWelcome && activeRecord?.summary.status === "archived") ||
+              isLoadError
+            }
+            sending={sending}
+            compacting={compacting}
+            isRunning={!isWelcome && isRunning}
+            stopping={stopping}
+            contextUsedTokens={contextUsedTokens}
+            contextWindow={contextWindow}
+            lastCallUsage={matchedLastCall}
+            sessionTotalUsage={activeUsage.total}
+            onNavigateToSession={onNavigateToSession}
+          />
+        </SectionErrorBoundary>
       </div>
 
       {isWelcome && (

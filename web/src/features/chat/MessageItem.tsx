@@ -9,6 +9,7 @@ import type {
   PendingApproval,
 } from "../../api/types";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
+import { SectionErrorBoundary } from "../../components/ui/SectionErrorBoundary";
 import type { AssistantTurnGroup } from "./groupMessages";
 import { imageDataUrl } from "./images";
 import { MessageActions } from "./MessageActions";
@@ -190,12 +191,13 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
               return <ReasoningStep key={id} text={item.text} />;
             case "tool":
               return (
-                <ToolCallStep
-                  key={id}
-                  item={item}
-                  pendingApproval={pendingApprovalsByCallId?.get(item.call_id)}
-                  onResolveApproval={onResolveApproval}
-                />
+                <SectionErrorBoundary key={id} label={item.name}>
+                  <ToolCallStep
+                    item={item}
+                    pendingApproval={pendingApprovalsByCallId?.get(item.call_id)}
+                    onResolveApproval={onResolveApproval}
+                  />
+                </SectionErrorBoundary>
               );
             case "text":
               return (

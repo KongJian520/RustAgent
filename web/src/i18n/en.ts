@@ -295,6 +295,8 @@ const en: typeof zh = {
     "An unexpected rendering error occurred. You can retry or reload the page.",
   errorBoundaryRetry: "Try Again",
   errorBoundaryReload: "Reload Page",
+  sectionRenderError: "This section failed to render",
+  sectionRenderErrorWithLabel: "{{label}} failed to render",
   permissionsTab: "Permissions & Audit",
   permissionsDefaultsTitle: "Default Approval Policy",
   permissionsDefaultsDesc:
