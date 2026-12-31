@@ -12,6 +12,7 @@ export type { ContentPart } from "./ContentPart";
 export type { ContextCompaction } from "./ContextCompaction";
 export type { ContextUsage } from "./ContextUsage";
 export type { ControlSessionRequest } from "./ControlSessionRequest";
+export type { ConversationTreeNodeSummary } from "./ConversationTreeNodeSummary";
 export type { CreatePresetRequest } from "./CreatePresetRequest";
 export type { CreateProviderRequest } from "./CreateProviderRequest";
 export type { CreateSessionRequest } from "./CreateSessionRequest";

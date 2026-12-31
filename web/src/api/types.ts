@@ -18,6 +18,7 @@ export type {
   ContextCompaction,
   ContextUsage,
   ControlSessionRequest,
+  ConversationTreeNodeSummary,
   CreatePresetRequest,
   CreateProviderRequest,
   CreateSessionRequest,

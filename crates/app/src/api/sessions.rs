@@ -8,9 +8,9 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use harness_core::sessions::{CompactionOutcome, SessionUpdate};
 use harness_core::{
-    BranchPoint, CompactionRecord, ContentPart, ContextUsage, ImagePart, Message, ModelId,
-    ModelRef, PresetId, ProviderId, ReasoningEffort, Role, SessionId, SessionRecord, SessionStatus,
-    SessionSummary, SessionUsage, TokenUsage, TurnId, TurnStatus,
+    BranchPoint, CompactionRecord, ContentPart, ContextUsage, ConversationTreeNodeSummary,
+    ImagePart, Message, ModelId, ModelRef, PresetId, ProviderId, ReasoningEffort, Role, SessionId,
+    SessionRecord, SessionStatus, SessionSummary, SessionUsage, TokenUsage, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -541,6 +541,9 @@ pub(crate) struct SessionRecordResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<BranchPoint>>", optional)]
     pub(crate) branches: Vec<BranchPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ConversationTreeNodeSummary>>", optional)]
+    pub(crate) tree_nodes: Vec<ConversationTreeNodeSummary>,
     pub(crate) usage: SessionUsageResponse,
     pub(crate) compaction: Option<CompactionResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -553,6 +556,7 @@ pub(crate) struct SessionRecordResponse {
 impl SessionRecordResponse {
     fn from_record(record: SessionRecord, workspaces: &SessionWorkspaces) -> Self {
         let branches = record.tree.active_branch_points();
+        let tree_nodes = record.tree.node_summaries();
         Self {
             summary: SessionSummaryResponse::from_summary(record.summary, workspaces),
             messages: record
@@ -561,6 +565,7 @@ impl SessionRecordResponse {
                 .map(MessageResponse::from)
                 .collect(),
             branches,
+            tree_nodes,
             usage: SessionUsageResponse::from(record.usage),
             compaction: record.compaction.map(CompactionResponse::from),
             active_turn_id: record

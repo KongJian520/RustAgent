@@ -19,6 +19,7 @@ import type {
 import { useInitChatWidth } from "../../components/ChatWidthResizeHandles";
 import { SectionErrorBoundary } from "../../components/ui/SectionErrorBoundary";
 import { ApprovalBanner } from "./ApprovalBanner";
+import { BranchRoadmapDialog } from "./BranchRoadmapDialog";
 import { ChatHeader } from "./ChatHeader";
 import { EMPTY_SESSION_USAGE, type StreamState } from "./chatReducer";
 import { Composer } from "./Composer";
@@ -222,6 +223,7 @@ export function ChatPage({
     offsetTop: number;
     lifted: boolean;
   } | null>(null);
+  const [roadmapOpen, setRoadmapOpen] = useState(false);
 
   useEffect(() => {
     const captureCoords = () => {
@@ -450,7 +452,21 @@ export function ChatPage({
           <Plus className="h-3.5 w-3.5" />
           <span>{t("backToHome")}</span>
         </Button>
-      </section>
+        {!isWelcome && activeRecord && (
+        <BranchRoadmapDialog
+          open={roadmapOpen}
+          onOpenChange={setRoadmapOpen}
+          nodes={activeRecord.tree_nodes ?? []}
+          disabled={Boolean(
+            turnRunning ||
+              sending ||
+              compacting ||
+              activeRecord.summary.status === "archived",
+          )}
+          onSelectBranch={handleSelectBranch}
+        />
+      )}
+    </section>
     );
   }
 
@@ -523,7 +539,19 @@ export function ChatPage({
         <>
           {activeRecord ? (
             <SectionErrorBoundary resetKeys={[sessionId]} className="mx-4 mt-2">
-              <ChatHeader session={activeRecord.summary} />
+              <ChatHeader
+                session={activeRecord.summary}
+                nodeCount={activeRecord.tree_nodes?.length ?? 0}
+                branchCount={
+                  activeRecord.branches && activeRecord.branches.length > 0
+                    ? activeRecord.branches.reduce(
+                        (acc, b) => acc + Math.max(0, b.sibling_turn_ids.length - 1),
+                        1,
+                      )
+                    : 1
+                }
+                onOpenRoadmap={() => setRoadmapOpen(true)}
+              />
             </SectionErrorBoundary>
           ) : (
             <header
@@ -605,6 +633,20 @@ export function ChatPage({
 
       {isWelcome && (
         <div className="min-h-[24px] flex-[1.15]" aria-hidden="true" />
+      )}
+      {!isWelcome && activeRecord && (
+        <BranchRoadmapDialog
+          open={roadmapOpen}
+          onOpenChange={setRoadmapOpen}
+          nodes={activeRecord.tree_nodes ?? []}
+          disabled={Boolean(
+            turnRunning ||
+              sending ||
+              compacting ||
+              activeRecord.summary.status === "archived",
+          )}
+          onSelectBranch={handleSelectBranch}
+        />
       )}
     </section>
   );

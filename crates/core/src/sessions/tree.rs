@@ -1,11 +1,35 @@
 //! Turn-level multi-branch conversation tree for non-destructive message
 //! editing, regeneration, and timeline switching.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 use ts_rs::TS;
 
-use crate::model::{Message, Role};
+use crate::model::{ContentPart, Message, Role};
 use crate::session::TurnId;
+
+/// Lightweight node projection for the conversation branch roadmap UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct ConversationTreeNodeSummary {
+    /// Turn identifier (`node.id`).
+    pub turn_id: String,
+    /// Parent turn identifier (`None` for root-level turns).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_id: Option<String>,
+    /// Short preview of the user prompt in this turn.
+    pub user_preview: String,
+    /// Short preview of the final assistant text in this turn, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub assistant_preview: Option<String>,
+    /// Number of tool calls executed in this turn.
+    #[ts(type = "number")]
+    pub tool_call_count: usize,
+    /// Whether this node lies on the currently active root-to-leaf path.
+    pub is_active: bool,
+}
 
 /// Sibling branch metadata for one turn on the active conversation path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -283,6 +307,44 @@ impl ConversationTree {
         points
     }
 
+    /// Returns lightweight summaries for every node in the tree so the UI can
+    /// render a complete interactive branch roadmap.
+    #[must_use]
+    pub fn node_summaries(&self) -> Vec<ConversationTreeNodeSummary> {
+        let active_set: HashSet<String> = self.active_path_ids().into_iter().collect();
+        self.nodes
+            .iter()
+            .map(|node| {
+                let user_preview = node
+                    .messages
+                    .iter()
+                    .find(|msg| msg.role == Role::User)
+                    .map_or_default(|msg| compact_preview(&msg.text(), 100));
+                let assistant_preview = node
+                    .messages
+                    .iter()
+                    .rev()
+                    .filter(|msg| msg.role == Role::Assistant)
+                    .map(|msg| compact_preview(&msg.text(), 100))
+                    .find(|text| !text.is_empty());
+                let tool_call_count = node
+                    .messages
+                    .iter()
+                    .flat_map(|msg| msg.parts.iter())
+                    .filter(|part| matches!(part, ContentPart::ToolCall(_)))
+                    .count();
+                ConversationTreeNodeSummary {
+                    turn_id: node.id.clone(),
+                    parent_id: node.parent_id.clone(),
+                    user_preview,
+                    assistant_preview,
+                    tool_call_count,
+                    is_active: active_set.contains(&node.id),
+                }
+            })
+            .collect()
+    }
+
     fn activate_ancestors_to(&mut self, target_id: &str) {
         let mut child_id = target_id.to_owned();
         let max_steps = self.nodes.len();
@@ -308,6 +370,16 @@ impl ConversationTree {
 
     fn find_node_mut(&mut self, id: &str) -> Option<&mut ConversationNode> {
         self.nodes.iter_mut().find(|node| node.id == id)
+    }
+}
+
+fn compact_preview(raw: &str, max_chars: usize) -> String {
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() <= max_chars {
+        normalized
+    } else {
+        let truncated: String = normalized.chars().take(max_chars).collect();
+        format!("{truncated}…")
     }
 }
 

@@ -15,4 +15,7 @@ pub use event_hub::{DEFAULT_BROADCAST_CAPACITY, EventHub, HubEvent};
 pub use memory_store::MemorySessionStore;
 pub use runtime::{CompactionOutcome, SessionRuntime, SessionRuntimeError, SessionUpdate};
 pub use sqlite_store::SqliteSessionStore;
-pub use tree::{BranchPoint, ConversationNode, ConversationTree, PendingBranchTarget};
+pub use tree::{
+    BranchPoint, ConversationNode, ConversationTree, ConversationTreeNodeSummary,
+    PendingBranchTarget,
+};

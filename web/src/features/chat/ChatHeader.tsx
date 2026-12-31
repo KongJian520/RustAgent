@@ -3,12 +3,23 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Popover } from "@base-ui/react/popover";
 import { Tooltip } from "@base-ui/react/tooltip";
-import { Check, FileText, Folder, FolderPlus, Plus, Trash2 } from "lucide-react";
+import {
+  Check,
+  FileText,
+  Folder,
+  FolderPlus,
+  GitBranch,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { updateSession } from "../../api/sessions";
 import type { SessionSummary } from "../../api/types";
 
 interface ChatHeaderProps {
   session: SessionSummary;
+  nodeCount?: number;
+  branchCount?: number;
+  onOpenRoadmap?: () => void;
 }
 
 const ABNORMAL_STATUS_KEY: Partial<
@@ -22,7 +33,12 @@ const ABNORMAL_STATUS_KEY: Partial<
   failed: "statusFailed",
 };
 
-export function ChatHeader({ session }: ChatHeaderProps) {
+export function ChatHeader({
+  session,
+  nodeCount = 0,
+  branchCount = 0,
+  onOpenRoadmap,
+}: ChatHeaderProps) {
   const { t } = useTranslation();
   const [copiedPath, setCopiedPath] = useState(false);
   const [extraRoots, setExtraRoots] = useState<string[]>(
@@ -171,6 +187,37 @@ export function ChatHeader({ session }: ChatHeaderProps) {
               </Tooltip.Positioner>
             </Tooltip.Portal>
           </Tooltip.Root>
+        )}
+        {onOpenRoadmap && nodeCount > 0 && (
+          <Button
+            type="button"
+            onClick={onOpenRoadmap}
+            aria-label={t("roadmapTitle")}
+            title={t("roadmapTitle")}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+            style={{
+              color:
+                branchCount > 1
+                  ? "var(--text-primary)"
+                  : "var(--text-muted)",
+            }}
+          >
+            <GitBranch
+              className="h-3 w-3 shrink-0"
+              style={
+                branchCount > 1 ? { color: "var(--accent-warm)" } : undefined
+              }
+            />
+            <span className="hidden sm:inline">{t("roadmapButton")}</span>
+            {branchCount > 1 && (
+              <span
+                className="font-mono text-[10px]"
+                style={{ color: "var(--accent-warm)" }}
+              >
+                {branchCount}
+              </span>
+            )}
+          </Button>
         )}
         <Popover.Root>
           <Popover.Trigger

@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 
 use harness_core::presets::{PresetInfo, PresetToolInfo};
 use harness_core::{
-    ApprovalDecision, BranchPoint, McpConfig, McpServerConfig, McpServerStatus, McpTestResult,
-    McpToolInfo, McpToolLoading, McpTransportConfig, PendingApproval, Role, SessionStatus,
-    ToolAuditDecision, ToolAuditEntry, ToolAuditOutcome, ToolAuditPage, ToolPermissionAction,
-    ToolPermissionPolicy, ToolPermissionRule, TurnStatus,
+    ApprovalDecision, BranchPoint, ConversationTreeNodeSummary, McpConfig, McpServerConfig,
+    McpServerStatus, McpTestResult, McpToolInfo, McpToolLoading, McpTransportConfig,
+    PendingApproval, Role, SessionStatus, ToolAuditDecision, ToolAuditEntry, ToolAuditOutcome,
+    ToolAuditPage, ToolPermissionAction, ToolPermissionPolicy, ToolPermissionRule, TurnStatus,
 };
 use ts_rs::{Config, TS};
 
@@ -86,6 +86,7 @@ fn export_all_dtos(out_dir: &Path) {
         MessageResponse::export_all,
         SessionSummaryResponse::export_all,
         BranchPoint::export_all,
+        ConversationTreeNodeSummary::export_all,
         TokenUsageResponse::export_all,
         ContextUsageResponse::export_all,
         SessionUsageResponse::export_all,
