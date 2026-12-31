@@ -165,13 +165,19 @@ impl SkillRegistry {
     }
 
     /// Builds the optional system prompt appendix for a session turn containing:
-    /// 1. `<project_rules>` from `<workspace_root>/AGENTS.md` (if present), and
-    /// 2. `<available_skills>` index of all enabled skills (name + description).
+    /// 1. `<project_rules>` from `AGENTS.md` files (walking up to the Git root),
+    /// 2. `<available_skills>` index of all enabled skills (name + description), and
+    /// 3. `<activated_skills>` with full instructions for any enabled skills
+    ///    explicitly referenced in `user_text` via `/<name>` or `$<name>`.
     ///
     /// Also returns whether at least one enabled skill is available (so callers
     /// only attach `load_skill` when needed).
     #[must_use]
-    pub fn build_turn_appendix(&self, workspace_root: &Path) -> (Option<String>, bool) {
+    pub fn build_turn_appendix(
+        &self,
+        workspace_root: &Path,
+        user_text: Option<&str>,
+    ) -> (Option<String>, bool) {
         let mut sections = Vec::new();
 
         if let Some(agents_md) = read_workspace_agents_md(workspace_root) {
@@ -197,6 +203,32 @@ impl SkillRegistry {
             }
             block.push_str("</available_skills>");
             sections.push(block);
+
+            if let Some(text) = user_text {
+                let mentioned = extract_explicit_skill_mentions(text);
+                if !mentioned.is_empty() {
+                    let mut activated = String::new();
+                    for skill in &enabled_skills {
+                        if !mentioned.contains(skill.info.name.as_str()) {
+                            continue;
+                        }
+                        if let Ok(content) = format_skill_document(&skill.dir, &skill.skill_md_path)
+                        {
+                            let _ = writeln!(
+                                activated,
+                                "<skill name=\"{}\">\n{content}\n</skill>",
+                                skill.info.name
+                            );
+                        }
+                    }
+                    if !activated.is_empty() {
+                        sections.push(format!(
+                            "<activated_skills>\n{}</activated_skills>",
+                            activated.trim_end()
+                        ));
+                    }
+                }
+            }
         }
 
         if sections.is_empty() {
@@ -206,8 +238,8 @@ impl SkillRegistry {
         }
     }
 
-    /// Loads the full `SKILL.md` (or an optional relative supporting file inside
-    /// that skill's directory) for an enabled skill.
+    /// Loads the full `SKILL.md` (with its supporting files inventory) or an
+    /// optional relative supporting file inside that skill's directory.
     ///
     /// # Errors
     ///
@@ -235,13 +267,14 @@ impl SkillRegistry {
             return Err(format!("skill `{trimmed_name}` is disabled"));
         }
 
-        let target_path = match relative_file.map(str::trim).filter(|s| !s.is_empty()) {
-            None => skill.skill_md_path,
-            Some(rel) => resolve_skill_subpath(&skill.dir, rel)?,
-        };
-
-        read_utf8_capped(&target_path, MAX_SKILL_FILE_BYTES)
-            .map_err(|error| format!("failed to read `{}`: {error}", target_path.display()))
+        match relative_file.map(str::trim).filter(|s| !s.is_empty()) {
+            None => format_skill_document(&skill.dir, &skill.skill_md_path),
+            Some(rel) => {
+                let target_path = resolve_skill_subpath(&skill.dir, rel)?;
+                read_utf8_capped(&target_path, MAX_SKILL_FILE_BYTES)
+                    .map_err(|error| format!("failed to read `{}`: {error}", target_path.display()))
+            }
+        }
     }
 
     fn discover(&self, workspace_root: Option<&Path>) -> Vec<DiscoveredSkill> {
@@ -256,8 +289,12 @@ impl SkillRegistry {
 
         let mut scan_roots: Vec<(SkillSource, PathBuf)> = self.global_dirs.clone();
         if let Some(root) = workspace_root {
-            scan_roots.push((SkillSource::Workspace, root.join(".agents").join("skills")));
-            scan_roots.push((SkillSource::Workspace, root.join(".harness").join("skills")));
+            for ancestor in workspace_ancestors_to_git_root(root) {
+                scan_roots.push((
+                    SkillSource::Workspace,
+                    ancestor.join(".agents").join("skills"),
+                ));
+            }
         }
 
         let mut by_name: BTreeMap<String, DiscoveredSkill> = BTreeMap::new();
@@ -533,18 +570,145 @@ fn resolve_skill_subpath(skill_dir: &Path, relative_file: &str) -> Result<PathBu
     Ok(canonical_target)
 }
 
-fn read_workspace_agents_md(workspace_root: &Path) -> Option<String> {
-    let candidate = workspace_root.join("AGENTS.md");
-    if !candidate.is_file() {
-        return None;
+fn workspace_ancestors_to_git_root(workspace_root: &Path) -> Vec<PathBuf> {
+    let mut chain = Vec::new();
+    let mut found_git = false;
+    for ancestor in workspace_root.ancestors() {
+        chain.push(ancestor.to_path_buf());
+        if ancestor.join(".git").exists() {
+            found_git = true;
+            break;
+        }
     }
-    let content = read_utf8_capped(&candidate, MAX_AGENTS_MD_BYTES).ok()?;
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
+    if !found_git {
+        return vec![workspace_root.to_path_buf()];
+    }
+    chain.reverse();
+    chain
+}
+
+fn read_workspace_agents_md(workspace_root: &Path) -> Option<String> {
+    let mut combined = String::new();
+    let mut remaining = MAX_AGENTS_MD_BYTES;
+    for dir in workspace_ancestors_to_git_root(workspace_root) {
+        if remaining == 0 {
+            break;
+        }
+        let candidate = dir.join("AGENTS.md");
+        if !candidate.is_file() {
+            continue;
+        }
+        let Ok(content) = read_utf8_capped(&candidate, remaining) else {
+            continue;
+        };
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !combined.is_empty() {
+            combined.push_str("\n\n");
+        }
+        combined.push_str(trimmed);
+        remaining = remaining.saturating_sub(trimmed.len());
+    }
+    if combined.is_empty() {
         None
     } else {
-        Some(trimmed.to_owned())
+        Some(combined)
     }
+}
+
+const MAX_SUPPORTING_FILES: usize = 64;
+
+fn format_skill_document(skill_dir: &Path, skill_md_path: &Path) -> Result<String, String> {
+    let mut content = read_utf8_capped(skill_md_path, MAX_SKILL_FILE_BYTES)
+        .map_err(|error| format!("failed to read `{}`: {error}", skill_md_path.display()))?;
+    let files = list_supporting_files(skill_dir);
+    if !files.is_empty() {
+        content.push_str("\n\n<skill_files>\n");
+        for file in files {
+            let _ = writeln!(content, "- {file}");
+        }
+        content.push_str("</skill_files>");
+    }
+    Ok(content)
+}
+
+fn list_supporting_files(skill_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_supporting_files(skill_dir, skill_dir, &mut out);
+    out.sort();
+    out
+}
+
+fn collect_supporting_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    if out.len() >= MAX_SUPPORTING_FILES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+
+    for path in paths {
+        if out.len() >= MAX_SUPPORTING_FILES {
+            break;
+        }
+        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || name == "node_modules" {
+            continue;
+        }
+        if path.is_dir() {
+            collect_supporting_files(root, &path, out);
+        } else if path.is_file() {
+            if dir == root && name == "SKILL.md" {
+                continue;
+            }
+            if let Ok(rel) = path.strip_prefix(root) {
+                let normalized = rel.to_string_lossy().replace('\\', "/");
+                out.push(normalized);
+            }
+        }
+    }
+}
+
+/// Extracts explicit `/<skill-name>` or `$<skill-name>` mentions from user text.
+fn extract_explicit_skill_mentions(text: &str) -> BTreeSet<&str> {
+    let mut mentions = BTreeSet::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        let is_prefix = ch == b'/' || ch == b'$';
+        let at_boundary = i == 0
+            || bytes[i - 1].is_ascii_whitespace()
+            || matches!(bytes[i - 1], b'(' | b'[' | b'"' | b'\'');
+        if is_prefix && at_boundary {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-' || bytes[end] == b'_')
+            {
+                end += 1;
+            }
+            if end > start {
+                let next_is_path = end < bytes.len() && matches!(bytes[end], b'/' | b'\\' | b'.');
+                if !next_is_path {
+                    mentions.insert(&text[start..end]);
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    mentions
 }
 
 fn read_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, String> {
@@ -681,7 +845,7 @@ mod tests {
         assert_eq!(listed[1].name, "beta");
         assert!(!listed[1].enabled);
 
-        let (appendix, has_skills) = registry.build_turn_appendix(&workspace_dir);
+        let (appendix, has_skills) = registry.build_turn_appendix(&workspace_dir, None);
         assert!(has_skills);
         let text = appendix.expect("appendix");
         assert!(text.contains("Always run cargo test."));
@@ -697,5 +861,52 @@ mod tests {
             .load_skill_content(Some(&workspace_dir), "alpha", Some("../AGENTS.md"))
             .expect_err("traversal must fail");
         assert!(err.contains("escapes"));
+    }
+
+    #[test]
+    fn walks_up_to_git_root_lists_supporting_files_and_activates_explicit_mentions() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo_root = temp.path().join("repo");
+        let sub_dir = repo_root.join("crates").join("app");
+        fs::create_dir_all(repo_root.join(".git")).expect("mkdir .git");
+        fs::create_dir_all(&sub_dir).expect("mkdir subdir");
+        fs::write(repo_root.join("AGENTS.md"), "Root rule.").expect("write root AGENTS");
+        fs::write(sub_dir.join("AGENTS.md"), "Subdir rule.").expect("write subdir AGENTS");
+
+        let skill_dir = repo_root.join(".agents").join("skills").join("polish");
+        fs::create_dir_all(skill_dir.join("references")).expect("mkdir refs");
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: polish\ndescription: Polish UI\n---\nFollow checklist.",
+        )
+        .expect("write skill");
+        fs::write(skill_dir.join("references").join("guide.md"), "Ref guide").expect("write ref");
+
+        let registry =
+            SkillRegistry::load_or_default(temp.path().join("skills_config.toml"), Vec::new())
+                .expect("registry");
+
+        let (appendix, has_skills) =
+            registry.build_turn_appendix(&sub_dir, Some("Please run /polish on this page"));
+        assert!(has_skills);
+        let text = appendix.expect("appendix");
+        assert!(text.contains("Root rule."));
+        assert!(text.contains("Subdir rule."));
+        assert!(text.contains("<activated_skills>"));
+        assert!(text.contains("Follow checklist."));
+        assert!(text.contains("- references/guide.md"));
+
+        // URLs like https://example.com/polish must not trigger explicit activation.
+        let (no_trigger, _) =
+            registry.build_turn_appendix(&sub_dir, Some("See https://example.com/polish"));
+        assert!(!no_trigger.expect("appendix").contains("<activated_skills>"));
+
+        // Dollar prefix `$polish` also activates.
+        let (dollar_trigger, _) = registry.build_turn_appendix(&sub_dir, Some("Use $polish here"));
+        assert!(
+            dollar_trigger
+                .expect("appendix")
+                .contains("<activated_skills>")
+        );
     }
 }

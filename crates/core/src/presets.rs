@@ -444,12 +444,13 @@ impl PresetRegistry {
         id: &PresetId,
         override_prompt: Option<&str>,
         workspace_root: &Path,
+        user_text: Option<&str>,
     ) -> Option<Agent> {
         let mut agent = self.agent_for_with_prompt(id, override_prompt)?;
         let Some(registry) = &self.skill_registry else {
             return Some(agent);
         };
-        let (appendix, has_skills) = registry.build_turn_appendix(workspace_root);
+        let (appendix, has_skills) = registry.build_turn_appendix(workspace_root, user_text);
         if let Some(extra_prompt) = appendix {
             let combined = match agent.system_prompt() {
                 Some(base) if !base.trim().is_empty() => format!("{base}\n\n{extra_prompt}"),

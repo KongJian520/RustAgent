@@ -292,6 +292,12 @@ impl ActorState {
     /// treats `NotFound` as terminal for the actor and other errors as
     /// recoverable. After `TurnStarted`, a missing preset closes the turn with a
     /// durable `TurnFailed` terminal event.
+    async fn append_and_publish(&self, event: SessionEvent) -> Result<(), SessionRuntimeError> {
+        let envelope = self.store.append_event(&self.session_id, event).await?;
+        self.hub.publish_durable(envelope);
+        Ok(())
+    }
+
     async fn start_turn(&mut self, queued: QueuedTurn) -> Result<(), SessionRuntimeError> {
         self.pending_tool_calls.clear();
         self.partial_text.clear();
@@ -310,20 +316,15 @@ impl ActorState {
             &preset_id,
             record.summary.system_prompt_override.as_deref(),
             &record.summary.workspace_root,
+            Some(&queued.user_message.text()),
         );
 
         if record.summary.status == SessionStatus::Archived {
-            let envelope = self
-                .store
-                .append_event(
-                    &self.session_id,
-                    SessionEvent::TurnFailed {
-                        turn_id: queued.turn_id,
-                        error: format!("session is archived: {}", self.session_id),
-                    },
-                )
-                .await?;
-            self.hub.publish_durable(envelope);
+            self.append_and_publish(SessionEvent::TurnFailed {
+                turn_id: queued.turn_id,
+                error: format!("session is archived: {}", self.session_id),
+            })
+            .await?;
             return Ok(());
         }
 
@@ -335,16 +336,10 @@ impl ActorState {
         };
 
         if record.summary.model != queued.model {
-            let envelope = self
-                .store
-                .append_event(
-                    &self.session_id,
-                    SessionEvent::ModelChanged {
-                        model: queued.model.clone(),
-                    },
-                )
-                .await?;
-            self.hub.publish_durable(envelope);
+            self.append_and_publish(SessionEvent::ModelChanged {
+                model: queued.model.clone(),
+            })
+            .await?;
         }
 
         let started = self
