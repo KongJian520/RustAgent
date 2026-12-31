@@ -469,7 +469,13 @@ export const ApprovalBanner = memo(function ApprovalBanner({
                             style={{ color: "var(--text-primary)" }}
                           >
                             <Layers className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                            <span>{t("approvalAllowSession")}</span>
+                            <span className="truncate">
+                              {item.tool_name === "exec"
+                                ? t("approvalAllowSessionExecAll")
+                                : t("approvalAllowSessionTool", {
+                                    tool: item.tool_name,
+                                  })}
+                            </span>
                           </Menu.Item>
                           <Menu.Item
                             onClick={() =>
@@ -481,7 +487,13 @@ export const ApprovalBanner = memo(function ApprovalBanner({
                             style={{ color: "var(--text-primary)" }}
                           >
                             <Globe className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                            <span>{t("approvalAllowGlobal")}</span>
+                            <span className="truncate">
+                              {item.tool_name === "exec"
+                                ? t("approvalAllowGlobalExecAll")
+                                : t("approvalAllowGlobalTool", {
+                                    tool: item.tool_name,
+                                  })}
+                            </span>
                           </Menu.Item>
                         </Menu.Popup>
                       </Menu.Positioner>
