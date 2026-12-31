@@ -24,7 +24,7 @@ use self::sanitize::{sanitize_untrusted_text, wrap_untrusted_web_content};
 
 /// Built-in web fetch tool name.
 pub const WEB_FETCH_TOOL_NAME: &str = "web_fetch";
-/// Built-in web search tool name (`search_web` avoids colliding with OpenAI
+/// Built-in web search tool name (`search_web` avoids colliding with `OpenAI`
 /// Responses API's reserved server-side `web_search` tool type).
 pub const WEB_SEARCH_TOOL_NAME: &str = "search_web";
 

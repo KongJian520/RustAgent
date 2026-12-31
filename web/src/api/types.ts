@@ -18,6 +18,7 @@ export type {
   ContextCompaction,
   ContextUsage,
   ControlSessionRequest,
+  ControlSessionResponse,
   ConversationTreeNodeSummary,
   CreatePresetRequest,
   CreateProviderRequest,
@@ -84,6 +85,7 @@ export type {
   WebFetchBackend,
   WebSearchBackend,
   WebToolsConfig,
+  WithdrawQueuedResponse,
   WorkspacePolicyResponse,
 } from "./generated";
 

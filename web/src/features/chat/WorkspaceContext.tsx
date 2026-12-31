@@ -28,6 +28,7 @@ import {
   submitInbox,
   updateSession as updateSessionApi,
   uploadSessionFileWithProgress,
+  withdrawQueuedMessage,
 } from "../../api/sessions";
 import {
   listSessionApprovals,
@@ -69,7 +70,10 @@ import {
 } from "./attachments";
 import { loadStoredDrafts, saveStoredDrafts } from "./draftStorage";
 import { resolveDefaultPresetId } from "./presets";
-import type { QueuedMessageItem } from "./MessageQueueBar";
+import {
+  mergeRestoredDraft,
+  type QueuedMessageItem,
+} from "./MessageQueueBar";
 import type { ReasoningEffortChoice } from "./ReasoningEffortSelector";
 import { deriveSessionTitle } from "./sessionTitle";
 
@@ -145,6 +149,8 @@ export interface WorkspaceActionsContextValue {
   pruneBranch: (sessionId: string, turnId: string) => Promise<void>;
   dismissStoppedRun: (sessionId: string) => void;
   stopSession: (sessionId: string) => Promise<void>;
+  withdrawQueued: (sessionId: string, turnId: string) => Promise<void>;
+  continueMessage: (sessionId: string) => Promise<void>;
   compactSession: (sessionId: string) => Promise<boolean>;
   removeSession: (sessionId: string) => Promise<boolean>;
   updateSession: (
@@ -236,6 +242,8 @@ export function WorkspaceProvider({
   const [queuedBySession, setQueuedBySession] = useState<
     Record<string, QueuedMessageItem[]>
   >({});
+  const queuedBySessionRef = useRef(queuedBySession);
+  queuedBySessionRef.current = queuedBySession;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reasoningEffort, setReasoningEffortState] =
     useState<ReasoningEffortChoice>(() => {
@@ -1010,7 +1018,7 @@ export function WorkspaceProvider({
             ...prev,
             [queuedSessionId]: [
               ...(prev[queuedSessionId] ?? []),
-              { turnId: submitted.turn_id, preview },
+              { turnId: submitted.turn_id, content, preview },
             ],
           }));
         }
@@ -1051,14 +1059,84 @@ export function WorkspaceProvider({
     async (sessionId: string) => {
       setStopping(true);
       try {
-        await controlSession(sessionId, { action: "stop" });
+        const res = await controlSession(sessionId, { action: "stop" });
+        const withdrawnSet = new Set(res.withdrawn_turn_ids);
+        if (withdrawnSet.size > 0) {
+          const currentQueue = queuedBySessionRef.current[sessionId] ?? [];
+          const restoredTexts = currentQueue
+            .filter((item) => withdrawnSet.has(item.turnId))
+            .map((item) => item.content);
+          setQueuedBySession((prev) => {
+            const existing = prev[sessionId];
+            if (!existing) return prev;
+            const remaining = existing.filter(
+              (item) => !withdrawnSet.has(item.turnId),
+            );
+            return remaining.length === existing.length
+              ? prev
+              : { ...prev, [sessionId]: remaining };
+          });
+          if (restoredTexts.some((text) => text.trim().length > 0)) {
+            const key = draftKeyFor(sessionId);
+            setDraftsByKey((prev) => ({
+              ...prev,
+              [key]: mergeRestoredDraft(prev[key] ?? "", restoredTexts),
+            }));
+            onToast(
+              "info",
+              t("queuedRestoredToInput", { count: restoredTexts.length }),
+            );
+          }
+        }
       } catch (err) {
         onToast("error", err instanceof Error ? err.message : String(err));
       } finally {
         setStopping(false);
       }
     },
+    [onToast, t],
+  );
+
+  const withdrawQueued = useCallback(
+    async (sessionId: string, turnId: string) => {
+      const target = (queuedBySessionRef.current[sessionId] ?? []).find(
+        (item) => item.turnId === turnId,
+      );
+      try {
+        const res = await withdrawQueuedMessage(sessionId, turnId);
+        setQueuedBySession((prev) => {
+          const existing = prev[sessionId];
+          if (!existing) return prev;
+          const remaining = existing.filter((item) => item.turnId !== turnId);
+          return remaining.length === existing.length
+            ? prev
+            : { ...prev, [sessionId]: remaining };
+        });
+        if (res.withdrawn && target && target.content.trim().length > 0) {
+          const key = draftKeyFor(sessionId);
+          setDraftsByKey((prev) => ({
+            ...prev,
+            [key]: mergeRestoredDraft(prev[key] ?? "", [target.content]),
+          }));
+        }
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      }
+    },
     [onToast],
+  );
+
+  const continueMessage = useCallback(
+    async (sessionId: string) => {
+      dispatch({ type: "dismiss_stopped_run", sessionId });
+      await sendMessage(
+        sessionId,
+        t("continueInterruptedPrompt"),
+        EMPTY_PENDING_FILES,
+        () => {},
+      );
+    },
+    [sendMessage, t],
   );
 
   const regenerateMessage = useCallback(
@@ -1354,6 +1432,8 @@ export function WorkspaceProvider({
       pruneBranch,
       dismissStoppedRun,
       stopSession,
+      withdrawQueued,
+      continueMessage,
       compactSession,
       removeSession,
       updateSession,
@@ -1380,6 +1460,8 @@ export function WorkspaceProvider({
       pruneBranch,
       dismissStoppedRun,
       stopSession,
+      withdrawQueued,
+      continueMessage,
       compactSession,
       removeSession,
       updateSession,

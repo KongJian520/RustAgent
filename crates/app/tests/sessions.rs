@@ -493,6 +493,110 @@ async fn runtime_stop_cancels_active_turn_and_allows_subsequent_turn() {
 }
 
 #[tokio::test]
+async fn runtime_stop_drains_queued_turns_without_running_them() {
+    let started = Arc::new(Notify::new());
+    let agent = make_agent(Arc::new(ControllableModel {
+        started: Arc::clone(&started),
+        hold_first: Arc::new(AtomicBool::new(true)),
+    }));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(agent, store, EventHub::default());
+
+    let s1 = SessionId::new("stop-drain-1").expect("s1");
+    runtime
+        .create_session(summary("stop-drain-1"))
+        .await
+        .expect("create s1");
+
+    runtime
+        .submit(&s1, Message::user("hang"), None)
+        .await
+        .expect("submit hang");
+    started.notified().await;
+
+    let q1 = runtime
+        .submit(&s1, Message::user("queued-1"), None)
+        .await
+        .expect("queue 1");
+    let q2 = runtime
+        .submit(&s1, Message::user("queued-2"), None)
+        .await
+        .expect("queue 2");
+
+    let withdrawn = runtime.stop(&s1).await.expect("stop");
+    assert_eq!(withdrawn, vec![q1, q2]);
+
+    let cancelled = wait_for_turn_status(&runtime, &s1, TurnStatus::Cancelled).await;
+    // Give the actor a brief tick to verify drained queued turns never start.
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let reloaded = runtime
+        .load_session(&s1)
+        .await
+        .expect("load session")
+        .expect("session exists");
+    assert_eq!(cancelled.messages.len(), 1);
+    assert_eq!(reloaded.summary.turn_status, TurnStatus::Cancelled);
+    assert_eq!(reloaded.messages.len(), 1);
+}
+
+#[tokio::test]
+async fn runtime_withdraw_queued_removes_single_pending_turn_only() {
+    let started = Arc::new(Notify::new());
+    let agent = make_agent(Arc::new(ControllableModel {
+        started: Arc::clone(&started),
+        hold_first: Arc::new(AtomicBool::new(true)),
+    }));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(agent, store, EventHub::default());
+
+    let s1 = SessionId::new("withdraw-one-1").expect("s1");
+    runtime
+        .create_session(summary("withdraw-one-1"))
+        .await
+        .expect("create s1");
+
+    let active_turn = runtime
+        .submit(&s1, Message::user("hang"), None)
+        .await
+        .expect("submit hang");
+    started.notified().await;
+
+    let q1 = runtime
+        .submit(&s1, Message::user("queued-1"), None)
+        .await
+        .expect("queue 1");
+    let q2 = runtime
+        .submit(&s1, Message::user("queued-2"), None)
+        .await
+        .expect("queue 2");
+
+    // Cannot withdraw an already-running turn.
+    assert!(
+        !runtime
+            .withdraw_queued(&s1, &active_turn)
+            .await
+            .expect("withdraw active")
+    );
+    // Withdraw q1 leaves q2 in the inbox.
+    assert!(
+        runtime
+            .withdraw_queued(&s1, &q1)
+            .await
+            .expect("withdraw q1")
+    );
+    // Withdrawing q1 a second time returns false.
+    assert!(
+        !runtime
+            .withdraw_queued(&s1, &q1)
+            .await
+            .expect("withdraw q1 again")
+    );
+
+    let withdrawn = runtime.stop(&s1).await.expect("stop");
+    assert_eq!(withdrawn, vec![q2]);
+}
+
+#[tokio::test]
 async fn runtime_rejects_archived_session_and_deletes_active_session() {
     let started = Arc::new(Notify::new());
     let agent = make_agent(Arc::new(ControllableModel {

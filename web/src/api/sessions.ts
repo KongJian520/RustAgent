@@ -6,6 +6,7 @@ import {
 import type {
   CompactSessionResponse,
   ControlSessionRequest,
+  ControlSessionResponse,
   CreateSessionRequest,
   ReasoningEffort,
   RegenerateSessionResponse,
@@ -16,6 +17,7 @@ import type {
   UpdateSessionRequest,
   UploadedFileResponse,
   UploadSessionFilesResponse,
+  WithdrawQueuedResponse,
 } from "./types";
 
 function sessionPath(id: string): string {
@@ -137,12 +139,26 @@ export function controlSession(
   id: string,
   input: ControlSessionRequest,
   signal?: AbortSignal,
-): Promise<void> {
-  return apiRequest<void>(`${sessionPath(id)}/control`, {
+): Promise<ControlSessionResponse> {
+  return apiRequest<ControlSessionResponse>(`${sessionPath(id)}/control`, {
     method: "POST",
     body: input,
     signal,
   });
+}
+
+export function withdrawQueuedMessage(
+  id: string,
+  turnId: string,
+  signal?: AbortSignal,
+): Promise<WithdrawQueuedResponse> {
+  return apiRequest<WithdrawQueuedResponse>(
+    `${sessionPath(id)}/inbox/${encodeURIComponent(turnId)}`,
+    {
+      method: "DELETE",
+      signal,
+    },
+  );
 }
 
 export function regenerateSession(

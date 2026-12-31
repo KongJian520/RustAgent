@@ -414,6 +414,11 @@ const zh = {
   slashCompactDesc: "压缩当前会话上下文",
   queuedMessagesTitle: "排队等待中 ({{count}})",
   queuedMessageFallback: "（附件消息）",
+  withdrawQueuedMessage: "撤回到输入框",
+  queuedRestoredToInput: "已将 {{count}} 条排队消息撤回至输入框",
+  continueResponse: "继续生成",
+  continueInterruptedPrompt:
+    "请从刚才中断的地方继续输出，不要重复已经输出的内容。",
   commandPaletteTitle: "快捷命令面板",
   commandPalettePlaceholder: "搜索会话或执行快捷操作... (Ctrl+K)",
   commandPaletteEmpty: "没有匹配的命令或会话",

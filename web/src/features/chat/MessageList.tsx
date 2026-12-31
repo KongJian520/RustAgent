@@ -25,6 +25,7 @@ interface MessageListProps {
   hasSession: boolean;
   loading: boolean;
   turnRunning: boolean;
+  turnCancelled?: boolean;
   activeTurnId: string | null;
   providerLabel?: string;
   modelLabel?: string;
@@ -39,6 +40,7 @@ interface MessageListProps {
   onEditMessage?: (turnId: string, content: string) => Promise<void> | void;
   onSelectBranch?: (turnId: string) => Promise<void> | void;
   onRegenerate: (turnId?: string) => Promise<void> | void;
+  onContinue?: () => Promise<void> | void;
   onDismissStoppedRun: () => void;
 }
 
@@ -49,6 +51,7 @@ export const MessageList = memo(function MessageList({
   hasSession,
   loading,
   turnRunning,
+  turnCancelled = false,
   activeTurnId,
   providerLabel,
   modelLabel,
@@ -60,6 +63,7 @@ export const MessageList = memo(function MessageList({
   onEditMessage,
   onSelectBranch,
   onRegenerate,
+  onContinue,
   onDismissStoppedRun,
 }: MessageListProps) {
   const { t } = useTranslation();
@@ -393,6 +397,11 @@ export const MessageList = memo(function MessageList({
                           pendingApprovalsByCallId={pendingApprovalsByCallId}
                           onResolveApproval={onResolveApproval}
                           onRegenerate={onRegenerate}
+                          onContinue={
+                            turnCancelled && index === lastAssistantIndex
+                              ? onContinue
+                              : undefined
+                          }
                         />
                       </SectionErrorBoundary>
                     </div>
@@ -452,12 +461,9 @@ export const MessageList = memo(function MessageList({
                     words={stoppedWords}
                     reason={t("stoppedReason")}
                     onContinue={
-                      !regenerateDisabled
+                      !regenerateDisabled && onContinue
                         ? () => {
-                            // No prompt resend: regenerate rewinds the cancelled
-                            // turn through the dedicated endpoint. The fallback is
-                            // dismissed by the 202 handler or the new turn_started.
-                            void onRegenerate(visibleStoppedRun.turn_id);
+                            void onContinue();
                           }
                         : undefined
                     }

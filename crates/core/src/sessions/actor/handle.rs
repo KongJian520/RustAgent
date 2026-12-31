@@ -144,10 +144,27 @@ impl SessionHandle {
         Ok(reply_rx)
     }
 
-    pub(in crate::sessions) async fn stop(&self) -> Result<(), SessionRuntimeError> {
+    pub(in crate::sessions) async fn stop(&self) -> Result<Vec<TurnId>, SessionRuntimeError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::Stop { reply: reply_tx })
+            .await
+            .map_err(|_| SessionRuntimeError::ActorStopped)?;
+        reply_rx
+            .await
+            .map_err(|_| SessionRuntimeError::ActorStopped)?
+    }
+
+    pub(in crate::sessions) async fn withdraw_queued(
+        &self,
+        turn_id: TurnId,
+    ) -> Result<bool, SessionRuntimeError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::WithdrawQueued {
+                turn_id,
+                reply: reply_tx,
+            })
             .await
             .map_err(|_| SessionRuntimeError::ActorStopped)?;
         reply_rx
@@ -174,7 +191,11 @@ pub(super) enum ActorCommand {
         reply: oneshot::Sender<Result<TurnId, SessionRuntimeError>>,
     },
     Stop {
-        reply: oneshot::Sender<Result<(), SessionRuntimeError>>,
+        reply: oneshot::Sender<Result<Vec<TurnId>, SessionRuntimeError>>,
+    },
+    WithdrawQueued {
+        turn_id: TurnId,
+        reply: oneshot::Sender<Result<bool, SessionRuntimeError>>,
     },
     Compact {
         reply: oneshot::Sender<Result<CompactionOutcome, SessionRuntimeError>>,

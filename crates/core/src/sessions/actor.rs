@@ -230,7 +230,22 @@ impl ActorState {
                 if let Some(active) = &self.active {
                     active.cancel();
                 }
-                let _ = reply.send(Ok(()));
+                let withdrawn_turn_ids = self.inbox.drain(..).map(|turn| turn.turn_id).collect();
+                let _ = reply.send(Ok(withdrawn_turn_ids));
+                false
+            }
+            ActorCommand::WithdrawQueued { turn_id, reply } => {
+                let removed = if let Some(pos) = self
+                    .inbox
+                    .iter()
+                    .position(|queued| queued.turn_id == turn_id)
+                {
+                    self.inbox.remove(pos);
+                    true
+                } else {
+                    false
+                };
+                let _ = reply.send(Ok(removed));
                 false
             }
             ActorCommand::Compact { reply } => {

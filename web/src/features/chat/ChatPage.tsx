@@ -237,6 +237,8 @@ export function ChatPage({
     forkBranch,
     pruneBranch,
     dismissStoppedRun,
+    withdrawQueued,
+    continueMessage,
     resolveApproval,
     onToast,
   } = useWorkspaceActions();
@@ -418,6 +420,18 @@ export function ChatPage({
   const handleDismissStoppedRun = useCallback(() => {
     if (sessionId) dismissStoppedRun(sessionId);
   }, [sessionId, dismissStoppedRun]);
+
+  const handleWithdrawQueued = useCallback(
+    (turnId: string) => {
+      if (sessionId) void withdrawQueued(sessionId, turnId);
+    },
+    [sessionId, withdrawQueued],
+  );
+
+  const handleContinue = useCallback(async () => {
+    if (!sessionId) return;
+    await continueMessage(sessionId);
+  }, [sessionId, continueMessage]);
 
   const handleResolveApproval = useCallback(
     async (approvalId: string, decision: ApprovalDecision) => {
@@ -618,6 +632,7 @@ export function ChatPage({
               hasSession={true}
               loading={isLoadingDetail}
               turnRunning={turnRunning}
+              turnCancelled={activeRecord?.summary.turn_status === "cancelled"}
               activeTurnId={activeRecord?.active_turn_id ?? null}
               providerLabel={
                 sessionProviderLabel ?? activeRecord?.summary.provider_id
@@ -638,6 +653,7 @@ export function ChatPage({
               onEditMessage={handleEditMessage}
               onSelectBranch={handleSelectBranch}
               onRegenerate={handleRegenerate}
+              onContinue={handleContinue}
               onDismissStoppedRun={handleDismissStoppedRun}
             />
           </SectionErrorBoundary>
@@ -649,7 +665,10 @@ export function ChatPage({
         {!isWelcome && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 px-5 pb-2">
             <div className="pointer-events-auto">
-              <MessageQueueBar items={queuedMessages} />
+              <MessageQueueBar
+                items={queuedMessages}
+                onWithdraw={handleWithdrawQueued}
+              />
               <ApprovalBanner
                 approvals={unmatchedApprovals}
                 onResolve={handleResolveApproval}

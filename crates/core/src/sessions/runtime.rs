@@ -876,25 +876,56 @@ impl SessionRuntime {
         Ok(record)
     }
 
-    /// Cancels the active turn in a session, if one is currently running.
+    /// Cancels the active turn in a session and drains any queued inbox turns.
     ///
-    /// This only cancels the active run; queued inbox messages remain intact
-    /// and the session stays open.
+    /// Drained queued turns were never started or persisted to durable history.
+    /// Returns the drained queued [`TurnId`]s in FIFO order so callers can
+    /// restore their drafts to the composer.
     ///
     /// # Errors
     ///
     /// Returns [`SessionRuntimeError`] when the session does not exist.
-    pub async fn stop(&self, id: &SessionId) -> Result<(), SessionRuntimeError> {
+    pub async fn stop(&self, id: &SessionId) -> Result<Vec<TurnId>, SessionRuntimeError> {
         if self.store.load_session(id).await?.is_none() {
             return Err(SessionRuntimeError::NotFound(id.clone()));
         }
         if let Some((generation, handle)) = self.get_actor(id) {
             handle.cancel_compaction();
-            if handle.stop().await.is_err() {
-                self.remove_actor_if_matches(id, generation);
+            match handle.stop().await {
+                Ok(withdrawn) => return Ok(withdrawn),
+                Err(_) => {
+                    self.remove_actor_if_matches(id, generation);
+                }
             }
         }
-        Ok(())
+        Ok(Vec::new())
+    }
+
+    /// Removes a single queued (not yet started) turn from a session's inbox.
+    ///
+    /// Returns `Ok(true)` if the turn was found in the pending inbox and
+    /// removed, or `Ok(false)` if it was already dequeued or no actor is live.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session does not exist.
+    pub async fn withdraw_queued(
+        &self,
+        id: &SessionId,
+        turn_id: &TurnId,
+    ) -> Result<bool, SessionRuntimeError> {
+        if self.store.load_session(id).await?.is_none() {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        if let Some((generation, handle)) = self.get_actor(id) {
+            match handle.withdraw_queued(turn_id.clone()).await {
+                Ok(withdrawn) => return Ok(withdrawn),
+                Err(_) => {
+                    self.remove_actor_if_matches(id, generation);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Manually compacts a session through its actor.

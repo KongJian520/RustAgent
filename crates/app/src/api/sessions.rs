@@ -38,6 +38,7 @@ pub(super) fn router() -> Router<AppState> {
             "/{id}/inbox",
             post(submit_inbox).layer(DefaultBodyLimit::max(INBOX_BODY_LIMIT_BYTES)),
         )
+        .route("/{id}/inbox/{turn_id}", delete(withdraw_queued_inbox))
         .route(
             "/{id}/files",
             post(upload_session_files)
@@ -178,6 +179,20 @@ pub(crate) struct ControlSessionRequest {
     /// Control action (`stop`).
     #[ts(type = "\"stop\"")]
     pub(crate) action: String,
+}
+
+/// Response body for `POST /api/sessions/{id}/control`.
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct ControlSessionResponse {
+    /// Queued turn IDs drained from the session inbox when stopping.
+    pub(crate) withdrawn_turn_ids: Vec<String>,
+}
+
+/// Response body for `DELETE /api/sessions/{id}/inbox/{turn_id}`.
+#[derive(Debug, Serialize, TS)]
+pub(crate) struct WithdrawQueuedResponse {
+    /// Whether the queued turn was still pending in the inbox and removed.
+    pub(crate) withdrawn: bool,
 }
 
 /// Request body for `POST /api/sessions/{id}/regenerate`.
@@ -975,17 +990,41 @@ pub(crate) async fn prune_branch(
     )))
 }
 
+pub(crate) async fn withdraw_queued_inbox(
+    State(state): State<AppState>,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Result<Json<WithdrawQueuedResponse>, ApiError> {
+    let Path((raw_id, raw_turn_id)) = path.map_err(ApiError::from)?;
+    let id = ApiError::parse_session_id(&raw_id)?;
+    let turn_id = TurnId::new(raw_turn_id).map_err(|error| {
+        harness_core::sessions::SessionRuntimeError::InvalidTurn(format!(
+            "invalid `turn_id`: {error}"
+        ))
+    })?;
+    let withdrawn = state.sessions.withdraw_queued(&id, &turn_id).await?;
+    Ok(Json(WithdrawQueuedResponse { withdrawn }))
+}
+
 pub(crate) async fn control_session(
     State(state): State<AppState>,
     path: Result<Path<String>, PathRejection>,
     payload: Result<Json<ControlSessionRequest>, JsonRejection>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<(StatusCode, Json<ControlSessionResponse>), ApiError> {
     let id = ApiError::parse_session_path(path)?;
     let Json(request) = payload.map_err(ApiError::from)?;
     match request.action.as_str() {
         "stop" => {
-            state.sessions.stop(&id).await?;
-            Ok(StatusCode::ACCEPTED)
+            let withdrawn_turn_ids = state
+                .sessions
+                .stop(&id)
+                .await?
+                .into_iter()
+                .map(|turn_id| turn_id.to_string())
+                .collect();
+            Ok((
+                StatusCode::ACCEPTED,
+                Json(ControlSessionResponse { withdrawn_turn_ids }),
+            ))
         }
         other => Err(ApiError::BadRequest(format!(
             "unsupported control action `{other}`"

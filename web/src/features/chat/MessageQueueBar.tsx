@@ -1,20 +1,42 @@
 import { useTranslation } from "react-i18next";
+import { Button } from "@base-ui/react/button";
 import { AnimatePresence, motion } from "motion/react";
-import { Clock } from "lucide-react";
+import { Clock, Undo2 } from "lucide-react";
 
 export interface QueuedMessageItem {
   turnId: string;
+  /** Original message text so withdrawing restores it into the composer. */
+  content: string;
   preview: string;
 }
 
 /**
+ * Merges withdrawn queued message texts back into an existing composer draft
+ * without discarding unsent edits already typed by the user.
+ */
+export function mergeRestoredDraft(
+  existingDraft: string,
+  restoredTexts: readonly string[],
+): string {
+  const cleaned = restoredTexts
+    .map((text) => text.trim())
+    .filter((text) => text.length > 0);
+  if (cleaned.length === 0) return existingDraft;
+  const restored = cleaned.join("\n\n");
+  if (existingDraft.trim().length === 0) return restored;
+  return `${restored}\n\n${existingDraft}`;
+}
+
+/**
  * Displays user turns queued in the session's backend inbox while an active
- * turn is still streaming.
+ * turn is still streaming, with per-item withdraw back to the composer.
  */
 export function MessageQueueBar({
   items,
+  onWithdraw,
 }: {
   items: readonly QueuedMessageItem[];
+  onWithdraw?: (turnId: string) => void;
 }) {
   const { t } = useTranslation();
 
@@ -51,6 +73,17 @@ export function MessageQueueBar({
                 }}
               >
                 <span className="min-w-0 flex-1 truncate">{item.preview}</span>
+                {onWithdraw && (
+                  <Button
+                    type="button"
+                    aria-label={t("withdrawQueuedMessage")}
+                    title={t("withdrawQueuedMessage")}
+                    onClick={() => onWithdraw(item.turnId)}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Undo2 className="h-3 w-3" aria-hidden="true" />
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
