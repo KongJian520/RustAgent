@@ -452,21 +452,7 @@ export function ChatPage({
           <Plus className="h-3.5 w-3.5" />
           <span>{t("backToHome")}</span>
         </Button>
-        {!isWelcome && activeRecord && (
-        <BranchRoadmapDialog
-          open={roadmapOpen}
-          onOpenChange={setRoadmapOpen}
-          nodes={activeRecord.tree_nodes ?? []}
-          disabled={Boolean(
-            turnRunning ||
-              sending ||
-              compacting ||
-              activeRecord.summary.status === "archived",
-          )}
-          onSelectBranch={handleSelectBranch}
-        />
-      )}
-    </section>
+      </section>
     );
   }
 
@@ -550,7 +536,12 @@ export function ChatPage({
                       )
                     : 1
                 }
-                onOpenRoadmap={() => setRoadmapOpen(true)}
+                onOpenRoadmap={() => {
+                  setRoadmapOpen(true);
+                  if (sessionId) {
+                    void loadSessionDetail(sessionId);
+                  }
+                }}
               />
             </SectionErrorBoundary>
           ) : (
