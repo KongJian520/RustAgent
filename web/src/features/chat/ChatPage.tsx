@@ -34,6 +34,7 @@ import { EMPTY_SESSION_USAGE, type StreamState } from "./chatReducer";
 import { Composer } from "./Composer";
 import { resolveContextUsageForModel } from "./ContextMeter";
 import { MessageList } from "./MessageList";
+import { MessageQueueBar } from "./MessageQueueBar";
 import {
   useActiveChat,
   useComposerDraft,
@@ -217,8 +218,15 @@ export function ChatPage({
   onNavigateHome,
 }: ChatPageProps) {
   const { t } = useTranslation();
-  const { state, loadState, sending, stopping, compacting, pendingApprovals } =
-    useActiveChat();
+  const {
+    state,
+    loadState,
+    sending,
+    stopping,
+    compacting,
+    pendingApprovals,
+    queuedMessages,
+  } = useActiveChat();
   const { providers, selectedProviderId, selectedModelId } =
     useWorkspaceConfig();
   const {
@@ -639,8 +647,9 @@ export function ChatPage({
       {/* Single persistent Composer for silky GPU FLIP Welcome <-> Chat glide */}
       <div ref={composerWrapRef} className="relative w-full shrink-0">
         {!isWelcome && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 pb-2">
+          <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 px-5 pb-2">
             <div className="pointer-events-auto">
+              <MessageQueueBar items={queuedMessages} />
               <ApprovalBanner
                 approvals={unmatchedApprovals}
                 onResolve={handleResolveApproval}

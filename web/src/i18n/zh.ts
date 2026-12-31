@@ -412,6 +412,8 @@ const zh = {
   webToolsSaved: "网络工具配置已保存并生效。",
   slashMenuAria: "命令与 Skills 菜单",
   slashCompactDesc: "压缩当前会话上下文",
+  queuedMessagesTitle: "排队等待中 ({{count}})",
+  queuedMessageFallback: "（附件消息）",
 };
 
 export default zh;

@@ -68,6 +68,7 @@ import {
   type PendingAttachment,
 } from "./attachments";
 import { resolveDefaultPresetId } from "./presets";
+import type { QueuedMessageItem } from "./MessageQueueBar";
 import type { ReasoningEffortChoice } from "./ReasoningEffortSelector";
 import { deriveSessionTitle } from "./sessionTitle";
 
@@ -101,6 +102,7 @@ export interface ActiveChatContextValue {
   stopping: boolean;
   compacting: boolean;
   pendingApprovals: PendingApproval[];
+  queuedMessages: QueuedMessageItem[];
 }
 
 export interface ComposerDraftContextValue {
@@ -213,6 +215,9 @@ export function WorkspaceProvider({
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>(
     [],
   );
+  const [queuedBySession, setQueuedBySession] = useState<
+    Record<string, QueuedMessageItem[]>
+  >({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reasoningEffort, setReasoningEffortState] =
     useState<ReasoningEffortChoice>(() => {
@@ -774,6 +779,16 @@ export function WorkspaceProvider({
         stateRef.current,
       );
       dispatch({ type: "durable_event", envelope });
+      if (envelope.event.type === "turn_started") {
+        const startedTurnId = envelope.event.turn_id;
+        setQueuedBySession((prev) => {
+          const list = prev[envelope.session_id];
+          if (!list || list.length === 0) return prev;
+          const next = list.filter((item) => item.turnId !== startedTurnId);
+          if (next.length === list.length) return prev;
+          return { ...prev, [envelope.session_id]: next };
+        });
+      }
       if (
         envelope.session_id === activeSessionIdRef.current &&
         (envelope.event.type === "branch_selected" ||
@@ -955,12 +970,32 @@ export function WorkspaceProvider({
         }
 
         const effort = reasoningEffortRef.current;
-        await submitInbox(targetSessionId, {
+        const wasRunning =
+          stateRef.current.sessions[targetSessionId]?.summary.turn_status ===
+          "running";
+        const submitted = await submitInbox(targetSessionId, {
           content: finalContent,
           provider_id: providerId,
           model: modelId,
           ...(effort !== "default" ? { reasoning_effort: effort } : {}),
         });
+        if (wasRunning && submitted.turn_id) {
+          const queuedSessionId = targetSessionId;
+          const preview =
+            content.trim() ||
+            files
+              .map((file) => file.name)
+              .filter(Boolean)
+              .join(", ") ||
+            t("queuedMessageFallback");
+          setQueuedBySession((prev) => ({
+            ...prev,
+            [queuedSessionId]: [
+              ...(prev[queuedSessionId] ?? []),
+              { turnId: submitted.turn_id, preview },
+            ],
+          }));
+        }
 
         // Clear draft and revoke pending attachment previews only after success.
         setDraftsByKey((prev) => ({
@@ -1236,6 +1271,11 @@ export function WorkspaceProvider({
     ],
   );
 
+  const activeQueuedMessages = useMemo(
+    () => (activeSessionId ? (queuedBySession[activeSessionId] ?? []) : []),
+    [activeSessionId, queuedBySession],
+  );
+
   const activeChatValue = useMemo<ActiveChatContextValue>(
     () => ({
       state,
@@ -1244,8 +1284,17 @@ export function WorkspaceProvider({
       stopping,
       compacting,
       pendingApprovals,
+      queuedMessages: activeQueuedMessages,
     }),
-    [state, loadState, sending, stopping, compacting, pendingApprovals],
+    [
+      state,
+      loadState,
+      sending,
+      stopping,
+      compacting,
+      pendingApprovals,
+      activeQueuedMessages,
+    ],
   );
 
   const composerDraftValue = useMemo<ComposerDraftContextValue>(

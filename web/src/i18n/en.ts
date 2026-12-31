@@ -425,6 +425,8 @@ const en: typeof zh = {
   webToolsSaved: "Web tools configuration saved.",
   slashMenuAria: "Commands and skills menu",
   slashCompactDesc: "Compact conversation context",
+  queuedMessagesTitle: "Queued ({{count}})",
+  queuedMessageFallback: "(Attachment message)",
 };
 
 export default en;
