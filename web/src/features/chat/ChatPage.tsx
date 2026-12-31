@@ -12,10 +12,12 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { motion } from "motion/react";
 import { Plus, RefreshCw } from "lucide-react";
+import { listSkills } from "../../api/skills";
 import type {
   ApprovalDecision,
   Message,
   PendingApproval,
+  SkillInfo,
   TokenUsage,
 } from "../../api/types";
 import { useInitChatWidth } from "../../components/ChatWidthResizeHandles";
@@ -105,6 +107,18 @@ function ChatComposer({
     compactSession,
   } = useWorkspaceActions();
 
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void listSkills(sessionId, controller.signal)
+      .then((res) => setSkills(res.skills))
+      .catch(() => {
+        // Non-critical autocomplete metadata; ignore transient load errors.
+      });
+    return () => controller.abort();
+  }, [sessionId]);
+
   const handleDraftChange = useCallback(
     (value: string) => setDraft(sessionId, value),
     [sessionId, setDraft],
@@ -147,6 +161,7 @@ function ChatComposer({
     <Composer
       providers={providers}
       presets={presets}
+      skills={skills}
       selectedProviderId={selectedProviderId}
       selectedModelId={selectedModelId}
       selectedPresetId={selectedPresetId}

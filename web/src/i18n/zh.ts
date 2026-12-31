@@ -409,6 +409,8 @@ const zh = {
   webToolsMaxCharsLabel: "抓取最大字符数",
   webToolsApiKeyRequired: "请填写 API Key。",
   webToolsSaved: "网络工具配置已保存并生效。",
+  slashMenuAria: "命令与 Skills 菜单",
+  slashCompactDesc: "压缩当前会话上下文",
 };
 
 export default zh;

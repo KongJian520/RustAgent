@@ -422,6 +422,8 @@ const en: typeof zh = {
   webToolsMaxCharsLabel: "Max extracted characters",
   webToolsApiKeyRequired: "API Key is required.",
   webToolsSaved: "Web tools configuration saved.",
+  slashMenuAria: "Commands and skills menu",
+  slashCompactDesc: "Compact conversation context",
 };
 
 export default en;

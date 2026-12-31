@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -11,19 +12,30 @@ import {
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Form } from "@base-ui/react/form";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowUp,
+  BookOpen,
   Loader2,
   Paperclip,
   Square,
+  Terminal,
 } from "lucide-react";
 import type {
   PresetInfo,
   ProviderResponse,
+  SkillInfo,
   TokenUsage,
 } from "../../api/types";
 import type { PendingAttachment } from "./attachments";
-import { parseComposerCommand } from "./commands";
+import {
+  applySlashMenuSelection,
+  COMPACT_COMMAND,
+  extractActiveSlashQuery,
+  filterSlashMenuItems,
+  parseComposerCommand,
+  type SlashMenuItem,
+} from "./commands";
 import { ComposerAttachmentCard } from "./ComposerAttachmentCard";
 import { ContextMeter } from "./ContextMeter";
 import { ModelSelector } from "./ModelSelector";
@@ -33,6 +45,7 @@ import type { ReasoningEffortChoice } from "./ReasoningEffortSelector";
 interface ComposerProps {
   providers: ProviderResponse[];
   presets: PresetInfo[];
+  skills?: SkillInfo[];
   selectedProviderId: string;
   selectedModelId: string;
   selectedPresetId: string;
@@ -70,6 +83,7 @@ interface ComposerProps {
 export function Composer({
   providers,
   presets,
+  skills = [],
   selectedProviderId,
   selectedModelId,
   selectedPresetId,
@@ -107,9 +121,76 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
+  const [caretPos, setCaretPos] = useState(0);
+  const [slashDismissedAt, setSlashDismissedAt] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
 
   const hasModel = Boolean(selectedProviderId && selectedModelId);
   const inputDisabled = disabled || sending || compacting;
+
+  const slashItems = useMemo<SlashMenuItem[]>(() => {
+    const list: SlashMenuItem[] = [];
+    if (onCompact) {
+      list.push({
+        id: "cmd:compact",
+        trigger: COMPACT_COMMAND,
+        kind: "command",
+        description: t("slashCompactDesc"),
+      });
+    }
+    for (const skill of skills) {
+      if (!skill.enabled) continue;
+      list.push({
+        id: `skill:${skill.name}`,
+        trigger: `/${skill.name}`,
+        kind: "skill",
+        description: skill.description,
+      });
+    }
+    return list;
+  }, [onCompact, skills, t]);
+
+  const activeSlashMatch = useMemo(() => {
+    if (inputDisabled) return null;
+    const match = extractActiveSlashQuery(draft, caretPos);
+    if (!match) return null;
+    if (slashDismissedAt === `${match.start}:${match.query}`) return null;
+    return match;
+  }, [caretPos, draft, inputDisabled, slashDismissedAt]);
+
+  const filteredSlashItems = useMemo(
+    () =>
+      activeSlashMatch
+        ? filterSlashMenuItems(slashItems, activeSlashMatch.query)
+        : [],
+    [activeSlashMatch, slashItems],
+  );
+
+  const slashMenuOpen =
+    activeSlashMatch !== null && filteredSlashItems.length > 0;
+  const clampedSlashIndex =
+    filteredSlashItems.length > 0
+      ? Math.min(slashIndex, filteredSlashItems.length - 1)
+      : 0;
+
+  const selectSlashItem = (item: SlashMenuItem) => {
+    if (!activeSlashMatch) return;
+    const { nextDraft, nextCaret } = applySlashMenuSelection(
+      draft,
+      activeSlashMatch,
+      item,
+    );
+    onDraftChange(nextDraft);
+    setCaretPos(nextCaret);
+    setSlashDismissedAt(null);
+    setSlashIndex(0);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
 
   useEffect(() => {
     void draft;
@@ -153,6 +234,42 @@ export function Composer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashMenuOpen && !event.nativeEvent.isComposing) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSlashIndex((prev) => (prev + 1) % filteredSlashItems.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSlashIndex(
+          (prev) =>
+            (prev - 1 + filteredSlashItems.length) % filteredSlashItems.length,
+        );
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (activeSlashMatch) {
+          setSlashDismissedAt(
+            `${activeSlashMatch.start}:${activeSlashMatch.query}`,
+          );
+        }
+        return;
+      }
+      if (
+        (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) &&
+        event.keyCode !== 229
+      ) {
+        const chosen = filteredSlashItems[clampedSlashIndex];
+        if (chosen) {
+          event.preventDefault();
+          selectSlashItem(chosen);
+          return;
+        }
+      }
+    }
+
     if (
       event.key === "Enter" &&
       !event.shiftKey &&
@@ -244,13 +361,72 @@ export function Composer({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className="v1-composer chat-width-col flex flex-col gap-2 px-3.5 pb-2.5 pt-3 transition-colors"
+        className="v1-composer chat-width-col relative flex flex-col gap-2 px-3.5 pb-2.5 pt-3 transition-colors"
         style={
           draggingFiles
             ? { borderColor: "var(--accent-warm)" }
             : undefined
         }
       >
+        <AnimatePresence>
+          {slashMenuOpen && (
+            <motion.div
+              key="slash-menu"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 4 }}
+              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+              role="listbox"
+              aria-label={t("slashMenuAria")}
+              className="popover-surface thin-scroll absolute inset-x-0 bottom-full z-40 mb-2 max-h-[220px] overflow-y-auto rounded-xl p-1.5"
+            >
+              {filteredSlashItems.map((item, idx) => {
+                const active = idx === clampedSlashIndex;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onMouseEnter={() => setSlashIndex(idx)}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      selectSlashItem(item);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors"
+                    style={{
+                      background: active ? "var(--bg-hover)" : "transparent",
+                    }}
+                  >
+                    {item.kind === "skill" ? (
+                      <BookOpen
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: "var(--accent-warm)" }}
+                      />
+                    ) : (
+                      <Terminal
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: "var(--text-muted)" }}
+                      />
+                    )}
+                    <code
+                      className="shrink-0 font-mono text-[12px] font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {item.trigger}
+                    </code>
+                    <span
+                      className="min-w-0 flex-1 truncate text-[11.5px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {item.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </motion.div>
+          )}
+        </AnimatePresence>
         {pendingFiles.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 px-1.5 pb-1">
             {pendingFiles.map((attachment) => (
@@ -270,7 +446,22 @@ export function Composer({
           value={draft}
           disabled={inputDisabled}
           aria-label={t("messageInputAria")}
-          onChange={(e) => onDraftChange(e.target.value)}
+          onChange={(e) => {
+            onDraftChange(e.target.value);
+            setCaretPos(e.target.selectionStart ?? e.target.value.length);
+            setSlashDismissedAt(null);
+            setSlashIndex(0);
+          }}
+          onClick={(e) =>
+            setCaretPos(
+              e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+            )
+          }
+          onKeyUp={(e) =>
+            setCaretPos(
+              e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+            )
+          }
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           placeholder={
