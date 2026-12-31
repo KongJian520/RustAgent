@@ -171,7 +171,7 @@ const en: typeof zh = {
   roadmapEmpty: "No turns in this session yet.",
   roadmapUntitledTurn: "(No text)",
   roadmapNoReply: "(No reply yet)",
-  roadmapClickHint: "Click any node to switch to that branch. Drag canvas to pan.",
+  roadmapClickHint: "Click any node to switch branch. Drag anywhere to pan, scroll to zoom.",
   roadmapRunningHint: "Wait for the active turn to finish before switching branches.",
   moreResponseActions: "More response actions",
   exportMarkdown: "Export as Markdown",

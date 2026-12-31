@@ -165,7 +165,7 @@ const zh = {
   roadmapEmpty: "当前会话还没有对话节点。",
   roadmapUntitledTurn: "（无文本）",
   roadmapNoReply: "（暂无回复）",
-  roadmapClickHint: "点击任意节点即可切换到对应分支，拖拽空白处可平移画布。",
+  roadmapClickHint: "点击节点切换分支，拖拽画布任意位置平移，滚轮缩放。",
   roadmapRunningHint: "当前有回复正在生成，完成后可切换分支。",
   moreResponseActions: "更多回复操作",
   exportMarkdown: "导出为 Markdown",
