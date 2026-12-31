@@ -67,6 +67,7 @@ import {
   revokeAttachmentPreview,
   type PendingAttachment,
 } from "./attachments";
+import { loadStoredDrafts, saveStoredDrafts } from "./draftStorage";
 import { resolveDefaultPresetId } from "./presets";
 import type { QueuedMessageItem } from "./MessageQueueBar";
 import type { ReasoningEffortChoice } from "./ReasoningEffortSelector";
@@ -202,7 +203,24 @@ export function WorkspaceProvider({
   const [loadState, setLoadState] = useState<SessionLoadState>({
     status: "idle",
   });
-  const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
+  const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>(
+    () => loadStoredDrafts(),
+  );
+  const draftsRef = useRef(draftsByKey);
+  draftsRef.current = draftsByKey;
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveStoredDrafts(draftsByKey);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [draftsByKey]);
+
+  useEffect(() => {
+    const handleBeforeUnload = () => saveStoredDrafts(draftsRef.current);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, []);
   const [pendingFilesByKey, setPendingFilesByKey] = useState<
     Record<string, PendingAttachment[]>
   >({});
