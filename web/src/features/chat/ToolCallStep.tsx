@@ -273,7 +273,7 @@ export function ToolCallStep({
             <p className="mb-1 font-mono text-[11px] tracking-tight text-[var(--text-muted)]">
               {t("toolRequest")}
             </p>
-            <p className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <p className="thin-scroll max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
               {request}
             </p>
           </div>
@@ -289,7 +289,7 @@ export function ToolCallStep({
                 </span>
               )}
             </div>
-            <p className="whitespace-pre-wrap break-words text-[12px] leading-relaxed text-[var(--text-primary)]">
+            <p className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
               {fileResult ? fileResult.content : result}
             </p>
           </div>
