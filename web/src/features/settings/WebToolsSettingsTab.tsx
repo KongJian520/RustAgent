@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
 import { Globe } from "lucide-react";
-import { setCredential } from "../../api/credentials";
+import { describeCredential, setCredential } from "../../api/credentials";
 import type {
   WebFetchBackend,
   WebSearchBackend,
@@ -16,6 +16,8 @@ import type {
 } from "./settingsTypes";
 
 const DEFAULT_BASE_URL = "https://api.deepseek.com";
+const DEFAULT_FETCH_CRED_ID = "web-fetch-deepseek";
+const DEFAULT_SEARCH_CRED_ID = "web-search-deepseek";
 
 const INPUT_CLASS =
   "h-8 w-full min-w-0 rounded-lg border px-2.5 text-[12px] outline-none";
@@ -44,12 +46,14 @@ function WebToolsSettingsTab({
 
   const [fetchMode, setFetchMode] = useState<FetchMode>("direct");
   const [fetchBaseUrl, setFetchBaseUrl] = useState(DEFAULT_BASE_URL);
-  const [fetchCredId, setFetchCredId] = useState("");
+  const [fetchCredId, setFetchCredId] = useState(DEFAULT_FETCH_CRED_ID);
+  const [fetchHasKey, setFetchHasKey] = useState(false);
   const [fetchApiKey, setFetchApiKey] = useState("");
 
   const [searchMode, setSearchMode] = useState<SearchMode>("disabled");
   const [searchBaseUrl, setSearchBaseUrl] = useState(DEFAULT_BASE_URL);
-  const [searchCredId, setSearchCredId] = useState("");
+  const [searchCredId, setSearchCredId] = useState(DEFAULT_SEARCH_CRED_ID);
+  const [searchHasKey, setSearchHasKey] = useState(false);
   const [searchApiKey, setSearchApiKey] = useState("");
 
   const [timeoutMs, setTimeoutMs] = useState("20000");
@@ -57,23 +61,40 @@ function WebToolsSettingsTab({
 
   const applyConfig = useCallback((cfg: WebToolsConfig) => {
     setFetchMode(cfg.fetch.type);
+    const resolvedFetchCred =
+      cfg.fetch.type === "deepseek_api" && cfg.fetch.credential_id
+        ? cfg.fetch.credential_id
+        : DEFAULT_FETCH_CRED_ID;
+    setFetchCredId(resolvedFetchCred);
     if (cfg.fetch.type === "deepseek_api") {
       setFetchBaseUrl(cfg.fetch.base_url);
-      setFetchCredId(cfg.fetch.credential_id);
     }
+
     setSearchMode(cfg.search.type);
+    const resolvedSearchCred =
+      cfg.search.type === "deepseek_api" && cfg.search.credential_id
+        ? cfg.search.credential_id
+        : DEFAULT_SEARCH_CRED_ID;
+    setSearchCredId(resolvedSearchCred);
     if (cfg.search.type === "deepseek_api") {
       setSearchBaseUrl(cfg.search.base_url);
-      setSearchCredId(cfg.search.credential_id);
     }
+
     setTimeoutMs(String(cfg.timeout_ms));
     setMaxChars(String(cfg.max_chars));
+    return { resolvedFetchCred, resolvedSearchCred };
   }, []);
 
   const load = useCallback(async () => {
     try {
       const cfg = await getWebTools();
-      applyConfig(cfg);
+      const { resolvedFetchCred, resolvedSearchCred } = applyConfig(cfg);
+      const [fetchCred, searchCred] = await Promise.all([
+        describeCredential(resolvedFetchCred).catch(() => null),
+        describeCredential(resolvedSearchCred).catch(() => null),
+      ]);
+      setFetchHasKey(Boolean(fetchCred?.configured));
+      setSearchHasKey(Boolean(searchCred?.configured));
     } catch (err) {
       onToast("error", err instanceof Error ? err.message : String(err));
     }
@@ -85,24 +106,32 @@ function WebToolsSettingsTab({
   }, [open, isActive, load]);
 
   const handleSave = async () => {
-    if (fetchMode === "deepseek_api" && !fetchCredId.trim()) {
-      onToast("error", t("webToolsCredRequired"));
+    if (
+      fetchMode === "deepseek_api" &&
+      !fetchHasKey &&
+      !fetchApiKey.trim()
+    ) {
+      onToast("error", t("webToolsApiKeyRequired"));
       return;
     }
-    if (searchMode === "deepseek_api" && !searchCredId.trim()) {
-      onToast("error", t("webToolsCredRequired"));
+    if (
+      searchMode === "deepseek_api" &&
+      !searchHasKey &&
+      !searchApiKey.trim()
+    ) {
+      onToast("error", t("webToolsApiKeyRequired"));
       return;
     }
 
     setSaving(true);
     try {
       if (fetchMode === "deepseek_api" && fetchApiKey.trim()) {
-        await setCredential(fetchCredId.trim(), { value: fetchApiKey.trim() });
+        await setCredential(fetchCredId, { value: fetchApiKey.trim() });
+        setFetchHasKey(true);
       }
       if (searchMode === "deepseek_api" && searchApiKey.trim()) {
-        await setCredential(searchCredId.trim(), {
-          value: searchApiKey.trim(),
-        });
+        await setCredential(searchCredId, { value: searchApiKey.trim() });
+        setSearchHasKey(true);
       }
 
       const fetch: WebFetchBackend =
@@ -110,7 +139,7 @@ function WebToolsSettingsTab({
           ? {
               type: "deepseek_api",
               base_url: fetchBaseUrl.trim() || DEFAULT_BASE_URL,
-              credential_id: fetchCredId.trim(),
+              credential_id: fetchCredId,
             }
           : { type: fetchMode };
 
@@ -119,7 +148,7 @@ function WebToolsSettingsTab({
           ? {
               type: "deepseek_api",
               base_url: searchBaseUrl.trim() || DEFAULT_BASE_URL,
-              credential_id: searchCredId.trim(),
+              credential_id: searchCredId,
             }
           : { type: "disabled" };
 
@@ -169,7 +198,7 @@ function WebToolsSettingsTab({
           />
 
           {fetchMode === "deepseek_api" && (
-            <div className="space-y-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <input
                 type="text"
                 value={fetchBaseUrl}
@@ -178,25 +207,19 @@ function WebToolsSettingsTab({
                 className={`${INPUT_CLASS} font-mono`}
                 style={INPUT_STYLE}
               />
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <input
-                  type="text"
-                  value={fetchCredId}
-                  onChange={(e) => setFetchCredId(e.target.value)}
-                  placeholder={t("webToolsCredIdPlaceholder")}
-                  className={`${INPUT_CLASS} font-mono`}
-                  style={INPUT_STYLE}
-                />
-                <input
-                  type="password"
-                  value={fetchApiKey}
-                  onChange={(e) => setFetchApiKey(e.target.value)}
-                  placeholder={t("webToolsApiKeyPlaceholder")}
-                  autoComplete="new-password"
-                  className={`${INPUT_CLASS} font-mono`}
-                  style={INPUT_STYLE}
-                />
-              </div>
+              <input
+                type="password"
+                value={fetchApiKey}
+                onChange={(e) => setFetchApiKey(e.target.value)}
+                placeholder={
+                  fetchHasKey
+                    ? t("webToolsApiKeyConfiguredPlaceholder")
+                    : t("webToolsApiKeyPlaceholder")
+                }
+                autoComplete="new-password"
+                className={`${INPUT_CLASS} font-mono`}
+                style={INPUT_STYLE}
+              />
             </div>
           )}
         </div>
@@ -228,7 +251,7 @@ function WebToolsSettingsTab({
           />
 
           {searchMode === "deepseek_api" && (
-            <div className="space-y-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <input
                 type="text"
                 value={searchBaseUrl}
@@ -237,25 +260,19 @@ function WebToolsSettingsTab({
                 className={`${INPUT_CLASS} font-mono`}
                 style={INPUT_STYLE}
               />
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <input
-                  type="text"
-                  value={searchCredId}
-                  onChange={(e) => setSearchCredId(e.target.value)}
-                  placeholder={t("webToolsCredIdPlaceholder")}
-                  className={`${INPUT_CLASS} font-mono`}
-                  style={INPUT_STYLE}
-                />
-                <input
-                  type="password"
-                  value={searchApiKey}
-                  onChange={(e) => setSearchApiKey(e.target.value)}
-                  placeholder={t("webToolsApiKeyPlaceholder")}
-                  autoComplete="new-password"
-                  className={`${INPUT_CLASS} font-mono`}
-                  style={INPUT_STYLE}
-                />
-              </div>
+              <input
+                type="password"
+                value={searchApiKey}
+                onChange={(e) => setSearchApiKey(e.target.value)}
+                placeholder={
+                  searchHasKey
+                    ? t("webToolsApiKeyConfiguredPlaceholder")
+                    : t("webToolsApiKeyPlaceholder")
+                }
+                autoComplete="new-password"
+                className={`${INPUT_CLASS} font-mono`}
+                style={INPUT_STYLE}
+              />
             </div>
           )}
         </div>

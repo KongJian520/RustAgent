@@ -416,11 +416,11 @@ const en: typeof zh = {
   webToolsFetchDirect: "Direct fetch (SSRF guard + prompt-injection sanitizer)",
   webToolsBackendDeepseek: "DeepSeek Tools API (custom base URL supported)",
   webToolsDisabled: "Disabled",
-  webToolsCredIdPlaceholder: "Credential ID (e.g. deepseek-web)",
-  webToolsApiKeyPlaceholder: "API Key (leave blank to keep existing)",
+  webToolsApiKeyPlaceholder: "Enter API Key",
+  webToolsApiKeyConfiguredPlaceholder: "Configured (leave blank to keep)",
   webToolsTimeoutLabel: "Request timeout (ms)",
   webToolsMaxCharsLabel: "Max extracted characters",
-  webToolsCredRequired: "Credential ID is required.",
+  webToolsApiKeyRequired: "API Key is required.",
   webToolsSaved: "Web tools configuration saved.",
 };
 

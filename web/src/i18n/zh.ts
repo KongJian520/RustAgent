@@ -403,11 +403,11 @@ const zh = {
   webToolsFetchDirect: "内置直连（SSRF 防护 + 抗注入清洗）",
   webToolsBackendDeepseek: "DeepSeek Tools API（支持自定义网关）",
   webToolsDisabled: "禁用",
-  webToolsCredIdPlaceholder: "凭据 ID（如 deepseek-web）",
-  webToolsApiKeyPlaceholder: "API Key（留空保持已有凭据）",
+  webToolsApiKeyPlaceholder: "输入 API Key",
+  webToolsApiKeyConfiguredPlaceholder: "已配置（留空保持不变）",
   webToolsTimeoutLabel: "请求超时 (ms)",
   webToolsMaxCharsLabel: "抓取最大字符数",
-  webToolsCredRequired: "请先填写凭据 ID。",
+  webToolsApiKeyRequired: "请填写 API Key。",
   webToolsSaved: "网络工具配置已保存并生效。",
 };
 
