@@ -6,6 +6,7 @@ import {
   toolCallRequest,
 } from "./ToolCallStep";
 import {
+  computeUnifiedDiffLines,
   parseEditDiffArgs,
   parseWebSearchResults,
 } from "./ToolResultViews";
@@ -85,6 +86,21 @@ describe("dedicated tool result parsers", () => {
       addedLines: ["a", "c", "d"],
     });
     expect(parseEditDiffArgs({ path: "src/app.ts" })).toBeNull();
+  });
+
+  it("computes LCS diff lines with context and inline changed span", () => {
+    const lines = computeUnifiedDiffLines(
+      ["const a = 1;", "const b = 2;", "const c = 3;"],
+      ["const a = 1;", "const b = 99;", "const c = 3;"],
+    );
+    expect(lines.map((l) => l.kind)).toEqual([
+      "context",
+      "removed",
+      "added",
+      "context",
+    ]);
+    expect(lines[1]?.highlightRange).toEqual([10, 11]);
+    expect(lines[2]?.highlightRange).toEqual([10, 12]);
   });
 
   it("parses search_web nonce-wrapped results and drops unsafe URLs", () => {
