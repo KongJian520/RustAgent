@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 
 use harness_core::presets::{PresetInfo, PresetToolInfo};
 use harness_core::{
-    ApprovalDecision, McpConfig, McpServerConfig, McpServerStatus, McpTestResult, McpToolInfo,
-    McpToolLoading, McpTransportConfig, PendingApproval, Role, SessionStatus, ToolAuditDecision,
-    ToolAuditEntry, ToolAuditOutcome, ToolAuditPage, ToolPermissionAction, ToolPermissionPolicy,
-    ToolPermissionRule, TurnStatus,
+    ApprovalDecision, BranchPoint, McpConfig, McpServerConfig, McpServerStatus, McpTestResult,
+    McpToolInfo, McpToolLoading, McpTransportConfig, PendingApproval, Role, SessionStatus,
+    ToolAuditDecision, ToolAuditEntry, ToolAuditOutcome, ToolAuditPage, ToolPermissionAction,
+    ToolPermissionPolicy, ToolPermissionRule, TurnStatus,
 };
 use ts_rs::{Config, TS};
 
@@ -36,7 +36,7 @@ use super::session_files::{UploadSessionFilesResponse, UploadedFileResponse};
 use super::sessions::{
     CompactSessionResponse, CompactionResponse, ContentPartResponse, ContextUsageResponse,
     ControlSessionRequest, CreateSessionRequest, ImageInputRequest, MessageResponse,
-    ReasoningEffortRequest, RegenerateSessionRequest, SessionRecordResponse,
+    ReasoningEffortRequest, RegenerateSessionRequest, SelectBranchRequest, SessionRecordResponse,
     SessionSummaryResponse, SessionUsageResponse, SubmitInboxRequest, SubmitInboxResponse,
     TokenUsageResponse, UpdateSessionRequest,
 };
@@ -85,6 +85,7 @@ fn export_all_dtos(out_dir: &Path) {
         ImageInputRequest::export_all,
         MessageResponse::export_all,
         SessionSummaryResponse::export_all,
+        BranchPoint::export_all,
         TokenUsageResponse::export_all,
         ContextUsageResponse::export_all,
         SessionUsageResponse::export_all,
@@ -96,6 +97,7 @@ fn export_all_dtos(out_dir: &Path) {
         SubmitInboxRequest::export_all,
         SubmitInboxResponse::export_all,
         RegenerateSessionRequest::export_all,
+        SelectBranchRequest::export_all,
         ControlSessionRequest::export_all,
         CompactSessionResponse::export_all,
         UploadedFileResponse::export_all,

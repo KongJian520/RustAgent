@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type {
   ApprovalDecision,
+  BranchPoint,
   Message,
   PendingApproval,
 } from "../../api/types";
@@ -29,11 +30,14 @@ interface MessageListProps {
   modelLabel?: string;
   regenerateDisabled: boolean;
   stoppedRun: StoppedRunState | null;
+  branches?: readonly BranchPoint[];
   pendingApprovalsByCallId?: ReadonlyMap<string, PendingApproval>;
   onResolveApproval?: (
     approvalId: string,
     decision: ApprovalDecision,
   ) => Promise<void>;
+  onEditMessage?: (turnId: string, content: string) => Promise<void> | void;
+  onSelectBranch?: (turnId: string) => Promise<void> | void;
   onRegenerate: (turnId?: string) => Promise<void> | void;
   onDismissStoppedRun: () => void;
 }
@@ -50,8 +54,11 @@ export const MessageList = memo(function MessageList({
   modelLabel,
   regenerateDisabled,
   stoppedRun,
+  branches,
   pendingApprovalsByCallId,
   onResolveApproval,
+  onEditMessage,
+  onSelectBranch,
   onRegenerate,
   onDismissStoppedRun,
 }: MessageListProps) {
@@ -62,6 +69,13 @@ export const MessageList = memo(function MessageList({
   const stickToBottomRef = useRef(true);
   const needsInitialJumpRef = useRef(true);
   const groups = useMemo(() => groupMessages(messages), [messages]);
+  const branchByTurnId = useMemo(() => {
+    const map = new Map<string, BranchPoint>();
+    for (const point of branches ?? []) {
+      map.set(point.active_turn_id, point);
+    }
+    return map;
+  }, [branches]);
   const lastAssistantIndex = useMemo(() => {
     let lastAssistant = -1;
     for (let index = groups.length - 1; index >= 0; index -= 1) {
@@ -333,7 +347,17 @@ export const MessageList = memo(function MessageList({
                         }}
                       >
                         <SectionErrorBoundary resetKeys={[key]}>
-                          <UserMessageItem message={group.message} />
+                          <UserMessageItem
+                            message={group.message}
+                            branch={
+                              group.message.turn_id
+                                ? branchByTurnId.get(group.message.turn_id)
+                                : undefined
+                            }
+                            editDisabled={regenerateDisabled}
+                            onEdit={onEditMessage}
+                            onSelectBranch={onSelectBranch}
+                          />
                         </SectionErrorBoundary>
                       </div>
                     );

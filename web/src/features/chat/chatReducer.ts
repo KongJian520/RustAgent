@@ -407,6 +407,34 @@ function applyDurableEvent(
       activeTurnId = null;
       break;
     }
+    case "branch_prepared": {
+      if (event.parent_turn_id) {
+        // Retain all messages up to and including the parent turn.
+        let lastParentIdx = -1;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          if (messages[i]?.turn_id === event.parent_turn_id) {
+            lastParentIdx = i;
+            break;
+          }
+        }
+        messages = lastParentIdx >= 0 ? messages.slice(0, lastParentIdx + 1) : [];
+      } else {
+        messages = [];
+      }
+      if (compaction && compaction.compacted_messages > messages.length) {
+        compaction = null;
+      }
+      stoppedRuns = removeStoppedRun(stoppedRuns, id);
+      streams = removeStreamForSession(streams, id);
+      activeTurnId = null;
+      break;
+    }
+    case "branch_selected": {
+      stoppedRuns = removeStoppedRun(stoppedRuns, id);
+      streams = removeStreamForSession(streams, id);
+      activeTurnId = null;
+      break;
+    }
     case "tool_call_started":
     case "tool_call_finished":
       break;

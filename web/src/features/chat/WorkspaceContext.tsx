@@ -22,6 +22,7 @@ import {
   getSession,
   listSessions,
   regenerateSession,
+  selectBranch as selectBranchApi,
   submitInbox,
   updateSession as updateSessionApi,
   uploadSessionFileWithProgress,
@@ -129,6 +130,12 @@ export interface WorkspaceActionsContextValue {
     onSessionCreated: (createdId: string) => void,
   ) => Promise<void>;
   regenerateMessage: (sessionId: string, turnId?: string) => Promise<void>;
+  editMessage: (
+    sessionId: string,
+    turnId: string,
+    content: string,
+  ) => Promise<void>;
+  selectBranch: (sessionId: string, turnId: string) => Promise<void>;
   dismissStoppedRun: (sessionId: string) => void;
   stopSession: (sessionId: string) => Promise<void>;
   compactSession: (sessionId: string) => Promise<boolean>;
@@ -763,6 +770,15 @@ export function WorkspaceProvider({
         stateRef.current,
       );
       dispatch({ type: "durable_event", envelope });
+      if (
+        envelope.session_id === activeSessionIdRef.current &&
+        (envelope.event.type === "branch_selected" ||
+          envelope.event.type === "turn_completed" ||
+          envelope.event.type === "turn_cancelled" ||
+          envelope.event.type === "turn_failed")
+      ) {
+        void loadSessionDetail(envelope.session_id, { anchorStream: false });
+      }
       if (errorToast) {
         onToast("error", errorToast);
       }
@@ -992,8 +1008,12 @@ export function WorkspaceProvider({
       sendingRef.current = true;
       setSending(true);
       try {
-        await regenerateSession(sessionId, turnId);
-        // The rewind/new turn also arrives over SSE; clear any legacy
+        const effort = reasoningEffortRef.current;
+        await regenerateSession(sessionId, {
+          turnId,
+          ...(effort !== "default" ? { reasoningEffort: effort } : {}),
+        });
+        // The branch_prepared/new turn arrives over SSE; clear any legacy
         // stopped-run fallback as soon as the backend accepts the request.
         dispatch({ type: "dismiss_stopped_run", sessionId });
       } catch (err) {
@@ -1001,6 +1021,43 @@ export function WorkspaceProvider({
       } finally {
         sendingRef.current = false;
         setSending(false);
+      }
+    },
+    [onToast],
+  );
+
+  const editMessage = useCallback(
+    async (sessionId: string, turnId: string, content: string) => {
+      const trimmed = content.trim();
+      if (!trimmed || sendingRef.current) return;
+      sendingRef.current = true;
+      setSending(true);
+      try {
+        const effort = reasoningEffortRef.current;
+        await regenerateSession(sessionId, {
+          turnId,
+          content: trimmed,
+          ...(effort !== "default" ? { reasoningEffort: effort } : {}),
+        });
+        dispatch({ type: "dismiss_stopped_run", sessionId });
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      } finally {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    },
+    [onToast],
+  );
+
+  const selectBranch = useCallback(
+    async (sessionId: string, turnId: string) => {
+      if (sendingRef.current) return;
+      try {
+        const updated = await selectBranchApi(sessionId, turnId);
+        dispatch({ type: "session_loaded", record: updated });
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
       }
     },
     [onToast],
@@ -1192,6 +1249,8 @@ export function WorkspaceProvider({
       refreshPresets,
       sendMessage,
       regenerateMessage,
+      editMessage,
+      selectBranch,
       dismissStoppedRun,
       stopSession,
       compactSession,
@@ -1214,6 +1273,8 @@ export function WorkspaceProvider({
       refreshPresets,
       sendMessage,
       regenerateMessage,
+      editMessage,
+      selectBranch,
       dismissStoppedRun,
       stopSession,
       compactSession,

@@ -8,9 +8,9 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use harness_core::sessions::{CompactionOutcome, SessionUpdate};
 use harness_core::{
-    CompactionRecord, ContentPart, ContextUsage, ImagePart, Message, ModelId, ModelRef, PresetId,
-    ProviderId, ReasoningEffort, Role, SessionId, SessionRecord, SessionStatus, SessionSummary,
-    SessionUsage, TokenUsage, TurnId, TurnStatus,
+    BranchPoint, CompactionRecord, ContentPart, ContextUsage, ImagePart, Message, ModelId,
+    ModelRef, PresetId, ProviderId, ReasoningEffort, Role, SessionId, SessionRecord, SessionStatus,
+    SessionSummary, SessionUsage, TokenUsage, TurnId, TurnStatus,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/{id}/compact", post(compact_session))
         .route("/{id}/control", post(control_session))
         .route("/{id}/regenerate", post(regenerate_session))
+        .route("/{id}/branches/select", post(select_branch))
 }
 
 /// Query parameters for `GET /api/sessions`.
@@ -185,6 +186,22 @@ pub(crate) struct RegenerateSessionRequest {
     #[serde(default)]
     #[ts(optional)]
     pub(crate) turn_id: Option<String>,
+    /// Optional replacement user message text (creates a new sibling branch when editing).
+    #[serde(default)]
+    #[ts(optional)]
+    pub(crate) content: Option<String>,
+    /// Optional per-turn reasoning effort override for the new branch.
+    #[serde(default)]
+    #[ts(optional)]
+    pub(crate) reasoning_effort: Option<ReasoningEffortRequest>,
+}
+
+/// Request body for `POST /api/sessions/{id}/branches/select`.
+#[derive(Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SelectBranchRequest {
+    /// Turn id to activate at its branch point.
+    pub(crate) turn_id: String,
 }
 
 /// Request body for `PATCH /api/sessions/{id}`.
@@ -521,6 +538,9 @@ fn build_images(inputs: &[ImageInputRequest]) -> Result<Vec<ImagePart>, ApiError
 pub(crate) struct SessionRecordResponse {
     pub(crate) summary: SessionSummaryResponse,
     pub(crate) messages: Vec<MessageResponse>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<BranchPoint>>", optional)]
+    pub(crate) branches: Vec<BranchPoint>,
     pub(crate) usage: SessionUsageResponse,
     pub(crate) compaction: Option<CompactionResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -532,6 +552,7 @@ pub(crate) struct SessionRecordResponse {
 
 impl SessionRecordResponse {
     fn from_record(record: SessionRecord, workspaces: &SessionWorkspaces) -> Self {
+        let branches = record.tree.active_branch_points();
         Self {
             summary: SessionSummaryResponse::from_summary(record.summary, workspaces),
             messages: record
@@ -539,6 +560,7 @@ impl SessionRecordResponse {
                 .into_iter()
                 .map(MessageResponse::from)
                 .collect(),
+            branches,
             usage: SessionUsageResponse::from(record.usage),
             compaction: record.compaction.map(CompactionResponse::from),
             active_turn_id: record
@@ -864,7 +886,15 @@ pub(crate) async fn regenerate_session(
             })
         })
         .transpose()?;
-    let new_turn_id = state.sessions.regenerate(&id, turn_id.as_ref()).await?;
+    let edited_content = request
+        .content
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let reasoning_effort = request.reasoning_effort.map(ReasoningEffort::from);
+    let new_turn_id = state
+        .sessions
+        .regenerate_with_options(&id, turn_id.as_ref(), edited_content, reasoning_effort)
+        .await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(SubmitInboxResponse {
@@ -872,6 +902,25 @@ pub(crate) async fn regenerate_session(
             turn_id: new_turn_id.as_str().to_owned(),
         }),
     ))
+}
+
+pub(crate) async fn select_branch(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<SelectBranchRequest>, JsonRejection>,
+) -> Result<Json<SessionRecordResponse>, ApiError> {
+    let id = ApiError::parse_session_path(path)?;
+    let Json(request) = payload.map_err(ApiError::from)?;
+    let turn_id = TurnId::new(request.turn_id).map_err(|error| {
+        harness_core::sessions::SessionRuntimeError::InvalidTurn(format!(
+            "invalid `turn_id`: {error}"
+        ))
+    })?;
+    let record = state.sessions.select_branch(&id, &turn_id).await?;
+    Ok(Json(SessionRecordResponse::from_record(
+        record,
+        &state.workspaces,
+    )))
 }
 
 pub(crate) async fn control_session(

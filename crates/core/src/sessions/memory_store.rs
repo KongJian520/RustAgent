@@ -130,6 +130,7 @@ impl SessionStore for MemorySessionStore {
             SessionRecord {
                 summary: session,
                 messages: Vec::new(),
+                tree: crate::sessions::ConversationTree::default(),
                 usage: SessionUsage::default(),
                 compaction: None,
                 active_turn_id: None,

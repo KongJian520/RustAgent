@@ -1,15 +1,25 @@
-import { memo, useCallback, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@base-ui/react/button";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { motion } from "motion/react";
-import { Brain, ChevronDown } from "lucide-react";
+import { Brain, ChevronDown, Pencil } from "lucide-react";
 import type {
   ApprovalDecision,
+  BranchPoint,
   Message,
   PendingApproval,
 } from "../../api/types";
 import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
 import { SectionErrorBoundary } from "../../components/ui/SectionErrorBoundary";
+import { BranchSwitcher } from "./BranchSwitcher";
 import type { AssistantTurnGroup } from "./groupMessages";
 import { imageDataUrl } from "./images";
 import { MessageActions } from "./MessageActions";
@@ -91,17 +101,128 @@ function buildKeyedItems(items: AssistantTurnGroup["items"]) {
 
 export const UserMessageItem = memo(function UserMessageItem({
   message,
+  branch,
+  editDisabled = false,
+  onEdit,
+  onSelectBranch,
 }: {
   message: Message;
+  branch?: BranchPoint;
+  editDisabled?: boolean;
+  onEdit?: (turnId: string, content: string) => Promise<void> | void;
+  onSelectBranch?: (turnId: string) => Promise<void> | void;
 }) {
   const { t } = useTranslation();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const plainText = message.parts
+    .filter((part): part is Extract<Message["parts"][number], { type: "text" }> => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+
+  useEffect(() => {
+    void draft;
+    if (!editing) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  }, [editing, draft]);
+
+  const turnId = message.turn_id ?? null;
+  const canEdit = Boolean(turnId && onEdit && !editDisabled);
+  const hasBranches = Boolean(branch && branch.sibling_turn_ids.length > 1);
+
+  const startEdit = () => {
+    if (!canEdit) return;
+    setDraft(plainText);
+    setEditing(true);
+  };
+
+  const cancelEdit = () => {
+    setEditing(false);
+  };
+
+  const submitEdit = async () => {
+    const trimmed = draft.trim();
+    if (!turnId || !onEdit || !trimmed) return;
+    setEditing(false);
+    await onEdit(turnId, trimmed);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelEdit();
+    } else if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      void submitEdit();
+    }
+  };
+
   const keyedParts = buildKeyedParts(message.parts);
+
+  if (editing) {
+    return (
+      <div className="flex justify-end">
+        <div
+          className="flex w-full max-w-[82%] flex-col gap-2 rounded-2xl border p-3"
+          style={{
+            borderColor: "var(--accent-warm)",
+            background: "var(--bg-surface)",
+          }}
+        >
+          <textarea
+            ref={textareaRef}
+            rows={2}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={handleKeyDown}
+            className="thin-scroll max-h-60 min-h-[56px] w-full resize-none bg-transparent text-[14px] leading-relaxed text-[var(--text-primary)] outline-none"
+          />
+          <div className="flex items-center justify-end gap-1.5">
+            <Button
+              type="button"
+              onClick={cancelEdit}
+              className="h-7 rounded-lg border px-2.5 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+              style={{
+                borderColor: "var(--border-strong)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              type="button"
+              disabled={!draft.trim()}
+              onClick={() => void submitEdit()}
+              className="h-7 rounded-lg px-3 text-[12px] font-medium transition-opacity hover:opacity-90 disabled:opacity-40"
+              style={{
+                background: "var(--accent-solid)",
+                color: "var(--accent-solid-text)",
+              }}
+            >
+              {t("editMessageSave")}
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-      className="flex justify-end"
+      className="group flex flex-col items-end gap-1"
     >
       <div
         className="flex max-w-[82%] flex-col gap-2 rounded-2xl border px-4 py-2.5"
@@ -136,6 +257,35 @@ export const UserMessageItem = memo(function UserMessageItem({
           return null;
         })}
       </div>
+
+      {(hasBranches || canEdit) && (
+        <div
+          className={`flex items-center gap-1 transition-opacity ${
+            hasBranches
+              ? "opacity-100"
+              : "opacity-0 focus-within:opacity-100 group-hover:opacity-100"
+          }`}
+        >
+          {branch && onSelectBranch && (
+            <BranchSwitcher
+              branch={branch}
+              disabled={editDisabled}
+              onSelect={onSelectBranch}
+            />
+          )}
+          {canEdit && (
+            <Button
+              type="button"
+              onClick={startEdit}
+              aria-label={t("editMessage")}
+              title={t("editMessage")}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </Button>
+          )}
+        </div>
+      )}
     </motion.div>
   );
 });

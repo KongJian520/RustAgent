@@ -11,6 +11,7 @@ use ts_rs::TS;
 
 use crate::agent::TurnOutcome;
 use crate::model::{IdError, Message, ModelRef, TokenUsage, ToolCall};
+use crate::sessions::ConversationTree;
 
 /// Validated session identifier.
 ///
@@ -311,8 +312,10 @@ pub struct CompactionRecord {
 pub struct SessionRecord {
     /// Session metadata summary.
     pub summary: SessionSummary,
-    /// Ordered conversation messages projected from committed events.
+    /// Ordered conversation messages projected along the active branch.
     pub messages: Vec<Message>,
+    /// Multi-branch conversation tree backing non-destructive edits and regeneration.
+    pub tree: ConversationTree,
     /// Projected cumulative and latest-call token usage.
     pub usage: SessionUsage,
     /// Latest conversation compaction projection, when the session has been compacted.
@@ -329,6 +332,10 @@ pub struct SessionRecord {
 impl SessionRecord {
     /// Projects one committed [`EventEnvelope`] onto this in-memory session
     /// record.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive projection match over all SessionEvent variants"
+    )]
     pub fn apply_event(&mut self, envelope: &EventEnvelope) {
         self.last_seq = envelope.seq;
         self.summary.updated_at = envelope.timestamp;
@@ -339,19 +346,47 @@ impl SessionRecord {
             } => {
                 self.summary.turn_status = TurnStatus::Running;
                 self.active_turn_id = Some(turn_id.clone());
-                self.messages.push(user_message.clone());
+                self.tree.ensure_bootstrapped(&self.messages);
+                self.tree.record_turn_started(turn_id, user_message.clone());
+                self.messages = self.tree.active_messages();
             }
-            SessionEvent::MessageAdded { message, .. } => {
-                self.messages.push(message.clone());
+            SessionEvent::MessageAdded { turn_id, message } => {
+                self.tree.ensure_bootstrapped(&self.messages);
+                self.tree
+                    .record_message_added(Some(turn_id), message.clone());
+                self.messages = self.tree.active_messages();
             }
             SessionEvent::ConversationRewound { keep_messages } => {
                 self.messages.truncate(*keep_messages);
+                self.tree = ConversationTree::from_linear_messages(&self.messages);
                 let retained = self.messages.len();
                 if self
                     .compaction
                     .as_ref()
                     .is_some_and(|compaction| compaction.compacted_messages > retained)
                 {
+                    self.compaction = None;
+                }
+            }
+            SessionEvent::BranchPrepared { parent_turn_id } => {
+                self.tree.ensure_bootstrapped(&self.messages);
+                self.tree.prepare_branch(parent_turn_id.as_ref());
+                self.messages = self
+                    .tree
+                    .prefix_messages_through(parent_turn_id.as_ref().map(TurnId::as_str));
+                let retained = self.messages.len();
+                if self
+                    .compaction
+                    .as_ref()
+                    .is_some_and(|compaction| compaction.compacted_messages > retained)
+                {
+                    self.compaction = None;
+                }
+            }
+            SessionEvent::BranchSelected { turn_id } => {
+                self.tree.ensure_bootstrapped(&self.messages);
+                if self.tree.select_branch(turn_id.as_str()) {
+                    self.messages = self.tree.active_messages();
                     self.compaction = None;
                 }
             }
@@ -534,6 +569,18 @@ pub enum SessionEvent {
     ConversationRewound {
         /// Number of leading durable messages retained after the rewind.
         keep_messages: usize,
+    },
+    /// Prepared a non-destructive branch point so the next `TurnStarted` forks
+    /// under `parent_turn_id` (`None` for a new root branch) while preserving
+    /// all existing sibling timelines.
+    BranchPrepared {
+        /// Parent turn id for the upcoming sibling turn (`None` for root).
+        parent_turn_id: Option<TurnId>,
+    },
+    /// Switched the active conversation timeline to the branch containing `turn_id`.
+    BranchSelected {
+        /// Turn id selected as active at its branch point.
+        turn_id: TurnId,
     },
     /// Token usage was observed for a single model call.
     ModelUsageRecorded {

@@ -107,6 +107,13 @@ enum SessionEventDto {
     ConversationRewound {
         keep_messages: usize,
     },
+    BranchPrepared {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_turn_id: Option<String>,
+    },
+    BranchSelected {
+        turn_id: String,
+    },
     ModelUsageRecorded {
         turn_id: String,
         provider_id: String,
@@ -443,6 +450,8 @@ impl SqliteCodec {
             SessionEvent::ToolCallFinished { .. } => "tool_call_finished",
             SessionEvent::MessageAdded { .. } => "message_added",
             SessionEvent::ConversationRewound { .. } => "conversation_rewound",
+            SessionEvent::BranchPrepared { .. } => "branch_prepared",
+            SessionEvent::BranchSelected { .. } => "branch_selected",
             SessionEvent::ModelUsageRecorded { .. } => "model_usage_recorded",
             SessionEvent::TurnCompleted { .. } => "turn_completed",
             SessionEvent::TurnCancelled { .. } => "turn_cancelled",
@@ -459,9 +468,11 @@ impl SqliteCodec {
             | SessionEvent::SessionDeleted
             | SessionEvent::ContextCompacted { .. }
             | SessionEvent::ConversationRewound { .. }
+            | SessionEvent::BranchPrepared { .. }
             | SessionEvent::ModelChanged { .. }
             | SessionEvent::SessionUpdated { .. } => None,
             SessionEvent::TurnStarted { turn_id, .. }
+            | SessionEvent::BranchSelected { turn_id }
             | SessionEvent::ToolCallStarted { turn_id, .. }
             | SessionEvent::ToolCallFinished { turn_id, .. }
             | SessionEvent::MessageAdded { turn_id, .. }
@@ -538,6 +549,12 @@ impl SqliteCodec {
                     keep_messages: *keep_messages,
                 }
             }
+            SessionEvent::BranchPrepared { parent_turn_id } => SessionEventDto::BranchPrepared {
+                parent_turn_id: parent_turn_id.as_ref().map(|id| id.as_str().to_owned()),
+            },
+            SessionEvent::BranchSelected { turn_id } => SessionEventDto::BranchSelected {
+                turn_id: turn_id.as_str().to_owned(),
+            },
             SessionEvent::ModelUsageRecorded {
                 turn_id,
                 model,
@@ -673,6 +690,16 @@ impl SqliteCodec {
             SessionEventDto::ConversationRewound { keep_messages } => {
                 Ok(SessionEvent::ConversationRewound { keep_messages })
             }
+            SessionEventDto::BranchPrepared { parent_turn_id } => {
+                Ok(SessionEvent::BranchPrepared {
+                    parent_turn_id: parent_turn_id
+                        .map(|raw| TurnId::new(raw).map_err(backend_err))
+                        .transpose()?,
+                })
+            }
+            SessionEventDto::BranchSelected { turn_id } => Ok(SessionEvent::BranchSelected {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
+            }),
             SessionEventDto::ModelUsageRecorded {
                 turn_id,
                 provider_id,
@@ -771,6 +798,98 @@ impl SqliteCodec {
         }
         let items: Vec<String> = serde_json::from_str(json).map_err(backend_err)?;
         Ok(items.into_iter().map(PathBuf::from).collect())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ConversationNodeDto {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
+    messages: Vec<MessageDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_child_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum PendingBranchTargetDto {
+    Root,
+    Parent { turn_id: String },
+}
+
+#[derive(Serialize, Deserialize)]
+struct ConversationTreeDto {
+    nodes: Vec<ConversationNodeDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_root_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_branch: Option<PendingBranchTargetDto>,
+}
+
+impl SqliteCodec {
+    pub(super) fn encode_tree(
+        tree: &crate::sessions::ConversationTree,
+    ) -> Result<String, SessionStoreError> {
+        let dto = ConversationTreeDto {
+            nodes: tree
+                .nodes
+                .iter()
+                .map(|node| ConversationNodeDto {
+                    id: node.id.clone(),
+                    parent_id: node.parent_id.clone(),
+                    messages: node.messages.iter().map(MessageDto::from).collect(),
+                    active_child_id: node.active_child_id.clone(),
+                })
+                .collect(),
+            active_root_id: tree.active_root_id.clone(),
+            pending_branch: tree.pending_branch.as_ref().map(|target| match target {
+                crate::sessions::PendingBranchTarget::Root => PendingBranchTargetDto::Root,
+                crate::sessions::PendingBranchTarget::Parent(turn_id) => {
+                    PendingBranchTargetDto::Parent {
+                        turn_id: turn_id.clone(),
+                    }
+                }
+            }),
+        };
+        serde_json::to_string(&dto).map_err(backend_err)
+    }
+
+    pub(super) fn decode_tree(
+        json: Option<&str>,
+    ) -> Result<crate::sessions::ConversationTree, SessionStoreError> {
+        let Some(raw) = json.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(crate::sessions::ConversationTree::default());
+        };
+        let dto: ConversationTreeDto = serde_json::from_str(raw).map_err(backend_err)?;
+        let nodes = dto
+            .nodes
+            .into_iter()
+            .map(|node| {
+                let messages = node
+                    .messages
+                    .into_iter()
+                    .map(Message::try_from)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(crate::sessions::ConversationNode {
+                    id: node.id,
+                    parent_id: node.parent_id,
+                    messages,
+                    active_child_id: node.active_child_id,
+                })
+            })
+            .collect::<Result<Vec<_>, SessionStoreError>>()?;
+        let pending_branch = dto.pending_branch.map(|target| match target {
+            PendingBranchTargetDto::Root => crate::sessions::PendingBranchTarget::Root,
+            PendingBranchTargetDto::Parent { turn_id } => {
+                crate::sessions::PendingBranchTarget::Parent(turn_id)
+            }
+        });
+        Ok(crate::sessions::ConversationTree {
+            nodes,
+            active_root_id: dto.active_root_id,
+            pending_branch,
+        })
     }
 }
 

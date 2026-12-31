@@ -496,6 +496,7 @@ enum CompactionUpdate {
 #[derive(Default)]
 struct JsonColumnUpdates {
     messages: Option<String>,
+    tree: Option<String>,
     usage: Option<String>,
     compaction: CompactionUpdate,
     extra_roots: Option<String>,
@@ -860,6 +861,13 @@ impl SqliteWorker {
             )
             .map_err(backend_err)?;
         }
+        if let Some(tree_json) = &updates.tree {
+            tx.execute(
+                "UPDATE sessions SET tree_json = ?1 WHERE id = ?2",
+                params![tree_json, id.as_str()],
+            )
+            .map_err(backend_err)?;
+        }
         if let Some(usage_json) = &updates.usage {
             tx.execute(
                 "UPDATE sessions SET usage_json = ?1 WHERE id = ?2",
@@ -894,28 +902,54 @@ impl SqliteWorker {
         Ok(())
     }
 
-    fn append_message_json(
+    fn load_tree_and_messages_in_tx(
         tx: &Transaction<'_>,
         id: &SessionId,
-        message: &crate::Message,
-    ) -> Result<String, SessionStoreError> {
-        let raw: String = tx
+    ) -> Result<(crate::sessions::ConversationTree, Vec<crate::Message>), SessionStoreError> {
+        let (raw_messages, raw_tree): (String, Option<String>) = tx
             .query_row(
-                "SELECT messages_json FROM sessions WHERE id = ?1",
+                "SELECT messages_json, tree_json FROM sessions WHERE id = ?1",
                 params![id.as_str()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(backend_err)?;
-        let mut messages = SqliteCodec::decode_messages(&raw)?;
-        messages.push(message.clone());
-        SqliteCodec::encode_messages(&messages)
+        let messages = SqliteCodec::decode_messages(&raw_messages)?;
+        let mut tree = SqliteCodec::decode_tree(raw_tree.as_deref())?;
+        tree.ensure_bootstrapped(&messages);
+        Ok((tree, messages))
+    }
+
+    fn turn_started_in_tx(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        turn_id: &TurnId,
+        user_message: &crate::Message,
+    ) -> Result<(String, String), SessionStoreError> {
+        let (mut tree, _) = Self::load_tree_and_messages_in_tx(tx, id)?;
+        tree.record_turn_started(turn_id, user_message.clone());
+        let messages_json = SqliteCodec::encode_messages(&tree.active_messages())?;
+        let tree_json = SqliteCodec::encode_tree(&tree)?;
+        Ok((messages_json, tree_json))
+    }
+
+    fn message_added_in_tx(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        turn_id: &TurnId,
+        message: &crate::Message,
+    ) -> Result<(String, String), SessionStoreError> {
+        let (mut tree, _) = Self::load_tree_and_messages_in_tx(tx, id)?;
+        tree.record_message_added(Some(turn_id), message.clone());
+        let messages_json = SqliteCodec::encode_messages(&tree.active_messages())?;
+        let tree_json = SqliteCodec::encode_tree(&tree)?;
+        Ok((messages_json, tree_json))
     }
 
     fn rewind_messages_in_tx(
         tx: &Transaction<'_>,
         id: &SessionId,
         keep_messages: usize,
-    ) -> Result<(String, CompactionUpdate), SessionStoreError> {
+    ) -> Result<(String, String, CompactionUpdate), SessionStoreError> {
         let (raw_messages, raw_compaction): (String, Option<String>) = tx
             .query_row(
                 "SELECT messages_json, compaction_json FROM sessions WHERE id = ?1",
@@ -926,7 +960,9 @@ impl SqliteWorker {
         let mut messages = SqliteCodec::decode_messages(&raw_messages)?;
         messages.truncate(keep_messages);
         let retained = messages.len();
+        let tree = crate::sessions::ConversationTree::from_linear_messages(&messages);
         let encoded = SqliteCodec::encode_messages(&messages)?;
+        let tree_json = SqliteCodec::encode_tree(&tree)?;
         let compaction = SqliteCodec::decode_compaction(raw_compaction.as_deref())?;
         let compaction_update = if compaction
             .as_ref()
@@ -936,7 +972,49 @@ impl SqliteWorker {
         } else {
             CompactionUpdate::Unchanged
         };
-        Ok((encoded, compaction_update))
+        Ok((encoded, tree_json, compaction_update))
+    }
+
+    fn prepare_branch_in_tx(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        parent_turn_id: Option<&TurnId>,
+    ) -> Result<(String, String, CompactionUpdate), SessionStoreError> {
+        let (mut tree, _) = Self::load_tree_and_messages_in_tx(tx, id)?;
+        tree.prepare_branch(parent_turn_id);
+        let prefix = tree.prefix_messages_through(parent_turn_id.map(TurnId::as_str));
+        let retained = prefix.len();
+        let messages_json = SqliteCodec::encode_messages(&prefix)?;
+        let tree_json = SqliteCodec::encode_tree(&tree)?;
+        let raw_compaction: Option<String> = tx
+            .query_row(
+                "SELECT compaction_json FROM sessions WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(backend_err)?;
+        let compaction = SqliteCodec::decode_compaction(raw_compaction.as_deref())?;
+        let compaction_update = if compaction
+            .as_ref()
+            .is_some_and(|record| record.compacted_messages > retained)
+        {
+            CompactionUpdate::Clear
+        } else {
+            CompactionUpdate::Unchanged
+        };
+        Ok((messages_json, tree_json, compaction_update))
+    }
+
+    fn select_branch_in_tx(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        turn_id: &TurnId,
+    ) -> Result<(String, String, CompactionUpdate), SessionStoreError> {
+        let (mut tree, _) = Self::load_tree_and_messages_in_tx(tx, id)?;
+        tree.select_branch(turn_id.as_str());
+        let messages_json = SqliteCodec::encode_messages(&tree.active_messages())?;
+        let tree_json = SqliteCodec::encode_tree(&tree)?;
+        Ok((messages_json, tree_json, CompactionUpdate::Clear))
     }
 
     fn record_usage_in_tx(
@@ -963,6 +1041,10 @@ impl SqliteWorker {
         SqliteCodec::encode_usage(&usage)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single exhaustive SQLite projection match over all SessionEvent variants"
+    )]
     fn apply_event(
         tx: &Transaction<'_>,
         id: &SessionId,
@@ -977,15 +1059,36 @@ impl SqliteWorker {
             } => {
                 projection.turn_status = TurnStatus::Running;
                 projection.active_turn_id = Some(turn_id.as_str().to_owned());
-                updates.messages = Some(Self::append_message_json(tx, id, user_message)?);
+                let (messages_json, tree_json) =
+                    Self::turn_started_in_tx(tx, id, turn_id, user_message)?;
+                updates.messages = Some(messages_json);
+                updates.tree = Some(tree_json);
             }
-            SessionEvent::MessageAdded { message, .. } => {
-                updates.messages = Some(Self::append_message_json(tx, id, message)?);
+            SessionEvent::MessageAdded { turn_id, message } => {
+                let (messages_json, tree_json) =
+                    Self::message_added_in_tx(tx, id, turn_id, message)?;
+                updates.messages = Some(messages_json);
+                updates.tree = Some(tree_json);
             }
             SessionEvent::ConversationRewound { keep_messages } => {
-                let (encoded, compaction_update) =
+                let (encoded, tree_json, compaction_update) =
                     Self::rewind_messages_in_tx(tx, id, *keep_messages)?;
                 updates.messages = Some(encoded);
+                updates.tree = Some(tree_json);
+                updates.compaction = compaction_update;
+            }
+            SessionEvent::BranchPrepared { parent_turn_id } => {
+                let (encoded, tree_json, compaction_update) =
+                    Self::prepare_branch_in_tx(tx, id, parent_turn_id.as_ref())?;
+                updates.messages = Some(encoded);
+                updates.tree = Some(tree_json);
+                updates.compaction = compaction_update;
+            }
+            SessionEvent::BranchSelected { turn_id } => {
+                let (encoded, tree_json, compaction_update) =
+                    Self::select_branch_in_tx(tx, id, turn_id)?;
+                updates.messages = Some(encoded);
+                updates.tree = Some(tree_json);
                 updates.compaction = compaction_update;
             }
             SessionEvent::ModelUsageRecorded {
@@ -1206,7 +1309,7 @@ fn query_session(
 ) -> Result<Option<SessionRecord>, SessionStoreError> {
     let row = conn
         .query_row(
-            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, extra_roots_json, system_prompt_override, active_turn_id
+            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, extra_roots_json, system_prompt_override, active_turn_id, tree_json
              FROM sessions
              WHERE id = ?1",
             params![id.as_str()],
@@ -1229,6 +1332,7 @@ fn query_session(
                     row.get::<_, String>(14)?,
                     row.get::<_, Option<String>>(15)?,
                     row.get::<_, Option<String>>(16)?,
+                    row.get::<_, Option<String>>(17)?,
                 ))
             },
         )
@@ -1253,10 +1357,15 @@ fn query_session(
         extra_roots_json,
         system_prompt_override,
         active_turn_id,
+        tree_json,
     )) = row
     else {
         return Ok(None);
     };
+
+    let messages = SqliteCodec::decode_messages(&messages_json)?;
+    let mut tree = SqliteCodec::decode_tree(tree_json.as_deref())?;
+    tree.ensure_bootstrapped(&messages);
 
     Ok(Some(SessionRecord {
         summary: SessionSummary {
@@ -1279,7 +1388,8 @@ fn query_session(
             created_at: Timestamp::from_millisecond(created_ms).map_err(backend_err)?,
             updated_at: Timestamp::from_millisecond(updated_ms).map_err(backend_err)?,
         },
-        messages: SqliteCodec::decode_messages(&messages_json)?,
+        messages,
+        tree,
         usage: SqliteCodec::decode_usage(usage_json.as_deref())?,
         compaction: SqliteCodec::decode_compaction(compaction_json.as_deref())?,
         active_turn_id: active_turn_id

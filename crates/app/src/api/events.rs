@@ -117,6 +117,14 @@ pub(crate) enum SessionEventPayload {
         #[ts(type = "number")]
         keep_messages: usize,
     },
+    BranchPrepared {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        parent_turn_id: Option<String>,
+    },
+    BranchSelected {
+        turn_id: String,
+    },
     ModelUsageRecorded {
         turn_id: String,
         provider_id: String,
@@ -255,6 +263,12 @@ impl From<&SessionEvent> for SessionEventPayload {
             },
             SessionEvent::ConversationRewound { keep_messages } => Self::ConversationRewound {
                 keep_messages: *keep_messages,
+            },
+            SessionEvent::BranchPrepared { parent_turn_id } => Self::BranchPrepared {
+                parent_turn_id: parent_turn_id.as_ref().map(|id| id.as_str().to_owned()),
+            },
+            SessionEvent::BranchSelected { turn_id } => Self::BranchSelected {
+                turn_id: turn_id.as_str().to_owned(),
             },
             SessionEvent::ModelUsageRecorded {
                 turn_id,

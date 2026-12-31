@@ -657,12 +657,30 @@ impl SessionRuntime {
         id: &SessionId,
         turn_id: Option<&TurnId>,
     ) -> Result<TurnId, SessionRuntimeError> {
+        self.regenerate_with_options(id, turn_id, None, None).await
+    }
+
+    /// Creates a new sibling branch at `turn_id` (or the latest user turn)
+    /// without deleting the previous branch, optionally replacing the user text
+    /// (`edited_content`) and/or overriding `reasoning_effort`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session is missing, archived,
+    /// busy, or the target turn cannot be found.
+    pub async fn regenerate_with_options(
+        &self,
+        id: &SessionId,
+        turn_id: Option<&TurnId>,
+        edited_content: Option<String>,
+        reasoning_effort: Option<crate::ReasoningEffort>,
+    ) -> Result<TurnId, SessionRuntimeError> {
         let session_lock = self.session_lock(id);
         let _guard = session_lock.lock().await;
         if self.is_deleting(id) {
             return Err(SessionRuntimeError::NotFound(id.clone()));
         }
-        let record = self
+        let mut record = self
             .store
             .load_session(id)
             .await?
@@ -676,6 +694,7 @@ impl SessionRuntime {
         if record.summary.turn_status == TurnStatus::Running || self.has_live_actor(id) {
             return Err(SessionRuntimeError::Busy(id.clone()));
         }
+        record.tree.ensure_bootstrapped(&record.messages);
         let target_index = match turn_id {
             Some(target) => record
                 .messages
@@ -698,18 +717,72 @@ impl SessionRuntime {
                     ))
                 })?,
         };
-        let target_message = record.messages[target_index].clone();
+        let original = &record.messages[target_index];
+        let parent_turn_id = original
+            .turn_id
+            .as_ref()
+            .and_then(|tid| record.tree.parent_of(tid.as_str()))
+            .flatten()
+            .and_then(|raw| TurnId::new(raw).ok());
+        let mut target_message = if let Some(new_text) = edited_content {
+            let images: Vec<_> = original.images().into_iter().cloned().collect();
+            Message::user_with_images(Some(&new_text), images)
+        } else {
+            original.clone()
+        };
+        target_message.turn_id = None;
+
+        let envelope = self
+            .store
+            .append_event(id, SessionEvent::BranchPrepared { parent_turn_id })
+            .await?;
+        self.hub.publish_durable(envelope);
+        self.submit_locked(id, target_message, None, reasoning_effort)
+            .await
+    }
+
+    /// Switches the active timeline of `id` to the branch containing `turn_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session is missing, busy, or
+    /// `turn_id` does not exist in the session's conversation tree.
+    pub async fn select_branch(
+        &self,
+        id: &SessionId,
+        turn_id: &TurnId,
+    ) -> Result<SessionRecord, SessionRuntimeError> {
+        let session_lock = self.session_lock(id);
+        let _guard = session_lock.lock().await;
+        if self.is_deleting(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        let mut record = self
+            .store
+            .load_session(id)
+            .await?
+            .ok_or_else(|| SessionRuntimeError::NotFound(id.clone()))?;
+        if record.summary.turn_status == TurnStatus::Running || self.has_live_actor(id) {
+            return Err(SessionRuntimeError::Busy(id.clone()));
+        }
+        record.tree.ensure_bootstrapped(&record.messages);
+        if !record.tree.contains(turn_id.as_str()) {
+            return Err(SessionRuntimeError::InvalidTurn(format!(
+                "branch turn `{turn_id}` not found in session `{id}`"
+            )));
+        }
         let envelope = self
             .store
             .append_event(
                 id,
-                SessionEvent::ConversationRewound {
-                    keep_messages: target_index,
+                SessionEvent::BranchSelected {
+                    turn_id: turn_id.clone(),
                 },
             )
             .await?;
+        record.apply_event(&envelope);
         self.hub.publish_durable(envelope);
-        self.submit_locked(id, target_message, None, None).await
+        Ok(record)
     }
 
     /// Cancels the active turn in a session, if one is currently running.

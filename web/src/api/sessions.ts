@@ -7,6 +7,7 @@ import type {
   CompactSessionResponse,
   ControlSessionRequest,
   CreateSessionRequest,
+  ReasoningEffort,
   RegenerateSessionResponse,
   SessionRecord,
   SessionSummary,
@@ -146,12 +147,40 @@ export function controlSession(
 
 export function regenerateSession(
   id: string,
-  turnId?: string,
+  turnIdOrOptions?:
+    | string
+    | {
+        turnId?: string;
+        content?: string;
+        reasoningEffort?: ReasoningEffort;
+      },
   signal?: AbortSignal,
 ): Promise<RegenerateSessionResponse> {
+  const opts =
+    typeof turnIdOrOptions === "string"
+      ? { turnId: turnIdOrOptions }
+      : (turnIdOrOptions ?? {});
   return apiRequest<RegenerateSessionResponse>(`${sessionPath(id)}/regenerate`, {
     method: "POST",
-    body: turnId ? { turn_id: turnId } : {},
+    body: {
+      ...(opts.turnId ? { turn_id: opts.turnId } : {}),
+      ...(opts.content !== undefined ? { content: opts.content } : {}),
+      ...(opts.reasoningEffort
+        ? { reasoning_effort: opts.reasoningEffort }
+        : {}),
+    },
+    signal,
+  });
+}
+
+export function selectBranch(
+  id: string,
+  turnId: string,
+  signal?: AbortSignal,
+): Promise<SessionRecord> {
+  return apiRequest<SessionRecord>(`${sessionPath(id)}/branches/select`, {
+    method: "POST",
+    body: { turn_id: turnId },
     signal,
   });
 }

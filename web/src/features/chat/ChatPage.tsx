@@ -201,6 +201,8 @@ export function ChatPage({
   const {
     loadSessionDetail,
     regenerateMessage,
+    editMessage,
+    selectBranch,
     dismissStoppedRun,
     resolveApproval,
   } = useWorkspaceActions();
@@ -340,6 +342,20 @@ export function ChatPage({
       await regenerateMessage(sessionId, turnId);
     },
     [sessionId, regenerateMessage],
+  );
+  const handleEditMessage = useCallback(
+    async (turnId: string, content: string) => {
+      if (!sessionId) return;
+      await editMessage(sessionId, turnId, content);
+    },
+    [sessionId, editMessage],
+  );
+  const handleSelectBranch = useCallback(
+    async (turnId: string) => {
+      if (!sessionId) return;
+      await selectBranch(sessionId, turnId);
+    },
+    [sessionId, selectBranch],
   );
 
   const handleDismissStoppedRun = useCallback(() => {
@@ -542,8 +558,11 @@ export function ChatPage({
               stoppedRun={
                 sessionId ? (state.stoppedRuns[sessionId] ?? null) : null
               }
+              branches={activeRecord?.branches}
               pendingApprovalsByCallId={pendingApprovalsByCallId}
               onResolveApproval={handleResolveApproval}
+              onEditMessage={handleEditMessage}
+              onSelectBranch={handleSelectBranch}
               onRegenerate={handleRegenerate}
               onDismissStoppedRun={handleDismissStoppedRun}
             />

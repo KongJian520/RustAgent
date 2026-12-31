@@ -41,6 +41,7 @@ pub use session::{
     SessionRecord, SessionStatus, SessionStore, SessionStoreError, SessionSummary, SessionUsage,
     StreamDelta, StreamDeltaKind, TurnId, TurnStatus,
 };
+pub use sessions::{BranchPoint, ConversationNode, ConversationTree};
 pub use title::{ModelTitleGenerator, TitleError, TitleGenerator};
 pub use tool_policy::{
     ApprovalBroker, ApprovalDecision, ApprovalRequest, AuthorizationOutcome, NewToolAuditEntry,

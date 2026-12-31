@@ -106,6 +106,13 @@ function isSessionEvent(value: unknown): boolean {
       );
     case "conversation_rewound":
       return isFiniteNumber(value.keep_messages);
+    case "branch_prepared":
+      return (
+        value.parent_turn_id === undefined ||
+        typeof value.parent_turn_id === "string"
+      );
+    case "branch_selected":
+      return typeof value.turn_id === "string";
     case "context_compacted":
       return (
         typeof value.summary === "string" &&
