@@ -150,7 +150,7 @@ export function ReasoningEffortSlider({
 
       <div
         aria-hidden={!isCustom}
-        className="grid transition-[grid-template-rows,opacity] duration-150 ease-out"
+        className="grid transition-[grid-template-rows,opacity] duration-200 ease-out"
         style={{
           gridTemplateRows: isCustom ? "1fr" : "0fr",
           opacity: isCustom ? 1 : 0,
@@ -184,7 +184,7 @@ export function ReasoningEffortSlider({
                     style={{ background: "var(--bg-subtle)" }}
                   >
                     <Slider.Indicator
-                      className="h-full rounded-full"
+                      className="h-full rounded-full transition-[width] duration-150 ease-out data-[dragging]:transition-none"
                       style={{ background: "var(--accent-warm)" }}
                     />
                     {REASONING_EFFORT_STOPS.map((stop, idx) => {
@@ -194,7 +194,7 @@ export function ReasoningEffortSlider({
                         <span
                           key={stop.value}
                           aria-hidden="true"
-                          className="pointer-events-none absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
+                          className="pointer-events-none absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors duration-150"
                           style={{
                             left: `${pct}%`,
                             background: passed
@@ -216,7 +216,7 @@ export function ReasoningEffortSlider({
                           event.stopPropagation();
                         }
                       }}
-                      className="h-3.5 w-3.5 rounded-full border-2 shadow-sm outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-[color:var(--accent-warm)]"
+                      className="h-3.5 w-3.5 rounded-full border-2 shadow-sm outline-none transition-[inset-inline-start,left,transform] duration-150 ease-out hover:scale-110 focus-visible:ring-2 focus-visible:ring-[color:var(--accent-warm)] data-[dragging]:scale-110 data-[dragging]:transition-none"
                       style={{
                         background: "var(--bg-surface)",
                         borderColor: "var(--accent-warm)",
