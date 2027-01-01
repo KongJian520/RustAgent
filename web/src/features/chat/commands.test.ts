@@ -14,6 +14,12 @@ describe("parseComposerCommand", () => {
     expect(parseComposerCommand("\t/compact  ")).toBe("compact");
   });
 
+  it("recognizes exactly /todos after trimming surrounding whitespace", () => {
+    expect(parseComposerCommand("/todos")).toBe("todos");
+    expect(parseComposerCommand("  /todos\n")).toBe("todos");
+    expect(parseComposerCommand("/todos extra")).toBeNull();
+  });
+
   it("leaves messages that merely mention /compact as normal text", () => {
     expect(parseComposerCommand("")).toBeNull();
     expect(parseComposerCommand("   ")).toBeNull();

@@ -279,6 +279,14 @@ export function Composer({
         const chosen = filteredSlashItems[clampedSlashIndex];
         if (chosen) {
           event.preventDefault();
+          if (
+            event.key === "Enter" &&
+            chosen.kind === "command" &&
+            draft.trim() === chosen.trigger
+          ) {
+            void submit();
+            return;
+          }
           selectSlashItem(chosen);
           return;
         }
@@ -351,14 +359,16 @@ export function Composer({
     }
   };
 
-  const isCompactCommand =
-    parseComposerCommand(draft) === "compact" && onCompact !== null;
+  const parsedCmd = parseComposerCommand(draft);
+  const isInterceptedCommand =
+    (parsedCmd === "compact" && onCompact !== null) ||
+    (parsedCmd === "todos" && Boolean(onToggleTodos));
   const canSend =
     !inputDisabled &&
     !hasUploadingFiles &&
     !hasFailedFiles &&
     (draft.trim().length > 0 || pendingFiles.length > 0) &&
-    (hasModel || (isCompactCommand && pendingFiles.length === 0));
+    (hasModel || (isInterceptedCommand && pendingFiles.length === 0));
 
   return (
     <div className="w-full shrink-0 px-5 pb-5 pt-2">
