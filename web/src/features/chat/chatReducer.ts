@@ -559,9 +559,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         nextSessions[summary.id] = {
           summary,
           messages: existing ? existing.messages : [],
+          branches: existing?.branches,
+          tree_nodes: existing?.tree_nodes,
           usage: existing ? existing.usage : EMPTY_SESSION_USAGE,
           last_seq: existing ? existing.last_seq : 0,
           compaction: existing ? (existing.compaction ?? null) : null,
+          todos: existing?.todos,
           active_turn_id: existing ? (existing.active_turn_id ?? null) : null,
         };
         nextOrder.push(summary.id);
