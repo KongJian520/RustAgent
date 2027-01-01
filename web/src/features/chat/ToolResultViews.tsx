@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, ExternalLink, Terminal } from "lucide-react";
+import { MarkdownRenderer } from "../../components/ui/MarkdownRenderer";
 
 export interface EditDiffData {
   path: string;
@@ -20,6 +21,53 @@ export interface SearchHitView {
   url: string;
   site?: string;
   summary?: string;
+}
+
+export interface SubagentResultViewData {
+  label: string;
+  mode: "read_only" | "inherit";
+  preset: string;
+  model: string;
+  status: "completed" | "max_steps_reached";
+  steps: number;
+  toolCalls: number;
+  tokens: number;
+  summary: string;
+}
+
+const SUBAGENT_ENVELOPE_RE =
+  /^<subagent\s+([^>]+)>\n([\s\S]*?)\n<\/subagent>$/;
+const ATTR_RE = /([a-z_]+)="([^"]*)"/g;
+
+/** Parses the `<subagent ...>...</subagent>` summary envelope. */
+export function parseSubagentResult(
+  result: string,
+): SubagentResultViewData | null {
+  const match = SUBAGENT_ENVELOPE_RE.exec(result.replace(/\r\n/g, "\n").trim());
+  if (!match?.[1] || match[2] === undefined) return null;
+  const attrs: Record<string, string> = {};
+  ATTR_RE.lastIndex = 0;
+  let attrMatch = ATTR_RE.exec(match[1]);
+  while (attrMatch) {
+    if (attrMatch[1] && attrMatch[2] !== undefined) {
+      attrs[attrMatch[1]] = attrMatch[2];
+    }
+    attrMatch = ATTR_RE.exec(match[1]);
+  }
+  const mode = attrs.mode === "inherit" ? "inherit" : "read_only";
+  const status =
+    attrs.status === "max_steps_reached" ? "max_steps_reached" : "completed";
+  return {
+    label: attrs.label ?? "",
+    mode,
+    preset: attrs.preset ?? "",
+    model: attrs.model ?? "",
+    status,
+    steps: Number.parseInt(attrs.steps ?? "0", 10) || 0,
+    toolCalls: Number.parseInt(attrs.tool_calls ?? "0", 10) || 0,
+    tokens: Number.parseInt(attrs.tokens ?? "0", 10) || 0,
+    summary: match[2].trim(),
+  };
 }
 
 /** Extracts `edit` tool old/new strings into a clean diff preview. */
@@ -459,6 +507,67 @@ export function WebSearchResultsView({ hits }: { hits: SearchHitView[] }) {
           )}
         </a>
       ))}
+    </div>
+  );
+}
+
+export function SubagentResultView({ data }: { data: SubagentResultViewData }) {
+  const { t } = useTranslation();
+  const tokenLabel =
+    data.tokens >= 1000
+      ? `${(data.tokens / 1000).toFixed(1)}k`
+      : String(data.tokens);
+
+  return (
+    <div
+      className="mt-2 overflow-hidden rounded-xl border bg-[var(--bg-surface)] text-xs"
+      style={{ borderColor: "var(--border-hairline)" }}
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 font-mono text-[11px]"
+        style={{
+          borderColor: "var(--border-hairline)",
+          background: "var(--bg-subtle)",
+        }}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span
+            className="rounded px-1.5 py-0.5 font-sans text-[10.5px] font-medium"
+            style={{
+              background: "var(--bg-hover)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            {data.mode === "inherit"
+              ? t("subagentModeInherit")
+              : t("subagentModeReadOnly")}
+          </span>
+          {data.preset && (
+            <span className="text-[var(--text-muted)]">{data.preset}</span>
+          )}
+          {data.status === "max_steps_reached" && (
+            <span
+              className="rounded px-1.5 py-0.5 font-sans text-[10.5px]"
+              style={{
+                background: "rgba(220, 38, 38, 0.12)",
+                color: "var(--status-error)",
+              }}
+            >
+              {t("subagentMaxStepsBadge")}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2 tabular-nums text-[var(--text-muted)]">
+          <span>{t("subagentSteps", { count: data.steps })}</span>
+          <span>{t("subagentToolCalls", { count: data.toolCalls })}</span>
+          {data.tokens > 0 && (
+            <span>{t("subagentTokens", { value: tokenLabel })}</span>
+          )}
+        </div>
+      </div>
+      <div className="thin-scroll max-h-80 overflow-y-auto px-3.5 py-2.5">
+        <MarkdownRenderer content={data.summary} variant="compact" />
+      </div>
     </div>
   );
 }

@@ -35,4 +35,9 @@ impl ToolRegistry {
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()
     }
+
+    /// Retains only tools whose model-facing name satisfies `predicate`.
+    pub fn retain(&mut self, mut predicate: impl FnMut(&str) -> bool) {
+        self.tools.retain(|name, _| predicate(name));
+    }
 }

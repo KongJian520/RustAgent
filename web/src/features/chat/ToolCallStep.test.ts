@@ -8,11 +8,15 @@ import {
 import {
   computeUnifiedDiffLines,
   parseEditDiffArgs,
+  parseSubagentResult,
   parseWebSearchResults,
 } from "./ToolResultViews";
 
 describe("toolCallQuery", () => {
   it("prefers well-known path/query arguments for the collapsed chip", () => {
+    expect(
+      toolCallQuery({ label: "Audit locks", prompt: "inspect sqlite" }),
+    ).toBe("Audit locks");
     expect(
       toolCallQuery({ path: "src/main.rs", content: "ignored" }),
     ).toBe("src/main.rs");
@@ -117,5 +121,24 @@ describe("dedicated tool result parsers", () => {
         summary: "Fast systems language.",
       },
     ]);
+  });
+
+  it("parses subagent result envelopes cleanly", () => {
+    const raw =
+      '<subagent label="Audit locks" mode="read_only" preset="researcher" model="openai/gpt-5" status="completed" steps="3" tool_calls="5" tokens="4200">\n' +
+      "Found **two** lock sites.\n" +
+      "</subagent>";
+    expect(parseSubagentResult(raw)).toEqual({
+      label: "Audit locks",
+      mode: "read_only",
+      preset: "researcher",
+      model: "openai/gpt-5",
+      status: "completed",
+      steps: 3,
+      toolCalls: 5,
+      tokens: 4200,
+      summary: "Found **two** lock sites.",
+    });
+    expect(parseSubagentResult("plain text")).toBeNull();
   });
 });

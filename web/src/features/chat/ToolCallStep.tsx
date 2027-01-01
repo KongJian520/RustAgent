@@ -10,7 +10,9 @@ import type { AssistantStepItem } from "./groupMessages";
 import {
   CodeDiffView,
   parseEditDiffArgs,
+  parseSubagentResult,
   parseWebSearchResults,
+  SubagentResultView,
   TerminalOutputView,
   WebSearchResultsView,
 } from "./ToolResultViews";
@@ -23,11 +25,13 @@ const TOOL_LABELS = {
   edit: ["toolEdit", "toolEditing"],
   current_time: ["toolCurrentTime", "toolCheckingTime"],
   todo_write: ["toolTodoWrite", "toolTodoWriting"],
+  subagent: ["toolSubagent", "toolSubagentRunning"],
 } as const;
 
 type ToolLabelKey = (typeof TOOL_LABELS)[keyof typeof TOOL_LABELS][number];
 
 const QUERY_KEYS = [
+  "label",
   "path",
   "file_path",
   "filePath",
@@ -237,6 +241,10 @@ export function ToolCallStep({
     item.name === "search_web" && hasResult && !failed
       ? parseWebSearchResults(result)
       : [];
+  const subagentResult =
+    item.name === "subagent" && hasResult && !failed
+      ? parseSubagentResult(result)
+      : null;
 
   return (
     <Collapsible.Root
@@ -336,6 +344,8 @@ export function ToolCallStep({
           />
         ) : searchHits.length > 0 ? (
           <WebSearchResultsView hits={searchHits} />
+        ) : subagentResult ? (
+          <SubagentResultView data={subagentResult} />
         ) : (
           <div className="mt-2 overflow-hidden rounded-2xl bg-[var(--bg-subtle)] text-xs">
             <div className="px-3.5 pb-2 pt-2.5">

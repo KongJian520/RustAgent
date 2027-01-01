@@ -8,8 +8,21 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::subagent::{SubagentRequest, SubagentResult};
 use crate::agent::todo::{TodoApplyOutcome, TodoConfig, TodoItem, TodoList};
 use crate::model::ImagePart;
+
+/// In-process delegation runner used by [`SubagentTool`] to execute an isolated
+/// child agent while honoring concurrency caps and cascading cancellation.
+#[async_trait]
+pub trait SubagentRunner: Send + Sync + Debug {
+    /// Executes `request` under the supplied cancellation token.
+    async fn run(
+        &self,
+        request: SubagentRequest,
+        cancel: CancellationToken,
+    ) -> Result<SubagentResult, String>;
+}
 
 /// Session-backed persistence sink used by [`TodoWriteTool`] and
 /// [`ReActExecutor`](crate::ReActExecutor) to read, validate, commit, and
@@ -49,6 +62,8 @@ pub struct ToolContext {
     pub cancel: CancellationToken,
     /// Optional session todo persistence sink for `todo_write`.
     pub todo_sink: Option<Arc<dyn TodoSink>>,
+    /// Optional subagent delegation runner for `subagent`.
+    pub subagent_runner: Option<Arc<dyn SubagentRunner>>,
 }
 
 impl PartialEq for ToolContext {
@@ -75,6 +90,7 @@ impl ToolContext {
             allowed_roots,
             cancel: CancellationToken::new(),
             todo_sink: None,
+            subagent_runner: None,
         }
     }
 
@@ -86,6 +102,7 @@ impl ToolContext {
             allowed_roots: Vec::new(),
             cancel: CancellationToken::new(),
             todo_sink: None,
+            subagent_runner: None,
         }
     }
 
@@ -101,6 +118,7 @@ impl ToolContext {
             allowed_roots,
             cancel: CancellationToken::new(),
             todo_sink: None,
+            subagent_runner: None,
         }
     }
 
@@ -115,6 +133,13 @@ impl ToolContext {
     #[must_use]
     pub fn with_todo_sink(mut self, sink: Arc<dyn TodoSink>) -> Self {
         self.todo_sink = Some(sink);
+        self
+    }
+
+    /// Attaches a subagent delegation runner to this tool context.
+    #[must_use]
+    pub fn with_subagent_runner(mut self, runner: Arc<dyn SubagentRunner>) -> Self {
+        self.subagent_runner = Some(runner);
         self
     }
 }
@@ -203,6 +228,7 @@ mod read_image;
 mod registry;
 mod schema;
 mod shared;
+mod subagent;
 mod todo_write;
 mod write;
 
@@ -214,5 +240,6 @@ pub use grep::GrepTool;
 pub use read::{READ_LIMIT, READ_MAX_BYTES, READ_MAX_LINE_LENGTH, ReadFileTool};
 pub use read_image::ReadImageTool;
 pub use registry::ToolRegistry;
+pub use subagent::{SUBAGENT_TOOL_NAME, SubagentTool};
 pub use todo_write::{TODO_WRITE_TOOL_NAME, TodoWriteTool};
 pub use write::WriteFileTool;

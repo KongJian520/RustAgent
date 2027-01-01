@@ -868,3 +868,176 @@ async fn react_todo_injects_transient_stale_reminder_after_threshold() {
     }
     assert!(!emitted_user);
 }
+
+#[derive(Debug)]
+struct ParallelBarrierSubagentRunner {
+    barrier: Arc<tokio::sync::Barrier>,
+    started: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl harness_core::SubagentRunner for ParallelBarrierSubagentRunner {
+    async fn run(
+        &self,
+        request: harness_core::SubagentRequest,
+        cancel: CancellationToken,
+    ) -> Result<harness_core::SubagentResult, String> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err("cancelled".to_owned()),
+            _ = self.barrier.wait() => {}
+        }
+        Ok(harness_core::SubagentResult {
+            label: request.label.clone(),
+            mode: request.mode,
+            preset_id: request.preset_id.unwrap_or_else(|| "standard".to_owned()),
+            model: test_model(),
+            summary: format!("summary for {}", request.label),
+            steps_executed: 1,
+            tool_calls_count: 2,
+            usage: TokenUsage {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+                cached_tokens: 0,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
+            },
+            status: harness_core::SubagentStatus::Completed,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct HangingSubagentRunner {
+    started: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl harness_core::SubagentRunner for HangingSubagentRunner {
+    async fn run(
+        &self,
+        _request: harness_core::SubagentRequest,
+        cancel: CancellationToken,
+    ) -> Result<harness_core::SubagentResult, String> {
+        self.started.notify_one();
+        cancel.cancelled().await;
+        Err("cancelled".to_owned())
+    }
+}
+
+#[tokio::test]
+async fn react_runs_multiple_subagent_calls_in_parallel_and_preserves_order() {
+    let model = Arc::new(SequenceModel {
+        responses: Mutex::new(VecDeque::from([
+            ModelResponse {
+                message: Message::assistant(vec![
+                    ContentPart::ToolCall(ToolCall {
+                        call_id: "sub-1".to_owned(),
+                        name: harness_core::SUBAGENT_TOOL_NAME.to_owned(),
+                        arguments: serde_json::json!({
+                            "label": "first",
+                            "prompt": "inspect A"
+                        }),
+                    }),
+                    ContentPart::ToolCall(ToolCall {
+                        call_id: "sub-2".to_owned(),
+                        name: harness_core::SUBAGENT_TOOL_NAME.to_owned(),
+                        arguments: serde_json::json!({
+                            "label": "second",
+                            "prompt": "inspect B"
+                        }),
+                    }),
+                ]),
+                usage: None,
+                finish_reason: Some(FinishReason::ToolCall),
+            },
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("merged".to_owned())]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            },
+        ])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(harness_core::SubagentTool));
+    let agent = test_agent(Arc::clone(&model) as Arc<dyn ChatModel>, tools, 4);
+
+    // Barrier of 2 proves both subagent calls run concurrently (serial would deadlock).
+    let runner = Arc::new(ParallelBarrierSubagentRunner {
+        barrier: Arc::new(tokio::sync::Barrier::new(2)),
+        started: Arc::new(AtomicUsize::new(0)),
+    });
+    let input = AgentInput::user("delegate", test_model()).with_tool_context(
+        harness_core::ToolContext::deny_all().with_subagent_runner(runner.clone()),
+    );
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(2),
+        agent.run(TurnScope::default(), input),
+    )
+    .await
+    .expect("parallel subagents must not deadlock")
+    .expect("turn should complete");
+    assert!(matches!(outcome, TurnOutcome::Completed(_)));
+    assert_eq!(runner.started.load(Ordering::SeqCst), 2);
+
+    let requests = model.requests.lock().expect("requests lock");
+    let tool_results: Vec<&str> = requests[1]
+        .messages
+        .iter()
+        .flat_map(|msg| &msg.parts)
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_results.len(), 2);
+    assert!(tool_results[0].contains("label=\"first\""));
+    assert!(tool_results[0].contains("summary for first"));
+    assert!(tool_results[1].contains("label=\"second\""));
+    assert!(tool_results[1].contains("summary for second"));
+}
+
+#[tokio::test]
+async fn react_cascades_cancellation_to_hanging_subagent() {
+    let model = Arc::new(SequenceModel {
+        responses: Mutex::new(VecDeque::from([ModelResponse {
+            message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                call_id: "sub-hang".to_owned(),
+                name: harness_core::SUBAGENT_TOOL_NAME.to_owned(),
+                arguments: serde_json::json!({
+                    "label": "slow",
+                    "prompt": "wait forever"
+                }),
+            })]),
+            usage: None,
+            finish_reason: Some(FinishReason::ToolCall),
+        }])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(harness_core::SubagentTool));
+    let agent = test_agent(model, tools, 3);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let runner = Arc::new(HangingSubagentRunner {
+        started: Arc::clone(&started),
+    });
+    let scope = TurnScope::default();
+    let cancel = scope.cancel.clone();
+    let input = AgentInput::user("delegate", test_model())
+        .with_tool_context(harness_core::ToolContext::deny_all().with_subagent_runner(runner));
+
+    let task = tokio::spawn(async move { agent.run(scope, input).await });
+    started.notified().await;
+    cancel.cancel();
+
+    let err = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("cancel must return promptly")
+        .expect("join")
+        .expect_err("must fail with Cancelled");
+    assert!(matches!(err, AgentError::Cancelled));
+}

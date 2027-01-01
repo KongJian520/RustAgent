@@ -1972,3 +1972,103 @@ async fn runtime_normal_completion_does_not_duplicate_streamed_assistant_message
         vec![ContentPart::Text("recovered".to_owned())]
     );
 }
+
+#[tokio::test]
+async fn runtime_subagent_enforces_read_only_anti_recursion_and_reuses_custom_preset() {
+    let model = Arc::new(RecordingScriptedModel::new(vec![
+        // 1. Parent turn calls subagent with custom preset `researcher` in read_only mode.
+        ModelResponse {
+            message: Message::assistant(vec![ContentPart::ToolCall(harness_core::ToolCall {
+                call_id: "sub-call-1".to_owned(),
+                name: harness_core::SUBAGENT_TOOL_NAME.to_owned(),
+                arguments: serde_json::json!({
+                    "label": "audit",
+                    "prompt": "check the code",
+                    "mode": "read_only",
+                    "preset_id": "researcher"
+                }),
+            })]),
+            usage: None,
+            finish_reason: Some(FinishReason::ToolCall),
+        },
+        // 2. Child subagent completes immediately; we inspect the tool specs it received.
+        plain_response("child audit summary"),
+        // 3. Parent completes with merged summary.
+        plain_response("parent done"),
+    ]));
+    let presets = Arc::new(harness_core::presets::PresetRegistry::new(
+        model.clone(),
+        ModelOptions::default(),
+        Some("parent system prompt".to_owned()),
+        std::num::NonZeroUsize::new(8).expect("steps"),
+    ));
+    presets
+        .create_custom(&harness_core::presets::PresetDraft {
+            id: "researcher".to_owned(),
+            name: "Researcher".to_owned(),
+            description: "Custom role preset".to_owned(),
+            tools: vec![
+                "read".to_owned(),
+                "write".to_owned(),
+                "exec".to_owned(),
+                "subagent".to_owned(),
+                "todo_write".to_owned(),
+            ],
+            system_prompt: Some("You are a custom researcher.".to_owned()),
+        })
+        .expect("create custom preset");
+
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::with_presets(presets, Arc::clone(&store), EventHub::default());
+    let session_id = SessionId::new("subagent-e2e").expect("session id");
+    runtime
+        .create_session(summary("subagent-e2e"))
+        .await
+        .expect("create session");
+
+    let turn_id = runtime
+        .submit(&session_id, Message::user("run audit"), None)
+        .await
+        .expect("submit");
+    let completed = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&turn_id))
+    })
+    .await;
+    assert_eq!(
+        completed.messages.last().map(Message::text).as_deref(),
+        Some("parent done")
+    );
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    // Request 1 is the child subagent call using custom preset prompt and filtered tools.
+    assert_eq!(
+        requests[1].system.as_deref(),
+        Some("You are a custom researcher.")
+    );
+    let child_tools: Vec<&str> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(child_tools, vec!["read"]);
+    assert!(!child_tools.contains(&"write"));
+    assert!(!child_tools.contains(&"exec"));
+    assert!(!child_tools.contains(&"subagent"));
+    assert!(!child_tools.contains(&"todo_write"));
+
+    // Request 2 (parent follow-up) receives the formatted subagent envelope.
+    let tool_reply = requests[2]
+        .messages
+        .iter()
+        .flat_map(|msg| &msg.parts)
+        .find_map(|part| match part {
+            ContentPart::ToolResult { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .expect("parent tool result");
+    assert!(tool_reply.contains("label=\"audit\""));
+    assert!(tool_reply.contains("mode=\"read_only\""));
+    assert!(tool_reply.contains("preset=\"researcher\""));
+    assert!(tool_reply.contains("child audit summary"));
+}

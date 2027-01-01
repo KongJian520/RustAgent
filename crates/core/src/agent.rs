@@ -9,8 +9,10 @@ mod executors;
 mod input;
 mod outcome;
 mod scope;
+pub mod subagent;
 pub mod todo;
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use crate::model::ModelOptions;
@@ -31,6 +33,11 @@ pub use executors::{DEFAULT_MAX_STEPS, ReActExecutor};
 pub use input::AgentInput;
 pub use outcome::{TurnOutcome, TurnSummary};
 pub use scope::TurnScope;
+pub use subagent::{
+    DEFAULT_SUBAGENT_CONCURRENCY, DEFAULT_SUBAGENT_MAX_STEPS, DEFAULT_SUBAGENT_TIMEOUT_SECS,
+    SUBAGENT_SYSTEM_PROMPT_GUIDANCE, SubagentMode, SubagentRequest, SubagentResult, SubagentStatus,
+    format_subagent_envelope, is_subagent_read_only_tool,
+};
 pub use todo::{
     InternalPrompt, RunExitReason, TODO_SYSTEM_PROMPT_GUIDANCE, TodoApplyOutcome, TodoConfig,
     TodoCounts, TodoExecutionPolicy, TodoItem, TodoList, TodoRuntimeState, TodoStatus,
@@ -108,6 +115,29 @@ impl Agent {
         Self {
             context: Arc::new(context),
             executor: Arc::clone(&self.executor),
+        }
+    }
+
+    /// Returns a clone of this agent containing only tools matching `predicate`.
+    #[must_use]
+    pub fn with_filtered_tools(&self, predicate: impl Fn(&str) -> bool) -> Self {
+        let mut tools = (*self.context.tools).clone();
+        tools.retain(predicate);
+        let mut context = (*self.context).clone();
+        context.tools = Arc::new(tools);
+        Self {
+            context: Arc::new(context),
+            executor: Arc::clone(&self.executor),
+        }
+    }
+
+    /// Returns a clone of this agent using a fresh [`ReActExecutor`] capped at
+    /// `max_steps`.
+    #[must_use]
+    pub fn with_max_steps(&self, max_steps: NonZeroUsize) -> Self {
+        Self {
+            context: Arc::clone(&self.context),
+            executor: Arc::new(ReActExecutor::new(max_steps)),
         }
     }
 

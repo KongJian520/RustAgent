@@ -515,6 +515,18 @@ impl PresetRegistry {
             };
             agent = agent.with_system_prompt(Some(Arc::from(combined)));
         }
+        if agent
+            .tool_specs()
+            .iter()
+            .any(|spec| spec.name == crate::tools::SUBAGENT_TOOL_NAME)
+        {
+            let guidance = crate::agent::subagent::SUBAGENT_SYSTEM_PROMPT_GUIDANCE;
+            let combined = match agent.system_prompt() {
+                Some(base) if !base.trim().is_empty() => format!("{base}\n\n{guidance}"),
+                _ => guidance.to_owned(),
+            };
+            agent = agent.with_system_prompt(Some(Arc::from(combined)));
+        }
         Some(agent)
     }
 
@@ -948,6 +960,7 @@ fn all_tool_registry() -> ToolRegistry {
     tools.register(Arc::new(GrepTool));
     tools.register(Arc::new(ExecTool));
     tools.register(Arc::new(crate::tools::TodoWriteTool));
+    tools.register(Arc::new(crate::tools::SubagentTool));
     tools
 }
 

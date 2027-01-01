@@ -36,6 +36,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "mcp_list_tools",
     "load_skill",
     "todo_write",
+    "subagent",
 ];
 
 /// Multi-word CLI tools where the first two tokens form a natural approval prefix

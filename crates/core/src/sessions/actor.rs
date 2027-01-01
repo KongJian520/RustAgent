@@ -15,7 +15,7 @@ use crate::provider::ProviderConfigStore;
 use crate::title::TitleGenerator;
 use crate::{
     AgentEvent, ApprovalBroker, SessionEvent, SessionId, SessionStatus, SessionStore,
-    ToolAuthorizer, ToolCall, ToolContext, TurnId, WorkspacePolicyStore,
+    ToolAuthorizer, ToolCall, ToolContext, TurnId, TurnOutcome, WorkspacePolicyStore,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -389,7 +389,12 @@ impl ActorState {
             .providers
             .as_deref()
             .and_then(|providers| providers.resolve_context_budget(&queued.model));
-        let tool_context = self.effective_tool_context(&record.summary, &queued.turn_id);
+        let tool_context = self.effective_tool_context(
+            &record.summary,
+            &queued.turn_id,
+            &preset_id,
+            &queued.model,
+        );
         let tool_authorizer: Option<Arc<dyn ToolAuthorizer>> = self
             .approval_broker
             .as_ref()
@@ -434,6 +439,8 @@ impl ActorState {
         &self,
         summary: &crate::SessionSummary,
         turn_id: &TurnId,
+        parent_preset_id: &crate::PresetId,
+        parent_model: &crate::ModelRef,
     ) -> ToolContext {
         let mut allowed_roots = Vec::new();
         if !summary.workspace_root.as_os_str().is_empty() {
@@ -467,8 +474,24 @@ impl ActorState {
             hub: self.hub.clone(),
             config: crate::agent::todo::TodoConfig::default(),
         });
+        let subagent_runner: Arc<dyn crate::tools::SubagentRunner> =
+            Arc::new(SessionSubagentRunner {
+                session_id: self.session_id.clone(),
+                turn_id: turn_id.clone(),
+                parent_preset_id: parent_preset_id.clone(),
+                parent_model: parent_model.clone(),
+                workspace_root: summary.workspace_root.clone(),
+                allowed_roots: allowed_roots.clone(),
+                presets: Arc::clone(&self.presets),
+                providers: self.providers.clone(),
+                approval_broker: self.approval_broker.clone(),
+                semaphore: Arc::new(tokio::sync::Semaphore::new(
+                    crate::agent::subagent::DEFAULT_SUBAGENT_CONCURRENCY,
+                )),
+            });
         ToolContext::with_allowed_roots(summary.workspace_root.clone(), allowed_roots)
             .with_todo_sink(todo_sink)
+            .with_subagent_runner(subagent_runner)
     }
 
     async fn recv_agent_event(rx: Option<&mut mpsc::Receiver<AgentEvent>>) -> Option<AgentEvent> {
@@ -552,5 +575,177 @@ impl crate::tools::TodoSink for SessionTodoSink {
         }
 
         Ok(outcome)
+    }
+}
+
+struct SessionSubagentRunner {
+    session_id: SessionId,
+    turn_id: TurnId,
+    parent_preset_id: crate::PresetId,
+    parent_model: crate::ModelRef,
+    workspace_root: std::path::PathBuf,
+    allowed_roots: Vec<std::path::PathBuf>,
+    presets: Arc<PresetRegistry>,
+    providers: Option<Arc<ProviderConfigStore>>,
+    approval_broker: Option<Arc<ApprovalBroker>>,
+    semaphore: Arc<tokio::sync::Semaphore>,
+}
+
+impl std::fmt::Debug for SessionSubagentRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionSubagentRunner")
+            .field("session_id", &self.session_id)
+            .field("turn_id", &self.turn_id)
+            .field("parent_preset_id", &self.parent_preset_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SessionSubagentRunner {
+    fn resolve_model(&self, override_spec: Option<&str>) -> Result<crate::ModelRef, String> {
+        let Some(raw) = override_spec.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(self.parent_model.clone());
+        };
+        if let Some((prov, model)) = raw.split_once('/') {
+            let provider_id = crate::ProviderId::new(prov.trim())
+                .map_err(|err| format!("invalid provider id: {err}"))?;
+            let model_id = crate::ModelId::new(model.trim())
+                .map_err(|err| format!("invalid model id: {err}"))?;
+            Ok(crate::ModelRef::new(provider_id, model_id))
+        } else {
+            let model_id =
+                crate::ModelId::new(raw).map_err(|err| format!("invalid model id: {err}"))?;
+            Ok(crate::ModelRef::new(
+                self.parent_model.provider_id.clone(),
+                model_id,
+            ))
+        }
+    }
+    fn build_child_agent(
+        &self,
+        preset_id: &crate::PresetId,
+        mode: crate::agent::subagent::SubagentMode,
+        prompt: &str,
+    ) -> Result<crate::Agent, String> {
+        let base_agent = self
+            .presets
+            .agent_for_session_turn(preset_id, None, &self.workspace_root, Some(prompt))
+            .ok_or_else(|| format!("preset `{preset_id}` not found"))?;
+        let max_steps =
+            std::num::NonZeroUsize::new(crate::agent::subagent::DEFAULT_SUBAGENT_MAX_STEPS)
+                .unwrap_or(std::num::NonZeroUsize::MIN);
+        Ok(base_agent
+            .with_filtered_tools(|name| match mode {
+                crate::agent::subagent::SubagentMode::ReadOnly => {
+                    crate::agent::subagent::is_subagent_read_only_tool(name)
+                }
+                crate::agent::subagent::SubagentMode::Inherit => {
+                    !matches!(name, "subagent" | "todo_write")
+                }
+            })
+            .with_max_steps(max_steps))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::tools::SubagentRunner for SessionSubagentRunner {
+    async fn run(
+        &self,
+        request: crate::agent::subagent::SubagentRequest,
+        cancel: CancellationToken,
+    ) -> Result<crate::agent::subagent::SubagentResult, String> {
+        let _permit = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err("subagent cancelled while waiting for slot".to_owned()),
+            permit = self.semaphore.acquire() => permit.map_err(|_| "subagent semaphore closed".to_owned())?,
+        };
+
+        let preset_id = match request.preset_id.as_deref() {
+            Some(raw) => crate::PresetId::new(raw)
+                .map_err(|err| format!("invalid subagent `preset_id`: {err}"))?,
+            None => self.parent_preset_id.clone(),
+        };
+        let model = self.resolve_model(request.model.as_deref())?;
+        let mode = request.mode;
+        let child_agent = self.build_child_agent(&preset_id, mode, &request.prompt)?;
+
+        let child_cancel = cancel.child_token();
+        let child_scope = crate::TurnScope {
+            cancel: child_cancel.clone(),
+            deadline: Some(
+                Instant::now()
+                    + Duration::from_secs(crate::agent::subagent::DEFAULT_SUBAGENT_TIMEOUT_SECS),
+            ),
+        };
+        let child_tool_context = ToolContext::with_allowed_roots(
+            self.workspace_root.clone(),
+            self.allowed_roots.clone(),
+        )
+        .with_cancel(child_cancel);
+
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut child_input = crate::AgentInput::user(&request.prompt, model.clone())
+            .with_tool_context(child_tool_context)
+            .with_events(crate::AgentEventSender::new(tx));
+        if let Some(effort) = request.reasoning_effort {
+            child_input = child_input.with_reasoning_effort(effort);
+        }
+        if let Some(budget) = self
+            .providers
+            .as_deref()
+            .and_then(|providers| providers.resolve_context_budget(&model))
+        {
+            child_input = child_input.with_context_budget(budget);
+        }
+        if mode == crate::agent::subagent::SubagentMode::Inherit
+            && let Some(broker) = &self.approval_broker
+        {
+            child_input = child_input.with_tool_auth(
+                self.session_id.clone(),
+                self.turn_id.clone(),
+                Arc::clone(broker) as Arc<dyn ToolAuthorizer>,
+            );
+        }
+
+        let counter_task = tokio::spawn(async move {
+            let mut count = 0usize;
+            while let Some(event) = rx.recv().await {
+                if matches!(event, AgentEvent::ToolCallStarted { .. }) {
+                    count = count.saturating_add(1);
+                }
+            }
+            count
+        });
+
+        let run_result = child_agent.run(child_scope, child_input).await;
+        let tool_calls_count = counter_task.await.unwrap_or(0);
+
+        let outcome = run_result.map_err(|err| format!("subagent failed: {err}"))?;
+        let (summary, steps_executed, usage, status) = match outcome {
+            TurnOutcome::Completed(turn) => (
+                turn.final_text,
+                turn.steps_executed,
+                turn.usage,
+                crate::agent::subagent::SubagentStatus::Completed,
+            ),
+            TurnOutcome::MaxStepsReached { partial } => (
+                partial.final_text,
+                partial.steps_executed,
+                partial.usage,
+                crate::agent::subagent::SubagentStatus::MaxStepsReached,
+            ),
+        };
+
+        Ok(crate::agent::subagent::SubagentResult {
+            label: request.label,
+            mode,
+            preset_id: preset_id.as_str().to_owned(),
+            model,
+            summary,
+            steps_executed,
+            tool_calls_count,
+            usage,
+            status,
+        })
     }
 }

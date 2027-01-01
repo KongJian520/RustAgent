@@ -14,7 +14,9 @@ use crate::agent::{
     prepare_model_request,
 };
 use crate::model::{FinishReason, Message, ModelError, ModelRequest, ModelStreamEvent, TokenUsage};
-use crate::tools::{TODO_WRITE_TOOL_NAME, TodoSink, ToolContext, ToolOutput, ToolStatus};
+use crate::tools::{
+    SUBAGENT_TOOL_NAME, TODO_WRITE_TOOL_NAME, TodoSink, ToolContext, ToolOutput, ToolStatus,
+};
 
 /// Default maximum number of model calls in a `ReAct` turn.
 pub const DEFAULT_MAX_STEPS: usize = 32;
@@ -377,6 +379,43 @@ impl ReActExecutor {
         messages: &mut Vec<Message>,
     ) -> Result<ToolBatchOutcome, AgentError> {
         let mut batch = ToolBatchOutcome::default();
+        let run_parallel_subagents = tool_calls.len() > 1
+            && tool_calls
+                .iter()
+                .all(|call| call.name == SUBAGENT_TOOL_NAME);
+
+        if run_parallel_subagents {
+            for call in tool_calls {
+                Self::emit_event(
+                    events,
+                    AgentEvent::ToolCallStarted {
+                        step,
+                        call: call.clone(),
+                    },
+                )
+                .await?;
+            }
+            let results =
+                futures::future::join_all(tool_calls.iter().map(|call| {
+                    Self::run_single_tool(context, tool_context, tool_auth, scope, call)
+                }))
+                .await;
+            for (call, result) in tool_calls.iter().zip(results) {
+                let (output, denied_by_user) = result?;
+                Self::finalize_tool_call(
+                    call,
+                    output,
+                    denied_by_user,
+                    step,
+                    events,
+                    messages,
+                    &mut batch,
+                )
+                .await?;
+            }
+            return Ok(batch);
+        }
+
         for call in tool_calls {
             Self::emit_event(
                 events,
@@ -388,40 +427,62 @@ impl ReActExecutor {
             .await?;
             let (output, denied_by_user) =
                 Self::run_single_tool(context, tool_context, tool_auth, scope, call).await?;
-            let is_error = output.status == ToolStatus::Error;
-            batch.had_user_denial |= denied_by_user;
-            if call.name == TODO_WRITE_TOOL_NAME {
-                batch.called_todo_write = true;
-            } else {
-                batch.non_todo_calls += 1;
-            }
-            let signature = format!("{}:{}", call.name, call.arguments);
-            batch.outcomes.push((signature, is_error));
-            Self::emit_event(
+            Self::finalize_tool_call(
+                call,
+                output,
+                denied_by_user,
+                step,
                 events,
-                AgentEvent::ToolCallFinished {
-                    step,
-                    call_id: call.call_id.clone(),
-                    content: output.content.clone(),
-                    is_error,
-                },
+                messages,
+                &mut batch,
             )
             .await?;
-            let tool_message = if output.images.is_empty() {
-                Message::tool_result(call, output.content, is_error)
-            } else {
-                Message::tool_result_with_images(call, output.content, is_error, output.images)
-            };
-            Self::emit_event(
-                events,
-                AgentEvent::MessageProduced {
-                    message: tool_message.clone(),
-                },
-            )
-            .await?;
-            messages.push(tool_message);
         }
         Ok(batch)
+    }
+
+    async fn finalize_tool_call(
+        call: &crate::model::ToolCall,
+        output: ToolOutput,
+        denied_by_user: bool,
+        step: usize,
+        events: Option<&AgentEventSender>,
+        messages: &mut Vec<Message>,
+        batch: &mut ToolBatchOutcome,
+    ) -> Result<(), AgentError> {
+        let is_error = output.status == ToolStatus::Error;
+        batch.had_user_denial |= denied_by_user;
+        if call.name == TODO_WRITE_TOOL_NAME {
+            batch.called_todo_write = true;
+        } else {
+            batch.non_todo_calls += 1;
+        }
+        let signature = format!("{}:{}", call.name, call.arguments);
+        batch.outcomes.push((signature, is_error));
+        Self::emit_event(
+            events,
+            AgentEvent::ToolCallFinished {
+                step,
+                call_id: call.call_id.clone(),
+                content: output.content.clone(),
+                is_error,
+            },
+        )
+        .await?;
+        let tool_message = if output.images.is_empty() {
+            Message::tool_result(call, output.content, is_error)
+        } else {
+            Message::tool_result_with_images(call, output.content, is_error, output.images)
+        };
+        Self::emit_event(
+            events,
+            AgentEvent::MessageProduced {
+                message: tool_message.clone(),
+            },
+        )
+        .await?;
+        messages.push(tool_message);
+        Ok(())
     }
 
     async fn run_single_tool(
