@@ -68,6 +68,7 @@ struct ActorState {
     compactor: Option<Arc<dyn ConversationCompactor>>,
     title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
+    todo_config: crate::TodoConfig,
     turn_timeout: Option<Duration>,
     max_inbox_len: usize,
     compaction_cancel: Arc<StdMutex<Option<CancellationToken>>>,
@@ -384,7 +385,7 @@ impl ActorState {
             return Ok(());
         };
 
-        let messages = Self::build_turn_messages(&record, auto_plan.as_ref(), queued.user_message);
+        let messages = self.build_turn_messages(&record, auto_plan.as_ref(), queued.user_message);
         let context_budget = self
             .providers
             .as_deref()
@@ -417,20 +418,35 @@ impl ActorState {
     }
 
     fn build_turn_messages(
+        &self,
         record: &crate::SessionRecord,
         auto_plan: Option<&compaction::CompactionPlan>,
         user_message: crate::Message,
     ) -> Vec<crate::Message> {
-        let existing_summary = record.compaction.as_ref().map(|c| c.summary.as_str());
-        let existing_cutoff = record
-            .compaction
-            .as_ref()
-            .map_or(0, |c| c.compacted_messages);
-        let mut messages =
-            build_effective_messages(&record.messages, existing_summary, existing_cutoff);
-        if let Some(plan) = auto_plan {
-            messages = build_effective_messages(&record.messages, Some(&plan.summary), plan.cutoff);
-        }
+        let (summary, cutoff) = match auto_plan {
+            Some(plan) => (Some(plan.summary.as_str()), plan.cutoff),
+            None => (
+                record.compaction.as_ref().map(|c| c.summary.as_str()),
+                record
+                    .compaction
+                    .as_ref()
+                    .map_or(0, |c| c.compacted_messages),
+            ),
+        };
+        let augmented = if self.todo_config.enabled && record.todos.has_unfinished() {
+            summary.and_then(|text| {
+                crate::agent::todo::format_bounded_window(
+                    &record.todos,
+                    self.todo_config.reminder.window_before,
+                    self.todo_config.reminder.window_after,
+                )
+                .map(|window| format!("{text}\n\n[Active Session Task List]\n{window}"))
+            })
+        } else {
+            None
+        };
+        let effective_summary = augmented.as_deref().or(summary);
+        let mut messages = build_effective_messages(&record.messages, effective_summary, cutoff);
         messages.push(user_message);
         messages
     }
@@ -472,7 +488,7 @@ impl ActorState {
             turn_id: turn_id.clone(),
             store: Arc::clone(&self.store),
             hub: self.hub.clone(),
-            config: crate::agent::todo::TodoConfig::default(),
+            config: self.todo_config.clone(),
         });
         let subagent_runner: Arc<dyn crate::tools::SubagentRunner> =
             Arc::new(SessionSubagentRunner {
@@ -485,6 +501,8 @@ impl ActorState {
                 presets: Arc::clone(&self.presets),
                 providers: self.providers.clone(),
                 approval_broker: self.approval_broker.clone(),
+                store: Arc::clone(&self.store),
+                hub: self.hub.clone(),
                 semaphore: Arc::new(tokio::sync::Semaphore::new(
                     crate::agent::subagent::DEFAULT_SUBAGENT_CONCURRENCY,
                 )),
@@ -588,6 +606,8 @@ struct SessionSubagentRunner {
     presets: Arc<PresetRegistry>,
     providers: Option<Arc<ProviderConfigStore>>,
     approval_broker: Option<Arc<ApprovalBroker>>,
+    store: Arc<dyn SessionStore>,
+    hub: EventHub,
     semaphore: Arc<tokio::sync::Semaphore>,
 }
 
@@ -644,6 +664,33 @@ impl SessionSubagentRunner {
                 }
             })
             .with_max_steps(max_steps))
+    }
+
+    async fn record_usage(&self, usage: crate::TokenUsage) {
+        if usage.total_tokens == 0 {
+            return;
+        }
+        match self
+            .store
+            .append_event(
+                &self.session_id,
+                SessionEvent::SubagentUsageRecorded {
+                    turn_id: self.turn_id.clone(),
+                    usage,
+                },
+            )
+            .await
+        {
+            Ok(envelope) => self.hub.publish_durable(envelope),
+            Err(error) => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    turn_id = %self.turn_id,
+                    %error,
+                    "failed to persist subagent token usage rollup"
+                );
+            }
+        }
     }
 }
 
@@ -735,6 +782,8 @@ impl crate::tools::SubagentRunner for SessionSubagentRunner {
                 crate::agent::subagent::SubagentStatus::MaxStepsReached,
             ),
         };
+
+        self.record_usage(usage).await;
 
         Ok(crate::agent::subagent::SubagentResult {
             label: request.label,

@@ -155,6 +155,7 @@ pub struct SessionRuntime {
     compactor: Option<Arc<dyn ConversationCompactor>>,
     title_generator: Option<Arc<dyn TitleGenerator>>,
     compaction: CompactionConfig,
+    todo_config: crate::TodoConfig,
     turn_timeout: Option<Duration>,
     max_inbox_len: usize,
     registry: SharedActorRegistry,
@@ -192,6 +193,7 @@ impl SessionRuntime {
             compactor: None,
             title_generator: None,
             compaction: CompactionConfig::default(),
+            todo_config: crate::TodoConfig::default(),
             turn_timeout: None,
             max_inbox_len: DEFAULT_MAX_INBOX_LEN,
             registry: Arc::new(Mutex::new(ActorRegistry::default())),
@@ -249,6 +251,13 @@ impl SessionRuntime {
     #[must_use]
     pub const fn with_compaction_config(mut self, compaction: CompactionConfig) -> Self {
         self.compaction = compaction;
+        self
+    }
+
+    /// Overrides the todo validation, stale-reminder, and auto-continuation config.
+    #[must_use]
+    pub fn with_todo_config(mut self, todo_config: crate::TodoConfig) -> Self {
+        self.todo_config = todo_config;
         self
     }
 
@@ -1142,6 +1151,7 @@ impl SessionRuntime {
             compactor: self.compactor.clone(),
             title_generator: self.title_generator.clone(),
             compaction: self.compaction,
+            todo_config: self.todo_config.clone(),
             turn_timeout: self.turn_timeout,
             max_inbox_len: self.max_inbox_len,
         });

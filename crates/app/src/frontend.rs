@@ -4,6 +4,10 @@
 #[path = "frontend/dev.rs"]
 mod implementation;
 
+// Used by `#[cfg(frontend_embed)]` release builds to embed the built SPA.
+#[cfg(frontend_dev)]
+use rust_embed as _;
+
 #[cfg(frontend_embed)]
 #[path = "frontend/assets.rs"]
 mod implementation;

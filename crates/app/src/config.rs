@@ -127,6 +127,8 @@ pub struct AgentConfig {
     pub generate_titles: bool,
     /// Model request options.
     pub model_options: ModelOptions,
+    /// Session todo validation, stale reminder, and auto-continuation settings.
+    pub todo: harness_core::TodoConfig,
 }
 
 const DEFAULT_COMPACTION_ENABLED: bool = true;
@@ -233,6 +235,161 @@ struct FileAgentConfig {
     generate_titles: bool,
     #[serde(default)]
     model_options: FileModelOptions,
+    #[serde(default, skip_serializing_if = "FileTodoConfig::is_default")]
+    todo: FileTodoConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FileTodoReminderConfig {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default = "default_todo_stale_tool_calls")]
+    stale_tool_calls: usize,
+    #[serde(default = "default_todo_window_before")]
+    window_before: usize,
+    #[serde(default = "default_todo_window_after")]
+    window_after: usize,
+}
+
+impl Default for FileTodoReminderConfig {
+    fn default() -> Self {
+        let d = harness_core::agent::todo::TodoReminderConfig::default();
+        Self {
+            enabled: d.enabled,
+            stale_tool_calls: d.stale_tool_calls,
+            window_before: d.window_before,
+            window_after: d.window_after,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FileTodoAutoContinueConfig {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default = "default_todo_max_continuations")]
+    max_continuations: usize,
+}
+
+impl Default for FileTodoAutoContinueConfig {
+    fn default() -> Self {
+        let d = harness_core::agent::todo::TodoAutoContinueConfig::default();
+        Self {
+            enabled: d.enabled,
+            max_continuations: d.max_continuations,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FileTodoConfig {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    allow_parallel_in_progress: bool,
+    #[serde(default = "default_todo_max_items")]
+    max_items: usize,
+    #[serde(default = "default_todo_max_content_chars")]
+    max_content_chars: usize,
+    #[serde(default)]
+    reminder: FileTodoReminderConfig,
+    #[serde(default)]
+    auto_continue: FileTodoAutoContinueConfig,
+}
+
+impl Default for FileTodoConfig {
+    fn default() -> Self {
+        let d = harness_core::TodoConfig::default();
+        Self {
+            enabled: d.enabled,
+            allow_parallel_in_progress: d.allow_parallel_in_progress,
+            max_items: d.max_items,
+            max_content_chars: d.max_content_chars,
+            reminder: FileTodoReminderConfig::default(),
+            auto_continue: FileTodoAutoContinueConfig::default(),
+        }
+    }
+}
+
+impl FileTodoConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn from_domain(config: &harness_core::TodoConfig) -> Self {
+        Self {
+            enabled: config.enabled,
+            allow_parallel_in_progress: config.allow_parallel_in_progress,
+            max_items: config.max_items,
+            max_content_chars: config.max_content_chars,
+            reminder: FileTodoReminderConfig {
+                enabled: config.reminder.enabled,
+                stale_tool_calls: config.reminder.stale_tool_calls,
+                window_before: config.reminder.window_before,
+                window_after: config.reminder.window_after,
+            },
+            auto_continue: FileTodoAutoContinueConfig {
+                enabled: config.auto_continue.enabled,
+                max_continuations: config.auto_continue.max_continuations,
+            },
+        }
+    }
+
+    fn into_domain(self) -> Result<harness_core::TodoConfig> {
+        if self.max_items == 0 {
+            bail!("`agent.todo.max_items` must be at least 1");
+        }
+        if self.max_content_chars < 16 {
+            bail!("`agent.todo.max_content_chars` must be at least 16");
+        }
+        Ok(harness_core::TodoConfig {
+            enabled: self.enabled,
+            allow_parallel_in_progress: self.allow_parallel_in_progress,
+            max_items: self.max_items,
+            max_content_chars: self.max_content_chars,
+            reminder: harness_core::agent::todo::TodoReminderConfig {
+                enabled: self.reminder.enabled,
+                stale_tool_calls: self.reminder.stale_tool_calls,
+                window_before: self.reminder.window_before,
+                window_after: self.reminder.window_after,
+            },
+            auto_continue: harness_core::agent::todo::TodoAutoContinueConfig {
+                enabled: self.auto_continue.enabled,
+                max_continuations: self.auto_continue.max_continuations,
+            },
+        })
+    }
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+fn default_todo_max_items() -> usize {
+    harness_core::TodoConfig::default().max_items
+}
+
+fn default_todo_max_content_chars() -> usize {
+    harness_core::TodoConfig::default().max_content_chars
+}
+
+fn default_todo_stale_tool_calls() -> usize {
+    harness_core::agent::todo::TodoReminderConfig::default().stale_tool_calls
+}
+
+fn default_todo_window_before() -> usize {
+    harness_core::agent::todo::TodoReminderConfig::default().window_before
+}
+
+fn default_todo_window_after() -> usize {
+    harness_core::agent::todo::TodoReminderConfig::default().window_after
+}
+
+fn default_todo_max_continuations() -> usize {
+    harness_core::agent::todo::TodoAutoContinueConfig::default().max_continuations
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -667,6 +824,7 @@ impl Default for Config {
                 turn_timeout: Some(Duration::from_secs(DEFAULT_TURN_TIMEOUT_SECS)),
                 generate_titles: DEFAULT_GENERATE_TITLES,
                 model_options: ModelOptions::default(),
+                todo: harness_core::TodoConfig::default(),
             },
             compaction: CompactionConfig::default(),
         }
@@ -788,6 +946,7 @@ impl Config {
             "`agent.workspace_root`",
         )?);
         let model_options = file.agent.model_options.into_model_options()?;
+        let todo = file.agent.todo.into_domain()?;
         let agent = AgentConfig {
             system_prompt,
             workspace_root,
@@ -795,6 +954,7 @@ impl Config {
             turn_timeout,
             generate_titles: file.agent.generate_titles,
             model_options,
+            todo,
         };
         if !(1..=100).contains(&file.compaction.threshold_percent) {
             bail!("`compaction.threshold_percent` must be between 1 and 100");
@@ -866,6 +1026,7 @@ impl Config {
                 turn_timeout_secs: self.agent.turn_timeout.map(|timeout| timeout.as_secs()),
                 generate_titles: self.agent.generate_titles,
                 model_options: FileModelOptions::from_model_options(&self.agent.model_options)?,
+                todo: FileTodoConfig::from_domain(&self.agent.todo),
             },
             compaction: FileCompactionConfig {
                 enabled: self.compaction.enabled,
@@ -1074,5 +1235,32 @@ mod tests {
             format!("{error:#}").contains("signed 64-bit TOML integer"),
             "unexpected error: {error:#}"
         );
+    }
+
+    #[test]
+    fn todo_config_parses_validates_and_round_trips() {
+        let mut config = Config::default();
+        config.agent.todo.allow_parallel_in_progress = true;
+        config.agent.todo.max_items = 25;
+        config.agent.todo.max_content_chars = 160;
+        config.agent.todo.reminder.stale_tool_calls = 3;
+        config.agent.todo.reminder.window_before = 2;
+        config.agent.todo.reminder.window_after = 4;
+        config.agent.todo.auto_continue.enabled = false;
+        config.agent.todo.auto_continue.max_continuations = 1;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("harness.toml");
+        config.write_to_path(&path).expect("write config");
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("[agent.todo]"));
+        let parsed = Config::from_toml(&raw).expect("parse config");
+        assert_eq!(parsed.agent.todo, config.agent.todo);
+
+        let bad_items = raw.replace("max_items = 25", "max_items = 0");
+        assert!(Config::from_toml(&bad_items).is_err());
+
+        let bad_chars = raw.replace("max_content_chars = 160", "max_content_chars = 8");
+        assert!(Config::from_toml(&bad_chars).is_err());
     }
 }

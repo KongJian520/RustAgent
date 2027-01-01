@@ -1994,4 +1994,66 @@ describe("stream_delta_batch", () => {
     expect(hasDurableSeqGap(afterSeq1, duplicate)).toBe(false);
     expect(hasDurableSeqGap(afterSeq1, gapped)).toBe(true);
   });
+
+  it("accumulates subagent_usage_recorded into total without overwriting last_context", () => {
+    const withSession = chatReducer(initialChatState, {
+      type: "durable_event",
+      envelope: {
+        seq: 1,
+        session_id: "s1",
+        timestamp: "2027-01-01T00:00:00Z",
+        event: {
+          type: "session_created",
+          provider_id: "p1",
+          model: "m1",
+          preset_id: "standard",
+          workspace_root: "/workspace",
+        },
+      },
+    });
+    const withParentUsage = chatReducer(withSession, {
+      type: "durable_event",
+      envelope: {
+        seq: 2,
+        session_id: "s1",
+        timestamp: "2027-01-01T00:00:01Z",
+        event: {
+          type: "model_usage_recorded",
+          turn_id: "t1",
+          provider_id: "p1",
+          model_id: "m1",
+          prompt_tokens: 100,
+          completion_tokens: 20,
+          total_tokens: 120,
+          cached_tokens: 0,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
+        },
+      },
+    });
+    const withSubagentUsage = chatReducer(withParentUsage, {
+      type: "durable_event",
+      envelope: {
+        seq: 3,
+        session_id: "s1",
+        timestamp: "2027-01-01T00:00:02Z",
+        event: {
+          type: "subagent_usage_recorded",
+          turn_id: "t1",
+          prompt_tokens: 300,
+          completion_tokens: 50,
+          total_tokens: 350,
+          cached_tokens: 0,
+          cache_creation_tokens: 0,
+          reasoning_tokens: 0,
+        },
+      },
+    });
+
+    const usage = withSubagentUsage.sessions.s1?.usage;
+    expect(usage?.total.total_tokens).toBe(470);
+    expect(usage?.total.prompt_tokens).toBe(400);
+    expect(usage?.total.completion_tokens).toBe(70);
+    expect(usage?.last_context?.usage.total_tokens).toBe(120);
+  });
 });

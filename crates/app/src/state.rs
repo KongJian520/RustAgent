@@ -251,13 +251,14 @@ impl AppState {
         let compactor: Arc<dyn harness_core::compaction::ConversationCompactor> =
             Arc::new(ModelCompactor::new(Arc::clone(&model)));
         let generate_titles = agent_config.generate_titles;
+        let workspaces_dir = session_config.resolved_workspaces_dir();
         let PolicyStores {
             workspace_policy,
             tool_permissions,
             mcp_config,
             skills,
             web_tools,
-        } = Self::open_policy_stores(&session_config.workspace_policy_path)?;
+        } = Self::open_policy_stores(&session_config.workspace_policy_path, &workspaces_dir)?;
         let mcp = Arc::new(McpManager::new(mcp_config, Some(Arc::clone(&credentials))));
         let presets = Arc::new(
             PresetRegistry::new(
@@ -303,12 +304,13 @@ impl AppState {
             .with_approval_broker(Arc::clone(&approvals))
             .with_compactor(compactor)
             .with_compaction_config(compaction_config)
+            .with_todo_config(agent_config.todo)
             .with_turn_timeout(turn_timeout);
         if generate_titles {
             sessions = sessions.with_title_generator(Arc::new(ModelTitleGenerator::new(model)));
         }
         let sessions = Arc::new(sessions);
-        let workspaces = SessionWorkspaces::new(session_config.resolved_workspaces_dir());
+        let workspaces = SessionWorkspaces::new(workspaces_dir);
         Ok(Self::with_workspaces(
             agent,
             presets,
@@ -327,7 +329,10 @@ impl AppState {
         ))
     }
 
-    fn open_policy_stores(workspace_policy_path: &std::path::Path) -> Result<PolicyStores> {
+    fn open_policy_stores(
+        workspace_policy_path: &std::path::Path,
+        isolated_workspaces_dir: &std::path::Path,
+    ) -> Result<PolicyStores> {
         let workspace_policy = Arc::new(
             WorkspacePolicyStore::open(workspace_policy_path).with_context(|| {
                 format!(
@@ -366,7 +371,8 @@ impl AppState {
                     "failed to load skills config `{}`",
                     skills_config_path.display()
                 )
-            })?,
+            })?
+            .with_isolated_root(isolated_workspaces_dir),
         );
         let web_tools_path = workspace_policy_path.with_file_name("web_tools.toml");
         let web_tools = Arc::new(WebToolsStore::open(&web_tools_path).with_context(|| {

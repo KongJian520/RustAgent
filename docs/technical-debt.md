@@ -201,15 +201,18 @@
 ## 后续演进与改进点（暂不实施）
 
 - **Windows 凭据系统加密存储（OS Keyring / Credential Manager）**：目前 `FileCredentialStore` 在 Unix 校验 `0600` 权限，Windows 下为本地明文 JSON；后续可接入 Windows Credential Manager（如 `keyring` crate）实现 DPAPI 落盘加密，并保留 `FileCredentialStore` / 环境变量供无桌面 Linux 或容器环境回退。
-- **SQLite 迁移切至 `rusqlite_migration`**：当前 `crates/core/migrations/0001..0008.sql` 已按标准编号文件拆好，待 `rusqlite_migration` 上游支持 `rusqlite 0.44` 后可平滑切换。
-- **构建与 CI 细节告警清理**：清理 `crates/app/Cargo.toml` 在 debug/test 模式下的 `unused dependency rust-embed` 警告，并升级 `.github/workflows/ci.yml` 中的 GitHub Actions 版本以消除 Node 20 deprecation 提示。
-- **内置网络工具（`web_fetch`）**：新增受统一权限审批、审计日志与 SSRF/响应体上限保护的网页正文抓取工具，补齐联网查阅文档能力。
-- **项目级规则 / Skills 自动注入**：支持自动发现并注入会话工作区中的项目级规则文件（如 `AGENTS.md`）与可复用 Skills 到系统上下文，减少重复提示词配置。
+- **SQLite 迁移切至 `rusqlite_migration`**：当前 `crates/core/migrations/0001..0011.sql` 已按标准编号文件拆好，待 `rusqlite_migration` 上游支持 `rusqlite 0.44` 后可平滑切换。
+- **CI Actions 版本维护**：升级 `.github/workflows/ci.yml` 中的 GitHub Actions 版本以消除 Node 20 deprecation 提示。
+- **Subagent 第二版**：支持 `Continuable` 可续聊后台子会话（`send_message`、运行中 SSE 进度推送）与多写型子 Agent 的 git worktree 隔离。
+- **产品体验增强（按需）**：工作区文件浏览器侧栏、会话全文搜索与整段导出 Markdown、`CodeDiffView` 叠加 Shiki 语法高亮。
 
 ---
 
 ## 变更日志
 
+- **2027-01-01**：完成收口与卫生治理：托管会话工作区通过 `SkillRegistry::with_isolated_root` 隔离宿主仓库 `AGENTS.md` 与 `.agents/skills`；`[agent.todo]` 配置接入 `harness.toml` 并透传至 `SessionActor`；压缩会话在运行时按需注入最新未完成 Todo 窗口（不污染持久化摘要）；新增 `SubagentUsageRecorded` 事件将子 Agent token 累加至会话 `total`（不污染 `last_context`）；在 `frontend.rs` 消除 debug/test 模式 `rust-embed` 未使用依赖告警。
+- **2027-01-01**：完成 **Subagent 第一版**（`5055956`）与 **Todo 里程碑 1/2**（`655368d`、`1671172`、`290fb18`）：支持免审批 `todo_write`、SQLite 持久化、顶栏任务清单弹出面板、两层无痕提醒与自动续推、进程内并发 `subagent`（`read_only`/`inherit` + Preset 复用 + 级联取消 + 前端结果卡片）。
+- **2026-12-31**：完成 **`web_fetch` / `search_web`**（SSRF 守卫 + 反提示词注入清洗 + DeepSeek API 驱动）与 **Skills / `AGENTS.md` 自动注入**（仅扫描 `.agents/skills` 与全局 `skills`）。
 - **2026-12-30**：完成 **TD-006b** 实施：引入 `ts-rs` 为全部 API DTO 标注 `#[derive(TS)]`，新增 `ts_bindings.rs` 绑定导出与 CI 只读漂移门禁，`web/src/api/types.ts` 切换为自动生成类型并修复多处字段契约偏差。至此 **TD-001 ~ TD-016 100% 全部清零**。
 - **2026-12-30**：完成 **TD-016** 实施：`sqlite_store.rs` 移除持久化路径的 `to_string_lossy()` 改为 `require_utf8_path` 显式校验并补齐跨平台单元测试。至此 **TD-001 ~ TD-016 全部治理收口**（仅 TD-006b `ts-rs` 按用户决策暂缓）。
 - **2026-12-30**：完成 **TD-015** 实施：清理 `crates/app/Cargo.toml` 依赖（移除 `thiserror`、将 `rusqlite`/`async-trait` 移至 `[dev-dependencies]`、删除重复 `futures`/`serde_json`）。

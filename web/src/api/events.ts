@@ -87,6 +87,13 @@ function isSessionEvent(value: unknown): boolean {
         isFiniteNumber(value.completion_tokens) &&
         isFiniteNumber(value.total_tokens)
       );
+    case "subagent_usage_recorded":
+      return (
+        typeof value.turn_id === "string" &&
+        isFiniteNumber(value.prompt_tokens) &&
+        isFiniteNumber(value.completion_tokens) &&
+        isFiniteNumber(value.total_tokens)
+      );
     case "turn_completed":
       return (
         typeof value.turn_id === "string" &&

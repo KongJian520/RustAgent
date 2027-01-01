@@ -134,6 +134,18 @@ enum SessionEventDto {
         #[serde(default)]
         reasoning_tokens: u64,
     },
+    SubagentUsageRecorded {
+        turn_id: String,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        total_tokens: u64,
+        #[serde(default)]
+        cached_tokens: u64,
+        #[serde(default)]
+        cache_creation_tokens: u64,
+        #[serde(default)]
+        reasoning_tokens: u64,
+    },
     TurnCompleted {
         turn_id: String,
         outcome: TurnOutcomeDto,
@@ -460,6 +472,7 @@ impl SqliteCodec {
             SessionEvent::BranchSelected { .. } => "branch_selected",
             SessionEvent::BranchPruned { .. } => "branch_pruned",
             SessionEvent::ModelUsageRecorded { .. } => "model_usage_recorded",
+            SessionEvent::SubagentUsageRecorded { .. } => "subagent_usage_recorded",
             SessionEvent::TurnCompleted { .. } => "turn_completed",
             SessionEvent::TurnCancelled { .. } => "turn_cancelled",
             SessionEvent::TurnFailed { .. } => "turn_failed",
@@ -487,6 +500,7 @@ impl SqliteCodec {
             | SessionEvent::ToolCallFinished { turn_id, .. }
             | SessionEvent::MessageAdded { turn_id, .. }
             | SessionEvent::ModelUsageRecorded { turn_id, .. }
+            | SessionEvent::SubagentUsageRecorded { turn_id, .. }
             | SessionEvent::TurnCompleted { turn_id, .. }
             | SessionEvent::TurnCancelled { turn_id }
             | SessionEvent::TurnFailed { turn_id, .. } => Some(turn_id.as_str()),
@@ -586,6 +600,17 @@ impl SqliteCodec {
                 cache_creation_tokens: usage.cache_creation_tokens,
                 reasoning_tokens: usage.reasoning_tokens,
             },
+            SessionEvent::SubagentUsageRecorded { turn_id, usage } => {
+                SessionEventDto::SubagentUsageRecorded {
+                    turn_id: turn_id.as_str().to_owned(),
+                    prompt_tokens: usage.prompt_tokens,
+                    completion_tokens: usage.completion_tokens,
+                    total_tokens: usage.total_tokens,
+                    cached_tokens: usage.cached_tokens,
+                    cache_creation_tokens: usage.cache_creation_tokens,
+                    reasoning_tokens: usage.reasoning_tokens,
+                }
+            }
             SessionEvent::TurnCompleted { turn_id, outcome } => SessionEventDto::TurnCompleted {
                 turn_id: turn_id.as_str().to_owned(),
                 outcome: TurnOutcomeDto::from_outcome(outcome),
@@ -736,6 +761,25 @@ impl SqliteCodec {
                     ProviderId::new(provider_id).map_err(backend_err)?,
                     ModelId::new(model_id).map_err(backend_err)?,
                 ),
+                usage: TokenUsage {
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens,
+                    cached_tokens,
+                    cache_creation_tokens,
+                    reasoning_tokens,
+                },
+            }),
+            SessionEventDto::SubagentUsageRecorded {
+                turn_id,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                cached_tokens,
+                cache_creation_tokens,
+                reasoning_tokens,
+            } => Ok(SessionEvent::SubagentUsageRecorded {
+                turn_id: TurnId::new(turn_id).map_err(backend_err)?,
                 usage: TokenUsage {
                     prompt_tokens,
                     completion_tokens,

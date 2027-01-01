@@ -1061,6 +1061,23 @@ impl SqliteWorker {
         SqliteCodec::encode_usage(&usage)
     }
 
+    fn record_subagent_usage_in_tx(
+        tx: &Transaction<'_>,
+        id: &SessionId,
+        call_usage: crate::TokenUsage,
+    ) -> Result<String, SessionStoreError> {
+        let raw_usage: Option<String> = tx
+            .query_row(
+                "SELECT usage_json FROM sessions WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(backend_err)?;
+        let mut usage = SqliteCodec::decode_usage(raw_usage.as_deref())?;
+        usage.total.accumulate(call_usage);
+        SqliteCodec::encode_usage(&usage)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "single exhaustive SQLite projection match over all SessionEvent variants"
@@ -1133,6 +1150,11 @@ impl SqliteWorker {
                     model,
                     *call_usage,
                 )?);
+            }
+            SessionEvent::SubagentUsageRecorded {
+                usage: call_usage, ..
+            } => {
+                updates.usage = Some(Self::record_subagent_usage_in_tx(tx, id, *call_usage)?);
             }
             SessionEvent::TurnCompleted { .. } => {
                 projection.turn_status = TurnStatus::Completed;

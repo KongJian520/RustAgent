@@ -411,6 +411,11 @@ impl SessionRecord {
                     usage: *usage,
                 });
             }
+            SessionEvent::SubagentUsageRecorded { usage, .. } => {
+                // Subagents run in isolated context windows: roll their tokens
+                // into the session total without overwriting `last_context`.
+                self.usage.total.accumulate(*usage);
+            }
             SessionEvent::TurnCompleted { .. } => {
                 self.summary.turn_status = TurnStatus::Completed;
                 self.active_turn_id = None;
@@ -613,6 +618,14 @@ pub enum SessionEvent {
         /// Provider and model identity that produced this usage.
         model: ModelRef,
         /// Single-call token usage reported by the provider.
+        usage: TokenUsage,
+    },
+    /// Token usage consumed by a delegated subagent run (counted in session
+    /// `total` only, never overwriting `last_context`).
+    SubagentUsageRecorded {
+        /// Parent turn identifier that spawned the subagent.
+        turn_id: TurnId,
+        /// Aggregated token usage reported by the subagent.
         usage: TokenUsage,
     },
     /// A turn completed normally or reached its step limit.

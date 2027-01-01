@@ -2072,3 +2072,183 @@ async fn runtime_subagent_enforces_read_only_anti_recursion_and_reuses_custom_pr
     assert!(tool_reply.contains("preset=\"researcher\""));
     assert!(tool_reply.contains("child audit summary"));
 }
+
+#[tokio::test]
+async fn runtime_subagent_rolls_up_usage_into_total_without_overwriting_last_context() {
+    let model = Arc::new(RecordingScriptedModel::new(vec![
+        ModelResponse {
+            message: Message::assistant(vec![ContentPart::ToolCall(harness_core::ToolCall {
+                call_id: "sub-usage-1".to_owned(),
+                name: harness_core::SUBAGENT_TOOL_NAME.to_owned(),
+                arguments: serde_json::json!({
+                    "label": "check",
+                    "prompt": "inspect"
+                }),
+            })]),
+            usage: Some(TokenUsage {
+                prompt_tokens: 100,
+                completion_tokens: 20,
+                total_tokens: 120,
+                cached_tokens: 0,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
+            }),
+            finish_reason: Some(FinishReason::ToolCall),
+        },
+        ModelResponse {
+            message: Message::assistant(vec![ContentPart::Text("child ok".to_owned())]),
+            usage: Some(TokenUsage {
+                prompt_tokens: 300,
+                completion_tokens: 50,
+                total_tokens: 350,
+                cached_tokens: 0,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
+            }),
+            finish_reason: Some(FinishReason::Completed),
+        },
+        ModelResponse {
+            message: Message::assistant(vec![ContentPart::Text("parent ok".to_owned())]),
+            usage: Some(TokenUsage {
+                prompt_tokens: 140,
+                completion_tokens: 30,
+                total_tokens: 170,
+                cached_tokens: 0,
+                cache_creation_tokens: 0,
+                reasoning_tokens: 0,
+            }),
+            finish_reason: Some(FinishReason::Completed),
+        },
+    ]));
+    let presets = Arc::new(harness_core::presets::PresetRegistry::new(
+        model,
+        ModelOptions::default(),
+        Some("sys".to_owned()),
+        std::num::NonZeroUsize::new(8).expect("steps"),
+    ));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::with_presets(presets, store, EventHub::default());
+    let session_id = SessionId::new("subagent-usage").expect("session id");
+    runtime
+        .create_session(summary("subagent-usage"))
+        .await
+        .expect("create session");
+
+    let turn_id = runtime
+        .submit(&session_id, Message::user("go"), None)
+        .await
+        .expect("submit");
+    let completed = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&turn_id))
+    })
+    .await;
+
+    assert_eq!(completed.usage.total.total_tokens, 640);
+    assert_eq!(
+        completed
+            .usage
+            .last_context
+            .as_ref()
+            .map(|ctx| ctx.usage.total_tokens),
+        Some(170)
+    );
+}
+
+#[tokio::test]
+async fn runtime_compacted_turn_injects_live_unfinished_todo_without_mutating_compaction() {
+    let model = Arc::new(RecordingScriptedModel::new(vec![plain_response(
+        "continued cleanly",
+    )]));
+    let store: Arc<dyn SessionStore> = Arc::new(MemorySessionStore::new());
+    let runtime = SessionRuntime::new(
+        make_agent(model.clone()),
+        Arc::clone(&store),
+        EventHub::default(),
+    );
+    let session_id = SessionId::new("compact-todo").expect("session id");
+    runtime
+        .create_session(summary("compact-todo"))
+        .await
+        .expect("create session");
+
+    let old_turn = TurnId::new("turn-old").expect("turn id");
+    store
+        .append_event(
+            &session_id,
+            SessionEvent::TurnStarted {
+                turn_id: old_turn.clone(),
+                user_message: Message::user("older question"),
+            },
+        )
+        .await
+        .expect("start old turn");
+    store
+        .append_event(
+            &session_id,
+            SessionEvent::MessageAdded {
+                turn_id: old_turn.clone(),
+                message: Message::assistant(vec![ContentPart::Text("older answer".to_owned())]),
+            },
+        )
+        .await
+        .expect("add old answer");
+    store
+        .append_event(
+            &session_id,
+            SessionEvent::ContextCompacted {
+                summary: "Summary of earlier work.".to_owned(),
+                compacted_messages: 2,
+                tokens_before: 500,
+                tokens_after: 100,
+            },
+        )
+        .await
+        .expect("compact");
+    store
+        .append_event(
+            &session_id,
+            SessionEvent::TodoUpdated {
+                todos: harness_core::TodoList {
+                    revision: 1,
+                    bound_turn_id: Some("turn-old".to_owned()),
+                    items: vec![harness_core::TodoItem {
+                        id: "t1".to_owned(),
+                        content: "finish docs update".to_owned(),
+                        status: harness_core::TodoStatus::InProgress,
+                    }],
+                },
+            },
+        )
+        .await
+        .expect("todo updated");
+
+    let new_turn = runtime
+        .submit(&session_id, Message::user("what next?"), None)
+        .await
+        .expect("submit");
+    let completed = wait_for_record(&runtime, &session_id, |record| {
+        record.summary.turn_status == TurnStatus::Completed
+            && record
+                .messages
+                .last()
+                .is_some_and(|message| message.turn_id.as_ref() == Some(&new_turn))
+    })
+    .await;
+
+    let requests = model.requests();
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .any(|msg| msg.text().contains("finish docs update")
+                && msg.text().contains("[Active Session Task List]"))
+    );
+    assert_eq!(
+        completed.compaction.as_ref().map(|c| c.summary.as_str()),
+        Some("Summary of earlier work.")
+    );
+}

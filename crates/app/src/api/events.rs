@@ -145,6 +145,21 @@ pub(crate) enum SessionEventPayload {
         #[ts(type = "number")]
         reasoning_tokens: u64,
     },
+    SubagentUsageRecorded {
+        turn_id: String,
+        #[ts(type = "number")]
+        prompt_tokens: u64,
+        #[ts(type = "number")]
+        completion_tokens: u64,
+        #[ts(type = "number")]
+        total_tokens: u64,
+        #[ts(type = "number")]
+        cached_tokens: u64,
+        #[ts(type = "number")]
+        cache_creation_tokens: u64,
+        #[ts(type = "number")]
+        reasoning_tokens: u64,
+    },
     TurnCompleted {
         turn_id: String,
         #[ts(type = "\"completed\" | \"max_steps_reached\"")]
@@ -287,6 +302,15 @@ impl From<&SessionEvent> for SessionEventPayload {
                 turn_id: turn_id.as_str().to_owned(),
                 provider_id: model.provider_id.as_str().to_owned(),
                 model_id: model.model_id.as_str().to_owned(),
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                total_tokens: usage.total_tokens,
+                cached_tokens: usage.cached_tokens,
+                cache_creation_tokens: usage.cache_creation_tokens,
+                reasoning_tokens: usage.reasoning_tokens,
+            },
+            SessionEvent::SubagentUsageRecorded { turn_id, usage } => Self::SubagentUsageRecorded {
+                turn_id: turn_id.as_str().to_owned(),
                 prompt_tokens: usage.prompt_tokens,
                 completion_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,

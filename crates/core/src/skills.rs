@@ -83,6 +83,7 @@ struct DiscoveredSkill {
 pub struct SkillRegistry {
     config_path: PathBuf,
     global_dirs: Vec<(SkillSource, PathBuf)>,
+    isolated_roots: Vec<PathBuf>,
     config: RwLock<SkillsConfig>,
 }
 
@@ -93,6 +94,7 @@ impl SkillRegistry {
         Self {
             config_path: std::env::temp_dir().join("harness_ephemeral_skills.toml"),
             global_dirs: Vec::new(),
+            isolated_roots: Vec::new(),
             config: RwLock::new(SkillsConfig::default()),
         }
     }
@@ -111,7 +113,29 @@ impl SkillRegistry {
         Ok(Self {
             config_path,
             global_dirs,
+            isolated_roots: Vec::new(),
             config: RwLock::new(config),
+        })
+    }
+
+    /// Marks `root` as an isolated container (e.g. managed per-session workspaces)
+    /// so workspaces inside it never walk up to inherit a host repository's
+    /// `AGENTS.md` or `.agents/skills`.
+    #[must_use]
+    pub fn with_isolated_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.isolated_roots.push(root.into());
+        self
+    }
+
+    fn is_isolated(&self, workspace_root: &Path) -> bool {
+        if self.isolated_roots.is_empty() {
+            return false;
+        }
+        let target =
+            fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        self.isolated_roots.iter().any(|root| {
+            let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            target.starts_with(&canonical_root)
         })
     }
 
@@ -180,7 +204,9 @@ impl SkillRegistry {
     ) -> (Option<String>, bool) {
         let mut sections = Vec::new();
 
-        if let Some(agents_md) = read_workspace_agents_md(workspace_root) {
+        if let Some(agents_md) =
+            read_workspace_agents_md(workspace_root, !self.is_isolated(workspace_root))
+        {
             sections.push(format!(
                 "<project_rules source=\"AGENTS.md\">\n{agents_md}\n</project_rules>"
             ));
@@ -289,7 +315,7 @@ impl SkillRegistry {
 
         let mut scan_roots: Vec<(SkillSource, PathBuf)> = self.global_dirs.clone();
         if let Some(root) = workspace_root {
-            for ancestor in workspace_ancestors_to_git_root(root) {
+            for ancestor in workspace_ancestors_to_git_root(root, !self.is_isolated(root)) {
                 scan_roots.push((
                     SkillSource::Workspace,
                     ancestor.join(".agents").join("skills"),
@@ -570,7 +596,10 @@ fn resolve_skill_subpath(skill_dir: &Path, relative_file: &str) -> Result<PathBu
     Ok(canonical_target)
 }
 
-fn workspace_ancestors_to_git_root(workspace_root: &Path) -> Vec<PathBuf> {
+fn workspace_ancestors_to_git_root(workspace_root: &Path, walk_ancestors: bool) -> Vec<PathBuf> {
+    if !walk_ancestors {
+        return vec![workspace_root.to_path_buf()];
+    }
     let mut chain = Vec::new();
     let mut found_git = false;
     for ancestor in workspace_root.ancestors() {
@@ -587,10 +616,10 @@ fn workspace_ancestors_to_git_root(workspace_root: &Path) -> Vec<PathBuf> {
     chain
 }
 
-fn read_workspace_agents_md(workspace_root: &Path) -> Option<String> {
+fn read_workspace_agents_md(workspace_root: &Path, walk_ancestors: bool) -> Option<String> {
     let mut combined = String::new();
     let mut remaining = MAX_AGENTS_MD_BYTES;
-    for dir in workspace_ancestors_to_git_root(workspace_root) {
+    for dir in workspace_ancestors_to_git_root(workspace_root, walk_ancestors) {
         if remaining == 0 {
             break;
         }
@@ -907,6 +936,47 @@ mod tests {
             dollar_trigger
                 .expect("appendix")
                 .contains("<activated_skills>")
+        );
+    }
+
+    #[test]
+    fn isolated_managed_workspace_does_not_inherit_parent_repo_agents_md() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo_root = temp.path().join("repo");
+        let managed_root = repo_root.join(".harness").join("sessions");
+        let session_ws = managed_root.join("s-empty").join("workspace");
+        let normal_sub = repo_root.join("crates").join("core");
+        fs::create_dir_all(repo_root.join(".git")).expect("mkdir .git");
+        fs::create_dir_all(&session_ws).expect("mkdir session ws");
+        fs::create_dir_all(&normal_sub).expect("mkdir normal sub");
+        fs::write(repo_root.join("AGENTS.md"), "Host repo rule.").expect("write AGENTS");
+
+        let skill_dir = repo_root.join(".agents").join("skills").join("hostskill");
+        fs::create_dir_all(&skill_dir).expect("mkdir skill");
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: hostskill\ndescription: Host skill\n---\nBody.",
+        )
+        .expect("write skill");
+
+        let registry =
+            SkillRegistry::load_or_default(temp.path().join("skills_config.toml"), Vec::new())
+                .expect("registry")
+                .with_isolated_root(&managed_root);
+
+        // Managed empty workspace inside the repo must NOT inherit host AGENTS.md or skills.
+        let (isolated_appendix, isolated_has_skills) =
+            registry.build_turn_appendix(&session_ws, None);
+        assert!(isolated_appendix.is_none());
+        assert!(!isolated_has_skills);
+
+        // Non-isolated subdir inside the same repo still inherits both.
+        let (normal_appendix, normal_has_skills) = registry.build_turn_appendix(&normal_sub, None);
+        assert!(normal_has_skills);
+        assert!(
+            normal_appendix
+                .expect("appendix")
+                .contains("Host repo rule.")
         );
     }
 }

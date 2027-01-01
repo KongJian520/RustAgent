@@ -52,6 +52,7 @@ pub(in crate::sessions) struct ActorSpawnConfig {
     pub(in crate::sessions) compactor: Option<Arc<dyn ConversationCompactor>>,
     pub(in crate::sessions) title_generator: Option<Arc<dyn TitleGenerator>>,
     pub(in crate::sessions) compaction: CompactionConfig,
+    pub(in crate::sessions) todo_config: crate::TodoConfig,
     pub(in crate::sessions) turn_timeout: Option<Duration>,
     pub(in crate::sessions) max_inbox_len: usize,
 }
@@ -82,6 +83,7 @@ impl SessionHandle {
             compactor: config.compactor,
             title_generator: config.title_generator,
             compaction: config.compaction,
+            todo_config: config.todo_config,
             turn_timeout: config.turn_timeout,
             max_inbox_len: config.max_inbox_len,
             compaction_cancel: Arc::clone(&compaction_cancel),

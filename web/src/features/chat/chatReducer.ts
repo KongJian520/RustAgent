@@ -361,6 +361,20 @@ function applyDurableEvent(
       };
       break;
     }
+    case "subagent_usage_recorded": {
+      usage = {
+        total: accumulateTokenUsage(usage.total, {
+          prompt_tokens: event.prompt_tokens,
+          completion_tokens: event.completion_tokens,
+          total_tokens: event.total_tokens,
+          cached_tokens: event.cached_tokens,
+          cache_creation_tokens: event.cache_creation_tokens,
+          reasoning_tokens: event.reasoning_tokens,
+        }),
+        last_context: usage.last_context,
+      };
+      break;
+    }
     case "turn_completed":
       turn_status = "completed";
       streams = removeStreamByTurn(streams, event.turn_id);
