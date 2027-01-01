@@ -13,13 +13,18 @@ import {
   Trash2,
 } from "lucide-react";
 import { updateSession } from "../../api/sessions";
-import type { SessionSummary } from "../../api/types";
+import type { SessionSummary, TodoList } from "../../api/types";
+import { TodoHeaderPopover } from "./TodoBar";
 
 interface ChatHeaderProps {
   session: SessionSummary;
   nodeCount?: number;
   branchCount?: number;
   onOpenRoadmap?: () => void;
+  todos?: TodoList | null;
+  todosOpen?: boolean;
+  onTodosOpenChange?: (open: boolean) => void;
+  onClearTodos?: () => Promise<void> | void;
 }
 
 const ABNORMAL_STATUS_KEY: Partial<
@@ -38,6 +43,10 @@ export function ChatHeader({
   nodeCount = 0,
   branchCount = 0,
   onOpenRoadmap,
+  todos,
+  todosOpen = false,
+  onTodosOpenChange,
+  onClearTodos,
 }: ChatHeaderProps) {
   const { t } = useTranslation();
   const [copiedPath, setCopiedPath] = useState(false);
@@ -187,6 +196,14 @@ export function ChatHeader({
               </Tooltip.Positioner>
             </Tooltip.Portal>
           </Tooltip.Root>
+        )}
+        {onTodosOpenChange && (
+          <TodoHeaderPopover
+            todos={todos}
+            open={todosOpen}
+            onOpenChange={onTodosOpenChange}
+            onClear={onClearTodos}
+          />
         )}
         {onOpenRoadmap && (
           <Button

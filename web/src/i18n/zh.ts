@@ -413,6 +413,7 @@ const zh = {
   slashMenuAria: "命令与 Skills 菜单",
   slashCompactDesc: "压缩当前会话上下文",
   slashTodosDesc: "展开或收起当前会话任务清单",
+  todoHeaderButton: "任务",
   todoBarActive: "正在执行：{{content}}",
   todoBarAllDone: "任务清单已全部完成",
   todoBarSummary: "{{completed}}/{{total}} 已完成",

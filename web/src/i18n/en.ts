@@ -426,6 +426,7 @@ const en: typeof zh = {
   slashMenuAria: "Commands and skills menu",
   slashCompactDesc: "Compact conversation context",
   slashTodosDesc: "Toggle the session task list",
+  todoHeaderButton: "Tasks",
   todoBarActive: "Working on: {{content}}",
   todoBarAllDone: "All tasks completed",
   todoBarSummary: "{{completed}}/{{total}} completed",

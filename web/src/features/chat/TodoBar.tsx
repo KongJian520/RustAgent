@@ -1,11 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@base-ui/react/button";
-import { AnimatePresence, motion } from "motion/react";
+import { Popover } from "@base-ui/react/popover";
 import {
   Ban,
   CheckCircle2,
-  ChevronDown,
   Circle,
   CircleDot,
   ListTodo,
@@ -67,25 +66,43 @@ export function computeTodoProgress(
   };
 }
 
-interface TodoBarProps {
+interface TodoHeaderPopoverProps {
   todos: TodoList | null | undefined;
-  expanded: boolean;
-  onToggleExpanded: () => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onClear?: () => Promise<void> | void;
 }
 
-export function TodoBar({
+export function TodoHeaderPopover({
   todos,
-  expanded,
-  onToggleExpanded,
+  open,
+  onOpenChange,
   onClear,
-}: TodoBarProps) {
+}: TodoHeaderPopoverProps) {
   const { t } = useTranslation();
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
 
+  useEffect(() => {
+    if (!open) {
+      setConfirmClear(false);
+    }
+  }, [open]);
+
   const items = todos?.items ?? [];
+  if (items.length === 0) {
+    return null;
+  }
+
   const progress = computeTodoProgress(todos);
+  const allDone =
+    progress.activeTotal > 0 && progress.completed === progress.activeTotal;
+  const iconColor =
+    progress.inProgress > 0
+      ? "var(--accent-warm)"
+      : allDone
+        ? "var(--status-run)"
+        : "var(--text-muted)";
 
   const handleConfirmClear = async () => {
     if (!onClear || clearing) return;
@@ -93,50 +110,90 @@ export function TodoBar({
     try {
       await onClear();
       setConfirmClear(false);
+      onOpenChange(false);
     } finally {
       setClearing(false);
     }
   };
 
   return (
-    <AnimatePresence initial={false}>
-      {items.length > 0 && (
-        <motion.div
-          key="todo-bar"
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 4 }}
-          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-          className="chat-width-col mx-auto mb-1.5 overflow-hidden rounded-xl border text-[12px]"
+    <Popover.Root open={open} onOpenChange={onOpenChange}>
+      <Popover.Trigger
+        render={
+          <Button
+            type="button"
+            aria-label={t("todoHeaderButton")}
+            title={
+              progress.activeItem
+                ? progress.activeItem.status === "in_progress"
+                  ? t("todoBarActive", { content: progress.activeItem.content })
+                  : progress.activeItem.content
+                : t("todoBarAllDone")
+            }
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+            style={{
+              color:
+                progress.inProgress > 0
+                  ? "var(--text-primary)"
+                  : "var(--text-muted)",
+            }}
+          />
+        }
+      >
+        <ListTodo
+          className="h-3 w-3 shrink-0"
+          style={{ color: iconColor }}
+          aria-hidden="true"
+        />
+        <span className="hidden sm:inline">{t("todoHeaderButton")}</span>
+        <span
+          className="font-mono text-[10px] tabular-nums"
           style={{
-            background: "var(--bg-surface)",
-            borderColor: "var(--border-hairline)",
+            color:
+              progress.inProgress > 0
+                ? "var(--accent-warm)"
+                : allDone
+                  ? "var(--status-run)"
+                  : "var(--text-muted)",
           }}
         >
-          {/* Compact header row (whole row clickable to expand/collapse) */}
-          <div className="flex items-center gap-2 px-3 py-1.5">
-            <Button
-              type="button"
-              onClick={onToggleExpanded}
-              className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
+          {progress.completed}/{progress.activeTotal}
+        </span>
+      </Popover.Trigger>
+
+      <Popover.Portal>
+        <Popover.Positioner
+          side="bottom"
+          align="end"
+          sideOffset={8}
+          className="z-[85]"
+        >
+          <Popover.Popup className="popover-surface w-[340px] max-w-[90vw] origin-[var(--transform-origin)] overflow-hidden rounded-xl text-[12px] outline-none transition-[opacity,transform] duration-150 data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0">
+            <div
+              className="flex items-center justify-between gap-2 border-b px-3 py-2"
+              style={{ borderColor: "var(--border-hairline)" }}
             >
-              <ListTodo
-                className="h-3.5 w-3.5 shrink-0"
-                style={{ color: "var(--accent-warm)" }}
-                aria-hidden="true"
-              />
+              <div className="flex min-w-0 items-center gap-2">
+                <ListTodo
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: iconColor }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="min-w-0 truncate text-[12px] font-medium"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  {progress.activeItem
+                    ? progress.activeItem.status === "in_progress"
+                      ? t("todoBarActive", {
+                          content: progress.activeItem.content,
+                        })
+                      : progress.activeItem.content
+                    : t("todoBarAllDone")}
+                </span>
+              </div>
               <span
-                className="min-w-0 flex-1 truncate font-medium"
-                style={{ color: "var(--text-primary)" }}
-              >
-                {progress.activeItem
-                  ? progress.activeItem.status === "in_progress"
-                    ? t("todoBarActive", { content: progress.activeItem.content })
-                    : progress.activeItem.content
-                  : t("todoBarAllDone")}
-              </span>
-              <span
-                className="shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums"
+                className="shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums"
                 style={{
                   background: "var(--bg-subtle)",
                   color: "var(--text-secondary)",
@@ -144,140 +201,118 @@ export function TodoBar({
               >
                 {progress.completed}/{progress.activeTotal}
               </span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
-                  expanded ? "rotate-180" : ""
-                }`}
-                style={{ color: "var(--text-muted)" }}
-                aria-hidden="true"
-              />
-            </Button>
-          </div>
+            </div>
 
-          {/* Expandable item list + two-step clear confirmation */}
-          <AnimatePresence initial={false}>
-            {expanded && (
-              <motion.div
-                key="todo-bar-list"
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                className="overflow-hidden border-t"
-                style={{ borderColor: "var(--border-hairline)" }}
-              >
-                <ul className="thin-scroll max-h-48 space-y-1 overflow-y-auto px-3 py-2">
-                  {items.map((item) => {
-                    const isCompleted = item.status === "completed";
-                    const isInProgress = item.status === "in_progress";
-                    const isCancelled = item.status === "cancelled";
-                    return (
-                      <li
-                        key={item.id}
-                        className="flex items-start gap-2 rounded-md px-1.5 py-0.5 text-[12px] leading-snug"
-                      >
-                        {isCompleted ? (
-                          <CheckCircle2
-                            className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                            style={{ color: "var(--status-run)" }}
-                            aria-hidden="true"
-                          />
-                        ) : isInProgress ? (
-                          <CircleDot
-                            className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                            style={{ color: "var(--accent-warm)" }}
-                            aria-hidden="true"
-                          />
-                        ) : isCancelled ? (
-                          <Ban
-                            className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                            style={{ color: "var(--text-muted)" }}
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Circle
-                            className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                            style={{ color: "var(--text-muted)" }}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span
-                          className={`min-w-0 flex-1 break-words ${
-                            isCompleted || isCancelled ? "line-through" : ""
-                          } ${isInProgress ? "font-medium" : ""}`}
-                          style={{
-                            color:
-                              isCompleted || isCancelled
-                                ? "var(--text-muted)"
-                                : "var(--text-primary)",
-                          }}
-                        >
-                          {item.content}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-
-                {onClear && (
-                  <div
-                    className="flex items-center justify-between border-t px-3 py-1.5 text-[11px]"
-                    style={{
-                      borderColor: "var(--border-hairline)",
-                      background: "var(--bg-subtle)",
-                    }}
+            <ul className="thin-scroll max-h-64 space-y-1 overflow-y-auto px-3 py-2">
+              {items.map((item) => {
+                const isCompleted = item.status === "completed";
+                const isInProgress = item.status === "in_progress";
+                const isCancelled = item.status === "cancelled";
+                return (
+                  <li
+                    key={item.id}
+                    className="flex items-start gap-2 rounded-md px-1.5 py-0.5 text-[12px] leading-snug"
                   >
-                    <span style={{ color: "var(--text-muted)" }}>
-                      {t("todoBarSummary", {
-                        completed: progress.completed,
-                        total: progress.activeTotal,
-                      })}
-                      {progress.cancelled > 0
-                        ? ` · ${t("todoBarCancelledCount", { count: progress.cancelled })}`
-                        : ""}
-                    </span>
-                    {confirmClear ? (
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          type="button"
-                          disabled={clearing}
-                          onClick={() => setConfirmClear(false)}
-                          className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
-                          style={{ color: "var(--text-secondary)" }}
-                        >
-                          {t("cancel")}
-                        </Button>
-                        <Button
-                          type="button"
-                          disabled={clearing}
-                          onClick={() => void handleConfirmClear()}
-                          className="rounded px-2 py-0.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-50"
-                          style={{
-                            background: "var(--status-error)",
-                            color: "#ffffff",
-                          }}
-                        >
-                          {t("todoBarConfirmClear")}
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button
-                        type="button"
-                        onClick={() => setConfirmClear(true)}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+                    {isCompleted ? (
+                      <CheckCircle2
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                        style={{ color: "var(--status-run)" }}
+                        aria-hidden="true"
+                      />
+                    ) : isInProgress ? (
+                      <CircleDot
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                        style={{ color: "var(--accent-warm)" }}
+                        aria-hidden="true"
+                      />
+                    ) : isCancelled ? (
+                      <Ban
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0"
                         style={{ color: "var(--text-muted)" }}
-                      >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                        <span>{t("todoBarClear")}</span>
-                      </Button>
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Circle
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                        style={{ color: "var(--text-muted)" }}
+                        aria-hidden="true"
+                      />
                     )}
+                    <span
+                      className={`min-w-0 flex-1 break-words ${
+                        isCompleted || isCancelled ? "line-through" : ""
+                      } ${isInProgress ? "font-medium" : ""}`}
+                      style={{
+                        color:
+                          isCompleted || isCancelled
+                            ? "var(--text-muted)"
+                            : "var(--text-primary)",
+                      }}
+                    >
+                      {item.content}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {onClear && (
+              <div
+                className="flex items-center justify-between border-t px-3 py-1.5 text-[11px]"
+                style={{
+                  borderColor: "var(--border-hairline)",
+                  background: "var(--bg-subtle)",
+                }}
+              >
+                <span style={{ color: "var(--text-muted)" }}>
+                  {t("todoBarSummary", {
+                    completed: progress.completed,
+                    total: progress.activeTotal,
+                  })}
+                  {progress.cancelled > 0
+                    ? ` · ${t("todoBarCancelledCount", { count: progress.cancelled })}`
+                    : ""}
+                </span>
+                {confirmClear ? (
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      disabled={clearing}
+                      onClick={() => setConfirmClear(false)}
+                      className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {t("cancel")}
+                    </Button>
+                    <Button
+                      type="button"
+                      disabled={clearing}
+                      onClick={() => void handleConfirmClear()}
+                      className="rounded px-2 py-0.5 text-[11px] font-medium hover:opacity-90 disabled:opacity-50"
+                      style={{
+                        background: "var(--status-error)",
+                        color: "#ffffff",
+                      }}
+                    >
+                      {t("todoBarConfirmClear")}
+                    </Button>
                   </div>
+                ) : (
+                  <Button
+                    type="button"
+                    onClick={() => setConfirmClear(true)}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    <span>{t("todoBarClear")}</span>
+                  </Button>
                 )}
-              </motion.div>
+              </div>
             )}
-          </AnimatePresence>
-        </motion.div>
-      )}
-    </AnimatePresence>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

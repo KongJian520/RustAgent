@@ -35,7 +35,6 @@ import { Composer } from "./Composer";
 import { resolveContextUsageForModel } from "./ContextMeter";
 import { MessageList } from "./MessageList";
 import { MessageQueueBar } from "./MessageQueueBar";
-import { TodoBar } from "./TodoBar";
 import {
   useActiveChat,
   useComposerDraft,
@@ -616,6 +615,10 @@ export function ChatPage({
             <SectionErrorBoundary resetKeys={[sessionId]} className="mx-4 mt-2">
               <ChatHeader
                 session={activeRecord.summary}
+                todos={activeRecord.todos}
+                todosOpen={todosExpanded}
+                onTodosOpenChange={setTodosExpanded}
+                onClearTodos={handleClearTodos}
                 nodeCount={activeRecord.tree_nodes?.length ?? 0}
                 branchCount={
                   activeRecord.branches && activeRecord.branches.length > 0
@@ -683,12 +686,6 @@ export function ChatPage({
         {!isWelcome && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 px-5 pb-2">
             <div className="pointer-events-auto">
-              <TodoBar
-                todos={activeRecord?.todos}
-                expanded={todosExpanded}
-                onToggleExpanded={() => setTodosExpanded((prev) => !prev)}
-                onClear={handleClearTodos}
-              />
               <MessageQueueBar
                 items={queuedMessages}
                 onWithdraw={handleWithdrawQueued}
