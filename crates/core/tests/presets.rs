@@ -119,6 +119,7 @@ fn builtin_presets_report_prompts_sorted_tools_and_available_tools() {
             "grep",
             "read",
             "read_image",
+            "todo_write",
             "write",
         ]
     );
@@ -146,6 +147,7 @@ fn builtin_presets_report_prompts_sorted_tools_and_available_tools() {
             "grep",
             "read",
             "read_image",
+            "todo_write",
             "write",
         ]
     );
@@ -213,6 +215,7 @@ async fn agent_for_with_prompt_overrides_only_the_system_prompt() {
             "grep",
             "read",
             "read_image",
+            "todo_write",
             "write",
         ]
     );

@@ -584,3 +584,287 @@ async fn agent_emits_live_tool_call_delta_and_ignores_start_and_heartbeat() {
         Some(AgentEvent::MessageProduced { .. })
     ));
 }
+
+#[derive(Debug)]
+struct MemoryTodoSink {
+    turn_id: String,
+    config: harness_core::TodoConfig,
+    todos: Mutex<harness_core::TodoList>,
+}
+
+impl MemoryTodoSink {
+    fn new(turn_id: &str, config: harness_core::TodoConfig, todos: harness_core::TodoList) -> Self {
+        Self {
+            turn_id: turn_id.to_owned(),
+            config,
+            todos: Mutex::new(todos),
+        }
+    }
+}
+
+#[async_trait]
+impl harness_core::TodoSink for MemoryTodoSink {
+    fn turn_id(&self) -> &str {
+        &self.turn_id
+    }
+
+    fn config(&self) -> &harness_core::TodoConfig {
+        &self.config
+    }
+
+    async fn current_todos(&self) -> Option<harness_core::TodoList> {
+        Some(self.todos.lock().expect("todos lock").clone())
+    }
+
+    async fn update_todos(
+        &self,
+        items: Vec<harness_core::TodoItem>,
+        expected_revision: Option<u64>,
+    ) -> Result<harness_core::TodoApplyOutcome, String> {
+        let mut guard = self.todos.lock().expect("todos lock");
+        let outcome = guard
+            .validate_and_apply(
+                items,
+                Some(self.turn_id.clone()),
+                expected_revision,
+                &self.config,
+            )
+            .map_err(|err| err.to_string())?;
+        *guard = outcome.list.clone();
+        Ok(outcome)
+    }
+}
+
+fn bound_unfinished_todo(turn_id: &str) -> harness_core::TodoList {
+    harness_core::TodoList {
+        revision: 1,
+        bound_turn_id: Some(turn_id.to_owned()),
+        items: vec![harness_core::TodoItem {
+            id: "t1".to_owned(),
+            content: "finish verification".to_owned(),
+            status: harness_core::TodoStatus::InProgress,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn react_todo_auto_continues_bound_unfinished_todos_without_user_bubbles_and_caps_budget() {
+    let model = Arc::new(SequenceModel {
+        responses: Mutex::new(VecDeque::from([
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text(
+                    "Working on step 1.".to_owned(),
+                )]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            },
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                    call_id: "c1".to_owned(),
+                    name: "current_time".to_owned(),
+                    arguments: Value::Object(Map::new()),
+                })]),
+                usage: None,
+                finish_reason: Some(FinishReason::ToolCall),
+            },
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("Still working.".to_owned())]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            },
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                    call_id: "c2".to_owned(),
+                    name: "current_time".to_owned(),
+                    arguments: Value::Object(Map::new()),
+                })]),
+                usage: None,
+                finish_reason: Some(FinishReason::ToolCall),
+            },
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text(
+                    "Stopped at budget.".to_owned(),
+                )]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            },
+        ])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(CurrentTimeTool));
+    let agent = test_agent(Arc::clone(&model) as Arc<dyn ChatModel>, tools, 10);
+    let sink = Arc::new(MemoryTodoSink::new(
+        "turn-1",
+        harness_core::TodoConfig::default(),
+        bound_unfinished_todo("turn-1"),
+    ));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let input = AgentInput::user("run plan", test_model())
+        .with_tool_context(harness_core::ToolContext::deny_all().with_todo_sink(sink))
+        .with_events(AgentEventSender::new(tx));
+
+    let outcome = agent
+        .run(TurnScope::default(), input)
+        .await
+        .expect("turn should complete at continuation budget");
+    match outcome {
+        TurnOutcome::Completed(summary) => {
+            assert_eq!(summary.final_text, "Stopped at budget.");
+            assert_eq!(summary.steps_executed, 5);
+        }
+        TurnOutcome::MaxStepsReached { .. } => panic!("expected Completed"),
+    }
+
+    // Internal continuation prompts must never be emitted as durable user messages.
+    let mut user_messages_emitted = 0usize;
+    while let Some(event) = rx.recv().await {
+        if let AgentEvent::MessageProduced { message } = event
+            && message.role == Role::User
+        {
+            user_messages_emitted += 1;
+        }
+    }
+    assert_eq!(user_messages_emitted, 0);
+
+    // Continuation prompt must appear in the subsequent transient model request.
+    let requests = model.requests.lock().expect("requests lock");
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .any(|msg| msg.text().contains("Internal Continuation"))
+    );
+}
+
+#[tokio::test]
+async fn react_todo_skips_auto_continue_for_unbound_turn_or_awaiting_user_question() {
+    // 1. Unbound todo (belongs to a previous turn) must not trigger continuation.
+    let unbound_model = Arc::new(SequenceModel {
+        responses: Mutex::new(VecDeque::from([ModelResponse {
+            message: Message::assistant(vec![ContentPart::Text("Simple answer.".to_owned())]),
+            usage: None,
+            finish_reason: Some(FinishReason::Completed),
+        }])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let agent = test_agent(unbound_model, ToolRegistry::new(), 5);
+    let old_sink = Arc::new(MemoryTodoSink::new(
+        "turn-2",
+        harness_core::TodoConfig::default(),
+        bound_unfinished_todo("turn-old"),
+    ));
+    let input = AgentInput::user("explain this", test_model())
+        .with_tool_context(harness_core::ToolContext::deny_all().with_todo_sink(old_sink));
+    let outcome = agent.run(TurnScope::default(), input).await.expect("ok");
+    assert!(matches!(
+        outcome,
+        TurnOutcome::Completed(TurnSummary {
+            steps_executed: 1,
+            ..
+        })
+    ));
+
+    // 2. Bound todo must still stop when model asks the user a question.
+    let asking_model = Arc::new(SequenceModel {
+        responses: Mutex::new(VecDeque::from([ModelResponse {
+            message: Message::assistant(vec![ContentPart::Text(
+                "Should I delete the old file?".to_owned(),
+            )]),
+            usage: None,
+            finish_reason: Some(FinishReason::Completed),
+        }])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let agent = test_agent(asking_model, ToolRegistry::new(), 5);
+    let sink = Arc::new(MemoryTodoSink::new(
+        "turn-3",
+        harness_core::TodoConfig::default(),
+        bound_unfinished_todo("turn-3"),
+    ));
+    let input = AgentInput::user("cleanup", test_model())
+        .with_tool_context(harness_core::ToolContext::deny_all().with_todo_sink(sink));
+    let outcome = agent.run(TurnScope::default(), input).await.expect("ok");
+    assert!(matches!(
+        outcome,
+        TurnOutcome::Completed(TurnSummary {
+            steps_executed: 1,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn react_todo_injects_transient_stale_reminder_after_threshold() {
+    let mut cfg = harness_core::TodoConfig::default();
+    cfg.reminder.stale_tool_calls = 2;
+    let model = Arc::new(SequenceModel {
+        responses: Mutex::new(VecDeque::from([
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                    call_id: "c1".to_owned(),
+                    name: "current_time".to_owned(),
+                    arguments: Value::Object(Map::new()),
+                })]),
+                usage: None,
+                finish_reason: Some(FinishReason::ToolCall),
+            },
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::ToolCall(ToolCall {
+                    call_id: "c2".to_owned(),
+                    name: "current_time".to_owned(),
+                    arguments: Value::Object(Map::new()),
+                })]),
+                usage: None,
+                finish_reason: Some(FinishReason::ToolCall),
+            },
+            ModelResponse {
+                message: Message::assistant(vec![ContentPart::Text("Done,请确认?".to_owned())]),
+                usage: None,
+                finish_reason: Some(FinishReason::Completed),
+            },
+        ])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(CurrentTimeTool));
+    let agent = test_agent(Arc::clone(&model) as Arc<dyn ChatModel>, tools, 6);
+    let sink = Arc::new(MemoryTodoSink::new(
+        "turn-stale",
+        cfg,
+        bound_unfinished_todo("turn-stale"),
+    ));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let input = AgentInput::user("work", test_model())
+        .with_tool_context(harness_core::ToolContext::deny_all().with_todo_sink(sink))
+        .with_events(AgentEventSender::new(tx));
+
+    agent.run(TurnScope::default(), input).await.expect("ok");
+
+    {
+        let requests = model.requests.lock().expect("requests lock");
+        assert_eq!(requests.len(), 3);
+        assert!(
+            !requests[1]
+                .messages
+                .iter()
+                .any(|msg| msg.text().contains("Internal Task Reminder"))
+        );
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .any(|msg| msg.text().contains("Internal Task Reminder"))
+        );
+    }
+
+    let mut emitted_user = false;
+    while let Some(event) = rx.recv().await {
+        if let AgentEvent::MessageProduced { message } = event
+            && message.role == Role::User
+        {
+            emitted_user = true;
+        }
+    }
+    assert!(!emitted_user);
+}

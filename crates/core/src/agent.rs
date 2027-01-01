@@ -34,7 +34,7 @@ pub use scope::TurnScope;
 pub use todo::{
     InternalPrompt, RunExitReason, TODO_SYSTEM_PROMPT_GUIDANCE, TodoApplyOutcome, TodoConfig,
     TodoCounts, TodoExecutionPolicy, TodoItem, TodoList, TodoRuntimeState, TodoStatus,
-    TodoValidationError, format_bounded_window,
+    TodoValidationError, classify_exit, format_bounded_window,
 };
 
 /// A configured agent that delegates execution to a strategy.

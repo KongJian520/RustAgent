@@ -1411,15 +1411,17 @@ async fn runtime_regenerate_latest_turn_rewinds_and_tags_messages_with_new_turn_
         .await
         .expect("events")
         .events;
-    let rewind_index = events
+    let branch_prepared_index = events
         .iter()
         .position(|envelope| {
             matches!(
-                envelope.event,
-                SessionEvent::ConversationRewound { keep_messages: 2 }
+                &envelope.event,
+                SessionEvent::BranchPrepared {
+                    parent_turn_id: Some(parent),
+                } if parent == &turn1
             )
         })
-        .expect("rewind event");
+        .expect("branch_prepared event");
     let started_index = events
         .iter()
         .position(|envelope| {
@@ -1429,7 +1431,7 @@ async fn runtime_regenerate_latest_turn_rewinds_and_tags_messages_with_new_turn_
             )
         })
         .expect("regenerated turn start");
-    assert!(rewind_index < started_index);
+    assert!(branch_prepared_index < started_index);
 }
 
 #[tokio::test]
@@ -1522,8 +1524,10 @@ async fn runtime_regenerate_historical_turn_truncates_later_turns_and_clears_com
         .expect("events")
         .events;
     assert!(events.iter().any(|envelope| matches!(
-        envelope.event,
-        SessionEvent::ConversationRewound { keep_messages: 0 }
+        &envelope.event,
+        SessionEvent::BranchPrepared {
+            parent_turn_id: None
+        }
     )));
 }
 

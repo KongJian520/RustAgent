@@ -7,13 +7,14 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 
+use crate::agent::todo::{InternalPrompt, TodoExecutionPolicy, TodoRuntimeState, classify_exit};
 use crate::agent::{
     AgentContext, AgentError, AgentEvent, AgentEventSender, AgentExecutor, AgentInput,
     ContextBudget, TokenCalibrator, TrimOutcome, TurnOutcome, TurnScope, TurnSummary,
     prepare_model_request,
 };
 use crate::model::{FinishReason, Message, ModelError, ModelRequest, ModelStreamEvent, TokenUsage};
-use crate::tools::{ToolContext, ToolOutput, ToolStatus};
+use crate::tools::{TODO_WRITE_TOOL_NAME, TodoSink, ToolContext, ToolOutput, ToolStatus};
 
 /// Default maximum number of model calls in a `ReAct` turn.
 pub const DEFAULT_MAX_STEPS: usize = 32;
@@ -82,6 +83,44 @@ impl ReActExecutor {
         Ok((step_request, trim_outcome))
     }
 
+    fn completed_outcome(
+        final_text: String,
+        steps_executed: usize,
+        usage: TokenUsage,
+    ) -> TurnOutcome {
+        TurnOutcome::Completed(TurnSummary {
+            final_text,
+            steps_executed,
+            usage,
+        })
+    }
+
+    fn max_steps_outcome(
+        final_text: String,
+        steps_executed: usize,
+        usage: TokenUsage,
+    ) -> TurnOutcome {
+        TurnOutcome::MaxStepsReached {
+            partial: TurnSummary {
+                final_text,
+                steps_executed,
+                usage,
+            },
+        }
+    }
+
+    fn check_finish_reason(reason: Option<FinishReason>) -> Result<(), AgentError> {
+        if let Some(reason) = reason
+            && matches!(
+                reason,
+                FinishReason::MaxTokens | FinishReason::ContentFilter
+            )
+        {
+            return Err(AgentError::IncompleteResponse(reason.to_string()));
+        }
+        Ok(())
+    }
+
     async fn execute_inner(
         &self,
         context: Arc<AgentContext>,
@@ -98,10 +137,14 @@ impl ReActExecutor {
         };
         let mut usage = TokenUsage::default();
         let mut final_text = String::new();
+        let mut todo_tracker = TodoTracker::init(input.tool_context.todo_sink.clone()).await;
 
         for step in 1..=max_steps {
-            let (step_request, trim_outcome) =
+            let (mut step_request, trim_outcome) =
                 self.prepare_step_request(&mut request, input.context_budget.as_ref(), step)?;
+            if let Some(tracker) = &mut todo_tracker {
+                tracker.apply_stale_reminder(&mut step_request);
+            }
 
             let response = Self::collect_step_response(
                 &context,
@@ -113,67 +156,53 @@ impl ReActExecutor {
             .await?;
 
             if let Some(step_usage) = response.usage {
-                self.calibrator.record(
+                let raw_est = trim_outcome.raw_estimated_input_tokens;
+                self.record_step_usage(
                     &request.model,
-                    trim_outcome.raw_estimated_input_tokens,
-                    step_usage.prompt_tokens,
-                );
-                usage.accumulate(step_usage);
-                Self::emit_event(
+                    raw_est,
+                    step,
+                    step_usage,
+                    &mut usage,
                     input.events.as_ref(),
-                    AgentEvent::ModelUsageRecorded {
-                        step,
-                        model: request.model.clone(),
-                        usage: step_usage,
-                    },
                 )
                 .await?;
             }
             let mut message = response.message;
             message.usage = response.usage;
-            let finish_reason = response.finish_reason;
             let round_text = message.text();
             if !round_text.is_empty() {
-                final_text = round_text;
+                final_text.clone_from(&round_text);
             }
 
             let tool_calls = message.tool_calls();
-            Self::emit_event(
-                input.events.as_ref(),
-                AgentEvent::MessageProduced {
-                    message: message.clone(),
-                },
-            )
-            .await?;
-            if let Some(reason) = finish_reason
-                && matches!(
-                    reason,
-                    FinishReason::MaxTokens | FinishReason::ContentFilter
-                )
-            {
-                return Err(AgentError::IncompleteResponse(reason.to_string()));
-            }
+            let produced = AgentEvent::MessageProduced {
+                message: message.clone(),
+            };
+            Self::emit_event(input.events.as_ref(), produced).await?;
+            Self::check_finish_reason(response.finish_reason)?;
             if tool_calls.is_empty() {
-                return Ok(TurnOutcome::Completed(TurnSummary {
-                    final_text,
-                    steps_executed: step,
-                    usage,
-                }));
+                if Self::should_auto_continue(
+                    step,
+                    max_steps,
+                    &mut todo_tracker,
+                    &round_text,
+                    &scope,
+                    &message,
+                    &mut request.messages,
+                )
+                .await
+                {
+                    continue;
+                }
+                return Ok(Self::completed_outcome(final_text, step, usage));
             }
             if step == max_steps {
-                // The step budget is exhausted: stop before executing tool calls
-                // so no unrequested side effects happen after the last model call.
-                return Ok(TurnOutcome::MaxStepsReached {
-                    partial: TurnSummary {
-                        final_text,
-                        steps_executed: step,
-                        usage,
-                    },
-                });
+                // Stop before running tools so no unrequested side effects happen.
+                return Ok(Self::max_steps_outcome(final_text, step, usage));
             }
 
             request.messages.push(message);
-            Self::execute_tool_calls(
+            let batch = Self::execute_tool_calls(
                 &context,
                 &input.tool_context,
                 input.tool_auth.as_ref(),
@@ -184,15 +213,63 @@ impl ReActExecutor {
                 &mut request.messages,
             )
             .await?;
+            if let Some(tracker) = &mut todo_tracker {
+                tracker.after_tools(&batch).await;
+            }
         }
 
-        Ok(TurnOutcome::MaxStepsReached {
-            partial: TurnSummary {
-                final_text,
-                steps_executed: max_steps,
-                usage,
+        Ok(Self::max_steps_outcome(final_text, max_steps, usage))
+    }
+
+    async fn should_auto_continue(
+        step: usize,
+        max_steps: usize,
+        todo_tracker: &mut Option<TodoTracker>,
+        round_text: &str,
+        scope: &TurnScope,
+        message: &Message,
+        request_messages: &mut Vec<Message>,
+    ) -> bool {
+        if step >= max_steps {
+            return false;
+        }
+        let Some(tracker) = todo_tracker else {
+            return false;
+        };
+        let Some(prompt) = tracker
+            .maybe_continue(round_text, scope.cancel.is_cancelled())
+            .await
+        else {
+            return false;
+        };
+        // Inject internal continuation strictly into the working buffer so it
+        // never becomes a durable user bubble.
+        request_messages.push(message.clone());
+        request_messages.push(Message::user(prompt.as_str()));
+        true
+    }
+
+    async fn record_step_usage(
+        &self,
+        model: &crate::ModelRef,
+        raw_estimated_input_tokens: u64,
+        step: usize,
+        step_usage: TokenUsage,
+        total_usage: &mut TokenUsage,
+        events: Option<&AgentEventSender>,
+    ) -> Result<(), AgentError> {
+        self.calibrator
+            .record(model, raw_estimated_input_tokens, step_usage.prompt_tokens);
+        total_usage.accumulate(step_usage);
+        Self::emit_event(
+            events,
+            AgentEvent::ModelUsageRecorded {
+                step,
+                model: model.clone(),
+                usage: step_usage,
             },
-        })
+        )
+        .await
     }
 
     async fn collect_step_response(
@@ -298,7 +375,8 @@ impl ReActExecutor {
         step: usize,
         tool_calls: &[crate::model::ToolCall],
         messages: &mut Vec<Message>,
-    ) -> Result<(), AgentError> {
+    ) -> Result<ToolBatchOutcome, AgentError> {
+        let mut batch = ToolBatchOutcome::default();
         for call in tool_calls {
             Self::emit_event(
                 events,
@@ -308,9 +386,17 @@ impl ReActExecutor {
                 },
             )
             .await?;
-            let output =
+            let (output, denied_by_user) =
                 Self::run_single_tool(context, tool_context, tool_auth, scope, call).await?;
             let is_error = output.status == ToolStatus::Error;
+            batch.had_user_denial |= denied_by_user;
+            if call.name == TODO_WRITE_TOOL_NAME {
+                batch.called_todo_write = true;
+            } else {
+                batch.non_todo_calls += 1;
+            }
+            let signature = format!("{}:{}", call.name, call.arguments);
+            batch.outcomes.push((signature, is_error));
             Self::emit_event(
                 events,
                 AgentEvent::ToolCallFinished {
@@ -335,7 +421,7 @@ impl ReActExecutor {
             .await?;
             messages.push(tool_message);
         }
-        Ok(())
+        Ok(batch)
     }
 
     async fn run_single_tool(
@@ -344,9 +430,12 @@ impl ReActExecutor {
         tool_auth: Option<&crate::agent::input::ToolExecutionAuth>,
         scope: &TurnScope,
         call: &crate::model::ToolCall,
-    ) -> Result<ToolOutput, AgentError> {
+    ) -> Result<(ToolOutput, bool), AgentError> {
         let Some(tool) = context.tools.get(&call.name) else {
-            return Ok(ToolOutput::error(format!("unknown tool `{}`", call.name)));
+            return Ok((
+                ToolOutput::error(format!("unknown tool `{}`", call.name)),
+                false,
+            ));
         };
 
         let Some(auth) = tool_auth else {
@@ -355,7 +444,7 @@ impl ReActExecutor {
                 error = scope.cancelled_or_expired() => return Err(error),
                 output = tool.call(tool_context, call.arguments.clone()) => output,
             };
-            return Ok(output);
+            return Ok((output, false));
         };
 
         let effective_name = effective_permission_tool_name(call);
@@ -383,6 +472,7 @@ impl ReActExecutor {
                 matched_rule,
                 message,
             }) => {
+                let denied_by_user = decision == crate::tool_policy::ToolAuditDecision::UserDenied;
                 Self::record_tool_audit(
                     auth,
                     call,
@@ -392,7 +482,7 @@ impl ReActExecutor {
                     0,
                 )
                 .await;
-                return Ok(ToolOutput::error(message));
+                return Ok((ToolOutput::error(message), denied_by_user));
             }
             Err(error) => {
                 Self::record_tool_audit(
@@ -432,7 +522,7 @@ impl ReActExecutor {
             ToolStatus::Error => crate::tool_policy::ToolAuditOutcome::Error,
         };
         Self::record_tool_audit(auth, call, decision, matched_rule, outcome, elapsed).await;
-        Ok(output)
+        Ok((output, false))
     }
 
     async fn record_tool_audit(
@@ -506,4 +596,77 @@ fn effective_permission_tool_name(call: &crate::model::ToolCall) -> String {
         return format!("mcp__{server_id}__{tool_name}");
     }
     call.name.clone()
+}
+
+#[derive(Default)]
+struct ToolBatchOutcome {
+    had_user_denial: bool,
+    called_todo_write: bool,
+    non_todo_calls: usize,
+    outcomes: Vec<(String, bool)>,
+}
+
+struct TodoTracker {
+    sink: Arc<dyn TodoSink>,
+    policy: TodoExecutionPolicy,
+    state: TodoRuntimeState,
+    pending_stale_reminder: Option<InternalPrompt>,
+    had_user_denial: bool,
+}
+
+impl TodoTracker {
+    async fn init(sink: Option<Arc<dyn TodoSink>>) -> Option<Self> {
+        let sink = sink?;
+        let policy = TodoExecutionPolicy::new(sink.config().clone());
+        let initial_revision = sink.current_todos().await.map_or(0, |todos| todos.revision);
+        let state = TodoRuntimeState::new(sink.turn_id(), initial_revision);
+        Some(Self {
+            sink,
+            policy,
+            state,
+            pending_stale_reminder: None,
+            had_user_denial: false,
+        })
+    }
+
+    fn apply_stale_reminder(&mut self, step_request: &mut ModelRequest) {
+        if let Some(prompt) = self.pending_stale_reminder.take() {
+            step_request.messages.push(Message::user(prompt.as_str()));
+        }
+    }
+
+    async fn after_tools(&mut self, batch: &ToolBatchOutcome) {
+        self.had_user_denial |= batch.had_user_denial;
+        for (signature, is_error) in &batch.outcomes {
+            self.state.record_tool_outcome(signature, *is_error);
+        }
+        let Some(todos) = self.sink.current_todos().await else {
+            return;
+        };
+        if batch.called_todo_write && todos.revision > self.state.last_meaningful_revision {
+            self.state.record_meaningful_update(todos.revision);
+        }
+        for _ in 0..batch.non_todo_calls {
+            self.state.record_tool_call();
+        }
+        if let Some(reminder) = self.policy.stale_reminder(&self.state, &todos) {
+            self.pending_stale_reminder = Some(reminder);
+            self.state.record_stale_reminder_sent();
+        }
+    }
+
+    async fn maybe_continue(
+        &mut self,
+        round_text: &str,
+        scope_cancelled: bool,
+    ) -> Option<InternalPrompt> {
+        let todos = self.sink.current_todos().await?;
+        let exit = classify_exit(round_text, scope_cancelled, false, self.had_user_denial);
+        if !self.policy.should_continue(exit, &self.state, &todos) {
+            return None;
+        }
+        let prompt = self.policy.continuation_prompt(&todos)?;
+        self.state.record_continuation_sent(todos.revision);
+        Some(prompt)
+    }
 }

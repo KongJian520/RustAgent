@@ -8,13 +8,23 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::todo::{TodoApplyOutcome, TodoItem};
+use crate::agent::todo::{TodoApplyOutcome, TodoConfig, TodoItem, TodoList};
 use crate::model::ImagePart;
 
-/// Session-backed persistence sink used by [`TodoWriteTool`] to validate,
-/// commit, and broadcast todo list updates atomically.
+/// Session-backed persistence sink used by [`TodoWriteTool`] and
+/// [`ReActExecutor`](crate::ReActExecutor) to read, validate, commit, and
+/// broadcast todo list updates atomically.
 #[async_trait]
 pub trait TodoSink: Send + Sync + Debug {
+    /// Active turn identifier owning this execution.
+    fn turn_id(&self) -> &str;
+
+    /// Configuration controlling validation, reminders, and auto-continuation.
+    fn config(&self) -> &TodoConfig;
+
+    /// Reads the authoritative latest todo list from durable storage.
+    async fn current_todos(&self) -> Option<TodoList>;
+
     /// Validates and persists `items`, binding them to the active turn.
     async fn update_todos(
         &self,

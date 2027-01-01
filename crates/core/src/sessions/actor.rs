@@ -498,6 +498,23 @@ impl std::fmt::Debug for SessionTodoSink {
 
 #[async_trait::async_trait]
 impl crate::tools::TodoSink for SessionTodoSink {
+    fn turn_id(&self) -> &str {
+        self.turn_id.as_str()
+    }
+
+    fn config(&self) -> &crate::agent::todo::TodoConfig {
+        &self.config
+    }
+
+    async fn current_todos(&self) -> Option<crate::agent::todo::TodoList> {
+        self.store
+            .load_session(&self.session_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|record| record.todos)
+    }
+
     async fn update_todos(
         &self,
         items: Vec<crate::agent::todo::TodoItem>,

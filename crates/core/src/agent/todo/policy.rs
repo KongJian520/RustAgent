@@ -43,6 +43,68 @@ impl InternalPrompt {
     }
 }
 
+/// Number of consecutive identical tool failures before the loop guard halts
+/// automatic continuation.
+const MAX_IDENTICAL_FAILURES: usize = 3;
+
+const AWAITING_MARKERS: &[&str] = &[
+    "请确认",
+    "请提供",
+    "请告诉我",
+    "是否需要",
+    "需要你",
+    "please confirm",
+    "please provide",
+    "let me know",
+    "would you like me to",
+    "awaiting your",
+];
+
+const BLOCKED_MARKERS: &[&str] = &[
+    "无法继续",
+    "被阻塞",
+    "缺少权限",
+    "blocked by",
+    "cannot proceed",
+    "unable to continue",
+];
+
+/// Classifies why a model turn stopped emitting tool calls based on runtime
+/// signals and explicit awaiting-user / blocker cues in the response text.
+#[must_use]
+pub fn classify_exit(
+    response_text: &str,
+    cancelled: bool,
+    budget_exhausted: bool,
+    had_user_denial: bool,
+) -> RunExitReason {
+    if cancelled {
+        return RunExitReason::UserStopped;
+    }
+    if budget_exhausted {
+        return RunExitReason::BudgetExceeded;
+    }
+    if had_user_denial {
+        return RunExitReason::AwaitingUser;
+    }
+
+    let trimmed = response_text.trim();
+    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return RunExitReason::AwaitingUser;
+    }
+
+    let lower = trimmed.to_lowercase();
+    if AWAITING_MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return RunExitReason::AwaitingUser;
+    }
+
+    if BLOCKED_MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return RunExitReason::Blocked;
+    }
+
+    RunExitReason::Completed
+}
+
 /// Per-turn runtime counters used by [`TodoExecutionPolicy`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TodoRuntimeState {
@@ -60,6 +122,10 @@ pub struct TodoRuntimeState {
     pub last_continuation_revision: Option<u64>,
     /// Whether any tool call executed since the previous auto-continuation.
     pub made_tool_progress_since_continuation: bool,
+    /// Signature (`name + canonical args`) of the most recent failing tool call.
+    pub last_failed_signature: Option<String>,
+    /// Consecutive failures matching `last_failed_signature`.
+    pub consecutive_identical_failures: usize,
 }
 
 impl TodoRuntimeState {
@@ -74,6 +140,8 @@ impl TodoRuntimeState {
             continuations_used: 0,
             last_continuation_revision: None,
             made_tool_progress_since_continuation: true,
+            last_failed_signature: None,
+            consecutive_identical_failures: 0,
         }
     }
 
@@ -81,6 +149,28 @@ impl TodoRuntimeState {
     pub fn record_tool_call(&mut self) {
         self.tool_calls_since_update = self.tool_calls_since_update.saturating_add(1);
         self.made_tool_progress_since_continuation = true;
+    }
+
+    /// Tracks consecutive identical tool failures to catch spin loops.
+    pub fn record_tool_outcome(&mut self, signature: &str, is_error: bool) {
+        if is_error {
+            if self.last_failed_signature.as_deref() == Some(signature) {
+                self.consecutive_identical_failures =
+                    self.consecutive_identical_failures.saturating_add(1);
+            } else {
+                self.last_failed_signature = Some(signature.to_owned());
+                self.consecutive_identical_failures = 1;
+            }
+        } else {
+            self.last_failed_signature = None;
+            self.consecutive_identical_failures = 0;
+        }
+    }
+
+    /// Returns `true` when the exact same tool call has failed repeatedly.
+    #[must_use]
+    pub const fn is_spinning(&self) -> bool {
+        self.consecutive_identical_failures >= MAX_IDENTICAL_FAILURES
     }
 
     /// Records a meaningful todo update, resetting stale-reminder counters.
@@ -180,6 +270,9 @@ impl TodoExecutionPolicy {
             return false;
         }
         if state.continuations_used >= self.config.auto_continue.max_continuations {
+            return false;
+        }
+        if state.is_spinning() {
             return false;
         }
         // No-progress guard: if a previous continuation produced neither a tool
@@ -300,6 +393,44 @@ mod tests {
         let policy = TodoExecutionPolicy::new(TodoConfig::default());
         let todos = bound_todos("turn-1", 2, TodoStatus::Completed);
         let state = TodoRuntimeState::new("turn-1", 2);
+        assert!(!policy.should_continue(RunExitReason::Completed, &state, &todos));
+    }
+
+    #[test]
+    fn classify_exit_and_spin_guard_prevent_unsafe_continuations() {
+        assert_eq!(
+            classify_exit("Should I delete demo.rs?", false, false, false),
+            RunExitReason::AwaitingUser
+        );
+        assert_eq!(
+            classify_exit("请确认是否继续部署", false, false, false),
+            RunExitReason::AwaitingUser
+        );
+        assert_eq!(
+            classify_exit("Blocked by missing API key.", false, false, false),
+            RunExitReason::Blocked
+        );
+        assert_eq!(
+            classify_exit("Step 1 done.", true, false, false),
+            RunExitReason::UserStopped
+        );
+        assert_eq!(
+            classify_exit("Step 1 done.", false, false, true),
+            RunExitReason::AwaitingUser
+        );
+        assert_eq!(
+            classify_exit("Step 1 done.", false, false, false),
+            RunExitReason::Completed
+        );
+
+        let policy = TodoExecutionPolicy::new(TodoConfig::default());
+        let todos = bound_todos("turn-1", 1, TodoStatus::InProgress);
+        let mut state = TodoRuntimeState::new("turn-1", 1);
+        state.record_tool_outcome("edit:{}", true);
+        state.record_tool_outcome("edit:{}", true);
+        assert!(policy.should_continue(RunExitReason::Completed, &state, &todos));
+        state.record_tool_outcome("edit:{}", true);
+        assert!(state.is_spinning());
         assert!(!policy.should_continue(RunExitReason::Completed, &state, &todos));
     }
 }

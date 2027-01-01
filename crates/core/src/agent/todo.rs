@@ -9,5 +9,7 @@ pub use model::{
     TodoApplyOutcome, TodoAutoContinueConfig, TodoConfig, TodoCounts, TodoItem, TodoList,
     TodoReminderConfig, TodoStatus, TodoValidationError,
 };
-pub use policy::{InternalPrompt, RunExitReason, TodoExecutionPolicy, TodoRuntimeState};
+pub use policy::{
+    InternalPrompt, RunExitReason, TodoExecutionPolicy, TodoRuntimeState, classify_exit,
+};
 pub use prompt::{TODO_SYSTEM_PROMPT_GUIDANCE, format_bounded_window};

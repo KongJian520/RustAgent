@@ -23,7 +23,8 @@ pub use agent::{
     RunExitReason, SequenceViolation, TODO_SYSTEM_PROMPT_GUIDANCE, TodoApplyOutcome, TodoConfig,
     TodoCounts, TodoExecutionPolicy, TodoItem, TodoList, TodoRuntimeState, TodoStatus,
     TodoValidationError, TokenCalibrator, TrimOutcome, TurnOutcome, TurnScope, TurnSummary,
-    format_bounded_window, prepare_model_request, trim_messages_for_budget, validate_sequence,
+    classify_exit, format_bounded_window, prepare_model_request, trim_messages_for_budget,
+    validate_sequence,
 };
 pub use credential::{
     CredentialError, CredentialId, CredentialInfo, CredentialStore, ExposeSecret,
