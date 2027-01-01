@@ -500,6 +500,7 @@ struct JsonColumnUpdates {
     usage: Option<String>,
     compaction: CompactionUpdate,
     extra_roots: Option<String>,
+    todos: Option<String>,
 }
 
 impl SqliteWorker {
@@ -899,6 +900,13 @@ impl SqliteWorker {
             )
             .map_err(backend_err)?;
         }
+        if let Some(todos_json) = &updates.todos {
+            tx.execute(
+                "UPDATE sessions SET todos_json = ?1 WHERE id = ?2",
+                params![todos_json, id.as_str()],
+            )
+            .map_err(backend_err)?;
+        }
         Ok(())
     }
 
@@ -1109,6 +1117,9 @@ impl SqliteWorker {
                 updates.messages = Some(encoded);
                 updates.tree = Some(tree_json);
                 updates.compaction = compaction_update;
+            }
+            SessionEvent::TodoUpdated { todos } => {
+                updates.todos = Some(SqliteCodec::encode_todos(todos)?);
             }
             SessionEvent::ModelUsageRecorded {
                 turn_id,
@@ -1328,7 +1339,7 @@ fn query_session(
 ) -> Result<Option<SessionRecord>, SessionStoreError> {
     let row = conn
         .query_row(
-            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, extra_roots_json, system_prompt_override, active_turn_id, tree_json
+            "SELECT id, title, status, turn_status, provider_id, model_id, created_at_ms, updated_at_ms, last_seq, messages_json, usage_json, preset_id, compaction_json, workspace_root, extra_roots_json, system_prompt_override, active_turn_id, tree_json, todos_json
              FROM sessions
              WHERE id = ?1",
             params![id.as_str()],
@@ -1352,6 +1363,7 @@ fn query_session(
                     row.get::<_, Option<String>>(15)?,
                     row.get::<_, Option<String>>(16)?,
                     row.get::<_, Option<String>>(17)?,
+                    row.get::<_, Option<String>>(18)?,
                 ))
             },
         )
@@ -1377,6 +1389,7 @@ fn query_session(
         system_prompt_override,
         active_turn_id,
         tree_json,
+        todos_json,
     )) = row
     else {
         return Ok(None);
@@ -1411,6 +1424,7 @@ fn query_session(
         tree,
         usage: SqliteCodec::decode_usage(usage_json.as_deref())?,
         compaction: SqliteCodec::decode_compaction(compaction_json.as_deref())?,
+        todos: SqliteCodec::decode_todos(todos_json.as_deref())?,
         active_turn_id: active_turn_id
             .map(|raw| TurnId::new(raw).map_err(backend_err))
             .transpose()?,

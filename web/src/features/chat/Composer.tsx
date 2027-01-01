@@ -34,6 +34,7 @@ import {
   extractActiveSlashQuery,
   filterSlashMenuItems,
   parseComposerCommand,
+  TODOS_COMMAND,
   type SlashMenuItem,
 } from "./commands";
 import { ComposerAttachmentCard } from "./ComposerAttachmentCard";
@@ -77,6 +78,7 @@ interface ComposerProps {
   onOpenSettings: () => void;
   onSend: (content: string, files: PendingAttachment[]) => Promise<void>;
   onCompact: (() => Promise<void>) | null;
+  onToggleTodos?: (() => void) | null;
   onStop: () => void;
 }
 
@@ -115,6 +117,7 @@ export function Composer({
   onOpenSettings,
   onSend,
   onCompact,
+  onToggleTodos,
   onStop,
 }: ComposerProps) {
   const { t } = useTranslation();
@@ -138,6 +141,14 @@ export function Composer({
         description: t("slashCompactDesc"),
       });
     }
+    if (onToggleTodos) {
+      list.push({
+        id: "cmd:todos",
+        trigger: TODOS_COMMAND,
+        kind: "command",
+        description: t("slashTodosDesc"),
+      });
+    }
     for (const skill of skills) {
       if (!skill.enabled) continue;
       list.push({
@@ -148,7 +159,7 @@ export function Composer({
       });
     }
     return list;
-  }, [onCompact, skills, t]);
+  }, [onCompact, onToggleTodos, skills, t]);
 
   const activeSlashMatch = useMemo(() => {
     if (inputDisabled) return null;
@@ -215,14 +226,18 @@ export function Composer({
     ) {
       return;
     }
-    // `/compact` is only a command when no files are attached.
-    if (
-      pendingFiles.length === 0 &&
-      parseComposerCommand(content) === "compact" &&
-      onCompact
-    ) {
-      await onCompact();
-      return;
+    // Slash commands are only intercepted when no files are attached.
+    if (pendingFiles.length === 0) {
+      const cmd = parseComposerCommand(content);
+      if (cmd === "compact" && onCompact) {
+        await onCompact();
+        return;
+      }
+      if (cmd === "todos" && onToggleTodos) {
+        onDraftChange("");
+        onToggleTodos();
+        return;
+      }
     }
     if (!hasModel) return;
     await onSend(content, pendingFiles);

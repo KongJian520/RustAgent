@@ -112,7 +112,14 @@ function isSessionEvent(value: unknown): boolean {
         typeof value.parent_turn_id === "string"
       );
     case "branch_selected":
+    case "branch_pruned":
       return typeof value.turn_id === "string";
+    case "todo_updated":
+      return (
+        isObject(value.todos) &&
+        isFiniteNumber(value.todos.revision) &&
+        Array.isArray(value.todos.items)
+      );
     case "context_compacted":
       return (
         typeof value.summary === "string" &&

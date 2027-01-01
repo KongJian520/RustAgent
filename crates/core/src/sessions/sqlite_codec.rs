@@ -117,6 +117,9 @@ enum SessionEventDto {
     BranchPruned {
         turn_id: String,
     },
+    TodoUpdated {
+        todos: crate::agent::todo::TodoList,
+    },
     ModelUsageRecorded {
         turn_id: String,
         provider_id: String,
@@ -463,6 +466,7 @@ impl SqliteCodec {
             SessionEvent::ContextCompacted { .. } => "context_compacted",
             SessionEvent::ModelChanged { .. } => "model_changed",
             SessionEvent::SessionUpdated { .. } => "session_updated",
+            SessionEvent::TodoUpdated { .. } => "todo_updated",
         }
     }
 
@@ -474,7 +478,8 @@ impl SqliteCodec {
             | SessionEvent::ConversationRewound { .. }
             | SessionEvent::BranchPrepared { .. }
             | SessionEvent::ModelChanged { .. }
-            | SessionEvent::SessionUpdated { .. } => None,
+            | SessionEvent::SessionUpdated { .. }
+            | SessionEvent::TodoUpdated { .. } => None,
             SessionEvent::TurnStarted { turn_id, .. }
             | SessionEvent::BranchSelected { turn_id }
             | SessionEvent::BranchPruned { turn_id }
@@ -562,6 +567,9 @@ impl SqliteCodec {
             },
             SessionEvent::BranchPruned { turn_id } => SessionEventDto::BranchPruned {
                 turn_id: turn_id.as_str().to_owned(),
+            },
+            SessionEvent::TodoUpdated { todos } => SessionEventDto::TodoUpdated {
+                todos: todos.clone(),
             },
             SessionEvent::ModelUsageRecorded {
                 turn_id,
@@ -711,6 +719,7 @@ impl SqliteCodec {
             SessionEventDto::BranchPruned { turn_id } => Ok(SessionEvent::BranchPruned {
                 turn_id: TurnId::new(turn_id).map_err(backend_err)?,
             }),
+            SessionEventDto::TodoUpdated { todos } => Ok(SessionEvent::TodoUpdated { todos }),
             SessionEventDto::ModelUsageRecorded {
                 turn_id,
                 provider_id,
@@ -839,6 +848,21 @@ struct ConversationTreeDto {
 }
 
 impl SqliteCodec {
+    pub(super) fn encode_todos(
+        todos: &crate::agent::todo::TodoList,
+    ) -> Result<String, SessionStoreError> {
+        serde_json::to_string(todos).map_err(backend_err)
+    }
+
+    pub(super) fn decode_todos(
+        json: Option<&str>,
+    ) -> Result<crate::agent::todo::TodoList, SessionStoreError> {
+        let Some(raw) = json.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(crate::agent::todo::TodoList::default());
+        };
+        serde_json::from_str(raw).map_err(backend_err)
+    }
+
     pub(super) fn encode_tree(
         tree: &crate::sessions::ConversationTree,
     ) -> Result<String, SessionStoreError> {

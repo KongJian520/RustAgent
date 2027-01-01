@@ -14,6 +14,7 @@ import type {
   SessionSummary,
   SubmitInboxRequest,
   SubmitInboxResponse,
+  TodoList,
   UpdateSessionRequest,
   UploadedFileResponse,
   UploadSessionFilesResponse,
@@ -159,6 +160,16 @@ export function withdrawQueuedMessage(
       signal,
     },
   );
+}
+
+export function clearSessionTodos(
+  id: string,
+  signal?: AbortSignal,
+): Promise<TodoList> {
+  return apiRequest<TodoList>(`${sessionPath(id)}/todos`, {
+    method: "DELETE",
+    signal,
+  });
 }
 
 export function regenerateSession(

@@ -133,6 +133,7 @@ impl SessionStore for MemorySessionStore {
                 tree: crate::sessions::ConversationTree::default(),
                 usage: SessionUsage::default(),
                 compaction: None,
+                todos: crate::agent::todo::TodoList::default(),
                 active_turn_id: None,
                 last_seq: envelope.seq,
             },

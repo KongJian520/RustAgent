@@ -389,7 +389,7 @@ impl ActorState {
             .providers
             .as_deref()
             .and_then(|providers| providers.resolve_context_budget(&queued.model));
-        let tool_context = self.effective_tool_context(&record.summary);
+        let tool_context = self.effective_tool_context(&record.summary, &queued.turn_id);
         let tool_authorizer: Option<Arc<dyn ToolAuthorizer>> = self
             .approval_broker
             .as_ref()
@@ -430,7 +430,11 @@ impl ActorState {
         messages
     }
 
-    fn effective_tool_context(&self, summary: &crate::SessionSummary) -> ToolContext {
+    fn effective_tool_context(
+        &self,
+        summary: &crate::SessionSummary,
+        turn_id: &TurnId,
+    ) -> ToolContext {
         let mut allowed_roots = Vec::new();
         if !summary.workspace_root.as_os_str().is_empty() {
             allowed_roots.push(summary.workspace_root.clone());
@@ -456,7 +460,15 @@ impl ActorState {
                 );
             }
         }
+        let todo_sink: Arc<dyn crate::tools::TodoSink> = Arc::new(SessionTodoSink {
+            session_id: self.session_id.clone(),
+            turn_id: turn_id.clone(),
+            store: Arc::clone(&self.store),
+            hub: self.hub.clone(),
+            config: crate::agent::todo::TodoConfig::default(),
+        });
         ToolContext::with_allowed_roots(summary.workspace_root.clone(), allowed_roots)
+            .with_todo_sink(todo_sink)
     }
 
     async fn recv_agent_event(rx: Option<&mut mpsc::Receiver<AgentEvent>>) -> Option<AgentEvent> {
@@ -464,5 +476,64 @@ impl ActorState {
             Some(rx) => rx.recv().await,
             None => std::future::pending().await,
         }
+    }
+}
+
+struct SessionTodoSink {
+    session_id: SessionId,
+    turn_id: TurnId,
+    store: Arc<dyn SessionStore>,
+    hub: EventHub,
+    config: crate::agent::todo::TodoConfig,
+}
+
+impl std::fmt::Debug for SessionTodoSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionTodoSink")
+            .field("session_id", &self.session_id)
+            .field("turn_id", &self.turn_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::tools::TodoSink for SessionTodoSink {
+    async fn update_todos(
+        &self,
+        items: Vec<crate::agent::todo::TodoItem>,
+        expected_revision: Option<u64>,
+    ) -> Result<crate::agent::todo::TodoApplyOutcome, String> {
+        let record = self
+            .store
+            .load_session(&self.session_id)
+            .await
+            .map_err(|err| format!("failed to load session todos: {err}"))?
+            .ok_or_else(|| format!("session `{}` not found", self.session_id))?;
+
+        let outcome = record
+            .todos
+            .validate_and_apply(
+                items,
+                Some(self.turn_id.as_str().to_owned()),
+                expected_revision,
+                &self.config,
+            )
+            .map_err(|err| err.to_string())?;
+
+        if outcome.list.revision != record.todos.revision {
+            let envelope = self
+                .store
+                .append_event(
+                    &self.session_id,
+                    SessionEvent::TodoUpdated {
+                        todos: outcome.list.clone(),
+                    },
+                )
+                .await
+                .map_err(|err| format!("failed to persist todo update: {err}"))?;
+            self.hub.publish_durable(envelope);
+        }
+
+        Ok(outcome)
     }
 }

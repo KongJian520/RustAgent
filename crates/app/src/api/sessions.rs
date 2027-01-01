@@ -56,6 +56,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/{id}/branches/select", post(select_branch))
         .route("/{id}/branches/fork", post(fork_branch))
         .route("/{id}/branches/{turn_id}", delete(prune_branch))
+        .route("/{id}/todos", delete(clear_todos))
 }
 
 /// Query parameters for `GET /api/sessions`.
@@ -571,6 +572,9 @@ pub(crate) struct SessionRecordResponse {
     pub(crate) tree_nodes: Vec<ConversationTreeNodeSummary>,
     pub(crate) usage: SessionUsageResponse,
     pub(crate) compaction: Option<CompactionResponse>,
+    #[serde(default)]
+    #[ts(as = "Option<harness_core::TodoList>", optional)]
+    pub(crate) todos: harness_core::TodoList,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub(crate) active_turn_id: Option<String>,
@@ -593,6 +597,7 @@ impl SessionRecordResponse {
             tree_nodes,
             usage: SessionUsageResponse::from(record.usage),
             compaction: record.compaction.map(CompactionResponse::from),
+            todos: record.todos,
             active_turn_id: record
                 .active_turn_id
                 .map(|turn_id| turn_id.as_str().to_owned()),
@@ -1003,6 +1008,15 @@ pub(crate) async fn withdraw_queued_inbox(
     })?;
     let withdrawn = state.sessions.withdraw_queued(&id, &turn_id).await?;
     Ok(Json(WithdrawQueuedResponse { withdrawn }))
+}
+
+pub(crate) async fn clear_todos(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<harness_core::TodoList>, ApiError> {
+    let id = ApiError::parse_session_path(path)?;
+    let cleared = state.sessions.clear_todos(&id).await?;
+    Ok(Json(cleared))
 }
 
 pub(crate) async fn control_session(

@@ -19,9 +19,11 @@ pub mod workspace_policy;
 
 pub use agent::{
     Agent, AgentContext, AgentError, AgentEvent, AgentEventSender, AgentExecutor, AgentInput,
-    BudgetExceededScope, ContextBudget, DEFAULT_MAX_STEPS, ReActExecutor, SequenceViolation,
-    TokenCalibrator, TrimOutcome, TurnOutcome, TurnScope, TurnSummary, prepare_model_request,
-    trim_messages_for_budget, validate_sequence,
+    BudgetExceededScope, ContextBudget, DEFAULT_MAX_STEPS, InternalPrompt, ReActExecutor,
+    RunExitReason, SequenceViolation, TODO_SYSTEM_PROMPT_GUIDANCE, TodoApplyOutcome, TodoConfig,
+    TodoCounts, TodoExecutionPolicy, TodoItem, TodoList, TodoRuntimeState, TodoStatus,
+    TodoValidationError, TokenCalibrator, TrimOutcome, TurnOutcome, TurnScope, TurnSummary,
+    format_bounded_window, prepare_model_request, trim_messages_for_budget, validate_sequence,
 };
 pub use credential::{
     CredentialError, CredentialId, CredentialInfo, CredentialStore, ExposeSecret,
@@ -56,8 +58,9 @@ pub use tool_policy::{
     ToolPermissionRule, ToolPermissionStore, ToolPolicyError,
 };
 pub use tools::{
-    CurrentTimeTool, EditFileTool, ExecTool, GlobTool, GrepTool, ReadFileTool, ReadImageTool, Tool,
-    ToolContext, ToolOutput, ToolRegistry, ToolSpec, ToolStatus, WriteFileTool,
+    CurrentTimeTool, EditFileTool, ExecTool, GlobTool, GrepTool, ReadFileTool, ReadImageTool,
+    TODO_WRITE_TOOL_NAME, TodoSink, TodoWriteTool, Tool, ToolContext, ToolOutput, ToolRegistry,
+    ToolSpec, ToolStatus, WriteFileTool,
 };
 pub use web_tools::{
     DEFAULT_DEEPSEEK_BASE_URL, WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME, WebFetchBackend,

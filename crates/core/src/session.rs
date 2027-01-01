@@ -320,6 +320,8 @@ pub struct SessionRecord {
     pub usage: SessionUsage,
     /// Latest conversation compaction projection, when the session has been compacted.
     pub compaction: Option<CompactionRecord>,
+    /// Session-scoped structured task list maintained via `todo_write`.
+    pub todos: crate::agent::todo::TodoList,
     /// Turn currently executing in the session, if any.
     ///
     /// Set when a durable `TurnStarted` is committed and cleared by terminal
@@ -456,6 +458,11 @@ impl SessionRecord {
                     .system_prompt_override
                     .clone_from(system_prompt_override);
             }
+            SessionEvent::TodoUpdated { todos } => {
+                if todos.revision >= self.todos.revision {
+                    self.todos = todos.clone();
+                }
+            }
             SessionEvent::SessionCreated { .. }
             | SessionEvent::SessionDeleted
             | SessionEvent::ToolCallStarted { .. }
@@ -534,6 +541,11 @@ pub enum SessionEvent {
         extra_roots: Vec<PathBuf>,
         /// Optional per-session system prompt override; `None` uses the preset prompt.
         system_prompt_override: Option<String>,
+    },
+    /// The session's structured todo list was updated or cleared.
+    TodoUpdated {
+        /// Full authoritative todo list snapshot after the update.
+        todos: crate::agent::todo::TodoList,
     },
     /// A new turn began with the supplied user message.
     TurnStarted {

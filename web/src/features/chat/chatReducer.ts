@@ -8,6 +8,7 @@ import type {
   SessionUsage,
   StreamDeltaPayload,
   StreamToolCall,
+  TodoList,
   TokenUsage,
 } from "../../api/types";
 
@@ -68,6 +69,11 @@ export type ChatAction =
       type: "compaction_applied";
       sessionId: string;
       compaction: ContextCompaction;
+    }
+  | {
+      type: "todos_updated";
+      sessionId: string;
+      todos: TodoList;
     }
   | { type: "session_removed"; sessionId: string }
   | { type: "dismiss_stopped_run"; sessionId: string }
@@ -298,6 +304,7 @@ function applyDurableEvent(
   let streams = state.streams;
   let stoppedRuns = state.stoppedRuns;
   let compaction = existing.compaction ?? null;
+  let todos = existing.todos;
   let activeTurnId = existing.active_turn_id ?? null;
   let closedTurnsBySession = state.closedTurnsBySession;
   const closeTurn = (turnId: string) => {
@@ -449,6 +456,11 @@ function applyDurableEvent(
     case "model_changed":
     case "session_updated":
       break;
+    case "todo_updated":
+      if (event.todos.revision >= (todos?.revision ?? 0)) {
+        todos = event.todos;
+      }
+      break;
   }
 
   const summaryOverrides =
@@ -474,9 +486,12 @@ function applyDurableEvent(
       ...summaryOverrides,
     },
     messages,
+    branches: existing.branches,
+    tree_nodes: existing.tree_nodes,
     usage,
     last_seq: Math.max(existing.last_seq, envelope.seq),
     compaction,
+    todos,
     active_turn_id: activeTurnId,
   };
 
@@ -574,8 +589,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           : action.record.summary.turn_status === "running"
             ? (existing?.active_turn_id ?? null)
             : null;
+      const mergedTodos =
+        existing?.todos &&
+        existing.todos.revision > (action.record.todos?.revision ?? 0)
+          ? existing.todos
+          : action.record.todos;
       const record: SessionRecord = {
         ...action.record,
+        todos: mergedTodos,
         active_turn_id: snapshotActiveTurnId ?? null,
       };
       const nextOrder = state.sessionOrder.includes(id)
@@ -620,6 +641,23 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             ...existing,
             compaction: action.compaction,
             active_turn_id: existing.active_turn_id ?? null,
+          },
+        },
+      };
+    }
+    case "todos_updated": {
+      const existing = state.sessions[action.sessionId];
+      if (!existing) return state;
+      if (action.todos.revision < (existing.todos?.revision ?? 0)) {
+        return state;
+      }
+      return {
+        ...state,
+        sessions: {
+          ...state.sessions,
+          [action.sessionId]: {
+            ...existing,
+            todos: action.todos,
           },
         },
       };

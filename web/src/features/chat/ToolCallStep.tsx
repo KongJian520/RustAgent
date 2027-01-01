@@ -22,6 +22,7 @@ const TOOL_LABELS = {
   write: ["toolWrite", "toolWriting"],
   edit: ["toolEdit", "toolEditing"],
   current_time: ["toolCurrentTime", "toolCheckingTime"],
+  todo_write: ["toolTodoWrite", "toolTodoWriting"],
 } as const;
 
 type ToolLabelKey = (typeof TOOL_LABELS)[keyof typeof TOOL_LABELS][number];
@@ -97,6 +98,23 @@ export function toolCallQuery(argumentsValue: unknown): string {
   const record = parseArguments(argumentsValue);
   if (!record) {
     return typeof argumentsValue === "string" ? argumentsValue.trim() : "";
+  }
+
+  if (Array.isArray(record.items)) {
+    let completed = 0;
+    let activeTotal = 0;
+    for (const entry of record.items) {
+      if (entry && typeof entry === "object" && "status" in entry) {
+        const status = (entry as { status?: unknown }).status;
+        if (status === "completed") {
+          completed += 1;
+          activeTotal += 1;
+        } else if (status === "pending" || status === "in_progress") {
+          activeTotal += 1;
+        }
+      }
+    }
+    return `${completed}/${activeTotal}`;
   }
 
   for (const key of QUERY_KEYS) {

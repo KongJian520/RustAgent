@@ -200,6 +200,9 @@ pub(crate) enum SessionEventPayload {
         #[ts(optional)]
         system_prompt_override: Option<String>,
     },
+    TodoUpdated {
+        todos: harness_core::TodoList,
+    },
 }
 
 impl From<&SessionEvent> for SessionEventPayload {
@@ -351,6 +354,9 @@ impl From<&SessionEvent> for SessionEventPayload {
                     .map(|path| path.to_string_lossy().into_owned())
                     .collect(),
                 system_prompt_override: system_prompt_override.clone(),
+            },
+            SessionEvent::TodoUpdated { todos } => Self::TodoUpdated {
+                todos: todos.clone(),
             },
         }
     }

@@ -35,6 +35,7 @@ import { Composer } from "./Composer";
 import { resolveContextUsageForModel } from "./ContextMeter";
 import { MessageList } from "./MessageList";
 import { MessageQueueBar } from "./MessageQueueBar";
+import { TodoBar } from "./TodoBar";
 import {
   useActiveChat,
   useComposerDraft,
@@ -58,6 +59,7 @@ interface ChatComposerProps {
   lastCallUsage: TokenUsage | null;
   sessionTotalUsage: TokenUsage;
   onNavigateToSession: (sessionId: string) => void;
+  onToggleTodos?: (() => void) | null;
 }
 
 /**
@@ -77,6 +79,7 @@ function ChatComposer({
   lastCallUsage,
   sessionTotalUsage,
   onNavigateToSession,
+  onToggleTodos,
 }: ChatComposerProps) {
   const {
     providers,
@@ -194,6 +197,7 @@ function ChatComposer({
       onOpenSettings={handleOpenSettings}
       onSend={handleSend}
       onCompact={handleCompact}
+      onToggleTodos={onToggleTodos}
       onStop={handleStop}
     />
   );
@@ -238,6 +242,7 @@ export function ChatPage({
     pruneBranch,
     dismissStoppedRun,
     withdrawQueued,
+    clearTodos,
     resolveApproval,
     onToast,
   } = useWorkspaceActions();
@@ -259,6 +264,12 @@ export function ChatPage({
   } | null>(null);
   const [roadmapOpen, setRoadmapOpen] = useState(false);
   const [roadmapMounted, setRoadmapMounted] = useState(false);
+  const [todosExpanded, setTodosExpanded] = useState(false);
+
+  useEffect(() => {
+    void sessionId;
+    setTodosExpanded(false);
+  }, [sessionId]);
 
   useEffect(() => {
     if (roadmapOpen) {
@@ -426,6 +437,21 @@ export function ChatPage({
     },
     [sessionId, withdrawQueued],
   );
+
+  const handleClearTodos = useCallback(async () => {
+    if (!sessionId) return;
+    await clearTodos(sessionId);
+    setTodosExpanded(false);
+  }, [sessionId, clearTodos]);
+
+  const activeTodoCount = activeRecord?.todos?.items.length ?? 0;
+  const handleToggleTodos = useCallback(() => {
+    if (activeTodoCount === 0) {
+      onToast("info", t("todoBarEmptyToast"));
+      return;
+    }
+    setTodosExpanded((prev) => !prev);
+  }, [activeTodoCount, onToast, t]);
 
   const handleResolveApproval = useCallback(
     async (approvalId: string, decision: ApprovalDecision) => {
@@ -657,6 +683,12 @@ export function ChatPage({
         {!isWelcome && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 px-5 pb-2">
             <div className="pointer-events-auto">
+              <TodoBar
+                todos={activeRecord?.todos}
+                expanded={todosExpanded}
+                onToggleExpanded={() => setTodosExpanded((prev) => !prev)}
+                onClear={handleClearTodos}
+              />
               <MessageQueueBar
                 items={queuedMessages}
                 onWithdraw={handleWithdrawQueued}
@@ -685,6 +717,7 @@ export function ChatPage({
             lastCallUsage={matchedLastCall}
             sessionTotalUsage={activeUsage.total}
             onNavigateToSession={onNavigateToSession}
+            onToggleTodos={!isWelcome ? handleToggleTodos : null}
           />
         </SectionErrorBoundary>
       </div>

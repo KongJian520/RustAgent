@@ -5,8 +5,9 @@ import type { ConversationTreeNodeSummary } from "./ConversationTreeNodeSummary"
 import type { Message } from "./Message";
 import type { SessionSummary } from "./SessionSummary";
 import type { SessionUsage } from "./SessionUsage";
+import type { TodoList } from "./TodoList";
 
 /**
  * Serialized full session snapshot returned by `GET /api/sessions/{id}`.
  */
-export type SessionRecord = { summary: SessionSummary, messages: Array<Message>, branches?: Array<BranchPoint>, tree_nodes?: Array<ConversationTreeNodeSummary>, usage: SessionUsage, compaction: ContextCompaction | null, active_turn_id?: string | null, last_seq: number, };
+export type SessionRecord = { summary: SessionSummary, messages: Array<Message>, branches?: Array<BranchPoint>, tree_nodes?: Array<ConversationTreeNodeSummary>, usage: SessionUsage, compaction: ContextCompaction | null, todos?: TodoList, active_turn_id?: string | null, last_seq: number, };

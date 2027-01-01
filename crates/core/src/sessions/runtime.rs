@@ -906,6 +906,41 @@ impl SessionRuntime {
         Ok(record)
     }
 
+    /// Clears a session's structured todo list, bumping its revision and
+    /// broadcasting a durable [`SessionEvent::TodoUpdated`] event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionRuntimeError`] when the session does not exist or
+    /// persistence fails.
+    pub async fn clear_todos(
+        &self,
+        id: &SessionId,
+    ) -> Result<crate::agent::todo::TodoList, SessionRuntimeError> {
+        let session_lock = self.session_lock(id);
+        let _guard = session_lock.lock().await;
+        if self.is_deleting(id) {
+            return Err(SessionRuntimeError::NotFound(id.clone()));
+        }
+        let record = self
+            .store
+            .load_session(id)
+            .await?
+            .ok_or_else(|| SessionRuntimeError::NotFound(id.clone()))?;
+        let cleared = record.todos.cleared();
+        let envelope = self
+            .store
+            .append_event(
+                id,
+                SessionEvent::TodoUpdated {
+                    todos: cleared.clone(),
+                },
+            )
+            .await?;
+        self.hub.publish_durable(envelope);
+        Ok(cleared)
+    }
+
     /// Cancels the active turn in a session and drains any queued inbox turns.
     ///
     /// Drained queued turns were never started or persisted to durable history.

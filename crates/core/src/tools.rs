@@ -1,12 +1,27 @@
 //! Tool contracts, registry, and built-in tool implementations.
 
+use std::fmt::Debug;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::todo::{TodoApplyOutcome, TodoItem};
 use crate::model::ImagePart;
+
+/// Session-backed persistence sink used by [`TodoWriteTool`] to validate,
+/// commit, and broadcast todo list updates atomically.
+#[async_trait]
+pub trait TodoSink: Send + Sync + Debug {
+    /// Validates and persists `items`, binding them to the active turn.
+    async fn update_todos(
+        &self,
+        items: Vec<TodoItem>,
+        expected_revision: Option<u64>,
+    ) -> Result<TodoApplyOutcome, String>;
+}
 
 /// Per-turn execution context shared by every tool call.
 ///
@@ -22,6 +37,8 @@ pub struct ToolContext {
     pub allowed_roots: Vec<PathBuf>,
     /// Cooperative cancellation token for the active turn.
     pub cancel: CancellationToken,
+    /// Optional session todo persistence sink for `todo_write`.
+    pub todo_sink: Option<Arc<dyn TodoSink>>,
 }
 
 impl PartialEq for ToolContext {
@@ -47,6 +64,7 @@ impl ToolContext {
             workspace_root: root,
             allowed_roots,
             cancel: CancellationToken::new(),
+            todo_sink: None,
         }
     }
 
@@ -57,6 +75,7 @@ impl ToolContext {
             workspace_root: PathBuf::new(),
             allowed_roots: Vec::new(),
             cancel: CancellationToken::new(),
+            todo_sink: None,
         }
     }
 
@@ -71,6 +90,7 @@ impl ToolContext {
             workspace_root: workspace_root.into(),
             allowed_roots,
             cancel: CancellationToken::new(),
+            todo_sink: None,
         }
     }
 
@@ -78,6 +98,13 @@ impl ToolContext {
     #[must_use]
     pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Attaches a session todo persistence sink to this tool context.
+    #[must_use]
+    pub fn with_todo_sink(mut self, sink: Arc<dyn TodoSink>) -> Self {
+        self.todo_sink = Some(sink);
         self
     }
 }
@@ -166,6 +193,7 @@ mod read_image;
 mod registry;
 mod schema;
 mod shared;
+mod todo_write;
 mod write;
 
 pub use current_time::CurrentTimeTool;
@@ -176,4 +204,5 @@ pub use grep::GrepTool;
 pub use read::{READ_LIMIT, READ_MAX_BYTES, READ_MAX_LINE_LENGTH, ReadFileTool};
 pub use read_image::ReadImageTool;
 pub use registry::ToolRegistry;
+pub use todo_write::{TODO_WRITE_TOOL_NAME, TodoWriteTool};
 pub use write::WriteFileTool;

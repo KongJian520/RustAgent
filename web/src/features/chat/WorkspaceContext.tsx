@@ -14,6 +14,7 @@ import { ApiError } from "../../api/client";
 import { listPresets } from "../../api/presets";
 import { listProviders } from "../../api/providers";
 import {
+  clearSessionTodos,
   compactSession as compactSessionApi,
   controlSession,
   createSession,
@@ -150,6 +151,7 @@ export interface WorkspaceActionsContextValue {
   dismissStoppedRun: (sessionId: string) => void;
   stopSession: (sessionId: string) => Promise<void>;
   withdrawQueued: (sessionId: string, turnId: string) => Promise<void>;
+  clearTodos: (sessionId: string) => Promise<void>;
   compactSession: (sessionId: string) => Promise<boolean>;
   removeSession: (sessionId: string) => Promise<boolean>;
   updateSession: (
@@ -1129,6 +1131,18 @@ export function WorkspaceProvider({
     [onToast],
   );
 
+  const clearTodos = useCallback(
+    async (sessionId: string) => {
+      try {
+        const cleared = await clearSessionTodos(sessionId);
+        dispatch({ type: "todos_updated", sessionId, todos: cleared });
+      } catch (err) {
+        onToast("error", err instanceof Error ? err.message : String(err));
+      }
+    },
+    [onToast],
+  );
+
   const regenerateMessage = useCallback(
     async (sessionId: string, turnId?: string) => {
       if (sendingRef.current) return;
@@ -1423,6 +1437,7 @@ export function WorkspaceProvider({
       dismissStoppedRun,
       stopSession,
       withdrawQueued,
+      clearTodos,
       compactSession,
       removeSession,
       updateSession,
@@ -1450,6 +1465,7 @@ export function WorkspaceProvider({
       dismissStoppedRun,
       stopSession,
       withdrawQueued,
+      clearTodos,
       compactSession,
       removeSession,
       updateSession,

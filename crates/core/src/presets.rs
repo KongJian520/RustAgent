@@ -503,6 +503,18 @@ impl PresetRegistry {
             ));
             agent = agent.with_extra_tools(&[tool]);
         }
+        if agent
+            .tool_specs()
+            .iter()
+            .any(|spec| spec.name == crate::tools::TODO_WRITE_TOOL_NAME)
+        {
+            let guidance = crate::agent::todo::TODO_SYSTEM_PROMPT_GUIDANCE;
+            let combined = match agent.system_prompt() {
+                Some(base) if !base.trim().is_empty() => format!("{base}\n\n{guidance}"),
+                _ => guidance.to_owned(),
+            };
+            agent = agent.with_system_prompt(Some(Arc::from(combined)));
+        }
         Some(agent)
     }
 
@@ -935,6 +947,7 @@ fn all_tool_registry() -> ToolRegistry {
     tools.register(Arc::new(GlobTool));
     tools.register(Arc::new(GrepTool));
     tools.register(Arc::new(ExecTool));
+    tools.register(Arc::new(crate::tools::TodoWriteTool));
     tools
 }
 
